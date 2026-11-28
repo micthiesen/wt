@@ -125,6 +125,16 @@ pub fn worktree_target_key(target: &WorktreeTarget) -> String {
     worktree_ledger_key(&target.reference)
 }
 
+/// Whether an accepted removal of this checkout is under way: its record in
+/// `state["removals"]` names this path and branch and has not failed. The
+/// TUI, a background job and a foreground `wt rm` all record one.
+pub fn removal_in_progress(state: &serde_json::Value, target: &WorktreeTarget) -> bool {
+    let removal = &state["removals"][worktree_target_key(target)];
+    removal["path"].as_str() == Some(target.path.as_str())
+        && removal["branch"].as_str() == Some(target.branch.as_str())
+        && removal["error"].is_null()
+}
+
 /// Stable host-qualified action/tmux slot, retaining the historical bare key
 /// for local worktrees.
 pub fn worktree_action_key(target: &WorktreeTarget) -> String {

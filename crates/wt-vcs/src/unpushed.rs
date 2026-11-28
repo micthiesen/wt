@@ -22,16 +22,22 @@ pub fn origin_base_refs(recorded_base: Option<&str>, trunk: &str, branch: &str) 
     refs
 }
 
-/// Commits `HEAD` has beyond `known` (the branch's origin ref, or its base
-/// when it was never pushed), less those any of `bases` that exist reach.
+/// Commits `HEAD` has that none of `origin` (origin's refs trusted to
+/// hold a commit: the branch's own when it was pushed, then
+/// [`origin_base_refs`]) reaches, as far as they exist here.
 ///
-/// A branch rebased since its push has every commit the base gained beyond
-/// `known`; they are the base's work, so the number leaves them out.
-/// Whether anything is unpushed is still `known`'s count alone: a cached
-/// base ref is no proof origin still holds a commit (a force-pushed base),
-/// so where the bases would explain every commit the plain count stands.
-/// `None` when Git could not count, which a caller must not read as zero.
-pub async fn unpushed_beyond<F, Fut>(known: &str, bases: &[String], run: F) -> Option<u64>
+/// `known` is what the plain count is against: the branch's origin ref, or
+/// its recorded fork point when it was never pushed. Whether anything is
+/// unpushed is that count alone, so a branch with nothing beyond its fork
+/// point is never charged for a parent's commits. The number shown is the
+/// origin count: a branch rebased since its push is not charged for the
+/// commits the base gained, and a never-pushed child of a local-only parent
+/// is charged for the parent's commits too, which nothing else outside this
+/// machine has. A cached ref is no proof origin still holds a commit (a
+/// force-pushed base), so where origin's refs would explain every commit
+/// the plain count stands. `None` when Git could not count, which a
+/// caller must not read as zero.
+pub async fn unpushed_beyond<F, Fut>(known: &str, origin: &[String], run: F) -> Option<u64>
 where
     F: Fn(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = Option<GitRead>>,
@@ -59,8 +65,8 @@ where
         return plain;
     };
     let mut present = Vec::new();
-    for base in bases {
-        let commit = format!("{base}^{{commit}}");
+    for reference in origin {
+        let commit = format!("{reference}^{{commit}}");
         let exists = run(vec![
             "rev-parse".into(),
             "--verify".into(),
@@ -71,13 +77,13 @@ where
         .await
         .is_some_and(|read| read.code == Some(0));
         if exists {
-            present.push(base.as_str());
+            present.push(reference.as_str());
         }
     }
     if present.is_empty() {
         return plain;
     }
-    let own = count(std::iter::once(known).chain(present).collect()).await;
+    let own = count(present).await;
     Some(own.filter(|count| *count > 0).unwrap_or(plain_count))
 }
 
@@ -120,7 +126,7 @@ mod tests {
             "rev-parse" => reply(1, ""),
             "rev-list" => match args[4..].join(" ").as_str() {
                 "^known" => reply(0, "6\n"),
-                "^known ^refs/remotes/origin/main" => reply(0, "1\n"),
+                "^refs/remotes/origin/main" => reply(0, "1\n"),
                 _ => reply(128, ""),
             },
             _ => None,
@@ -139,8 +145,8 @@ mod tests {
         // A base that would explain every commit leaves the plain count.
         let all = |args: Vec<String>| async move {
             match args[0].as_str() {
-                "rev-list" if args.len() > 5 => reply(0, "0\n"),
-                "rev-list" => reply(0, "3\n"),
+                "rev-list" if args[4] == "^known" => reply(0, "3\n"),
+                "rev-list" => reply(0, "0\n"),
                 _ => reply(0, ""),
             }
         };
@@ -148,6 +154,18 @@ mod tests {
             unpushed_beyond("known", &["refs/remotes/origin/main".into()], all).await,
             Some(3)
         );
+        // A never-pushed child of a local-only parent: one commit beyond its
+        // fork point, three that origin has nowhere.
+        let child = |args: Vec<String>| async move {
+            match args[0].as_str() {
+                "rev-list" if args[4] == "^fork" => reply(0, "1\n"),
+                "rev-list" => reply(0, "3\n"),
+                "rev-parse" if args[4].starts_with("refs/remotes/origin/main") => reply(0, ""),
+                _ => reply(1, ""),
+            }
+        };
+        let bases = origin_base_refs(Some("feature/parent"), "main", "feature/child");
+        assert_eq!(unpushed_beyond("fork", &bases, child).await, Some(3));
         // Nothing beyond the branch's own ref is nothing; a failed count is
         // unknown, never zero.
         let none = |_| async { reply(0, "0\n") };

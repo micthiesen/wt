@@ -492,7 +492,9 @@ fn live_json(
         .and_then(|entry| entry.get("issueId"))
         .and_then(Value::as_str);
     let issue_id = issue_identity::resolve(target.slug(), issue_override);
+    let removing = wt_core::removal_in_progress(state, target);
     let status = match (lock, snapshot.status.as_ref()) {
+        _ if removing => ("busy", "removing".into()),
         (Some(lock), _) => ("busy", lock_label(lock)),
         (None, Some(status)) if status.dirty => ("dirty", "dirty".into()),
         (None, Some(_)) => ("clean", "clean".into()),
@@ -521,7 +523,7 @@ fn live_json(
         "status": status.0,
         "status_label": status.1,
         "status_age": lock.and_then(lock_age),
-        "status_op": lock.and_then(|lock| lock.op.as_deref()),
+        "status_op": if removing { Some("remove") } else { lock.and_then(|lock| lock.op.as_deref()) },
         "dev": dev,
         "dev_error": dev_error,
         "dirty": snapshot.status.as_ref().is_some_and(|status| status.dirty),

@@ -2,16 +2,19 @@
 //! foreground or in the background, such as `wt wait`) is work in progress
 //! even when the agent's own status says its turn is over.
 //!
-//! Commands are recognised by how the harnesses start them. Claude Code,
-//! Codex and Pi run every command through a shell (`zsh -c`, `bash -lc`),
-//! possibly inside a sandbox wrapper; MCP servers and the harness's own
-//! helpers (Claude Code's `caffeinate`, a harness's copies of itself) are
-//! started directly. Claude Code starts nothing else directly, so for it every
-//! direct child that is not a shell is a helper. For the other harnesses only
-//! the known helpers are: any other process is counted as a command, since a
-//! process nobody can name is no evidence that the session is idle.
+//! The default is that something runs. The agent has to be found in its
+//! pane, by the pid its own status reports or else by its program, and a pane
+//! is free of commands only when every process under the agent is on an
+//! explicit allowlist: `caffeinate`, the harness's own helper programs, and
+//! the MCP servers its configuration starts (matched on the whole configured
+//! command line, so a subtree is allowed only when its root is that server).
+//! Programs are compared by name (`argv[0]`, or the script a `node`, `bun`,
+//! `deno` or `python` launcher runs), never by a word found anywhere in the
+//! arguments. Shells and sandbox wrappers are commands like any other, and a
+//! command a shell replaced itself with is seen as itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use tokio_util::sync::CancellationToken;
 use wt_core::HarnessId;
@@ -23,6 +26,45 @@ pub struct ProcessRow {
     pub pid: u32,
     pub ppid: u32,
     pub args: String,
+}
+
+/// What may run under an idle agent.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Allowlist {
+    /// Program names (see [`program`]) of the harness's own helpers.
+    pub programs: Vec<String>,
+    /// The command lines of the MCP servers its configuration starts. A
+    /// process whose command line is one of these is allowed with its whole
+    /// subtree.
+    pub servers: Vec<Vec<String>>,
+}
+
+impl Allowlist {
+    /// The helpers every idle `harness` was seen to run, before its MCP
+    /// servers are added: Claude Code keeps `caffeinate` alive; Codex's npm
+    /// launcher runs the native `codex`, which may run its responses proxy.
+    pub fn builtin(harness: HarnessId) -> Self {
+        let programs: &[&str] = match harness {
+            HarnessId::Claude => &["caffeinate"],
+            HarnessId::Codex => &["caffeinate", "codex", "codex-responses-api-proxy"],
+            HarnessId::Pi | HarnessId::Opencode => &["caffeinate"],
+        };
+        Self {
+            programs: programs.iter().map(|name| (*name).to_owned()).collect(),
+            servers: Vec::new(),
+        }
+    }
+}
+
+/// What the pane of an agent whose turn is over is doing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PaneWork {
+    /// Only the agent and its allowed helpers run.
+    Idle,
+    /// A command runs, named as a person would.
+    Running(String),
+    /// The pane or the agent could not be found: nothing is known.
+    Unknown(String),
 }
 
 /// Every process on the machine, or `None` when `ps` cannot say.
@@ -56,57 +98,91 @@ pub fn parse_processes(listing: &str) -> Vec<ProcessRow> {
         .collect()
 }
 
-fn program(args: &str) -> &str {
-    let first = args.split_whitespace().next().unwrap_or_default();
-    first
-        .rsplit('/')
+fn basename(word: &str) -> &str {
+    word.rsplit('/')
         .next()
-        .unwrap_or(first)
+        .unwrap_or(word)
         .trim_start_matches('-')
 }
 
-fn is_shell(row: &ProcessRow) -> bool {
+fn is_launcher(name: &str) -> bool {
+    matches!(name, "node" | "bun" | "deno")
+        || name == "python"
+        || name
+            .strip_prefix("python")
+            .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// The program a process is: its `argv[0]` name, or for a script launcher
+/// the name of the script it runs, without its extension.
+pub fn program(args: &str) -> String {
+    let mut words = args.split_whitespace();
+    let first = basename(words.next().unwrap_or_default());
+    if is_launcher(first)
+        && let Some(script) = words.find(|word| !word.starts_with('-'))
+    {
+        let script = basename(script);
+        return script
+            .split_once('.')
+            .map_or(script, |(stem, _)| stem)
+            .to_owned();
+    }
+    first.to_owned()
+}
+
+fn harness_program(harness: HarnessId) -> &'static str {
+    match harness {
+        HarnessId::Claude => "claude",
+        HarnessId::Codex => "codex",
+        HarnessId::Pi => "pi",
+        HarnessId::Opencode => "opencode",
+    }
+}
+
+fn is_shell_or_wrapper(row: &ProcessRow) -> bool {
     matches!(
-        program(&row.args),
-        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh"
+        program(&row.args).as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "sandbox-exec"
+            | "codex-linux-sandbox"
+            | "bwrap"
+            | "env"
     )
 }
 
-fn is_harness(row: &ProcessRow, harness: HarnessId) -> bool {
-    let mut words = row
-        .args
-        .split_whitespace()
-        .map(|word| word.rsplit('/').next().unwrap_or(word));
-    let first = words.next().unwrap_or_default();
-    match harness {
-        HarnessId::Claude => first == "claude",
-        HarnessId::Codex => first == "codex",
-        HarnessId::Opencode => first == "opencode",
-        HarnessId::Pi => first == "pi" || (first == "node" && words.next() == Some("pi")),
-    }
-}
-
-fn is_helper(child: &ProcessRow, root: &ProcessRow, harness: HarnessId) -> bool {
-    if is_shell(child) {
-        return false;
-    }
-    if harness == HarnessId::Claude {
-        return true;
-    }
-    let name = program(&child.args);
-    let own = program(&root.args);
-    name == "caffeinate" || name == own || name.starts_with(&format!("{own}-")) || {
-        let args = child.args.to_ascii_lowercase();
-        args.contains("mcp") || args.contains("modelcontextprotocol")
-    }
+/// Whether a process's command line is one of the configured servers.
+fn is_server(row: &ProcessRow, servers: &[Vec<String>]) -> bool {
+    let words = row.args.split_whitespace().collect::<Vec<_>>();
+    servers.iter().any(|server| {
+        let Some((command, args)) = server.split_first() else {
+            return false;
+        };
+        let matches = |at: usize| {
+            words
+                .get(at)
+                .is_some_and(|word| basename(word) == basename(command))
+                && words.len() == at + 1 + args.len()
+                && words[at + 1..]
+                    .iter()
+                    .zip(args)
+                    .all(|(word, arg)| word == arg)
+        };
+        matches(0)
+            || (words
+                .first()
+                .is_some_and(|word| is_launcher(basename(word)))
+                && matches(1))
+    })
 }
 
 /// `wt wait green --timeout 9m`: a process as a person would name it.
 fn describe(row: &ProcessRow) -> String {
     let mut words = row.args.split_whitespace();
-    let first = words
-        .next()
-        .map(|word| word.rsplit('/').next().unwrap_or(word));
+    let first = words.next().map(basename);
     let text = first.into_iter().chain(words).collect::<Vec<_>>().join(" ");
     if text.chars().count() > 60 {
         format!("{}…", text.chars().take(59).collect::<String>())
@@ -115,15 +191,17 @@ fn describe(row: &ProcessRow) -> String {
     }
 }
 
-/// The first command running under the agent in these panes, named as a
-/// person would, or `None` when only the agent and its helpers run there.
-/// The agent is the first process of `harness` in each pane's tree; a pane
-/// running something else is judged from its own process.
-pub fn running_command(
+/// What the panes `pane_pids` of a `harness` agent run besides the agent.
+/// `agent_pid` is the pid the agent's own status reports, when it reports
+/// one; it must be in a pane's tree. Without it, the topmost process in the
+/// panes whose program is the harness's is the agent.
+pub fn pane_work(
     processes: &[ProcessRow],
     pane_pids: &[u32],
     harness: HarnessId,
-) -> Option<String> {
+    agent_pid: Option<u32>,
+    allow: &Allowlist,
+) -> PaneWork {
     let by_pid: HashMap<u32, &ProcessRow> = processes.iter().map(|row| (row.pid, row)).collect();
     let mut children: HashMap<u32, Vec<&ProcessRow>> = HashMap::new();
     for row in processes {
@@ -131,69 +209,168 @@ pub fn running_command(
             children.entry(row.ppid).or_default().push(row);
         }
     }
+    // Breadth first, so a parent always comes before what it started.
     let subtree = |root: u32| {
         let mut found = Vec::new();
-        let mut queue = vec![root];
-        while let Some(pid) = queue.pop() {
+        let mut queue = std::collections::VecDeque::from([root]);
+        while let Some(pid) = queue.pop_front() {
             for child in children.get(&pid).into_iter().flatten() {
                 found.push(*child);
-                queue.push(child.pid);
+                queue.push_back(child.pid);
             }
         }
         found
     };
-    for &pane in pane_pids {
-        let Some(pane_row) = by_pid.get(&pane) else {
+    let panes = pane_pids
+        .iter()
+        .filter_map(|pid| by_pid.get(pid).copied())
+        .collect::<Vec<_>>();
+    if panes.is_empty() {
+        return PaneWork::Unknown("state unknown: its pane is not in the process list".into());
+    }
+    let in_panes = panes
+        .iter()
+        .flat_map(|pane| std::iter::once(*pane).chain(subtree(pane.pid)))
+        .collect::<Vec<_>>();
+    let agent = match agent_pid {
+        Some(pid) => in_panes.iter().find(|row| row.pid == pid).copied(),
+        None => in_panes
+            .iter()
+            .find(|row| program(&row.args) == harness_program(harness))
+            .copied(),
+    };
+    let Some(agent) = agent else {
+        return PaneWork::Unknown("state unknown: the agent is not in its pane".into());
+    };
+    // What runs in the panes around the agent: the wrappers it runs under
+    // (wt's terminal supervisor) and nothing else.
+    let mut wrappers = HashSet::new();
+    let mut at = agent.ppid;
+    while let Some(row) = by_pid.get(&at) {
+        if !in_panes.iter().any(|pane_row| pane_row.pid == row.pid) {
+            break;
+        }
+        wrappers.insert(row.pid);
+        at = row.ppid;
+    }
+    let under_agent = subtree(agent.pid);
+    let ours = under_agent
+        .iter()
+        .map(|row| row.pid)
+        .chain(wrappers.iter().copied())
+        .chain([agent.pid])
+        .collect::<HashSet<_>>();
+    if let Some(beside) = in_panes.iter().find(|row| !ours.contains(&row.pid)) {
+        return PaneWork::Running(describe(beside));
+    }
+    let mut allowed_subtrees = HashSet::new();
+    for row in &under_agent {
+        if allowed_subtrees.contains(&row.ppid) {
+            allowed_subtrees.insert(row.pid);
             continue;
+        }
+        if is_server(row, &allow.servers) {
+            allowed_subtrees.insert(row.pid);
+            continue;
+        }
+        if allow
+            .programs
+            .iter()
+            .any(|name| *name == program(&row.args))
+        {
+            continue;
+        }
+        // Name the command itself, not the shell or sandbox around it.
+        let named = if is_shell_or_wrapper(row) {
+            subtree(row.pid)
+                .into_iter()
+                .find(|inner| !is_shell_or_wrapper(inner))
+                .map_or_else(|| describe(row), describe)
+        } else {
+            describe(row)
         };
-        let tree = subtree(pane);
-        let root = std::iter::once(*pane_row)
-            .chain(tree.iter().copied())
-            .find(|row| is_harness(row, harness))
-            .unwrap_or(pane_row);
-        // A wrapper between the pane and the agent (wt's terminal
-        // supervisor) runs the agent and nothing else.
-        let mut wrappers = Vec::new();
-        let mut at = root.ppid;
-        while at != pane && root.pid != pane {
-            wrappers.push(at);
-            match by_pid.get(&at) {
-                Some(row) => at = row.ppid,
-                None => break,
-            }
-        }
-        for row in tree.iter().filter(|row| {
-            row.pid != root.pid && row.ppid != root.pid && !wrappers.contains(&row.pid)
-        }) {
-            // Inside the agent's tree, judged through its direct child.
-            let under_root = {
-                let mut at = row.ppid;
-                loop {
-                    if at == root.pid {
-                        break true;
-                    }
-                    match by_pid.get(&at) {
-                        Some(parent) if parent.pid != pane => at = parent.ppid,
-                        _ => break false,
-                    }
-                }
-            };
-            if !under_root {
-                return Some(describe(row));
-            }
-        }
-        for child in children.get(&root.pid).into_iter().flatten() {
-            if is_helper(child, root, harness) {
+        return PaneWork::Running(named);
+    }
+    PaneWork::Idle
+}
+
+/// The stdio MCP servers Claude Code starts for `cwd`: the user's own
+/// (`~/.claude.json` `mcpServers`), the project's entry there, and the
+/// checkout's `.mcp.json`. Plugin-provided servers are not read, and run as
+/// commands, which keeps the session.
+pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
+    let mut servers = Vec::new();
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    };
+    let mut add = |section: Option<&serde_json::Value>| {
+        for server in section
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flat_map(|servers| servers.values())
+        {
+            let Some(command) = server.get("command").and_then(serde_json::Value::as_str) else {
                 continue;
-            }
-            if !is_shell(child) {
-                return Some(describe(child));
-            }
-            let inner = subtree(child.pid).into_iter().find(|row| !is_shell(row));
-            return Some(inner.map_or_else(|| "a shell command".to_owned(), describe));
+            };
+            let args = server
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned);
+            servers.push(std::iter::once(command.to_owned()).chain(args).collect());
+        }
+    };
+    if let Some(user) = read(&home.join(".claude.json")) {
+        add(user.get("mcpServers"));
+        for key in [
+            cwd.to_path_buf(),
+            std::fs::canonicalize(cwd).unwrap_or_default(),
+        ] {
+            add(user
+                .get("projects")
+                .and_then(|projects| projects.get(key.to_string_lossy().as_ref()))
+                .and_then(|project| project.get("mcpServers")));
         }
     }
-    None
+    if let Some(project) = read(&cwd.join(".mcp.json")) {
+        add(project.get("mcpServers"));
+    }
+    servers
+}
+
+/// The MCP servers Codex starts: `[mcp_servers.<name>]` with `command` and
+/// `args` in its `config.toml`.
+pub fn codex_mcp_servers(config: &Path) -> Vec<Vec<String>> {
+    let Some(document) = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return Vec::new();
+    };
+    let Some(servers) = document
+        .get("mcp_servers")
+        .and_then(|item| item.as_table_like())
+    else {
+        return Vec::new();
+    };
+    servers
+        .iter()
+        .filter_map(|(_, server)| {
+            let server = server.as_table_like()?;
+            let command = server.get("command")?.as_str()?.to_owned();
+            let args = server
+                .get("args")
+                .and_then(|args| args.as_array())
+                .into_iter()
+                .flat_map(|args| args.iter())
+                .filter_map(|arg| arg.as_str().map(str::to_owned));
+            Some(std::iter::once(command).chain(args).collect())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -211,83 +388,246 @@ mod tests {
             .collect()
     }
 
+    fn github() -> Allowlist {
+        let mut allow = Allowlist::builtin(HarnessId::Claude);
+        allow.servers = vec![vec![
+            "npx".into(),
+            "-y".into(),
+            "@modelcontextprotocol/server-github".into(),
+        ]];
+        allow
+    }
+
     /// An idle Claude Code session as it runs here: wt's supervisor, the
-    /// agent, `caffeinate` and an MCP server it started directly.
+    /// agent, `caffeinate` and a configured MCP server with its child.
     fn idle_claude() -> Vec<ProcessRow> {
         rows(&[
             (
                 10,
                 1,
-                "/Users/me/.cache/wt/bin/wt _supervise -- claude --name one",
+                "/bin/sh -c tmux set-option -p @wt-terminal-supervisor $$; claude",
             ),
             (11, 10, "claude --name one --resume 0b5c"),
             (12, 11, "caffeinate -i -t 300"),
-            (13, 11, "node /opt/servers/github/index.js"),
-            (14, 13, "node /opt/servers/github/worker.js"),
+            (
+                13,
+                11,
+                "node /opt/homebrew/bin/npx -y @modelcontextprotocol/server-github",
+            ),
+            (14, 13, "node /cache/server-github/dist/index.js"),
         ])
     }
 
     #[test]
-    fn an_idle_agent_with_its_helpers_runs_nothing() {
+    fn an_idle_agent_with_only_allowed_helpers_runs_nothing() {
         assert_eq!(
-            running_command(&idle_claude(), &[10], HarnessId::Claude),
-            None
+            pane_work(
+                &idle_claude(),
+                &[10],
+                HarnessId::Claude,
+                Some(11),
+                &github()
+            ),
+            PaneWork::Idle
+        );
+        // The same, found by its program.
+        assert_eq!(
+            pane_work(&idle_claude(), &[10], HarnessId::Claude, None, &github()),
+            PaneWork::Idle
+        );
+        // An MCP server nobody configured is a command.
+        assert_eq!(
+            pane_work(
+                &idle_claude(),
+                &[10],
+                HarnessId::Claude,
+                Some(11),
+                &Allowlist::builtin(HarnessId::Claude)
+            ),
+            PaneWork::Running(
+                "node /opt/homebrew/bin/npx -y @modelcontextprotocol/server-…".into()
+            )
         );
         let codex = rows(&[
-            (20, 1, "codex resume thread"),
-            (21, 20, "npx -y @modelcontextprotocol/server-github"),
-            (22, 20, "codex-responses-api-proxy"),
+            (20, 1, "node /opt/homebrew/bin/codex resume thread"),
+            (21, 20, "/opt/homebrew/lib/codex/vendor/codex resume thread"),
+            (22, 21, "codex-responses-api-proxy"),
         ]);
-        assert_eq!(running_command(&codex, &[20], HarnessId::Codex), None);
+        assert_eq!(
+            pane_work(
+                &codex,
+                &[20],
+                HarnessId::Codex,
+                None,
+                &Allowlist::builtin(HarnessId::Codex)
+            ),
+            PaneWork::Idle
+        );
+    }
+
+    /// Without the pane or the agent in the listing nothing is known, and
+    /// unknown keeps the session.
+    #[test]
+    fn an_agent_not_found_in_its_pane_is_unknown() {
+        let unknown = |why: &str| PaneWork::Unknown(format!("state unknown: {why}"));
+        let allow = Allowlist::builtin(HarnessId::Claude);
+        let listing = idle_claude();
+        assert_eq!(
+            pane_work(&listing, &[], HarnessId::Claude, None, &allow),
+            unknown("its pane is not in the process list")
+        );
+        assert_eq!(
+            pane_work(&listing, &[99], HarnessId::Claude, None, &allow),
+            unknown("its pane is not in the process list")
+        );
+        // The registry's pid is not in this pane.
+        assert_eq!(
+            pane_work(&listing, &[10], HarnessId::Claude, Some(77), &allow),
+            unknown("the agent is not in its pane")
+        );
+        // Nothing in the pane is Claude Code by name.
+        let other = rows(&[
+            (10, 1, "/bin/sh -c supervisor"),
+            (11, 10, "/x/versions/2.1.3"),
+        ]);
+        assert_eq!(
+            pane_work(&other, &[10], HarnessId::Claude, None, &allow),
+            unknown("the agent is not in its pane")
+        );
+    }
+
+    /// Claude Code installed through npm runs as `node .../claude` under
+    /// wt's supervisor, with a background `wt wait` under it.
+    #[test]
+    fn an_npm_claude_under_the_supervisor_with_a_wt_wait_is_running_it() {
+        let listing = rows(&[
+            (
+                10,
+                1,
+                "/bin/sh -c tmux set-option -p @wt-terminal-supervisor $$; claude",
+            ),
+            (11, 10, "node /opt/homebrew/bin/claude --name one"),
+            (12, 11, "caffeinate -i -t 300"),
+            (
+                13,
+                11,
+                "/bin/zsh -c source /Users/me/.claude/shell-snapshots/s.sh && eval 'wt wait green' && pwd -P >| /tmp/cwd",
+            ),
+            (14, 13, "/Users/me/.cache/wt/bin/wt wait green --timeout 9m"),
+        ]);
+        let allow = Allowlist::builtin(HarnessId::Claude);
+        for agent in [Some(11), None] {
+            assert_eq!(
+                pane_work(&listing, &[10], HarnessId::Claude, agent, &allow),
+                PaneWork::Running("wt wait green --timeout 9m".into()),
+                "{agent:?}"
+            );
+        }
+    }
+
+    /// `bash -c "cmd"` execs a single command, so the command is the
+    /// agent's own child. A word in its arguments makes it no helper.
+    #[test]
+    fn a_command_the_shell_replaced_itself_with_is_running() {
+        let allow = Allowlist::builtin(HarnessId::Codex);
+        for command in [
+            "cargo test -p rmcp",
+            "npx @modelcontextprotocol/inspector",
+            "/usr/bin/sandbox-exec -p (allow file-write* /work/fix-mcp-config) -- /bin/zsh -lc wt wait",
+            "codex-linux-sandbox --sandbox-policy x -- wt wait green",
+        ] {
+            let listing = rows(&[(20, 1, "codex resume thread"), (21, 20, command)]);
+            assert!(
+                matches!(
+                    pane_work(&listing, &[20], HarnessId::Codex, None, &allow),
+                    PaneWork::Running(_)
+                ),
+                "{command}"
+            );
+        }
+        // Pi's own program is `pi`, not `node`: a node command is a command.
         let pi = rows(&[
             (30, 1, "node /usr/local/bin/pi --approve"),
-            (31, 30, "node worker.js"),
-        ]);
-        assert_eq!(running_command(&pi, &[30], HarnessId::Pi), None);
-    }
-
-    /// `wt wait` run as a background command: the turn has ended and the
-    /// registry says idle, but the agent is waiting to be woken by it.
-    #[test]
-    fn a_background_wt_wait_is_named() {
-        let mut processes = idle_claude();
-        processes.extend(rows(&[
-            (40, 11, "/bin/zsh -c source /Users/me/.claude/shell-snapshots/s.sh && eval 'wt wait green --timeout 9m'"),
-            (41, 40, "/Users/me/.cache/wt/bin/wt wait green --timeout 9m"),
-        ]));
-        assert_eq!(
-            running_command(&processes, &[10], HarnessId::Claude).as_deref(),
-            Some("wt wait green --timeout 9m")
-        );
-        // A shell with nothing under it yet is still a command.
-        let shell = rows(&[(20, 1, "codex"), (21, 20, "/bin/bash -lc sleep 5")]);
-        assert_eq!(
-            running_command(&shell, &[20], HarnessId::Codex).as_deref(),
-            Some("a shell command")
-        );
-    }
-
-    #[test]
-    fn a_process_nobody_can_name_keeps_the_session() {
-        // Codex's macOS sandbox wraps the shell it runs a command in.
-        let sandboxed = rows(&[
-            (20, 1, "codex"),
             (
-                21,
-                20,
-                "/usr/bin/sandbox-exec -p (version 1) -- /bin/zsh -lc cargo test",
+                31,
+                30,
+                "node /usr/local/lib/node_modules/npm/bin/npm-cli.js test",
             ),
         ]);
-        assert!(running_command(&sandboxed, &[20], HarnessId::Codex).is_some());
-        // Something beside the agent in its pane, outside the agent's tree.
+        assert_eq!(
+            pane_work(
+                &pi,
+                &[30],
+                HarnessId::Pi,
+                None,
+                &Allowlist::builtin(HarnessId::Pi)
+            ),
+            PaneWork::Running("node /usr/local/lib/node_modules/npm/bin/npm-cli.js test".into())
+        );
+    }
+
+    #[test]
+    fn a_process_beside_the_agent_in_its_pane_is_running() {
         let beside = rows(&[
-            (10, 1, "wt _supervise"),
+            (10, 1, "/bin/sh -c supervisor"),
             (11, 10, "claude"),
             (12, 10, "tail -f log"),
         ]);
         assert_eq!(
-            running_command(&beside, &[10], HarnessId::Claude).as_deref(),
-            Some("tail -f log")
+            pane_work(
+                &beside,
+                &[10],
+                HarnessId::Claude,
+                Some(11),
+                &Allowlist::default()
+            ),
+            PaneWork::Running("tail -f log".into())
+        );
+    }
+
+    #[test]
+    fn programs_are_names_not_words_in_the_arguments() {
+        assert_eq!(program("/opt/homebrew/bin/claude --name x"), "claude");
+        assert_eq!(program("node /opt/homebrew/bin/claude --name x"), "claude");
+        assert_eq!(program("node --inspect /x/bin/codex.js"), "codex");
+        assert_eq!(program("python3.12 -u /x/server.py"), "server");
+        assert_eq!(program("-zsh"), "zsh");
+        assert_eq!(program("cargo test -p rmcp"), "cargo");
+    }
+
+    #[test]
+    fn configured_servers_are_read_from_each_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(
+            dir.path().join(".claude.json"),
+            serde_json::json!({
+                "mcpServers": {"gh": {"command": "npx", "args": ["-y", "server-github"]}},
+                "projects": {cwd.to_string_lossy(): {"mcpServers": {"db": {"command": "uvx", "args": ["db-mcp"]}}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            r#"{"mcpServers":{"web":{"type":"http","url":"https://x"},"local":{"command":"./serve"}}}"#,
+        )
+        .unwrap();
+        let servers = claude_mcp_servers(dir.path(), &cwd);
+        assert!(servers.contains(&vec!["npx".into(), "-y".into(), "server-github".into()]));
+        assert!(servers.contains(&vec!["uvx".into(), "db-mcp".into()]));
+        assert!(servers.contains(&vec!["./serve".into()]));
+        assert_eq!(servers.len(), 3, "{servers:?}");
+        let config = dir.path().join("config.toml");
+        std::fs::write(
+            &config,
+            "[mcp_servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--stdio\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            codex_mcp_servers(&config),
+            vec![vec!["docs-mcp".to_owned(), "--stdio".to_owned()]]
         );
     }
 

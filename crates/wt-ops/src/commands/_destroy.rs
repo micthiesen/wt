@@ -110,6 +110,90 @@ pub async fn start_removals(
     results
 }
 
+/// A removal this process runs itself (`wt rm` in the foreground),
+/// recorded as a background worker records its job: the removal entry the
+/// board and listings show as removing, and a job record naming this process
+/// as its worker, so a crash before [`finish_foreground`] is reconciled as
+/// a dead worker's job is (failed, kept for a retry), never left removing.
+pub struct ForegroundRemoval {
+    job: Value,
+    job_path: PathBuf,
+}
+
+/// Record a removal this process is about to run. `None` when another
+/// removal of the worktree is active, which then owns it.
+pub async fn begin_foreground(
+    ctx: &AppContext,
+    record: &WorktreeRecord,
+    landed: bool,
+) -> Result<Option<ForegroundRemoval>> {
+    prepare_removals(ctx).await?;
+    let job_id = new_id();
+    let job_path = job_dir(ctx).join(format!("{job_id}.json"));
+    let key = worktree_target_key(&record.target);
+    let was_archived = was_archived_before_removal(ctx, key.clone()).await?;
+    let pid = std::process::id();
+    let mut job = json!({
+        "version": VERSION,
+        "id": job_id,
+        "target": {
+            "key": key,
+            "path": record.target.path,
+            "branch": record.target.branch,
+            "head": record.head_sha,
+        },
+        "operation": "remove",
+        "foreground": true,
+        "wasArchived": was_archived,
+        "options": {"landed": landed},
+        "createdAt": now_string(),
+        "workerPid": pid,
+        "workerStartIdentity": process_start_identity(pid, &ctx.processes).await,
+        "state": "running",
+        "error": null,
+        "completedAt": null,
+    });
+    atomic_write(&job_path, &job).await?;
+    let (path, branch, id) = (
+        record.target.path.clone(),
+        record.target.branch.clone(),
+        job_id.clone(),
+    );
+    let accepted = ctx
+        .database
+        .call(move |store| {
+            Ok(store.begin_removal_archived(&key, &id, &path, &branch, landed, was_archived)?)
+        })
+        .await?;
+    if !accepted {
+        job["state"] = json!("failed");
+        job["error"] = json!("another removal is already active for this worktree");
+        job["completedAt"] = json!(now_string());
+        atomic_write(&job_path, &job).await?;
+        return Ok(None);
+    }
+    Ok(Some(ForegroundRemoval { job, job_path }))
+}
+
+/// Publish how a [`begin_foreground`] removal ended: its entry goes on
+/// success, and stays with the error on failure, as a worker's does.
+pub async fn finish_foreground(
+    ctx: &AppContext,
+    removal: ForegroundRemoval,
+    error: Option<String>,
+) -> Result<()> {
+    let ForegroundRemoval { mut job, job_path } = removal;
+    job["state"] = json!(if error.is_some() {
+        "failed"
+    } else {
+        "succeeded"
+    });
+    job["error"] = json!(error);
+    job["completedAt"] = json!(now_string());
+    atomic_write(&job_path, &job).await?;
+    publish_removal_result(ctx, &job).await
+}
+
 /// Whether the row was archived before any removal of it began. A failed
 /// attempt archived the row itself and recorded where it had been, so for a
 /// retry that record answers, not the archive set.

@@ -20,6 +20,11 @@ pub const BOOT_PROBE_PREFIX: &str = "wt-build-id:";
 pub const INSTALL_ROOT_ENV: &str = "WT_INSTALL_ROOT";
 pub const INSTALL_VERSION_ENV: &str = "WT_INSTALL_VERSION";
 pub const BUILD_ID_ENV: &str = "WT_BUILD_ID";
+/// The same identity under a name no build reads as a request. Everything a
+/// launched wt starts inherits `WT_BUILD_ID`, which is also what a build of
+/// wt takes its identity from: a build inside a wt session would otherwise
+/// call itself the installed release.
+pub const LAUNCHED_BUILD_ID_ENV: &str = "WT_LAUNCHED_BUILD_ID";
 pub const TARGET_ENV: &str = "WT_TARGET";
 pub const BOOT_ATTEMPT_TOKEN_ENV: &str = "WT_BOOT_ATTEMPT_TOKEN";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -127,6 +132,7 @@ fn prepare_launch(
         .env(INSTALL_ROOT_ENV, paths.root())
         .env(INSTALL_VERSION_ENV, plan.version.release_version())
         .env(BUILD_ID_ENV, plan.version.build_id())
+        .env(LAUNCHED_BUILD_ID_ENV, plan.version.build_id())
         .env(TARGET_ENV, plan.version.target())
         .env_remove(BOOT_ATTEMPT_TOKEN_ENV);
     if let Some(token) = &plan.attempt_token {

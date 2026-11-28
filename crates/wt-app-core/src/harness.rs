@@ -667,6 +667,9 @@ impl AppHarness {
             context.processes.clone(),
             app.tmux.clone(),
         );
+        app.codex_config = wt_harness::CodexPaths::new(&context.home, cache_root)
+            .codex_home
+            .join("config.toml");
         app
     }
 

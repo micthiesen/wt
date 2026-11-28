@@ -132,6 +132,19 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
     }
     let service = lifecycle_ops::service(ctx)?;
     let dev_port = crate::host_cleanup::stored_dev_port(ctx, record.target.slug()).await;
+    // Shown as removing while it runs, as a TUI removal is. One the plan
+    // already refuses is not begun: a refusal is no failed removal.
+    let shown = if plan.hazards.is_empty() || args.force {
+        match super::_destroy::begin_foreground(ctx, &record, plan.landed).await? {
+            Some(shown) => Some(shown),
+            None => {
+                eprintln!("Failed: another removal is already active for this worktree");
+                return Ok(1);
+            }
+        }
+    } else {
+        None
+    };
     let result = service
         .remove_with_revision_deferred(
             &record.target,
@@ -146,6 +159,12 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
             &ctx.cancellation,
         )
         .await;
+    if let Some(shown) = shown {
+        let error = result.as_ref().err().map(|error| error.to_string());
+        if let Err(error) = super::_destroy::finish_foreground(ctx, shown, error).await {
+            eprintln!("warning: could not record how the removal ended: {error:#}");
+        }
+    }
     match result {
         Ok((result, quarantined)) => {
             println!("✓ removed {}", record.target.slug());

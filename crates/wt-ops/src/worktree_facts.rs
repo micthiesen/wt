@@ -186,12 +186,14 @@ pub async fn push_facts(
         Some(true) => PushFacts {
             // The same count removal reports as lost work: see
             // `wt_vcs::unpushed_beyond`.
-            unpushed: unpushed(context, path, branch, effective_base).await,
+            unpushed: unpushed(context, path, branch, effective_base, None).await,
             pushed: Some(true),
             ahead_of_base,
         },
         Some(false) => PushFacts {
-            unpushed: ahead_of_base,
+            // Counted from the base, but what is shown is what no origin
+            // ref has: a local-only parent's commits too.
+            unpushed: unpushed(context, path, branch, effective_base, Some(&base_ref)).await,
             pushed: Some(false),
             ahead_of_base,
         },
@@ -213,11 +215,14 @@ fn origin_ref_exists(code: Option<i32>) -> Option<bool> {
     }
 }
 
+/// `never_pushed_from`: the base a branch origin does not have counts
+/// from; `None` counts from `origin/<branch>`.
 async fn unpushed(
     context: &AppContext,
     path: &Path,
     branch: &str,
     effective_base: &str,
+    never_pushed_from: Option<&str>,
 ) -> Option<u64> {
     let recorded = Some(effective_base).filter(|base| !base.is_empty());
     let bases = wt_vcs::origin_base_refs(recorded, &context.config.branch.base, branch);
@@ -228,7 +233,12 @@ async fn unpushed(
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
     };
-    wt_vcs::unpushed_beyond(&format!("refs/remotes/origin/{branch}"), &bases, read).await
+    let own = format!("refs/remotes/origin/{branch}");
+    let (known, origin) = match never_pushed_from {
+        Some(base) => (base.to_owned(), bases),
+        None => (own.clone(), std::iter::once(own).chain(bases).collect()),
+    };
+    wt_vcs::unpushed_beyond(&known, &origin, read).await
 }
 
 /// The revision `ahead_of_base` counts from: the recorded base, or the
@@ -402,6 +412,43 @@ mod tests {
         git(&parent, &["push", "-q", "origin", "feature/one"]);
         let facts = push_facts(ctx, &child, "feature/two", "feature/one").await;
         assert_eq!(facts.unpushed, Some(1));
+        fixture.close().await.unwrap();
+    }
+
+    /// Nothing pushed: the parent has two commits only this machine has, the
+    /// child one of its own. The child's unpushed count is all three, as
+    /// removal counts them; a branch straight on the trunk counts its own.
+    #[tokio::test]
+    async fn a_never_pushed_child_counts_its_local_parents_commits() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let main = ctx.config.paths.main_clone.clone();
+        let parent = ctx.config.paths.worktree_root.join("one");
+        let child = ctx.config.paths.worktree_root.join("two");
+        let origin = fixture._root.path().join("origin.git");
+        git(&main, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(
+            &main,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&main, &["push", "-q", "origin", "main"]);
+        // The trunk row first: one commit of its own, never pushed.
+        std::fs::write(child.join("own.txt"), "own\n").unwrap();
+        git(&child, &["add", "own.txt"]);
+        git(&child, &["commit", "-qm", "own"]);
+        let facts = push_facts(ctx, &child, "feature/two", "main").await;
+        assert_eq!((facts.unpushed, facts.pushed), (Some(1), Some(false)));
+
+        for n in 0..2 {
+            std::fs::write(parent.join("tracked.txt"), format!("parent {n}\n")).unwrap();
+            git(&parent, &["commit", "-qam", "parent work"]);
+        }
+        git(&child, &["rebase", "-q", "feature/one"]);
+        let facts = push_facts(ctx, &child, "feature/two", "feature/one").await;
+        assert_eq!(facts.unpushed, Some(3));
+        assert_eq!(facts.ahead_of_base, Some(1));
         fixture.close().await.unwrap();
     }
 }

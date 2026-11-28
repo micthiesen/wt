@@ -1,8 +1,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=WT_BUILD_ID");
+    println!("cargo:rerun-if-env-changed=WT_LAUNCHED_BUILD_ID");
+    // An identity inherited from the wt that launched this shell names that
+    // installed build, not this one: only a different value is a request.
+    let launched = std::env::var("WT_LAUNCHED_BUILD_ID").ok();
     let build = std::env::var("WT_BUILD_ID")
-        .unwrap_or_else(|_| format!("dev-{}", env!("CARGO_PKG_VERSION")));
+        .ok()
+        .filter(|build| Some(build) != launched.as_ref())
+        .unwrap_or_else(|| format!("dev-{}", env!("CARGO_PKG_VERSION")));
     assert!(
         !build.is_empty()
             && build

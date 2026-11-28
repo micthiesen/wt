@@ -581,10 +581,27 @@ impl ClaudeSessionManager {
         let Some(processes) = crate::process_tree::list_processes(runner, cancel).await else {
             return kept("state unknown: the process list is unavailable");
         };
-        if let Some(command) =
-            crate::process_tree::running_command(&processes, &pids, wt_core::HarnessId::Claude)
-        {
-            return Ok(Outcome::Kept(format!("running {command}")));
+        let mut allow = crate::process_tree::Allowlist::builtin(wt_core::HarnessId::Claude);
+        allow.servers = crate::process_tree::claude_mcp_servers(&self.paths.home, &target.cwd);
+        // Rooted at the process the registry names, which must be in this
+        // slot's pane: a name match could take wt's supervisor for it.
+        match crate::process_tree::pane_work(
+            &processes,
+            &pids,
+            wt_core::HarnessId::Claude,
+            Some(found.pid),
+            &allow,
+        ) {
+            crate::process_tree::PaneWork::Idle => {}
+            crate::process_tree::PaneWork::Running(command) => {
+                return Ok(Outcome::Kept(format!("running {command}")));
+            }
+            crate::process_tree::PaneWork::Unknown(why) => return Ok(Outcome::Kept(why)),
+        }
+        // An in-process background agent has no process and leaves the
+        // registry idle; its transcript says it has not finished.
+        if background_agent_running(&self.paths.home, &canonical(&target.cwd), &launched) {
+            return kept("a background agent is running");
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
             Outcome::Closed { asking }
@@ -1053,6 +1070,51 @@ fn url_path_safe(path: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b"/-_.~".contains(&b))
 }
 
+/// How recently an unfinished background agent's transcript must have been
+/// written to count as running. One that stopped writing longer ago belongs
+/// to a process that has since exited (Claude Code records no end for an
+/// agent its process took with it).
+const BACKGROUND_AGENT_RECENT: Duration = Duration::from_secs(30 * 60);
+
+/// Whether a background agent of this conversation is still running: its
+/// `subagents/agent-<id>.meta.json` (which Claude Code marks `"finished":
+/// true` when the agent ends) is not finished, and its transcript was
+/// written within [`BACKGROUND_AGENT_RECENT`]. An unreadable directory is
+/// no evidence either way and reads as none running.
+fn background_agent_running(home: &Path, cwd: &Path, session_id: &str) -> bool {
+    let dir = super::project_dir(home, cwd)
+        .join(session_id)
+        .join("subagents");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now();
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta.json"))
+        else {
+            return false;
+        };
+        let finished = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|meta| meta.get("finished") == Some(&serde_json::Value::Bool(true)));
+        if finished {
+            return false;
+        }
+        let transcript = dir.join(format!("{stem}.jsonl"));
+        fs::metadata(&transcript)
+            .or_else(|_| fs::metadata(&path))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age <= BACKGROUND_AGENT_RECENT)
+    })
+}
+
 /// How long closing an idle session waits for a start or stop of the same
 /// slot to finish before it leaves the session running.
 const IDLE_CLOSE_LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -1116,6 +1178,40 @@ impl Drop for SessionLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code writes `agent-<id>.meta.json` beside each subagent's
+    /// transcript and sets `"finished": true` when the agent ends.
+    #[test]
+    fn an_unfinished_recent_background_agent_is_running() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = Path::new("/work/repo");
+        let dir = super::super::project_dir(home.path(), cwd)
+            .join("conversation")
+            .join("subagents");
+        fs::create_dir_all(&dir).unwrap();
+        let running = || background_agent_running(home.path(), cwd, "conversation");
+        assert!(!running(), "no agents");
+        fs::write(
+            dir.join("agent-a1.meta.json"),
+            r#"{"agentType":"x","finished":true}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("agent-a1.jsonl"), "{}\n").unwrap();
+        assert!(!running(), "a finished agent");
+        fs::write(dir.join("agent-a2.meta.json"), r#"{"agentType":"x"}"#).unwrap();
+        fs::write(dir.join("agent-a2.jsonl"), "{}\n").unwrap();
+        assert!(running(), "an unfinished agent writing now");
+        // Not written for longer than the window: its process is gone.
+        let old = std::time::SystemTime::now() - BACKGROUND_AGENT_RECENT - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(dir.join("agent-a2.jsonl"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!running(), "an agent its exited process left unfinished");
+        assert!(!background_agent_running(home.path(), cwd, "other"));
+    }
     use std::num::NonZeroUsize;
     use tempfile::tempdir;
     use wt_platform::process::ProcessRunner;

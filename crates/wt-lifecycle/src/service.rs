@@ -4400,7 +4400,7 @@ impl LifecycleService {
             return Ok(Some(0));
         }
         let count = self
-            .unpushed_beyond(row, state, &origin_branch, cancellation)
+            .unpushed_beyond(row, state, &origin_branch, true, cancellation)
             .await?;
         let Some(beyond) = count.filter(|count| *count > 0) else {
             return Ok(count);
@@ -4448,22 +4448,31 @@ impl LifecycleService {
         }))
     }
 
-    /// What removal would lose of the commits `HEAD` has beyond `known`:
-    /// [`wt_vcs::unpushed_beyond`] against origin's copies of the recorded
-    /// base and the trunk, the same rule `wt ls --json` counts `unpushed` by.
+    /// What removal would lose of the commits `HEAD` has beyond `known`
+    /// (`pushed`: it is the branch's own origin ref):
+    /// [`wt_vcs::unpushed_beyond`] against origin's refs, the same rule
+    /// `wt ls --json` counts `unpushed` by.
     async fn unpushed_beyond(
         &self,
         row: &WorktreeRecord,
         state: Option<&Value>,
         known: &str,
+        pushed: bool,
         cancellation: &CancellationToken,
     ) -> Result<Option<u32>, LifecycleError> {
         let path = Path::new(&row.target.path);
         let recorded = state
             .and_then(|v| v.get("baseBranch"))
             .and_then(Value::as_str);
-        let bases =
-            wt_vcs::origin_base_refs(recorded, &self.config.base_branch, &row.target.branch);
+        let origin = pushed
+            .then(|| known.to_owned())
+            .into_iter()
+            .chain(wt_vcs::origin_base_refs(
+                recorded,
+                &self.config.base_branch,
+                &row.target.branch,
+            ))
+            .collect::<Vec<_>>();
         let read = |args: Vec<String>| async move {
             let spec = git_spec(path, args.into_iter().map(OsString::from).collect());
             let output = self.runner.run(spec, cancellation).await.ok()?;
@@ -4472,7 +4481,7 @@ impl LifecycleService {
                 stdout: output.stdout_text(),
             })
         };
-        let count = wt_vcs::unpushed_beyond(known, &bases, read).await;
+        let count = wt_vcs::unpushed_beyond(known, &origin, read).await;
         if cancellation.is_cancelled() {
             return Err(LifecycleError::Cancelled);
         }
@@ -4592,7 +4601,8 @@ impl LifecycleService {
         let origin_branch = format!("refs/remotes/origin/{}", row.target.branch);
         // Fully qualified refs: a local branch named `origin/<x>` must not
         // stand in for the remote-tracking ref.
-        let base = if self.ref_exists(path, &origin_branch, cancellation).await? {
+        let pushed = self.ref_exists(path, &origin_branch, cancellation).await?;
+        let base = if pushed {
             origin_branch
         } else {
             let recorded_sha = state.and_then(|v| v.get("baseSha")).and_then(Value::as_str);
@@ -4615,7 +4625,8 @@ impl LifecycleService {
                 }
             }
         };
-        self.unpushed_beyond(row, state, &base, cancellation).await
+        self.unpushed_beyond(row, state, &base, pushed, cancellation)
+            .await
     }
 
     async fn run_destroy_hook(
@@ -7839,6 +7850,79 @@ mod tests {
         run(&runner, &main, &["push", "origin", "main"]).await;
         run(&runner, &path, &["push", "--force", "origin", branch]).await;
         assert!(hazards().await.is_empty());
+    }
+
+    /// Nothing pushed: a parent with two commits only this machine has and
+    /// a child stacked on it with one of its own. Removing the child loses
+    /// what origin has nowhere, all three; a branch straight on the trunk
+    /// loses its own one.
+    #[tokio::test]
+    async fn a_never_pushed_branch_counts_what_no_origin_ref_reaches() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let remote = scratch.path().join("origin.git");
+        run(
+            &runner,
+            scratch.path(),
+            &["init", "--bare", remote.to_str().unwrap()],
+        )
+        .await;
+        run(
+            &runner,
+            &main,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        run(&runner, &main, &["push", "origin", "main"]).await;
+        let commit = |path: PathBuf, text: &'static str| {
+            let runner = &runner;
+            async move {
+                fs::write(path.join("work.txt"), text).await.unwrap();
+                run(runner, &path, &["add", "work.txt"]).await;
+                run(runner, &path, &["commit", "-m", text]).await;
+            }
+        };
+        let hazards = |target: WorktreeTarget| {
+            let (service, cancellation) = (&service, &cancellation);
+            async move {
+                service
+                    .removal_hazards_on(&target, false, None, cancellation)
+                    .await
+                    .unwrap()
+            }
+        };
+        let parent_branch = "michael/ENG-15-parent";
+        let parent = linked(&service, parent_branch).await;
+        commit(PathBuf::from(&parent.path), "parent one\n").await;
+        commit(PathBuf::from(&parent.path), "parent two\n").await;
+        let child = service
+            .create(
+                "michael/ENG-16-child",
+                CreateOptions {
+                    base: Some(format!("refs/heads/{parent_branch}")),
+                    fetch_origin: false,
+                    run_install: false,
+                },
+                &cancellation,
+            )
+            .await
+            .unwrap()
+            .target;
+        commit(PathBuf::from(&child.path), "child\n").await;
+        assert_eq!(hazards(child.clone()).await, [unpushed_hazard(3)]);
+        assert_eq!(hazards(parent.clone()).await, [unpushed_hazard(2)]);
+        // Once the parent is on origin, only the child's own commit is.
+        run(
+            &runner,
+            Path::new(&parent.path),
+            &["push", "origin", parent_branch],
+        )
+        .await;
+        assert_eq!(hazards(child).await, [unpushed_hazard(1)]);
+
+        let trunk = linked(&service, "michael/ENG-17-trunk").await;
+        commit(PathBuf::from(&trunk.path), "own\n").await;
+        assert_eq!(hazards(trunk).await, [unpushed_hazard(1)]);
     }
 
     /// Without a caller witness, a successful SST removal must not turn the

@@ -842,13 +842,31 @@ own live status, never from a transcript:
 A session whose turn is over but whose pane still runs a command is kept
 too, as `running <command>` (`running wt wait green --timeout 9m`): a
 `wt wait` an agent started as a background command is how it waits to be
-woken, and closing the session would kill it. Every harness runs commands
-through a shell; anything under the agent other than its own helpers
-counts. The helpers are what an idle agent starts directly: for Claude Code
-every direct child that is not a shell (MCP servers, `caffeinate`), for
-Codex and Pi MCP servers and copies of the harness itself. Any other
-process keeps the session. Only the host knows its processes, so the
-confirmation cannot show this; the host's recheck names it in the notice.
+woken, and closing the session would kill it. The host finds the agent in
+its pane: Claude Code by the pid its registry entry names, Codex and Pi by
+their program (`codex`, `pi`, or the script a `node` launcher runs). When
+the pane or the agent is not found, the session is kept as `state unknown`.
+Under the agent, every process counts as a command unless it is on an
+explicit allowlist, matched on the program and never on a word in its
+arguments: `caffeinate`, Codex's own `codex` and
+`codex-responses-api-proxy`, and the MCP servers the harness's
+configuration starts, matched on their whole command line (Claude Code's
+`~/.claude.json` and the checkout's `.mcp.json`, Codex's
+`config.toml`; a server added by a plugin counts as a command). Shells and
+sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`, `bwrap`) are
+commands too, and the notice names the command inside them; a command a
+shell replaced itself with is seen as itself. Only the host knows its
+processes, so the confirmation cannot show this; the host's recheck names
+it in the notice.
+
+A Claude Code background agent (an Agent started in the background) runs
+inside the Claude Code process, with no process of its own, and leaves the
+registry idle. The host keeps the session as `a background agent is
+running` while one of the conversation's agents has not been marked
+finished (`subagents/agent-<id>.meta.json`) and its transcript was
+written in the last 30 minutes. An unfinished agent silent for longer is
+taken to belong to a process that has exited, so one that thinks for over
+30 minutes without writing is not seen.
 
 Everything else is kept and listed as kept with why: a session that is
 working, one running a foreground command (`wt wait` and the like: Claude

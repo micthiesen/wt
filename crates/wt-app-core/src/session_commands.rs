@@ -501,7 +501,7 @@ pub async fn stop_managed_session(
         let lock_dir = context.config.paths.cache_root.join("locks");
         let _guard = FileLock::acquire(
             &lock_dir,
-            &format!("__start__{name}"),
+            &wt_harness::locks::start_lock_key(&name),
             "stop selected harness session",
             &context.cancellation,
         )
@@ -558,7 +558,7 @@ pub async fn stop_managed_session(
         let lock_dir = context.config.paths.cache_root.join("locks");
         let _guard = FileLock::acquire(
             &lock_dir,
-            &format!("__start__{name}"),
+            &wt_harness::locks::start_lock_key(&name),
             "stop selected harness session",
             &context.cancellation,
         )
@@ -678,9 +678,20 @@ async fn background_work(
             "state unknown: the process list is unavailable".into(),
         ));
     };
+    let mut allow = wt_harness::process_tree::Allowlist::builtin(harness);
+    if harness == HarnessId::Codex {
+        allow.servers = wt_harness::process_tree::codex_mcp_servers(&app.codex_config);
+    }
+    // Neither Codex's app-server nor Pi's control socket reports the TUI's
+    // pid, so the agent is found by its program, or nothing is known.
     Ok(
-        wt_harness::process_tree::running_command(&processes, &pids, harness)
-            .map(|command| format!("running {command}")),
+        match wt_harness::process_tree::pane_work(&processes, &pids, harness, None, &allow) {
+            wt_harness::process_tree::PaneWork::Idle => None,
+            wt_harness::process_tree::PaneWork::Running(command) => {
+                Some(format!("running {command}"))
+            }
+            wt_harness::process_tree::PaneWork::Unknown(why) => Some(why),
+        },
     )
 }
 
@@ -1287,10 +1298,16 @@ mod tests {
             .await
             .unwrap();
         let cwd = std::fs::canonicalize(&agent.cwd).unwrap();
+        // Each pane runs a process whose program is `claude`, as Claude Code's
+        // does, under whatever wrapper the pane puts around it.
         let primary = wt_tmux::CreateSession {
             name: "one".into(),
             cwd: fixture.ctx.cwd.clone(),
-            command: vec!["sleep".into(), "300".into()],
+            command: vec![
+                "bash".into(),
+                "-c".into(),
+                "exec -a claude sleep 300".into(),
+            ],
             width: None,
             height: None,
         };
@@ -1323,11 +1340,50 @@ mod tests {
         };
         let registry = fixture.ctx.home.join(".claude").join("sessions");
         std::fs::create_dir_all(&registry).unwrap();
-        let entry = registry.join(format!("{}.json", std::process::id()));
+        // The registry names the live Claude Code by its pid: the `claude`
+        // process in the slot's pane.
+        let agent_in = async |slot: &wt_tmux::SessionInfo| {
+            let pane = app
+                .tmux
+                .list_panes(&slot.id, cancel)
+                .await
+                .unwrap()
+                .iter()
+                .find_map(|pane| pane.pid)
+                .unwrap();
+            for _ in 0..50 {
+                let processes =
+                    wt_harness::process_tree::list_processes(&fixture.ctx.processes, cancel)
+                        .await
+                        .unwrap();
+                let mut tree = vec![pane];
+                let mut index = 0;
+                while index < tree.len() {
+                    let parent = tree[index];
+                    tree.extend(
+                        processes
+                            .iter()
+                            .filter(|row| row.ppid == parent)
+                            .map(|row| row.pid),
+                    );
+                    index += 1;
+                }
+                if let Some(row) = processes.iter().find(|row| {
+                    tree.contains(&row.pid)
+                        && wt_harness::process_tree::program(&row.args) == "claude"
+                }) {
+                    return row.pid;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("no claude process in {}", slot.name)
+        };
+        let pane_pid = agent_in(&live).await;
+        let entry = registry.join(format!("{pane_pid}.json"));
         let register = |session_id: &str, status: &str| {
             std::fs::write(
                 &entry,
-                serde_json::json!({"pid": std::process::id(),
+                serde_json::json!({"pid": pane_pid,
                     "sessionId": session_id, "cwd": cwd, "name": "one",
                     "status": status, "startedAt": 1, "updatedAt": 2})
                 .to_string(),
@@ -1458,14 +1514,7 @@ mod tests {
             .into_iter()
             .find(|slot| slot.name == "one~bg")
             .unwrap();
-        let pane_pid = app
-            .tmux
-            .list_panes(&bg.id, cancel)
-            .await
-            .unwrap()
-            .iter()
-            .find_map(|pane| pane.pid)
-            .unwrap();
+        let pane_pid = agent_in(&bg).await;
         let bg_id = wt_harness::claude_session_id(&cwd, Some("bg"));
         std::fs::write(
             registry.join(format!("{pane_pid}.json")),
@@ -1518,6 +1567,23 @@ mod tests {
                 .is_err()
         );
         assert!(running().await, "a session that was kept was closed");
+        // The registry names a live process that is not in this slot's pane
+        // (this test process): the agent is not found, nothing is known.
+        std::fs::remove_file(&entry).unwrap();
+        let elsewhere = registry.join(format!("{}.json", std::process::id()));
+        std::fs::write(
+            &elsewhere,
+            serde_json::json!({"pid": std::process::id(), "sessionId": launched, "cwd": cwd,
+                "name": "one", "status": "idle", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            close(&shown, Finished).await,
+            kept("state unknown: the agent is not in its pane")
+        );
+        std::fs::remove_file(&elsewhere).unwrap();
+        register(&launched, "idle");
         // Its live registry entry, for the conversation `;` resumes, says
         // its turn is over, and nothing else holds it: it closes.
         assert_eq!(close(&shown, Finished).await, IdleClose::Closed(Finished));

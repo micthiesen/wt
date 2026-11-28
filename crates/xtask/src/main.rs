@@ -208,6 +208,19 @@ fn main() {
         // SAFETY: nothing else runs yet; xtask starts no threads before this.
         unsafe { std::env::remove_var(name) };
     }
+    // The identity of the wt that launched this shell is not a request for
+    // the builds xtask runs, and the one preflight states must stand even
+    // when HEAD is the installed release.
+    let launched = std::env::var("WT_LAUNCHED_BUILD_ID").ok();
+    if launched.is_some() {
+        // SAFETY: as above.
+        unsafe {
+            if std::env::var("WT_BUILD_ID").ok() == launched {
+                std::env::remove_var("WT_BUILD_ID");
+            }
+            std::env::remove_var("WT_LAUNCHED_BUILD_ID");
+        }
+    }
     if let Err(error) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("error: {error:#}");
         std::process::exit(1);
