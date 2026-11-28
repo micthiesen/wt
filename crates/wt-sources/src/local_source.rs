@@ -26,8 +26,9 @@ pub struct LocalSources {
     pub edits: SourceHandle<std::collections::BTreeMap<String, i64>>,
 }
 
-/// Spacing of background work, from the start of the preceding listing or
-/// read of the same checkout. Checkouts whose files change continuously then
+/// Spacing of background work: listings one per interval from the start of
+/// the preceding one, reads of one checkout two per twice the interval
+/// (`KeyedPolicy::key_interval`). Checkouts whose files change continuously then
 /// cost a few `git` runs and board publishes a second, where an isolated
 /// change is still read at once. A read the user caused is never held.
 const GIT_BACKGROUND_INTERVAL: Duration = Duration::from_millis(400);
@@ -35,18 +36,7 @@ const GIT_BACKGROUND_INTERVAL: Duration = Duration::from_millis(400);
 /// The key a checkout has in the Git leaf: its row key on the board. A second
 /// checkout that claims the same key keeps its row under a key of its own.
 pub(crate) fn git_keys<'a>(records: impl IntoIterator<Item = &'a WorktreeRecord>) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    records
-        .into_iter()
-        .map(|record| {
-            let key = wt_core::worktree_target_key(&record.target);
-            if seen.insert(key.clone()) {
-                key
-            } else {
-                format!("{key}\0{}", record.target.path)
-            }
-        })
-        .collect()
+    wt_ops::host_facts::row_keys(records)
 }
 
 /// Reads the fleet one checkout at a time: `git worktree list` is the
@@ -58,6 +48,8 @@ struct GitReader {
     confirming: GitRepository,
     coverage: freshness::Coverage,
     probe: Option<ReadProbe>,
+    /// Where each read's result is written for listings (`wt ls`).
+    facts: Arc<freshness::HostFacts>,
 }
 
 /// Test seam: the slug of every checkout whose status was read, in order.
@@ -106,7 +98,14 @@ impl KeyedReader for GitReader {
         // can fall between its first read and the watch that reports the
         // next one.
         self.coverage.cover(&records).await;
-        Ok(git_keys(&records).into_iter().zip(records).collect())
+        let keyed: Vec<_> = git_keys(&records).into_iter().zip(records).collect();
+        self.facts.listed(
+            keyed
+                .iter()
+                .map(|(key, record)| (record.target.path.clone(), key.clone()))
+                .collect(),
+        );
+        Ok(keyed)
     }
 
     async fn read(
@@ -120,8 +119,57 @@ impl KeyedReader for GitReader {
         {
             reads.push(entry.target.slug().to_owned());
         }
+        // What the hot files look like before the read, so a listing can
+        // tell later that nothing they record has moved since. A few stats,
+        // taken here rather than queued for a blocking thread.
+        let upstream = self.facts.upstream(&entry.target.path);
+        let started_ms = wt_ops::host_facts::now_ms();
+        let before = wt_ops::host_facts::signatures(&wt_ops::host_facts::record_hot_files(
+            &entry,
+            upstream.as_deref(),
+        ));
         match self.repository(urgent).status(&entry, &cancel).await {
-            Ok(status) => (Some(status), None),
+            Ok(status) => {
+                self.facts
+                    .set_upstream(&entry.target.path, status.upstream.clone());
+                // The upstream is known only once read. Its refs, looked at
+                // now, stand for how they were when the read began only if
+                // nothing has written them since; otherwise the next read
+                // vouches for them.
+                let hot = if status.upstream == upstream {
+                    Some(before)
+                } else {
+                    wt_ops::host_facts::record_hot_files(&entry, status.upstream.as_deref())
+                        .into_iter()
+                        .map(|path| {
+                            if let Some(seen) = before.iter().find(|(seen, _)| *seen == path) {
+                                return Some(seen.clone());
+                            }
+                            let now = wt_ops::host_facts::FileSignature::of(&path);
+                            now.as_ref()
+                                .is_none_or(|now| now.settled_before(started_ms))
+                                .then_some((path, now))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                };
+                if let Some(hot) = hot {
+                    self.facts
+                        .send(freshness::FactWrite::Row(wt_ops::host_facts::RowFact {
+                            schema: wt_ops::host_facts::SCHEMA,
+                            // The leaf's own key, which a second checkout with
+                            // the same slug has disambiguated.
+                            key: self
+                                .facts
+                                .key(&entry.target.path)
+                                .unwrap_or_else(|| wt_core::worktree_target_key(&entry.target)),
+                            path: entry.target.path.clone(),
+                            read_started_ms: started_ms,
+                            hot,
+                            status: status.clone(),
+                        }));
+                }
+                (Some(status), None)
+            }
             Err(error) => (None, Some(error.to_string())),
         }
     }
@@ -156,6 +204,7 @@ fn start_git(
     context: &AppContext,
     coverage: freshness::Coverage,
     probe: Option<ReadProbe>,
+    facts: Arc<freshness::HostFacts>,
 ) -> LeafHandle<Vec<WorktreeSnapshot>> {
     start_keyed_source(
         scope,
@@ -171,6 +220,7 @@ fn start_git(
                 .with_process_class(wt_platform::process::ProcessClass::Confirming),
             coverage,
             probe,
+            facts,
         },
     )
 }
@@ -181,7 +231,12 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> LocalSources {
 
 fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe>) -> LocalSources {
     let (coverage, covering) = freshness::coverage();
-    let git = start_git(scope, context, coverage, probe);
+    let facts = freshness::HostFacts::new(wt_ops::host_facts::directory(
+        &context.config.paths.cache_root,
+        &context.config.repo_id,
+    ));
+    let covering = covering.with_host_facts(facts.clone());
+    let git = start_git(scope, context, coverage, probe, facts);
     let metadata = start_source(scope, metadata_spec(), {
         let context = context.clone();
         move |_cancel| {
@@ -307,11 +362,8 @@ async fn run_projection(
                 // checkouts (or just their listing) is about Git alone and
                 // goes to the leaf that can read them one at a time.
                 let demand = publisher.take_demand();
-                if demand.whole.is_some() || demand.index.is_none() {
-                    git.refresh(); metadata.refresh();
-                } else if let Some(request) = demand.index {
-                    git.request_keys(request, demand.keys.into_keys());
-                }
+                git.forward(&demand);
+                metadata.forward(&demand);
                 continue;
             }
             changed = git_updates.changed() => {
@@ -434,6 +486,26 @@ mod tests {
         assert_eq!(
             demand.keys.into_iter().collect::<Vec<_>>(),
             [("one".to_owned(), wt_runtime::Request::Recheck)]
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), metadata_publisher.requested())
+                .await
+                .is_err()
+        );
+        // A request scoped to GitHub (a menu still loading a PR) reads no
+        // checkout and no state; one scoped to a Git row reads that row.
+        source.request_domain(wt_runtime::Request::Refresh, Domain::Github, None);
+        source.request_domain(
+            wt_runtime::Request::Refresh,
+            Domain::Git,
+            Some(vec!["one".to_owned()]),
+        );
+        assert_eq!(git_publisher.requested().await, Some(()));
+        let demand = git_publisher.take_demand();
+        assert_eq!(demand.whole, None, "a scoped request read every checkout");
+        assert_eq!(
+            demand.keys.into_iter().collect::<Vec<_>>(),
+            [("one".to_owned(), wt_runtime::Request::Refresh)]
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(30), metadata_publisher.requested())
@@ -769,6 +841,91 @@ mod tests {
             meta.observed_for("one").at_or_after(&meta.observed()),
             Some(true)
         );
+        scope.shutdown(Duration::from_secs(5)).await.unwrap();
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_host_writes_facts_a_listing_takes_until_a_hot_file_moves() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let scope = TaskScope::new();
+        let local = start(&scope, &fixture.ctx);
+        let mut updates = local.git.subscribe();
+        local.board.refresh();
+        updates
+            .wait_for(|snapshot| {
+                *snapshot.state() == SourceState::Ready && snapshot.data().is_some()
+            })
+            .await
+            .unwrap();
+        let records: Vec<_> = local
+            .git
+            .snapshot()
+            .data()
+            .unwrap()
+            .iter()
+            .map(|row| row.worktree.clone())
+            .collect();
+        let root = wt_ops::host_facts::directory(
+            &fixture.ctx.config.paths.cache_root,
+            &fixture.ctx.config.repo_id,
+        );
+        let keys = records
+            .iter()
+            .map(|record| record.target.path.clone())
+            .zip(git_keys(&records))
+            .collect();
+        let read = || {
+            wt_ops::host_facts::read(
+                &root,
+                &records,
+                &keys,
+                wt_app_core::build_info::build_id(),
+                wt_ops::host_facts::now_ms(),
+            )
+        };
+        // The scanner's first walks record that it is alive.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let taken = loop {
+            let (taken, refused) = read();
+            if taken.len() == records.len() {
+                break taken;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not taken: {refused:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        for snapshot in local.git.snapshot().data().unwrap().iter() {
+            assert_eq!(
+                Some(&taken[&snapshot.worktree.target.path].status),
+                snapshot.status.as_ref()
+            );
+        }
+        // Rewriting the index moves it: that row is read directly.
+        let one = records.iter().find(|record| !record.is_main).unwrap();
+        let index = one.git_dir.as_ref().unwrap().join("index");
+        let bytes = std::fs::read(&index).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        std::fs::write(&index, bytes).unwrap();
+        let (taken, refused) = read();
+        assert!(!taken.contains_key(&one.target.path));
+        assert!(matches!(
+            refused.get(&one.target.path),
+            Some(wt_ops::host_facts::Refused::HotFiles | wt_ops::host_facts::Refused::Noticed)
+        ));
+        // Once the host has read it again, it is taken again.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !read().0.contains_key(&one.target.path) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the host never read it again"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         scope.shutdown(Duration::from_secs(5)).await.unwrap();
         fixture.close().await.unwrap();
     }

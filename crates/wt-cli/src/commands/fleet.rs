@@ -37,6 +37,10 @@ pub struct FleetArgs {
     /// read live.
     #[arg(long)]
     pub json: bool,
+    /// Read every checkout's Git status now instead of taking a running
+    /// host's recent reads where its scanner vouches for them.
+    #[arg(long)]
+    pub fresh: bool,
 }
 
 type Heads = BTreeMap<String, Option<String>>;
@@ -279,8 +283,16 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
     // One batched GitHub read for exactly the reported branches. The Git
     // statuses, the Git half of the landings and the other probes do not
     // depend on it or on each other, so none waits behind the slowest.
-    let (rows, (fetched, pr_snapshot), local_landings, sessions, registry, (dev, dev_note), locks) = tokio::join!(
-        wt_ops::worktree_facts::statuses(ctx, records.clone()),
+    let (
+        (rows, sources),
+        (fetched, pr_snapshot),
+        local_landings,
+        sessions,
+        registry,
+        (dev, dev_note),
+        locks,
+    ) = tokio::join!(
+        wt_ops::worktree_facts::display_statuses(ctx, records.clone(), args.fresh),
         pull_requests(ctx, &branches),
         super::landing::read_local(ctx, &records, &state),
         tmux.list_sessions(&ctx.cancellation),
@@ -487,6 +499,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             "owed_phase":super::owed::phase_json(owed.phase),
             "landing":owed.landing.word(),
             "dirty":row.status.as_ref().map(|status| status.dirty),
+            "facts":sources.get(&row.worktree.target.path),
             "session":{"alive":alive,"busy":busy,"last_activity":last_activity}, "session_note":session_note,
             "operation":operation,"operation_note":operation_note,
             "dev":{"status":dev_status,"error":dev_error,"note":dev_note,"slots":dev.as_ref().map(|snapshot| &snapshot.slots)},
@@ -985,7 +998,8 @@ mod tests {
                 &fixture.ctx,
                 &FleetArgs {
                     slugs: vec!["absent".into()],
-                    json: true
+                    json: true,
+                    fresh: false,
                 }
             )
             .await
@@ -1103,6 +1117,7 @@ mod tests {
         let args = FleetArgs {
             slugs: vec!["one".into(), "two".into()],
             json: true,
+            fresh: false,
         };
         let reports = fleet(ctx, &args).await.unwrap().unwrap().reports;
         let report = |slug: &str| {

@@ -16,6 +16,7 @@
 //! builder or name the host-only content it fetches.
 
 mod base;
+pub(crate) mod idle;
 pub(crate) mod notify;
 pub(crate) mod palette;
 mod remove;
@@ -70,7 +71,9 @@ pub enum LocalMenu {
     Notice(String),
     /// The board has no answer yet: say it and ask the sources to read
     /// again, instead of holding the key until a host has waited for them.
-    NotYet(String),
+    /// The domain is what the menu lacks, and only its sources are asked;
+    /// `None` asks them all.
+    NotYet(String, Option<wt_core::Domain>),
     /// The board's answer may be behind what the person knows, and one
     /// narrow read would tell: say it and send that read in the background,
     /// without re-reading everything else.
@@ -167,6 +170,10 @@ impl UiAction {
             A::PrepareStopTerminal { key, target } => {
                 Menu::Local(sessions::stop_terminal_menu(board, key, *target))
             }
+            A::PrepareIdleSessions { section } => {
+                Menu::Local(idle::scope_menu(board, section.as_deref()))
+            }
+            A::PrepareCloseIdleSessions { scope } => Menu::Local(idle::confirm_menu(board, scope)),
             A::CreateResolved { .. }
             | A::ManagedSignIn { .. }
             | A::HardRefresh
@@ -216,6 +223,7 @@ impl UiAction {
             | A::EnterHarness { .. }
             | A::StopTerminal { .. }
             | A::StopSession { .. }
+            | A::CloseIdleSessions { .. }
             | A::DiscoverSessions { .. }
             | A::ReadPullRequest { .. } => Menu::NotMenu,
         }
@@ -238,14 +246,19 @@ pub(crate) fn row_display<'a>(board: &'a Board, row: &crate::BoardRow) -> &'a cr
 }
 
 /// What to say when a remote row's host has not sent what a menu needs.
-pub(crate) fn host_unknown(board: &Board, row: &crate::BoardRow, what: &str) -> LocalMenu {
+pub(crate) fn host_unknown(
+    board: &Board,
+    row: &crate::BoardRow,
+    what: &str,
+    lacks: Option<wt_core::Domain>,
+) -> LocalMenu {
     match row
         .host
         .as_ref()
         .and_then(|host| board.host_errors.get(host))
     {
         Some(error) => LocalMenu::Notice(format!("{what} unknown: {error}")),
-        None => LocalMenu::NotYet(format!("{what} not loaded yet")),
+        None => LocalMenu::NotYet(format!("{what} not loaded yet"), lacks),
     }
 }
 

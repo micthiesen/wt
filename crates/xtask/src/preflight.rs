@@ -98,7 +98,9 @@ pub fn run(root: &Path, gate: impl FnOnce() -> Result<()>) -> Result<()> {
         &["build", "--workspace", "--bins", "--examples", "--locked"],
         &identity,
     )?;
-    let jobs = std::env::var("WT_NATIVE_JOBS").unwrap_or_else(|_| "4".into());
+    // The shared checks mostly wait on tmux and child processes; the timing
+    // checks run alone after them whatever this is.
+    let jobs = std::env::var("WT_NATIVE_JOBS").unwrap_or_else(|_| "8".into());
     step(
         root,
         "native end-to-end suite",

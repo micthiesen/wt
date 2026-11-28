@@ -115,7 +115,7 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = board_publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
+                    board.forward(&board_publisher.take_demand());
                     continue;
                 }
                 changed = boards.changed() => if changed.is_err() { break; },

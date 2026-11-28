@@ -35,8 +35,9 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
-                    github.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    github.forward(&demand);
                     continue;
                 },
                 changed = board_updates.changed() => if changed.is_err() { break; },

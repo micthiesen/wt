@@ -98,6 +98,128 @@ pub struct Coverage {
 pub struct CoverageRequests {
     requests: mpsc::Receiver<CoverRequest>,
     covered: Arc<RwLock<BTreeSet<String>>>,
+    /// Where the scanner records that it is walking and what it noticed,
+    /// for listings that show the host's Git facts.
+    host_facts: Option<Arc<HostFacts>>,
+}
+
+impl CoverageRequests {
+    pub(crate) fn with_host_facts(mut self, facts: Arc<HostFacts>) -> Self {
+        self.host_facts = Some(facts);
+        self
+    }
+}
+
+/// This process's share of the host-facts files (`wt_ops::host_facts`). The
+/// files are written on a thread of their own, so a status read never waits
+/// on them or holds a blocking thread for them. A write that finds the
+/// thread's queue full is dropped: a listing then reads that row directly.
+pub(crate) struct HostFacts {
+    writes: std::sync::mpsc::SyncSender<FactWrite>,
+    /// Each checkout's upstream as last read, so a read knows which upstream
+    /// ref to stat before it starts.
+    upstreams: Mutex<BTreeMap<String, Option<String>>>,
+    /// Each checkout's key in the Git leaf, from its last listing.
+    keys: Mutex<BTreeMap<String, String>>,
+}
+
+pub(crate) enum FactWrite {
+    Row(wt_ops::host_facts::RowFact),
+    Liveness(wt_ops::host_facts::Liveness),
+    /// The checkouts the leaf lists now; rows of any other are deleted.
+    Listed(BTreeSet<String>),
+}
+
+/// How often a process that does not hold the writer lock tries again.
+const WRITER_RETRY: Duration = Duration::from_secs(5);
+/// Writes queued for the thread; a fleet's worth of rows and then some.
+const FACT_QUEUE: usize = 512;
+
+impl HostFacts {
+    /// `dir` is this repository's directory (`host_facts::directory`).
+    pub(crate) fn new(dir: PathBuf) -> Arc<Self> {
+        let (writes, queued) = std::sync::mpsc::sync_channel(FACT_QUEUE);
+        if let Err(error) = std::thread::Builder::new()
+            .name("wt-host-facts".into())
+            .spawn(move || write_facts(&dir, &queued))
+        {
+            tracing::warn!(%error, "cannot start the host-facts writer; listings read Git directly");
+        }
+        Arc::new(Self {
+            writes,
+            upstreams: Mutex::default(),
+            keys: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn send(&self, write: FactWrite) {
+        let _ = self.writes.try_send(write);
+    }
+
+    pub(crate) fn listed(&self, keys: BTreeMap<String, String>) {
+        let paths = keys.keys().cloned().collect();
+        if let Ok(mut known) = self.keys.lock() {
+            *known = keys;
+        }
+        self.send(FactWrite::Listed(paths));
+    }
+
+    pub(crate) fn key(&self, path: &str) -> Option<String> {
+        self.keys.lock().ok()?.get(path).cloned()
+    }
+
+    pub(crate) fn upstream(&self, path: &str) -> Option<String> {
+        self.upstreams
+            .lock()
+            .ok()
+            .and_then(|upstreams| upstreams.get(path).cloned().flatten())
+    }
+
+    pub(crate) fn set_upstream(&self, path: &str, upstream: Option<String>) {
+        if let Ok(mut upstreams) = self.upstreams.lock() {
+            upstreams.insert(path.to_owned(), upstream);
+        }
+    }
+}
+
+/// The host-facts thread: takes the writer lock when it is free (another
+/// process may hold it), writes what arrives, and deletes the rows of
+/// checkouts the leaf no longer lists. Ends when the process's sources do.
+fn write_facts(dir: &Path, queued: &std::sync::mpsc::Receiver<FactWrite>) {
+    let mut writer = None::<wt_ops::host_facts::Writer>;
+    let mut tried = None::<std::time::Instant>;
+    let mut listed = None::<BTreeSet<String>>;
+    let mut pruned = None::<BTreeSet<String>>;
+    while let Ok(write) = queued.recv() {
+        if writer.is_none() && tried.is_none_or(|at| at.elapsed() >= WRITER_RETRY) {
+            tried = Some(std::time::Instant::now());
+            writer = wt_ops::host_facts::Writer::acquire(dir);
+            pruned = None;
+        }
+        let result = match (write, &writer) {
+            (FactWrite::Listed(paths), _) => {
+                listed = Some(paths);
+                Ok(())
+            }
+            (_, None) => Ok(()),
+            (FactWrite::Row(fact), Some(writer)) => writer.write_row(&fact),
+            (FactWrite::Liveness(mut liveness), Some(writer)) => {
+                liveness.since_ms = writer.since_ms;
+                writer.write_liveness(&liveness)
+            }
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, "could not write host facts");
+        }
+        if let Some(writer) = &writer
+            && listed.is_some()
+            && listed != pruned
+            && let Some(paths) = &listed
+        {
+            writer.prune(paths);
+            pruned = listed.clone();
+        }
+    }
 }
 
 struct CoverRequest {
@@ -116,6 +238,7 @@ pub fn coverage() -> (Coverage, CoverageRequests) {
         CoverageRequests {
             requests: receiver,
             covered,
+            host_facts: None,
         },
     )
 }
@@ -305,31 +428,16 @@ impl Layout {
     /// The files whose change moves what a row shows: each checkout's HEAD,
     /// index and operation state, the refs of its branch and upstream, and
     /// the packed refs they may live in.
+    /// The same files a listing checks again (`wt_ops::host_facts`).
     fn hot_files(&self) -> Vec<PathBuf> {
         let mut files = BTreeSet::new();
         for row in &self.rows {
-            if let Some(git_dir) = &row.git_dir {
-                for name in [
-                    "HEAD",
-                    "index",
-                    "MERGE_HEAD",
-                    "rebase-merge",
-                    "rebase-apply",
-                ] {
-                    files.insert(git_dir.join(name));
-                }
-            }
-            let Some(common) = &row.common_dir else {
-                continue;
-            };
-            files.insert(common.join("packed-refs"));
-            if !row.branch.is_empty() {
-                files.insert(common.join("refs/heads").join(&row.branch));
-            }
-            if let Some(upstream) = &row.upstream {
-                files.insert(common.join("refs/remotes").join(upstream));
-                files.insert(common.join("refs/heads").join(upstream));
-            }
+            files.extend(wt_ops::host_facts::hot_files(
+                row.git_dir.as_deref(),
+                row.common_dir.as_deref(),
+                &row.branch,
+                row.upstream.as_deref(),
+            ));
         }
         files.into_iter().collect()
     }
@@ -562,6 +670,109 @@ struct Router {
     /// When each row was last asked for, by a change or by the backstop.
     asked: Arc<Mutex<BTreeMap<String, std::time::Instant>>>,
     unrouted_log: RateGate,
+    clock: Mutex<ChangeClock>,
+    /// For the host-facts liveness record: the last change noticed for each
+    /// row, and the last one no row could be named for.
+    noticed: Mutex<Noticed>,
+    /// Set when a change is routed, so the liveness record carries it soon,
+    /// whichever detector found it.
+    liveness_due: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Noticed {
+    rows: BTreeMap<String, i64>,
+    unrouted: Option<i64>,
+}
+
+/// More rows than any fleet; past it the map is dropped and every row read
+/// before then is in doubt, which costs listings a direct read.
+const NOTICED_LIMIT: usize = 4096;
+
+impl Noticed {
+    fn rows<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>) {
+        let now = wt_ops::host_facts::now_ms();
+        for key in keys {
+            if self.rows.len() >= NOTICED_LIMIT && !self.rows.contains_key(key) {
+                self.rows.clear();
+                self.unrouted = Some(now);
+            }
+            self.rows.insert(key.clone(), now);
+        }
+    }
+
+    fn all(&mut self) {
+        self.unrouted = Some(wt_ops::host_facts::now_ms());
+    }
+}
+
+/// Rows a change was routed to, until a published read of the row started
+/// after the change was noticed. It is what the user waits for between a
+/// file changing and the board showing it, and is logged as one summary
+/// line a period. Bounded: past the limits a change is not timed.
+#[derive(Default)]
+struct ChangeClock {
+    waiting: BTreeMap<String, (Stamp, std::time::Instant)>,
+    /// Milliseconds from notice to publish, with the row.
+    samples: Vec<(u64, String)>,
+}
+
+const CLOCK_ROWS: usize = 256;
+const CLOCK_SAMPLES: usize = 1024;
+/// A change no read has answered in this long is no longer timed.
+const CLOCK_GIVE_UP: Duration = Duration::from_secs(60);
+
+/// One period of change-to-board latency.
+#[derive(Debug, PartialEq, Eq)]
+struct LatencySummary {
+    n: usize,
+    p50_ms: u64,
+    p90_ms: u64,
+    max_ms: u64,
+    slowest: String,
+}
+
+impl ChangeClock {
+    fn noticed<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>) {
+        let now = (Stamp::now(), std::time::Instant::now());
+        for key in keys {
+            if self.waiting.len() < CLOCK_ROWS || self.waiting.contains_key(key) {
+                // The earliest unanswered change is the one waited for.
+                self.waiting.entry(key.clone()).or_insert(now);
+            }
+        }
+    }
+
+    /// A live publish of the Git leaf: rows read since their change was
+    /// noticed are timed.
+    fn published(&mut self, observed: impl Fn(&str) -> Stamp, now: std::time::Instant) {
+        let samples = &mut self.samples;
+        self.waiting.retain(|key, (stamp, at)| {
+            let waited = now.saturating_duration_since(*at);
+            if observed(key).at_or_after(stamp) == Some(true) {
+                if samples.len() < CLOCK_SAMPLES {
+                    samples.push((waited.as_millis() as u64, key.clone()));
+                }
+                false
+            } else {
+                waited < CLOCK_GIVE_UP
+            }
+        });
+    }
+
+    fn summary(&mut self) -> Option<LatencySummary> {
+        let mut samples = std::mem::take(&mut self.samples);
+        samples.sort();
+        let (max_ms, slowest) = samples.last()?.clone();
+        let at = |fraction: usize| samples[(samples.len() - 1) * fraction / 100].0;
+        Some(LatencySummary {
+            n: samples.len(),
+            p50_ms: at(50),
+            p90_ms: at(90),
+            max_ms,
+            slowest,
+        })
+    }
 }
 
 /// Enough for any burst between two scans; past it the scan may route a
@@ -704,6 +915,9 @@ impl Router {
             reported: Mutex::default(),
             asked,
             unrouted_log: RateGate::new(unrouted_pace),
+            clock: Mutex::default(),
+            noticed: Mutex::default(),
+            liveness_due: tokio::sync::Notify::new(),
         }
     }
 
@@ -866,12 +1080,23 @@ impl Router {
                         "a change that cannot be routed to its checkouts reads all of them"
                     );
                 }
+                if let Ok(mut noticed) = self.noticed.lock() {
+                    noticed.all();
+                }
+                self.liveness_due.notify_one();
                 self.sweeps.signal();
             }
             Touch::Rows(keys) => {
+                if let Ok(mut noticed) = self.noticed.lock() {
+                    noticed.rows(&keys);
+                }
+                self.liveness_due.notify_one();
                 if let Ok(mut asked) = self.asked.lock() {
                     let now = std::time::Instant::now();
                     asked.extend(keys.iter().map(|key| (key.clone(), now)));
+                }
+                if let Ok(mut clock) = self.clock.lock() {
+                    clock.noticed(&keys);
                 }
                 self.git.request_keys(Request::Recheck, keys);
             }
@@ -1178,6 +1403,10 @@ fn start_with_notifications(
                     }
                     Err(error) => {
                         tracing::warn!(%error, "filesystem notification lost; refreshing source");
+                        if let Ok(mut noticed) = callback_router.noticed.lock() {
+                            noticed.all();
+                        }
+                        callback_router.liveness_due.notify_one();
                         callback_router.git.refresh();
                         callback_router.metadata_now.refresh();
                     }
@@ -1247,6 +1476,7 @@ fn start_with_notifications(
         let mut idle = BTreeSet::<String>::new();
         let mut scans_open = true;
         let mut scan_slow = false;
+        let mut liveness = LivenessWriter::new(coverage.host_facts.clone());
         loop {
             if std::mem::take(&mut reconcile) {
                 let records: Vec<WorktreeRecord> = inputs
@@ -1321,6 +1551,7 @@ fn start_with_notifications(
             }
             let metadata_due = paced.due();
             let sweep_due = router.sweeps.due();
+            let liveness_retry = liveness.retry_at();
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
@@ -1346,6 +1577,11 @@ fn start_with_notifications(
                 changed = git_updates.changed() => {
                     if changed.is_err() { break; }
                     let snapshot = git_updates.borrow_and_update().clone();
+                    if let Some(meta) = snapshot.domains().get(&Domain::Git).filter(|meta| meta.is_live())
+                        && let Ok(mut clock) = router.clock.lock()
+                    {
+                        clock.published(|key| meta.observed_for(key), std::time::Instant::now());
+                    }
                     if let Some(rows) = snapshot.data() {
                         let layout = Layout::new(rows);
                         // With notifications the files report themselves.
@@ -1488,11 +1724,13 @@ fn start_with_notifications(
                                 changed.retain(|path| !router.already_notified(path, now.get(path)));
                             }
                             tracing::debug!(entries, walk_ms = walk.as_millis() as u64, ?changed, "filesystem scan");
+                            liveness.walked(walk);
                             (changed, false)
                         }
                     };
                     changed.retain(|path| relevant_path(path));
                     if changed.is_empty() {
+                        liveness.write(&router);
                         continue;
                     }
                     // Routing may read a rewritten file to see what changed
@@ -1506,6 +1744,8 @@ fn start_with_notifications(
                         }
                     })
                     .await;
+                    liveness.noticed();
+                    liveness.write(&router);
                     // Without notifications the scan is also what dates edits.
                     if watch.watcher.is_none()
                         && let Ok(roots) = edit_roots.read()
@@ -1522,6 +1762,13 @@ fn start_with_notifications(
                             edit_publisher.publish_live(latest_edits.clone(), Stamp::now());
                         }
                     }
+                }
+                _ = router.liveness_due.notified() => {
+                    liveness.noticed();
+                    liveness.write(&router);
+                }
+                _ = tokio::time::sleep_until(liveness_retry.unwrap_or_else(tokio::time::Instant::now)), if liveness_retry.is_some() => {
+                    liveness.write(&router);
                 }
                 _ = router.sweeps.held.notified() => {}
                 _ = tokio::time::sleep_until(sweep_due.unwrap_or_else(tokio::time::Instant::now)), if sweep_due.is_some() => {
@@ -1541,6 +1788,17 @@ fn start_with_notifications(
                 // The listing itself is doubted once a period: a checkout
                 // made or removed with no event is found here.
                 _ = backstop.tick() => {
+                    let summary = router.clock.lock().ok().and_then(|mut clock| clock.summary());
+                    if let Some(summary) = summary {
+                        tracing::info!(
+                            n = summary.n,
+                            p50_ms = summary.p50_ms,
+                            p90_ms = summary.p90_ms,
+                            max_ms = summary.max_ms,
+                            slowest = %summary.slowest,
+                            "Git change latency: noticed to published"
+                        );
+                    }
                     git.request_keys(Request::Recheck, Vec::<String>::new());
                     metadata.refresh();
                     reconcile = true;
@@ -1573,6 +1831,75 @@ enum Scanned {
     },
     /// Checked files that changed since the thread last looked.
     Hot(Vec<PathBuf>),
+}
+
+/// Rewrites the host-facts liveness record: at each walk, and soon after a
+/// change was routed, at most once per `LIVENESS_PACE`.
+struct LivenessWriter {
+    facts: Option<Arc<HostFacts>>,
+    walked_ms: Option<i64>,
+    walk_every: Duration,
+    due: bool,
+    written: Option<std::time::Instant>,
+}
+
+const LIVENESS_PACE: Duration = Duration::from_millis(250);
+
+impl LivenessWriter {
+    fn new(facts: Option<Arc<HostFacts>>) -> Self {
+        Self {
+            facts,
+            walked_ms: None,
+            walk_every: SCAN_INTERVAL,
+            due: false,
+            written: None,
+        }
+    }
+
+    fn walked(&mut self, walk: Duration) {
+        self.walked_ms = Some(wt_ops::host_facts::now_ms());
+        self.walk_every = SCAN_INTERVAL.max(walk * SCAN_DUTY);
+        // A walk is always recorded: it is what says the scanner is alive.
+        self.due = true;
+        self.written = None;
+    }
+
+    fn noticed(&mut self) {
+        self.due = true;
+    }
+
+    /// When a write held back by the pace is due.
+    fn retry_at(&self) -> Option<tokio::time::Instant> {
+        let written = self.written?;
+        (self.due && self.facts.is_some() && self.walked_ms.is_some())
+            .then(|| tokio::time::Instant::from_std(written + LIVENESS_PACE))
+    }
+
+    fn write(&mut self, router: &Arc<Router>) {
+        let (Some(facts), Some(walked_ms)) = (self.facts.clone(), self.walked_ms) else {
+            return;
+        };
+        if !self.due || self.written.is_some_and(|at| at.elapsed() < LIVENESS_PACE) {
+            return;
+        }
+        self.due = false;
+        self.written = Some(std::time::Instant::now());
+        let (rows, unrouted) = match router.noticed.lock() {
+            Ok(noticed) => (noticed.rows.clone(), noticed.unrouted),
+            Err(_) => return,
+        };
+        facts.send(FactWrite::Liveness(wt_ops::host_facts::Liveness {
+            schema: wt_ops::host_facts::SCHEMA,
+            pid: std::process::id(),
+            build: wt_app_core::build_info::build_id().to_owned(),
+            // The writer thread fills in its own start.
+            since_ms: 0,
+            walked_ms,
+            walk_every_ms: self.walk_every.as_millis() as u64,
+            unrouted_ms: unrouted,
+            noticed: rows,
+        }));
+    }
 }
 
 /// Samples the watch set on a thread of its own. The work is a few thousand
@@ -1745,34 +2072,7 @@ fn spawn_scanner(
 /// only. Symlinks and generated dependency trees are never followed.
 type WatchFingerprint = BTreeMap<PathBuf, FileSignature>;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct FileSignature {
-    len: u64,
-    modified: Option<SystemTime>,
-    is_file: bool,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-}
-
-impl FileSignature {
-    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            is_file: metadata.is_file(),
-            #[cfg(unix)]
-            identity: {
-                use std::os::unix::fs::MetadataExt;
-                (
-                    metadata.dev(),
-                    metadata.ino(),
-                    metadata.ctime(),
-                    metadata.ctime_nsec(),
-                )
-            },
-        }
-    }
-}
+use wt_ops::host_facts::FileSignature;
 
 fn unobserved_paths(
     paths: &[PathBuf],
@@ -1792,7 +2092,7 @@ fn unobserved_paths(
             };
             // Directory metadata cannot prove its descendants unchanged. Missing,
             // renamed, symlink and unknown paths retain conservative invalidation.
-            !prior.is_file
+            !prior.is_file()
                 || !std::fs::symlink_metadata(path)
                     .is_ok_and(|current| FileSignature::from_metadata(&current) == *prior)
         })
@@ -3703,6 +4003,37 @@ mod tests {
         router.backstop(&none, later);
         assert_eq!(router.asked.lock().unwrap().len(), 1);
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[test]
+    fn a_change_is_timed_from_its_notice_to_the_first_read_that_followed_it() {
+        let mut clock = ChangeClock::default();
+        let before = Stamp::now();
+        std::thread::sleep(Duration::from_millis(2));
+        clock.noticed(&["a".to_owned(), "b".to_owned()]);
+        let noticed = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let after = Stamp::now();
+        // A publish whose read of "a" began before the change answers nothing.
+        clock.published(|_| before, noticed + Duration::from_millis(5));
+        assert!(clock.summary().is_none());
+        clock.published(
+            |key| if key == "a" { after } else { before },
+            noticed + Duration::from_millis(40),
+        );
+        clock.published(|_| after, noticed + Duration::from_millis(90));
+        let summary = clock.summary().unwrap();
+        assert_eq!(summary.n, 2);
+        assert_eq!(summary.slowest, "b");
+        assert!(summary.max_ms >= 90 && summary.p50_ms >= 40, "{summary:?}");
+        assert!(
+            clock.summary().is_none(),
+            "a period's samples are reported once"
+        );
+        // A change no read answers is dropped rather than kept for good.
+        clock.noticed(&["c".to_owned()]);
+        clock.published(|_| before, std::time::Instant::now() + CLOCK_GIVE_UP);
+        assert!(clock.waiting.is_empty());
     }
 
     #[tokio::test]

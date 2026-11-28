@@ -39,9 +39,10 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
                     if reviewer_updates.borrow().data().is_none() {
-                        reviewers.refresh();
+                        reviewers.forward(&demand);
                     }
                     continue;
                 },

@@ -104,6 +104,7 @@ pub async fn run(
         wt_ops::updates::require_stable_launcher(&paths)?;
     }
     let repository = wt_ops::updates::repository(options)?;
+    let before = installed(&paths).await;
     let result = wt_ops::updates::update_once(
         paths.clone(),
         repository,
@@ -115,17 +116,44 @@ pub async fn run(
     )
     .await?;
     match result {
-        wt_ops::updates::UpdateOutcome::Current => println!("wt is up to date"),
+        wt_ops::updates::UpdateOutcome::Current => match installed(&paths).await {
+            Some(current) => println!("wt is up to date: {current}"),
+            None => println!("wt is up to date"),
+        },
         wt_ops::updates::UpdateOutcome::Declined => {
-            println!("latest release was declined; run `wt update` to explicitly reapply it")
+            println!("latest release was declined; run `wt update` to explicitly reapply it");
+            print_installed(before.as_deref());
         }
         wt_ops::updates::UpdateOutcome::Available { release, build_id } => {
-            println!("update available: {release} ({build_id})")
+            println!("update available: {release} ({build_id})");
+            print_installed(before.as_deref());
         }
         wt_ops::updates::UpdateOutcome::Installed { release, build_id } => {
             println!("installed {release} ({build_id}); it will run next time wt starts");
+            if let Some(before) = before {
+                println!("replaced {before}");
+            }
             wt_ops::updates::refresh_events_agent(&options.home, &paths, cancel).await;
         }
     }
     Ok(0)
+}
+
+/// The installed release and build, as `wt --version` of the next start
+/// would name them.
+async fn installed(paths: &wt_update::InstallPaths) -> Option<String> {
+    let store = StateStore::new(paths.clone());
+    let state = tokio::task::spawn_blocking(move || store.load())
+        .await
+        .ok()?
+        .ok()?;
+    state
+        .current
+        .map(|version| format!("{} ({})", version.release_version(), version.build_id()))
+}
+
+fn print_installed(installed: Option<&str>) {
+    if let Some(installed) = installed {
+        println!("installed: {installed}");
+    }
 }

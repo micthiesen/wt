@@ -41,7 +41,8 @@ pub fn overlay(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh(); inventory.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand); inventory.forward(&demand);
                     continue;
                 },
                 changed = board_updates.changed() => if changed.is_err() { break; },

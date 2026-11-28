@@ -4119,7 +4119,7 @@ impl LifecycleService {
         // the branch's own origin ref exist only here, landed or not, so a
         // planning-time `landed` claim never authorizes discarding them.
         let unpushed = if landed {
-            self.commits_beyond_origin_branch(row, base_tip, cancellation)
+            self.commits_beyond_origin_branch(row, state.as_ref(), base_tip, cancellation)
                 .await?
         } else {
             self.unpushed_count(row, state.as_ref(), cancellation)
@@ -4388,6 +4388,7 @@ impl LifecycleService {
     async fn commits_beyond_origin_branch(
         &self,
         row: &WorktreeRecord,
+        state: Option<&Value>,
         base_tip: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<Option<u32>, LifecycleError> {
@@ -4399,7 +4400,7 @@ impl LifecycleService {
             return Ok(Some(0));
         }
         let count = self
-            .count_commits_since(path, &origin_branch, cancellation)
+            .unpushed_beyond(row, state, &origin_branch, cancellation)
             .await?;
         let Some(beyond) = count.filter(|count| *count > 0) else {
             return Ok(count);
@@ -4447,14 +4448,35 @@ impl LifecycleService {
         }))
     }
 
-    async fn count_commits_since(
+    /// What removal would lose of the commits `HEAD` has beyond `known`:
+    /// [`wt_vcs::unpushed_beyond`] against origin's copies of the recorded
+    /// base and the trunk, the same rule `wt ls --json` counts `unpushed` by.
+    async fn unpushed_beyond(
         &self,
-        path: &Path,
-        base: &str,
+        row: &WorktreeRecord,
+        state: Option<&Value>,
+        known: &str,
         cancellation: &CancellationToken,
     ) -> Result<Option<u32>, LifecycleError> {
-        self.count_commits_beyond(path, &["HEAD"], &[base], None, cancellation)
-            .await
+        let path = Path::new(&row.target.path);
+        let recorded = state
+            .and_then(|v| v.get("baseBranch"))
+            .and_then(Value::as_str);
+        let bases =
+            wt_vcs::origin_base_refs(recorded, &self.config.base_branch, &row.target.branch);
+        let read = |args: Vec<String>| async move {
+            let spec = git_spec(path, args.into_iter().map(OsString::from).collect());
+            let output = self.runner.run(spec, cancellation).await.ok()?;
+            (!output.stdout_truncated).then(|| wt_vcs::GitRead {
+                code: output.status.code(),
+                stdout: output.stdout_text(),
+            })
+        };
+        let count = wt_vcs::unpushed_beyond(known, &bases, read).await;
+        if cancellation.is_cancelled() {
+            return Err(LifecycleError::Cancelled);
+        }
+        Ok(count.map(|count| u32::try_from(count).unwrap_or(u32::MAX)))
     }
 
     /// Count the commits reachable from `tips` in `cwd` that none of `known`
@@ -4593,7 +4615,7 @@ impl LifecycleService {
                 }
             }
         };
-        self.count_commits_since(path, &base, cancellation).await
+        self.unpushed_beyond(row, state, &base, cancellation).await
     }
 
     async fn run_destroy_hook(
@@ -7644,14 +7666,15 @@ mod tests {
         assert!(hazards(Some(tip.clone())).await.is_empty());
         assert!(hazards(Some("0".repeat(40))).await.is_empty());
         // Without the pushed branch to compare with, only a readable base
-        // tip can prove it: a base that cannot be read leaves the count.
+        // tip can prove it: a base that cannot be read leaves the count of
+        // the branch's own commit (the trunk commit it sits on is origin's).
         let pushed_ref = format!("refs/remotes/origin/{branch}");
         let pushed = rev(&runner, &path, &pushed_ref).await;
         let behind = format!("{pushed}~1");
         run(&runner, &path, &["update-ref", &pushed_ref, &behind]).await;
         assert!(hazards(Some(tip.clone())).await.is_empty());
-        assert_eq!(hazards(Some("0".repeat(40))).await, [unpushed_hazard(2)]);
-        assert_eq!(hazards(None).await, [unpushed_hazard(2)]);
+        assert_eq!(hazards(Some("0".repeat(40))).await, [unpushed_hazard(1)]);
+        assert_eq!(hazards(None).await, [unpushed_hazard(1)]);
         run(&runner, &path, &["update-ref", &pushed_ref, &pushed]).await;
 
         fs::write(path.join("work.txt"), "after the merge\n")
@@ -7739,7 +7762,7 @@ mod tests {
             .await
             .unwrap();
         run(&runner, &path, &["commit", "-am", "merge trunk"]).await;
-        assert_eq!(hazards(merged.clone()).await, [unpushed_hazard(2)]);
+        assert_eq!(hazards(merged.clone()).await, [unpushed_hazard(1)]);
         run(&runner, &path, &["reset", "-q", "--hard", &pushed]).await;
 
         // The base reverts the work; the rebased branch still applies it.
@@ -7756,7 +7779,66 @@ mod tests {
         let pushed_ref = format!("refs/remotes/origin/{branch}");
         let behind = format!("{pushed}~1");
         run(&runner, &path, &["update-ref", &pushed_ref, &behind]).await;
-        assert_eq!(hazards(reverted).await, [unpushed_hazard(2)]);
+        assert_eq!(hazards(reverted).await, [unpushed_hazard(1)]);
+    }
+
+    /// A branch pushed with one commit of its own and rebased onto a trunk
+    /// that moved three commits is one commit from what origin has. The
+    /// other three are origin's trunk: removal loses only the one.
+    #[tokio::test]
+    async fn unpushed_count_leaves_out_the_commits_a_rebase_brought_from_the_base() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let remote = scratch.path().join("origin.git");
+        run(
+            &runner,
+            scratch.path(),
+            &["init", "--bare", remote.to_str().unwrap()],
+        )
+        .await;
+        run(
+            &runner,
+            &main,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        run(&runner, &main, &["push", "origin", "main"]).await;
+        let branch = "michael/ENG-14-rebased";
+        let target = linked(&service, branch).await;
+        let path = PathBuf::from(&target.path);
+        fs::write(path.join("work.txt"), "own work\n")
+            .await
+            .unwrap();
+        run(&runner, &path, &["add", "work.txt"]).await;
+        run(&runner, &path, &["commit", "-m", "own work"]).await;
+        run(&runner, &path, &["push", "origin", branch]).await;
+        for n in 0..3 {
+            fs::write(main.join("tracked.txt"), format!("trunk {n}\n"))
+                .await
+                .unwrap();
+            run(&runner, &main, &["commit", "-am", "advance trunk"]).await;
+        }
+        run(&runner, &main, &["push", "origin", "main"]).await;
+        run(&runner, &path, &["rebase", "refs/remotes/origin/main"]).await;
+        let hazards = || async {
+            service
+                .removal_hazards_on(&target, false, None, &cancellation)
+                .await
+                .unwrap()
+        };
+        assert_eq!(hazards().await, [unpushed_hazard(1)]);
+        // Trunk commits origin does not have yet still count: only origin's
+        // refs vouch for a commit.
+        fs::write(main.join("tracked.txt"), "local trunk\n")
+            .await
+            .unwrap();
+        run(&runner, &main, &["commit", "-am", "local trunk"]).await;
+        run(&runner, &path, &["rebase", "refs/heads/main"]).await;
+        assert_eq!(hazards().await, [unpushed_hazard(2)]);
+        // Once that is all pushed there is nothing to lose.
+        run(&runner, &main, &["push", "origin", "main"]).await;
+        run(&runner, &path, &["push", "--force", "origin", branch]).await;
+        assert!(hazards().await.is_empty());
     }
 
     /// Without a caller witness, a successful SST removal must not turn the

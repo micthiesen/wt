@@ -59,10 +59,12 @@ jobs:
           python3 scripts/test-release-notes.py
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
-  # test and native share one debug cache per OS: both build the workspace
-  # with the dev profile, so their dependency artifacts are identical. Only
-  # main saves caches; GitHub scopes a cache to the ref that saved it, so a
-  # branch or tag save could never be restored anywhere else.
+  # test and native share one debug cache per OS, and only test saves it:
+  # it builds everything native builds plus the test executables. When native
+  # saved first (its build finishes minutes earlier), the cache never held the
+  # tests and every test job recompiled all of them. Only main saves caches;
+  # GitHub scopes a cache to the ref that saved it, so a branch or tag save
+  # could never be restored anywhere else.
   test:
     strategy:
       fail-fast: false
@@ -103,11 +105,16 @@ jobs:
           if ! brew list --versions tmux >/dev/null 2>&1; then
             brew install tmux
           fi
-      - run: cargo nextest run --workspace --locked --profile ci
+      - name: Build the test executables and what the native job runs
+        run: |
+          cargo nextest run --workspace --locked --profile ci --no-run
+          cargo build --workspace --bins --examples --locked
+      # Saved before the tests run, so a failing test still leaves main's build.
       - uses: ./.github/actions/cargo-cache
         with:
           name: debug-${{ matrix.os }}
           mode: save
+      - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --locked --doc
 
   # The end-to-end checks drive the built binary; they run beside the unit
@@ -151,11 +158,8 @@ jobs:
           if ! brew list --versions tmux >/dev/null 2>&1; then
             brew install tmux
           fi
+      # Restore only: the test job saves this cache (see its comment).
       - run: cargo build --workspace --bins --examples --locked
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: debug-${{ matrix.os }}
-          mode: save
       - name: Start the Linux resource-control test manager
         if: runner.os == 'Linux'
         run: |

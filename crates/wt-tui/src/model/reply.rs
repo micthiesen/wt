@@ -172,6 +172,13 @@ impl Model {
         };
         // A confirm is the user's own when the key they pressed opened it.
         let requested_menu = by_key;
+        // What a stale refusal refused, for the read it asks: taken before
+        // the reply clears the request.
+        let refused = self
+            .begun_actions
+            .iter()
+            .find(|(id, _)| Some(*id) == reply.operation_id)
+            .map(|(_, action)| action.clone());
         let selected_create = self.reply_pending(&reply);
         let (stale, stale_id, stale_message) =
             (reply.stale, reply.operation_id, reply.message.clone());
@@ -460,8 +467,32 @@ impl Model {
         }
         if stale {
             // Refresh even when the user has moved on; only the reopen needs
-            // the view the commit came from.
-            self.refresh_requested = true;
+            // the view the commit came from. What is behind is what the
+            // refused write would have changed and what its witness carried
+            // (`UiAction::witnessed`); for Git, the rows it names. A refusal
+            // of an unknown request, or of one that names neither, reads
+            // everything.
+            let domains = refused.as_ref().map(|action| {
+                let effect = action.effect(&self.board);
+                let mut domains: Vec<_> = effect.domains().to_vec();
+                for domain in action.witnessed() {
+                    if !domains.contains(domain) {
+                        domains.push(*domain);
+                    }
+                }
+                (domains, effect.rows())
+            });
+            match domains {
+                Some((domains, rows)) if !domains.is_empty() => {
+                    for domain in domains {
+                        let rows = (domain == wt_core::Domain::Git)
+                            .then(|| rows.clone())
+                            .flatten();
+                        self.reread.domain(domain, rows);
+                    }
+                }
+                _ => self.reread.everything(),
+            }
             if presentation_current {
                 self.reopen_stale_menu(stale_id, stale_message);
             }

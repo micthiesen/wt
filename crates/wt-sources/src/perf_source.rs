@@ -254,7 +254,7 @@ fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
+                    board.forward(&publisher.take_demand());
                     board_updates.mark_changed();
                     perf_updates.mark_changed();
                 }

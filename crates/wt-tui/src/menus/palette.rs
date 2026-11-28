@@ -197,6 +197,20 @@ pub enum Blocker {
 }
 
 impl Blocker {
+    /// The domain whose read could lift this, `Some(None)` when it is not
+    /// known, `None` when no read can.
+    pub fn lacks(self) -> Option<Option<wt_core::Domain>> {
+        use wt_core::Domain;
+        match self {
+            Self::NoRow => None,
+            Self::PrUnconfirmed | Self::NoPr | Self::PrDraft | Self::PrNotOpen => {
+                Some(Some(Domain::Github))
+            }
+            Self::NoTrackerId => Some(Some(Domain::Metadata)),
+            Self::NotDeployed => Some(None),
+        }
+    }
+
     pub fn reason(self) -> &'static str {
         match self {
             Self::NoRow => "no row selected",

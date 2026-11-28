@@ -27,7 +27,6 @@ API = "https://api.openai.com/v1"
 MAX_NOTES = 3500
 MAX_TITLE = 72
 MAX_COMMIT_TEXT = 60_000
-FALLBACK_MODEL = "gpt-4o"
 MODEL_ATTEMPTS = 3
 
 INSTRUCTIONS = """You write release notes for wt, a terminal application and CLI for managing Git \
@@ -126,19 +125,46 @@ def request(url: str, key: str, payload: dict | None = None) -> dict:
         raise RuntimeError(f"{type(error).__name__} from {url.removeprefix(API)}") from None
 
 
+# A word after the version that names something other than a general text
+# model of that version.
+NOT_A_TIER = {"mini", "nano", "pro", "codex", "audio", "image", "search", "realtime",
+              "transcribe", "tts", "live", "preview", "chat", "latest", "voice", "vision",
+              "embedding", "embeddings", "instruct", "turbo", "oss", "guard", "moderation"}
+# Tiers of one version, the one asked first on the left. A tier this list
+# does not know ranks after them.
+TIERS = ("sol", "astra", "terra", "luna")
+MODEL = re.compile(r"gpt-(\d+)(?:\.(\d+))?(?:-([a-z]+))?")
+
+
 def ranked_models(listing: dict) -> list[str]:
-    """The general models the key can use, newest first: every plain gpt-N or
-    gpt-N.M, so a retired default cannot break a release years on."""
+    """The general text models the key lists, newest first: gpt-N or gpt-N.M,
+    alone or with one tier word (gpt-6.2-sol). Dated snapshots and special
+    purpose names (gpt-6-astra-healthcare, gpt-5.4-mini) are left out, so the
+    choice follows new releases without naming one here."""
     found = []
     for entry in listing.get("data", []):
-        match = re.fullmatch(r"gpt-(\d+)(?:\.(\d+))?", str(entry.get("id", "")))
-        if match:
-            found.append(((int(match[1]), int(match[2] or 0)), entry["id"]))
-    return [name for _, name in sorted(found, reverse=True)] or [FALLBACK_MODEL]
+        name = str(entry.get("id", ""))
+        match = MODEL.fullmatch(name)
+        if not match or match[3] in NOT_A_TIER:
+            continue
+        tier = match[3]
+        place = 0 if tier is None else TIERS.index(tier) if tier in TIERS else len(TIERS)
+        found.append(((-int(match[1]), -int(match[2] or 0), place, name), name))
+    return [name for _, name in sorted(found)]
 
 
-def pick_model(listing: dict) -> str:
-    return ranked_models(listing)[0]
+def attempts(ranked: list[str]) -> list[str]:
+    """Whom to ask, in order: the newest few, then the newest name with no
+    tier word. A new family can list before this request shape works for it,
+    and the plain names are the ones it is known to work for."""
+    first = ranked[:MODEL_ATTEMPTS]
+    plain = next((name for name in ranked if name.count("-") == 1), None)
+    return first + [plain] if plain and plain not in first else first
+
+
+def pick_model(listing: dict) -> str | None:
+    ranked = ranked_models(listing)
+    return ranked[0] if ranked else None
 
 
 RULE = re.compile(r"(?m)^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*$")
@@ -181,7 +207,7 @@ def summarized(release: str, previous: str | None, commits: list[dict], env, tra
         models = [env["RELEASE_NOTES_MODEL"]]
     else:
         listing = transport(f"{API}/models", key)
-        models = ranked_models(listing)[:MODEL_ATTEMPTS]
+        models = attempts(ranked_models(listing))
         # Which names the key lists decides the choice; they are public names.
         seen = sorted(str(entry.get("id", "")) for entry in listing.get("data", [])
                       if str(entry.get("id", "")).startswith("gpt-"))
@@ -211,7 +237,7 @@ def summarized(release: str, previous: str | None, commits: list[dict], env, tra
             continue
         print(f"release notes summarized by {model}", file=sys.stderr)
         return result
-    raise ValueError("no model to ask")
+    raise ValueError("the key lists no model to ask")
 
 
 def release_notes(release: str, build: str, env, transport=request) -> dict:

@@ -889,6 +889,12 @@ fn enrich_native_status(
                 };
                 session.extras.derived_state = Some(state);
                 session.extras.waiting_for = waiting_for;
+                // A thread the app-server has not loaded reads Waiting for
+                // display, but says nothing of the live TUI's turn.
+                session.extras.live_status = matches!(
+                    native.status,
+                    CodexThreadStatus::Idle | CodexThreadStatus::Active(_)
+                );
             }
             session
         })
@@ -899,6 +905,35 @@ fn enrich_native_status(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_loaded_codex_thread_is_live_status() {
+        let session = || HarnessSession {
+            display_name: String::new(),
+            session_id: "thread".into(),
+            tmux_session_name: "one-codex".into(),
+            last_active_ms: None,
+            is_live: true,
+            extras: HarnessExtras::default(),
+        };
+        let read = |status| {
+            let map = HashMap::from([("thread".to_owned(), NativeSnapshot { status, queued: 0 })]);
+            enrich_native_status(vec![session()], map).remove(0).extras
+        };
+        // Not loaded by the app-server: shown as waiting, but no evidence.
+        let unloaded = read(CodexThreadStatus::NotLoaded);
+        assert_eq!(unloaded.derived_state, Some(DerivedState::Waiting));
+        assert!(!unloaded.live_status);
+        assert!(read(CodexThreadStatus::Idle).live_status);
+        assert!(read(CodexThreadStatus::Active(Vec::new())).live_status);
+        assert!(!read(CodexThreadStatus::SystemError).live_status);
+        // Without a snapshot the rollout is all there is.
+        assert!(
+            !enrich_native_status(vec![session()], HashMap::new())[0]
+                .extras
+                .live_status
+        );
+    }
     use std::num::NonZeroUsize;
     use wt_platform::process::ProcessRunner;
     use wt_tmux::{TmuxServer, TmuxSocket};

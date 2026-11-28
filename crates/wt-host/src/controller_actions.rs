@@ -171,6 +171,8 @@ pub async fn execute_with_shutdown(
         | UiAction::PrepareCreate { .. }
         | UiAction::PrepareSessions { .. }
         | UiAction::PrepareStopTerminal { .. }
+        | UiAction::PrepareIdleSessions { .. }
+        | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::PrepareReviewers { .. }
         | UiAction::PrepareGithub { .. } => {
             bail!("this menu is built from the board and never asks the host")
@@ -223,7 +225,8 @@ pub async fn execute_with_shutdown(
         }
         action @ (UiAction::StopTerminal { .. }
         | UiAction::StopSession { .. }
-        | UiAction::KillSession { .. }) => crate::session_ui::execute(ctx, action).await,
+        | UiAction::KillSession { .. }
+        | UiAction::CloseIdleSessions { .. }) => crate::session_ui::execute(ctx, action).await,
         UiAction::SelectSession { .. }
         | UiAction::EnterHarness { .. }
         | UiAction::PerfInvestigate { .. } => {

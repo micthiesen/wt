@@ -24,6 +24,9 @@ use crate::{
 
 const EXTENSION: &str = include_str!("pi/extension.ts");
 pub const PI_VERSION: &str = "1.2.0";
+/// Prefix of the lock (`<prefix><tmux name>.lock` in the lock directory) a
+/// Pi send holds; see [`PiHarness::send_to`].
+pub const PI_SEND_LOCK_PREFIX: &str = "__pi_send__";
 const MAX_TAIL: u64 = 512 * 1024;
 const MAX_REPLY: u64 = 1024 * 1024;
 /// How long a cold-started Pi has to bind its control socket.
@@ -173,6 +176,21 @@ impl PiHarness {
         format!("{slug}-pi")
     }
 
+    /// Held from a send's cold start until Pi accepted the message, so
+    /// closing an idle session (which tries this lock and keeps the
+    /// session when it is held) never ends one mid-delivery.
+    async fn send_lock(&self, slug: &str, cancel: &CancellationToken) -> Result<FileLock, PiError> {
+        Ok(FileLock::acquire_async(
+            &self.paths.lock_dir.join(format!(
+                "{}{}.lock",
+                PI_SEND_LOCK_PREFIX,
+                self.tmux_session_name(slug)
+            )),
+            cancel,
+        )
+        .await?)
+    }
+
     pub fn prepare_extension(&self) -> Result<(), PiError> {
         let path = self.paths.extension_path();
         fs::create_dir_all(path.parent().expect("extension parent"))?;
@@ -290,6 +308,8 @@ impl PiHarness {
                     row.extras.status_since = Some(status.status_since);
                     row.extras.context_percent =
                         status.context_percent.map(|v| v.clamp(0.0, 100.0) as u8);
+                    // A compaction is a turn of its own.
+                    row.extras.live_status = !status.compacting;
                 } else {
                     sessions.insert(
                         0,
@@ -302,6 +322,7 @@ impl PiHarness {
                             extras: HarnessExtras {
                                 derived_state: Some(live_state(&status.state)),
                                 queued: status.queued,
+                                live_status: !status.compacting,
                                 ..HarnessExtras::default()
                             },
                         },
@@ -548,6 +569,7 @@ impl PiHarness {
         }
         let slug = request.slug.as_str();
         let cwd = request.worktree_path.as_path();
+        let _sending = self.send_lock(slug, cancel).await?;
         let cold_started = self.start(request, cancel).await?;
         let id = self.identity(slug, cancel).await?;
         if cold_started {
@@ -587,6 +609,7 @@ impl PiHarness {
         cwd: &Path,
         cancel: &CancellationToken,
     ) -> Result<(), PiError> {
+        let _sending = self.send_lock(slug, cancel).await?;
         self.compact_with_instructions(slug, cwd, "", cancel).await
     }
     async fn compact_with_instructions(

@@ -125,7 +125,7 @@ pub fn overlay(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    refresh_board.refresh();
+                    refresh_board.forward(&publisher.take_demand());
                     continue;
                 }
                 result = async {

@@ -491,6 +491,95 @@ impl ClaudeSessionManager {
         Ok(true)
     }
 
+    /// Close the slot's live session only on current evidence that it has
+    /// no turn in progress: the live process's own registry entry, for the
+    /// conversation the slot was launched on, says `idle` (finished its
+    /// turn) or `waiting` (a question or approval). A missing or ambiguous
+    /// entry, or one for another conversation after `/clear` or `/resume`
+    /// (which `;` would not resume), keeps the session.
+    ///
+    /// `seen_asking` is the kind the board showed; a session found in the
+    /// other kind is kept, since that is not what the person agreed to.
+    ///
+    /// Holds the session lock that start and stop take for the whole check
+    /// and kill, and keeps the session while a sender holds its send lock,
+    /// so a session is never ended while it starts or while a message is
+    /// typed into it.
+    pub async fn close_if_idle(
+        &self,
+        target: &ClaudeSessionTarget,
+        witness: &crate::LiveWitness,
+        seen_asking: bool,
+        cancel: &CancellationToken,
+    ) -> Result<crate::IdleCloseOutcome, ClaudeSessionManagerError> {
+        use crate::IdleCloseOutcome as Outcome;
+        let kept = |why: &str| Ok(Outcome::Kept(why.to_owned()));
+        let Some(_session) = SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &self.lock_key(target),
+            IDLE_CLOSE_LOCK_WAIT,
+            cancel,
+        )
+        .await?
+        else {
+            return kept("it is starting or stopping");
+        };
+        let name = self.tmux_name(target);
+        let Some(_sending) = SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &format!("__claude_send__{name}"),
+            Duration::ZERO,
+            cancel,
+        )
+        .await?
+        else {
+            return kept("a message is being delivered");
+        };
+        let sessions = self.tmux.list_sessions(cancel).await?;
+        let Some(live) = sessions.iter().find(|session| session.name == name) else {
+            return Ok(Outcome::Gone);
+        };
+        if live.id != witness.tmux_id || live.created_at != witness.created_at {
+            return kept("replaced since the board showed it");
+        }
+        if live.attached_clients > 0 {
+            return kept("a terminal is attached");
+        }
+        if self.slot_is_own(target, cancel).await? == Some(false) {
+            return kept("its tmux name belongs to another slot");
+        }
+        let Ok(found) = self.find(target) else {
+            return kept("state unknown: more than one Claude Code process claims it");
+        };
+        let Some(found) = found else {
+            return kept("state unknown: Claude Code has not registered it");
+        };
+        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
+        if found.session_id != launched {
+            return kept("state unknown: it holds another conversation since /clear or /resume");
+        }
+        let asking = match found.status {
+            RegistryStatus::Idle => false,
+            RegistryStatus::Waiting => true,
+            RegistryStatus::Busy => return kept("working now"),
+            RegistryStatus::Shell => return kept("running a command now"),
+            RegistryStatus::Unknown => return kept("state unknown"),
+        };
+        // The board showed it in one kind and the person agreed to that.
+        if asking != seen_asking {
+            return kept(if asking {
+                "it was finished, it is asking now"
+            } else {
+                "it was asking, it is finished now"
+            });
+        }
+        Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
+            Outcome::Closed { asking }
+        } else {
+            Outcome::Gone
+        })
+    }
+
     /// Remove only stale Inspector sockets. A failed tmux inventory is an
     /// error, never evidence that sockets or sessions are absent.
     pub async fn reap_inspector_sockets(
@@ -950,6 +1039,10 @@ fn url_path_safe(path: &str) -> bool {
     path.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"/-_.~".contains(&b))
 }
+
+/// How long closing an idle session waits for a start or stop of the same
+/// slot to finish before it leaves the session running.
+const IDLE_CLOSE_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct SessionLock {
     file: fs::File,

@@ -52,6 +52,7 @@ pub(crate) const LINES: &[&str] = &[
     "  F12 / Shift+F12    Enter agent session / start one with a chosen harness",
     "  F10 / Shift+F10    Enter / stop shell session (confirmation)",
     "  F11 / Shift+F11    Enter / stop diff session (confirmation)",
+    "  C                  Close idle agent sessions: s / C this section, a whole board (confirmation)",
     "",
     "Organize",
     "  l                  Move to section (picker); l l confirms",

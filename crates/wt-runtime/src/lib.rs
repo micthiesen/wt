@@ -24,8 +24,8 @@ pub use snapshot::{
 };
 pub use source::{
     Demand, DerivedPublisher, Fetched, LeafHandle, LeafPublisher, Persistence, RefreshPolicy,
-    Request, SourceHandle, SourceInfo, SourceKind, SourceSpec, derived_channel, leaf_channel,
-    start_demanded_source, start_observed_source, start_requested_source, start_skippable_source,
-    start_source,
+    Request, Scoped, SourceHandle, SourceInfo, SourceKind, SourceSpec, derived_channel,
+    leaf_channel, start_demanded_source, start_observed_source, start_requested_source,
+    start_skippable_source, start_source,
 };
 pub use stamp::Stamp;

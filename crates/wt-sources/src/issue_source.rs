@@ -577,10 +577,13 @@ fn project(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
                     // An asked-for refresh reads what a quiet pass leaves alone.
-                    unavailable.retry_now();
-                    if confirmed.is_some() { statuses.refresh(); }
+                    if demand.whole.is_some() || demand.scoped.contains_key(&Domain::Issues) {
+                        unavailable.retry_now();
+                        if confirmed.is_some() { statuses.refresh(); }
+                    }
                     continue;
                 }
                 changed = boards.changed() => {

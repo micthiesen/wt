@@ -1,0 +1,606 @@
+//! `C`: close the idle agent sessions of a section or of the whole board,
+//! built from the session lists the board already holds.
+//!
+//! Idle means no turn is in progress, on the live process's own current
+//! status: the session finished its turn, or it shows a question or an
+//! approval and waits for an answer. A session that is working, or runs a
+//! foreground command such as `wt wait` (Claude Code reports that as its
+//! `shell` status), is kept, and so is one a terminal is attached to and
+//! one whose state rests on a transcript alone or is not known. Only the agent
+//! sessions of worktree rows are listed: the manager and the other slot
+//! sessions, shells, diff viewers and dev servers are never closed here.
+
+use super::host_unknown;
+use super::sessions::harness_label;
+use crate::{
+    Board, BoardRow, ConfirmAction, IdleKind, IdleScope, IdleSession, LocalMenu, PickerAction,
+    PickerOption, Seen, SessionMenuEntry, SessionTarget, UiModal,
+};
+
+/// The managed name of the manager slot's Claude session. A worktree whose
+/// slug matches that slot's would list the manager in its own picker.
+pub const MANAGER_NAME: &str = "manager";
+
+/// Why a live agent session is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kept {
+    Working,
+    RunningCommand,
+    Attached,
+    Unknown,
+}
+
+impl Kept {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::RunningCommand => "running a command",
+            Self::Attached => "a terminal is attached",
+            Self::Unknown => "state unknown",
+        }
+    }
+
+    /// How a count of these reads: `2 attached`.
+    fn counted(self) -> &'static str {
+        match self {
+            Self::Attached => "attached",
+            Self::Unknown => "in an unknown state",
+            kept => kept.reason(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idleness {
+    Idle(IdleKind),
+    Kept(Kept),
+}
+
+/// How the board shows one picker entry: `None` for one that is not a live
+/// worktree agent session this menu may close.
+pub fn idleness(entry: &SessionMenuEntry) -> Option<Idleness> {
+    let selection = &entry.selection;
+    if !entry.is_live
+        || selection.live_slot.is_none()
+        || selection.target != SessionTarget::Harness
+        || selection.managed_name.as_deref() == Some(MANAGER_NAME)
+    {
+        return None;
+    }
+    if entry.attached {
+        return Some(Idleness::Kept(Kept::Attached));
+    }
+    let state = entry.state.as_deref().map(str::to_ascii_lowercase);
+    // A transcript can say a turn ended while the live process works on in
+    // another conversation; only the process's own status says it is idle.
+    let idle = |kind| match entry.live_status {
+        true => Idleness::Idle(kind),
+        false => Idleness::Kept(Kept::Unknown),
+    };
+    Some(match state.as_deref() {
+        Some("waiting" | "idle") => idle(IdleKind::Finished),
+        Some("asking") => idle(IdleKind::Asking),
+        Some("working") => Idleness::Kept(Kept::Working),
+        Some("polling") => Idleness::Kept(Kept::RunningCommand),
+        _ => Idleness::Kept(Kept::Unknown),
+    })
+}
+
+/// What one scope holds.
+#[derive(Default)]
+struct Survey<'a> {
+    close: Vec<(&'a BoardRow, &'a SessionMenuEntry, IdleKind)>,
+    kept: Vec<(&'a BoardRow, &'a SessionMenuEntry, Kept)>,
+    /// Rows whose host has not listed their sessions here.
+    unread: Vec<&'a BoardRow>,
+}
+
+impl<'a> Survey<'a> {
+    fn of(board: &'a Board, rows: impl IntoIterator<Item = &'a BoardRow>) -> Self {
+        let mut survey = Self::default();
+        for row in rows {
+            if row.is_main || row.pending_creation {
+                continue;
+            }
+            let Some(entries) = board.session_menus.get(&row.key) else {
+                survey.unread.push(row);
+                continue;
+            };
+            for entry in entries {
+                match idleness(entry) {
+                    Some(Idleness::Idle(kind)) => survey.close.push((row, entry, kind)),
+                    Some(Idleness::Kept(kept)) => survey.kept.push((row, entry, kept)),
+                    None => {}
+                }
+            }
+        }
+        survey
+    }
+
+    fn idle(&self, kind: IdleKind) -> usize {
+        self.close
+            .iter()
+            .filter(|(_, _, idle)| *idle == kind)
+            .count()
+    }
+
+    /// `3 idle · 2 kept`, for a picker row.
+    fn counts(&self) -> String {
+        let mut parts = vec![if self.close.is_empty() {
+            "none idle".to_owned()
+        } else {
+            format!("{} idle", self.close.len())
+        }];
+        if !self.kept.is_empty() {
+            parts.push(format!("{} kept", self.kept.len()));
+        }
+        if !self.unread.is_empty() {
+            parts.push(format!("{} not loaded", self.unread.len()));
+        }
+        parts.join(" · ")
+    }
+
+    /// `2 working, 1 running a command`, most common first.
+    fn kept_counts(&self) -> String {
+        let mut counts: Vec<(Kept, usize)> = Vec::new();
+        for (_, _, kept) in &self.kept {
+            match counts.iter_mut().find(|(seen, _)| seen == kept) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((*kept, 1)),
+            }
+        }
+        counts.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+        counts
+            .iter()
+            .map(|(kept, count)| format!("{count} {}", kept.counted()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The rows a scope covers in board order, and how the scope reads in a
+/// sentence. `None` when the section is no longer on the board.
+fn scope_rows<'a>(board: &'a Board, scope: &IdleScope) -> Option<(String, Vec<&'a BoardRow>)> {
+    match scope {
+        IdleScope::Board => Some(("on the board".into(), board.rows.iter().collect())),
+        IdleScope::Section { key } => {
+            let section = board.sections.iter().find(|section| section.key == *key)?;
+            Some((
+                format!("in {}", section.title),
+                section
+                    .rows
+                    .iter()
+                    .filter_map(|&index| board.rows.get(index))
+                    .collect(),
+            ))
+        }
+    }
+}
+
+/// `C`: the scopes to close idle sessions in, each with what it holds.
+/// The section under the cursor comes first, so `C C` takes it.
+pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
+    let mut options = Vec::new();
+    let scopes = section
+        .map(|key| IdleScope::Section {
+            key: key.to_owned(),
+        })
+        .into_iter()
+        .chain([IdleScope::Board]);
+    for scope in scopes {
+        let Some((label, rows)) = scope_rows(board, &scope) else {
+            continue;
+        };
+        let chord = match scope {
+            IdleScope::Board => 'a',
+            IdleScope::Section { .. } => 's',
+        };
+        options.push(PickerOption {
+            value: Some(scope.value()),
+            label,
+            chord: Some(chord),
+            note: None,
+            verify_after_merge: None,
+            verify_in: None,
+            detail: Some(Survey::of(board, rows).counts()),
+        });
+    }
+    LocalMenu::modal(UiModal::Picker {
+        action: PickerAction::IdleSessions,
+        title: "Close idle agent sessions".into(),
+        options,
+        selected: 0,
+    })
+}
+
+/// The confirmation for one scope: every session it closes, by kind, and
+/// every live agent session it keeps, with why.
+pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
+    let Some((place, rows)) = scope_rows(board, scope) else {
+        return LocalMenu::Notice("that section is no longer on the board".into());
+    };
+    let survey = Survey::of(board, rows);
+    if survey.close.is_empty() {
+        if survey.kept.is_empty()
+            && let Some(row) = survey.unread.first()
+        {
+            return host_unknown(board, row, "session list", Some(wt_core::Domain::Sessions));
+        }
+        let mut text = format!("No idle agent sessions {place}");
+        if !survey.kept.is_empty() {
+            text.push_str(&format!("; keeping {}", survey.kept_counts()));
+        }
+        return LocalMenu::Notice(text);
+    }
+    let row_name = |row: &BoardRow| match &row.host {
+        Some(host) => {
+            let label = board
+                .hosts
+                .iter()
+                .find(|choice| choice.id.as_deref() == Some(host.as_str()))
+                .map_or(host.as_str(), |choice| choice.label.as_str());
+            format!("{} on {label}", row.slug)
+        }
+        None => row.slug.clone(),
+    };
+    let session_name = |row: &BoardRow, entry: &SessionMenuEntry| {
+        format!(
+            "{} · {} / {}",
+            row_name(row),
+            harness_label(entry.selection.harness),
+            entry.display_name
+        )
+    };
+    let (finished, asking) = (
+        survey.idle(IdleKind::Finished),
+        survey.idle(IdleKind::Asking),
+    );
+    let mut kinds = Vec::new();
+    if finished > 0 {
+        kinds.push(format!("{finished} finished their turn"));
+    }
+    if asking > 0 {
+        kinds.push(format!("{asking} waiting on a question or approval"));
+    }
+    let mut lines = vec![
+        kinds.join(", "),
+        "Each closes as ; d does; its conversation stays and ; resumes it.".to_owned(),
+    ];
+    for (row, entry, kind) in &survey.close {
+        let state = match kind {
+            IdleKind::Finished => "finished",
+            IdleKind::Asking => "asking",
+        };
+        lines.push(format!("Close {} · {state}", session_name(row, entry)));
+    }
+    if !survey.kept.is_empty() {
+        lines.push(format!("Keeping {}", survey.kept_counts()));
+        for (row, entry, kept) in &survey.kept {
+            lines.push(format!(
+                "Keep {}: {}",
+                session_name(row, entry),
+                kept.reason()
+            ));
+        }
+    }
+    if !survey.unread.is_empty() {
+        let names = survey
+            .unread
+            .iter()
+            .map(|row| row_name(row))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("Sessions not loaded yet, left out: {names}"));
+    }
+    lines.push("Shells, diff viewers, dev servers, the manager and slot sessions stay.".into());
+    let count = survey.close.len();
+    LocalMenu::modal(UiModal::Confirm {
+        title: format!(
+            "Close {count} idle agent session{} {place}?",
+            if count == 1 { "" } else { "s" }
+        ),
+        lines,
+        action: ConfirmAction::CloseIdleSessions {
+            sessions: survey
+                .close
+                .iter()
+                .map(|(_, entry, kind)| IdleSession {
+                    selection: entry.selection.clone(),
+                    seen: Seen(*kind),
+                })
+                .collect(),
+        },
+        cancel_key: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BoardSection, LiveSessionIdentity, Menu, SessionMode, SessionSelection, UiAction};
+    use wt_core::HarnessId;
+
+    fn entry(key: &str, harness: HarnessId, name: &str, state: Option<&str>) -> SessionMenuEntry {
+        SessionMenuEntry {
+            selection: SessionSelection {
+                key: Some(key.into()),
+                target: SessionTarget::Harness,
+                harness,
+                session_id: Some(format!("{key}-{name}")),
+                live_slot: Some(LiveSessionIdentity {
+                    id: format!("${key}{name}"),
+                    created_at: 7,
+                }),
+                managed_name: (harness == HarnessId::Claude).then(|| name.to_owned()),
+                mode: SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            display_name: name.into(),
+            state: state.map(str::to_owned),
+            is_live: true,
+            last_active_ms: None,
+            attached: false,
+            live_status: true,
+        }
+    }
+
+    fn row(key: &str) -> BoardRow {
+        BoardRow {
+            key: key.into(),
+            slug: key.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Three rows: `landed` and `shipped` drawn in the Landed block,
+    /// `busy` in the Inbox.
+    fn board() -> Board {
+        Board {
+            rows: vec![row("landed"), row("shipped"), row("busy")],
+            sections: vec![
+                BoardSection {
+                    key: "\0inbox".into(),
+                    title: "Inbox".into(),
+                    folded: false,
+                    rows: vec![2],
+                },
+                BoardSection {
+                    key: format!("{}landed", crate::OWED_BLOCK_PREFIX),
+                    title: "Landed".into(),
+                    folded: true,
+                    rows: vec![0, 1],
+                },
+            ],
+            session_menus: [
+                (
+                    "landed".to_owned(),
+                    vec![
+                        entry("landed", HarnessId::Claude, "review", Some("Waiting")),
+                        entry("landed", HarnessId::Codex, "primary", Some("Asking")),
+                    ],
+                ),
+                (
+                    "shipped".to_owned(),
+                    vec![
+                        entry("shipped", HarnessId::Claude, "wait", Some("Polling")),
+                        SessionMenuEntry {
+                            attached: true,
+                            ..entry("shipped", HarnessId::Pi, "primary", Some("Waiting"))
+                        },
+                    ],
+                ),
+                (
+                    "busy".to_owned(),
+                    vec![
+                        entry("busy", HarnessId::Claude, "work", Some("Working")),
+                        entry("busy", HarnessId::Claude, "done", Some("Idle")),
+                    ],
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn landed() -> IdleScope {
+        IdleScope::Section {
+            key: format!("{}landed", crate::OWED_BLOCK_PREFIX),
+        }
+    }
+
+    fn confirm(menu: LocalMenu) -> (String, Vec<String>, Vec<IdleSession>) {
+        let LocalMenu::Modal { modal, .. } = menu else {
+            panic!("expected a confirmation, got {menu:?}")
+        };
+        let UiModal::Confirm {
+            title,
+            lines,
+            action: ConfirmAction::CloseIdleSessions { sessions },
+            ..
+        } = *modal
+        else {
+            panic!("expected an idle-close confirmation")
+        };
+        (title, lines, sessions)
+    }
+
+    #[test]
+    fn idle_is_no_turn_in_progress_and_nothing_else() {
+        let state = |state: Option<&str>| idleness(&entry("one", HarnessId::Codex, "p", state));
+        assert_eq!(
+            state(Some("Waiting")),
+            Some(Idleness::Idle(IdleKind::Finished))
+        );
+        assert_eq!(
+            state(Some("Idle")),
+            Some(Idleness::Idle(IdleKind::Finished))
+        );
+        assert_eq!(
+            state(Some("Asking")),
+            Some(Idleness::Idle(IdleKind::Asking))
+        );
+        assert_eq!(state(Some("Working")), Some(Idleness::Kept(Kept::Working)));
+        // Claude Code's `shell` status: a foreground command like `wt wait`.
+        assert_eq!(
+            state(Some("Polling")),
+            Some(Idleness::Kept(Kept::RunningCommand))
+        );
+        for unknown in [None, Some("Unknown"), Some("Abandoned")] {
+            assert_eq!(state(unknown), Some(Idleness::Kept(Kept::Unknown)));
+        }
+        // A state read from a transcript alone proves nothing of the live
+        // process: after `/clear` it may be mid-turn in another conversation.
+        for state in ["Waiting", "Asking", "Idle"] {
+            let transcript = SessionMenuEntry {
+                live_status: false,
+                ..entry("one", HarnessId::Claude, "p", Some(state))
+            };
+            assert_eq!(idleness(&transcript), Some(Idleness::Kept(Kept::Unknown)));
+        }
+        // Someone may be reading it, whatever its state.
+        let attached = SessionMenuEntry {
+            attached: true,
+            ..entry("one", HarnessId::Codex, "p", Some("Waiting"))
+        };
+        assert_eq!(idleness(&attached), Some(Idleness::Kept(Kept::Attached)));
+        // Not a running worktree agent session: never listed.
+        let dead = SessionMenuEntry {
+            is_live: false,
+            ..entry("one", HarnessId::Codex, "p", Some("Waiting"))
+        };
+        assert_eq!(idleness(&dead), None);
+        let mut unwitnessed = entry("one", HarnessId::Codex, "p", Some("Waiting"));
+        unwitnessed.selection.live_slot = None;
+        assert_eq!(idleness(&unwitnessed), None);
+        let mut slot = entry("one", HarnessId::Claude, "p", Some("Waiting"));
+        slot.selection.target = SessionTarget::Manager;
+        assert_eq!(idleness(&slot), None);
+        let manager = entry("manager", HarnessId::Claude, MANAGER_NAME, Some("Waiting"));
+        assert_eq!(idleness(&manager), None);
+    }
+
+    #[test]
+    fn a_sections_confirmation_counts_each_kind_and_names_what_it_keeps() {
+        let (title, lines, sessions) = confirm(confirm_menu(&board(), &landed()));
+        assert_eq!(title, "Close 2 idle agent sessions in Landed?");
+        assert_eq!(
+            lines,
+            [
+                "1 finished their turn, 1 waiting on a question or approval",
+                "Each closes as ; d does; its conversation stays and ; resumes it.",
+                "Close landed · Claude Code / review · finished",
+                "Close landed · Codex / primary · asking",
+                "Keeping 1 running a command, 1 attached",
+                "Keep shipped · Claude Code / wait: running a command",
+                "Keep shipped · Pi / primary: a terminal is attached",
+                "Shells, diff viewers, dev servers, the manager and slot sessions stay.",
+            ]
+        );
+        // Each commit names the session as the board listed it.
+        assert_eq!(
+            sessions,
+            vec![
+                IdleSession {
+                    selection: board().session_menus["landed"][0].selection.clone(),
+                    seen: Seen(IdleKind::Finished),
+                },
+                IdleSession {
+                    selection: board().session_menus["landed"][1].selection.clone(),
+                    seen: Seen(IdleKind::Asking),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_whole_board_covers_every_rows_sessions() {
+        let (title, _, sessions) = confirm(confirm_menu(&board(), &IdleScope::Board));
+        assert_eq!(title, "Close 3 idle agent sessions on the board?");
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|session| session.selection.session_id.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["landed-review", "landed-primary", "busy-done"]
+        );
+    }
+
+    #[test]
+    fn rows_not_read_yet_are_left_out_and_said() {
+        let mut board = board();
+        board.session_menus.remove("shipped");
+        let (_, lines, sessions) = confirm(confirm_menu(&board, &landed()));
+        assert_eq!(sessions.len(), 2);
+        assert!(lines.contains(&"Sessions not loaded yet, left out: shipped".to_owned()));
+        // Nothing read: the board cannot answer yet.
+        board.session_menus.clear();
+        assert_eq!(
+            confirm_menu(&board, &landed()),
+            LocalMenu::NotYet(
+                "session list not loaded yet".into(),
+                Some(wt_core::Domain::Sessions)
+            )
+        );
+    }
+
+    #[test]
+    fn nothing_idle_is_a_notice_naming_what_runs() {
+        let mut board = board();
+        board.session_menus.remove("landed");
+        assert_eq!(
+            confirm_menu(&board, &landed()),
+            LocalMenu::Notice(
+                "No idle agent sessions in Landed; keeping 1 running a command, 1 attached".into()
+            )
+        );
+        assert_eq!(
+            confirm_menu(&board, &IdleScope::Section { key: "gone".into() }),
+            LocalMenu::Notice("that section is no longer on the board".into())
+        );
+    }
+
+    #[test]
+    fn the_scope_picker_offers_the_cursors_section_first() {
+        let board = board();
+        let picker = |section: Option<&str>| {
+            let LocalMenu::Modal { modal, .. } = scope_menu(&board, section) else {
+                panic!("a picker")
+            };
+            let UiModal::Picker { options, .. } = *modal else {
+                panic!("a picker")
+            };
+            options
+                .into_iter()
+                .map(|option| (option.value.unwrap(), option.label, option.detail.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let key = format!("{}landed", crate::OWED_BLOCK_PREFIX);
+        assert_eq!(
+            picker(Some(&key)),
+            [
+                (
+                    landed().value(),
+                    "in Landed".to_owned(),
+                    "2 idle · 2 kept".to_owned()
+                ),
+                (
+                    "board".to_owned(),
+                    "on the board".to_owned(),
+                    "3 idle · 3 kept".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(picker(None).len(), 1);
+        assert_eq!(IdleScope::from_value(&landed().value()), Some(landed()));
+        assert_eq!(IdleScope::from_value("board"), Some(IdleScope::Board));
+        // Every board answers, an empty one included.
+        for action in [
+            UiAction::PrepareIdleSessions { section: None },
+            UiAction::PrepareCloseIdleSessions { scope: landed() },
+        ] {
+            assert!(action.is_board_menu(), "{action:?}");
+            assert!(matches!(action.menu(&Board::default()), Menu::Local(_)));
+        }
+    }
+}

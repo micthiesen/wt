@@ -299,6 +299,13 @@ impl LedgerSnapshot {
             .is_some_and(|entry| entry.get("state").and_then(Value::as_str) != Some("dispatched"))
     }
 
+    /// Whether any of `keys` is claimed and not yet ended, by this process
+    /// or another: such a claim may still be released and run again.
+    pub fn in_flight_elsewhere(&self, keys: &[String]) -> bool {
+        keys.iter()
+            .any(|key| self.recorded(key) && !self.settled(key))
+    }
+
     /// Whether `key`'s fire ended with proof that it was delivered. A fire
     /// that ended any other way (sent without proof, skipped, cancelled)
     /// may never have reached its target.
@@ -905,6 +912,24 @@ impl AutomationLedger {
                 Some(since_ms) => record.insert("dormantSinceMs".into(), json!(since_ms)),
                 None => record.remove("dormantSinceMs"),
             };
+        })
+        .await
+    }
+
+    /// Record that the deferred fire `id` was told as still waiting, so a
+    /// restart does not tell it again.
+    pub async fn mark_deferred_reported(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), LedgerError> {
+        self.mutate("mark deferral reported", cancellation, |root| {
+            if let Some(record) = ensure_object(root, "deferred")
+                .get_mut(id)
+                .and_then(Value::as_object_mut)
+            {
+                record.insert("reported".into(), Value::Bool(true));
+            }
         })
         .await
     }

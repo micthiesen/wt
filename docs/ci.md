@@ -64,15 +64,26 @@ only what changed:
    toolchain and `CARGO_*` environment. Otherwise the tag restores output it
    cannot use and compiles from scratch, which is correct but slow. A tag pushed
    together with its commit restores the previous commit's entry instead.
+   `SOURCE_DATE_EPOCH` is set only on the package job's packaging step, never
+   on its `cargo build`: the `cc` crate reruns the ring and libsqlite3-sys
+   build scripts when it changes, and the value differs per commit, so with it
+   every tag rebuilt those two and every crate above them (v0.1.80: 10 minutes
+   of compiling on macOS after an exact cache hit). Neither compiles `__DATE__`
+   or `__TIME__`, so the binaries do not depend on it.
 4. **Files are dated by their last commit** (`scripts/restore-mtimes.py` after
    a `fetch-depth: 0` checkout). Cargo treats a workspace crate as stale when a
    source file is newer than its cached output, and a checkout stamps every
    file with the current time. Without this step every cached workspace crate
    rebuilds. The script fails rather than guess when history is shallow.
-5. **`test` and `native` share one debug cache per OS** (`debug-<os>`). Both
-   build with the dev profile, so their dependency output is identical; two
-   keys only doubled the cache size. Whichever saves second for a commit finds
-   the key taken and skips with a warning.
+5. **`test` and `native` share one debug cache per OS** (`debug-<os>`), and
+   only `test` saves it. Both build with the dev profile and the same feature
+   set (examples and tests both enable the dev-only `testing` features), so
+   their dependency output is identical; two keys only doubled the cache size.
+   `test` builds the test executables and `native`'s binaries and examples,
+   then saves before running the tests. When both saved, `native` always won
+   (its build ends minutes earlier) and `test` found the key taken, so the
+   cache never held a test executable and every test job recompiled all of
+   them: 2.5 minutes on macOS and 1 on Linux even on an exact hit.
 6. **Superseded entries are pruned.** `release-cache.yml`'s `prune` job keeps
    only the newest `main` entry of each cache name, so per-commit keys stay
    within the quota.

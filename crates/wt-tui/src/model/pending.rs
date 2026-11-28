@@ -354,6 +354,10 @@ impl Model {
         if self.begun.len() > super::reply::BEGUN_LIMIT {
             self.begun.pop_front();
         }
+        self.begun_actions.push_back((id, inner.clone()));
+        if self.begun_actions.len() > super::reply::BEGUN_LIMIT {
+            self.begun_actions.pop_front();
+        }
         self.last_menu = self.committed_menu.take().map(|menu| (id, menu));
         // An overlay not yet waiting on a request opened for this one: the
         // key that opens it produces the request, and one that is not sent

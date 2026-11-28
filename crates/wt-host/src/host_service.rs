@@ -207,7 +207,11 @@ impl HostService {
                     self.sources.sessions.discoveries.refresh();
                     self.sources.session_activity.refresh();
                 }
-                Domain::Actions | Domain::Issues => refresh_full_board = true,
+                // Starting, stopping or restacking changes the action runs.
+                // The rows it names are read through `Domain::Git`, so the
+                // whole board, and a status of every checkout, is not.
+                Domain::Actions => self.sources.actions.refresh(),
+                Domain::Issues => refresh_full_board = true,
                 Domain::Activity
                 | Domain::Dev
                 | Domain::Origin

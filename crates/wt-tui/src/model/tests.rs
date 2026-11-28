@@ -31,6 +31,63 @@ fn first_inventory_selects_a_visible_row_after_empty_inbox() {
 }
 
 #[test]
+fn a_mouse_drag_stops_the_default_cursor_following_the_top() {
+    let mut model = Model::default();
+    model.apply(snapshot(&["c", "a", "b"]));
+    assert!(model.selection_defaulted);
+    let drag = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+        column: 40,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    crate::mouse::select(&mut model, drag, ratatui::layout::Rect::new(0, 0, 120, 40));
+    assert!(!model.selection_defaulted);
+}
+
+#[test]
+fn default_cursor_follows_the_top_until_a_key_or_request_chooses_a_row() {
+    let inbox = |rows: &[&str]| {
+        let mut shown = snapshot(rows);
+        shown.test_data_mut().sections = vec![BoardSection {
+            key: "\0inbox".into(),
+            title: "Inbox".into(),
+            rows: (0..rows.len()).collect(),
+            ..Default::default()
+        }];
+        shown
+    };
+    // Rows read one by one arrive in an interim order: the cursor wt put on
+    // the first row moves to the top once the rest sort above it.
+    let mut model = Model::default();
+    model.apply(inbox(&["c", "a", "b"]));
+    assert_eq!(model.selected_row().unwrap().key, "c");
+    model.apply(inbox(&["a", "b", "c"]));
+    assert_eq!(model.selected_row().unwrap().key, "a");
+    assert_eq!(
+        model.input(KeyEvent::from(KeyCode::Char('j')), 20),
+        InputResult::Draw
+    );
+    assert_eq!(model.selected_row().unwrap().key, "b");
+
+    // Any key, even one that moves nothing, fixes the cursor on its row.
+    let mut model = Model::default();
+    model.apply(inbox(&["c", "a", "b"]));
+    model.input(KeyEvent::from(KeyCode::Char('k')), 20);
+    model.apply(inbox(&["a", "b", "c"]));
+    assert_eq!(model.selected_row().unwrap().key, "c");
+
+    // A requested selection wins over the default and is then followed.
+    let mut model = Model::default();
+    model.apply(inbox(&["c", "a"]));
+    model.pending_selection = Some("b".into());
+    model.apply(inbox(&["c", "a", "b"]));
+    assert_eq!(model.selected_row().unwrap().key, "b");
+    model.apply(inbox(&["a", "b", "c"]));
+    assert_eq!(model.selected_row().unwrap().key, "b");
+}
+
+#[test]
 fn github_keys_capture_target_and_require_confirmation() {
     let mut model = Model::default();
     let mut shown = snapshot(&["one", "two"]);
@@ -1119,7 +1176,20 @@ fn cleanup_key_opens_cached_menu_and_requests_background_refresh() {
     model.apply(snapshot(&["one"]));
     assert_eq!(
         model.input(KeyEvent::from(KeyCode::Char('c')), 20),
-        InputResult::Refresh
+        InputResult::Draw
+    );
+    // GitHub is asked whether PRs merged and the origin for merges it did
+    // not see; not a status of every checkout, which a whole refresh would
+    // cost.
+    assert_eq!(
+        std::mem::take(&mut model.reread),
+        crate::model::Reread::Domains(
+            [
+                (wt_core::Domain::Github, None),
+                (wt_core::Domain::Origin, None)
+            ]
+            .into()
+        )
     );
     assert!(matches!(model.interaction, Interaction::Log { .. }));
     assert_eq!(
@@ -1145,7 +1215,7 @@ fn cleanup_key_opens_cached_menu_and_requests_background_refresh() {
     model.board = Arc::new(board);
     assert_eq!(
         model.input(KeyEvent::from(KeyCode::Char('c')), 20),
-        InputResult::Refresh
+        InputResult::Draw
     );
     assert!(matches!(model.interaction, Interaction::Confirm(_)));
     // Later source results cannot expand or change this confirmation.
@@ -1675,7 +1745,12 @@ fn stale_commits_reopen_their_menu_from_the_board() {
     };
     assert_eq!(picker.options[picker.selected].label, "ready (current)");
     assert_eq!(model.toast.as_ref().unwrap().1, ToastTone::Failed);
-    assert!(model.refresh_requested);
+    // The refused write was a status: state is what is behind, not Git or
+    // GitHub.
+    assert_eq!(
+        model.reread,
+        crate::model::Reread::Domains([(wt_core::Domain::Metadata, None)].into())
+    );
     // A stale reply for another request does not reopen anything.
     model.interaction = Interaction::None;
     model.reply(UiReply {
@@ -1715,7 +1790,7 @@ fn a_stale_reply_refreshes_even_after_the_user_moved_on() {
         ui_generation: Some(generation),
         ..UiReply::stale("Changed since you looked: status is now ready")
     });
-    assert!(model.refresh_requested);
+    assert!(model.reread.asked());
 }
 
 #[test]

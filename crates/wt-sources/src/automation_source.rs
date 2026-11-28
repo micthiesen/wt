@@ -650,6 +650,15 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 }
             };
             record_skipped(&context, engine.take_skipped()).await;
+            for wait in engine.take_long_waits() {
+                tracing::warn!(
+                    target: "wt_attention",
+                    event_channel = "attention",
+                    event_source = %wait.slug,
+                    event_text = %wait.text,
+                    "automation still waiting"
+                );
+            }
             if settled_watches.len() > 512 { settled_watches.clear(); }
             for settled in tick.settled_watches {
                 let (id, action) = (settled.id.clone(), settled.action);
@@ -684,6 +693,8 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             report_queue_changes(&engine_id, &reported, &queued, now_ms(), |fire| {
                 if dispatched.contains(&fire.id) {
                     "dispatched"
+                } else if engine.is_away(&fire.id) {
+                    "away"
                 } else if engine.retains(&fire.id) {
                     "held"
                 } else {
@@ -1206,7 +1217,7 @@ fn overlay(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    input.refresh();
+                    input.forward(&publisher.take_demand());
                     continue;
                 }
                 changed = updates.changed() => if changed.is_err() { break; },

@@ -143,7 +143,7 @@ fn every_palette_key_opens_its_menu_in_the_same_input_without_a_request() {
         assert_eq!(open_palette(&model), Some(&surface));
         assert!(model.pending_request.is_none());
         assert!(model.background.is_empty());
-        assert!(!model.refresh_requested);
+        assert!(!model.reread.asked());
     }
 }
 
@@ -303,7 +303,7 @@ fn an_unavailable_entry_says_why_and_asks_the_sources_again() {
         ))
     );
     assert_eq!(open_palette(&model), Some(&row()), "the palette stays open");
-    assert!(model.refresh_requested);
+    assert!(model.reread.asked());
     assert!(model.follow_up.is_none() && model.pending_request.is_none());
 }
 
@@ -320,7 +320,11 @@ fn an_entry_waits_in_its_palette_for_github_and_runs_once_the_board_confirms() {
     assert_eq!(pick(&mut model, "rerun-review"), InputResult::Draw);
     // Nothing is sent: the wait is the board's, shown where it was chosen.
     assert!(model.follow_up.is_none() && model.pending_request.is_none());
-    assert!(model.refresh_requested, "GitHub is asked to read again");
+    assert_eq!(
+        model.reread,
+        crate::model::Reread::Domains([(wt_core::Domain::Github, None)].into()),
+        "GitHub alone is asked to read again"
+    );
     assert_eq!(
         detail(&model, "rerun-review"),
         "waiting for GitHub… Esc cancels"
@@ -450,6 +454,15 @@ fn a_commit_the_host_finds_stale_reopens_the_palette_from_the_newer_board() {
     });
     assert_eq!(open_palette(&model), Some(&row()));
     assert_eq!(detail(&model, "teardown"), "(no stage deployed)");
+    // A run is refused for what its witness carried (the pull request, the
+    // checkout), not only for what it writes: GitHub and the row's Git
+    // status are read again with the action and session lanes.
+    let crate::model::Reread::Domains(asked) = std::mem::take(&mut model.reread) else {
+        panic!("a stale run asked nothing, or everything")
+    };
+    assert_eq!(asked.get(&wt_core::Domain::Github), Some(&None));
+    assert!(matches!(asked.get(&wt_core::Domain::Git), Some(Some(rows)) if !rows.is_empty()));
+    assert!(asked.contains_key(&wt_core::Domain::Actions));
     assert_eq!(
         model.toast,
         Some((
@@ -703,7 +716,10 @@ fn an_action_for_a_pull_request_the_board_does_not_show_is_not_sent() {
             ToastTone::Notice
         ))
     );
-    assert!(model.refresh_requested);
+    assert_eq!(
+        model.reread,
+        crate::model::Reread::Domains([(wt_core::Domain::Github, None)].into())
+    );
     assert_eq!(open_palette(&model), Some(&row()));
 }
 

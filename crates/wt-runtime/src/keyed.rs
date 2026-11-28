@@ -106,8 +106,11 @@ pub struct KeyedPolicy {
     /// Rows read at once. With more than one, one lane is kept for
     /// user-caused reads.
     pub concurrency: NonZeroUsize,
-    /// Spacing between event-caused or sweep reads of one row, measured from
-    /// the preceding read's start.
+    /// Spacing of event-caused or sweep reads of one row: at most two start
+    /// in any twice this, measured between read starts. A row that changes
+    /// continuously is read as often as with one read per interval, but a
+    /// change found just after a read (the second half of a commit, say) is
+    /// read when that read ends rather than an interval after it started.
     pub key_interval: Duration,
 }
 
@@ -124,6 +127,13 @@ const SWEEP_PATIENCE: Duration = Duration::from_secs(5);
 /// for. A whole `Recheck` reports a change at a moment and is never folded.
 const REFRESH_BURST: Duration = Duration::from_secs(2);
 
+/// How long after the first sweep ended a whole refresh is still served by
+/// it: the terminal's first refresh comes once it has drawn the board that
+/// sweep produced. A refresh asked for while the first sweep is under way is
+/// served by it too. Later refreshes are the user's (`r`, hard refresh) and
+/// are folded only within `REFRESH_BURST`.
+const SWEPT_RECENTLY: Duration = REFRESH_BURST;
+
 /// A sweep under way, for the line logged when it ends.
 struct SweepLog {
     asked: Instant,
@@ -132,6 +142,8 @@ struct SweepLog {
     pending: std::collections::BTreeSet<String>,
     listed: bool,
     reads: usize,
+    /// The leaf's first sweep: the initial load the owners ask for at start.
+    first: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,6 +190,8 @@ struct RowState<R: KeyedReader> {
     listed: Instant,
     value: Option<Read<R>>,
     last_start: Option<Instant>,
+    /// The start of the read before `last_start`'s, for the key interval.
+    prior_start: Option<Instant>,
     want: Option<Want>,
     flight: Option<Flight<R::Entry>>,
     replace_next: bool,
@@ -246,6 +260,10 @@ struct Engine<R: KeyedReader> {
     name: &'static str,
     last_refresh: Option<Instant>,
     sweep: Option<SweepLog>,
+    /// When the first sweep read its last row.
+    swept: Option<Instant>,
+    /// Whether any sweep has begun.
+    swept_once: bool,
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -262,11 +280,28 @@ fn panic_message_ref(payload: &Box<dyn std::any::Any + Send>) -> &str {
 
 impl<R: KeyedReader> Engine<R> {
     fn absorb(&mut self, demand: Demand, now: Instant) {
+        // Only automated duplicates are folded: refreshes moments apart, a
+        // refresh moments after a sweep began, and the start-up owners' (the
+        // host's, then the terminal's once it has drawn) during or just after
+        // the first sweep. A sweep under way has not reread the rows it read
+        // before a later refresh, so a user's refresh is a sweep of its own.
+        let first_sweep = self.sweep.as_ref().is_some_and(|sweep| sweep.first)
+            // A sweep whose listing failed has stopped; a refresh is what
+            // tries again.
+            && self.failed.is_none();
         let burst = demand.whole == Some(Request::Refresh)
             && !demand.recheck
-            && self
+            && (self
                 .last_refresh
-                .is_some_and(|at| now.duration_since(at) < REFRESH_BURST);
+                .is_some_and(|at| now.duration_since(at) < REFRESH_BURST)
+                || self
+                    .sweep
+                    .as_ref()
+                    .is_some_and(|sweep| now.duration_since(sweep.asked) < REFRESH_BURST)
+                || first_sweep
+                || self
+                    .swept
+                    .is_some_and(|at| now.duration_since(at) < SWEPT_RECENTLY));
         if let Some(request) = demand.whole.filter(|_| !burst) {
             if request == Request::Refresh {
                 self.last_refresh = Some(now);
@@ -281,6 +316,7 @@ impl<R: KeyedReader> Engine<R> {
                         pending,
                         listed: false,
                         reads: 0,
+                        first: !std::mem::replace(&mut self.swept_once, true),
                     });
                 }
             }
@@ -374,7 +410,7 @@ impl<R: KeyedReader> Engine<R> {
                 continue;
             }
             let Some(want) = row.want else { continue };
-            let due = self.due(want, row.last_start, self.key_interval);
+            let due = self.due(want, row.prior_start, self.key_interval * 2);
             if due <= now {
                 ready.push((want, key.clone()));
             } else {
@@ -432,7 +468,7 @@ impl<R: KeyedReader> Engine<R> {
             let id = self.next_id;
             let cancel = self.token.child_token();
             row.want = None;
-            row.last_start = Some(now);
+            row.prior_start = row.last_start.replace(now);
             row.flight = Some(Flight {
                 id,
                 started: now,
@@ -590,6 +626,7 @@ impl<R: KeyedReader> Engine<R> {
                     listed: started,
                     value: None,
                     last_start: None,
+                    prior_start: None,
                     want: None,
                     flight: None,
                     replace_next: false,
@@ -650,6 +687,9 @@ impl<R: KeyedReader> Engine<R> {
             .is_some_and(|sweep| sweep.listed && sweep.pending.is_empty())
             && let Some(sweep) = self.sweep.take()
         {
+            if sweep.first {
+                self.swept = Some(now);
+            }
             tracing::info!(
                 source = self.name,
                 rows = sweep.reads,
@@ -801,6 +841,8 @@ pub fn start_keyed_source<R: KeyedReader>(
             name,
             last_refresh: None,
             sweep: None,
+            swept: None,
+            swept_once: false,
         };
         let mut flights: Flights<R> = FuturesUnordered::new();
         loop {
@@ -1204,6 +1246,124 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn start_up_refreshes_share_the_first_sweep_and_a_users_later_one_is_its_own() {
+        let scope = TaskScope::new();
+        let keys: Vec<String> = (0..12).map(|index| format!("k{index:02}")).collect();
+        let mut fake = Fake::new(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+        fake.read_time = Duration::from_secs(1);
+        let source = start(&scope, &fake);
+        let mut updates = source.subscribe();
+        // The host asks for the first load; the terminal asks again while it
+        // is under way, past the burst, and again once it has drawn.
+        source.refresh();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        source.refresh();
+        updates
+            .wait_for(|snapshot| {
+                *snapshot.state() == SourceState::Ready && snapshot.data().is_some()
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        source.refresh();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            fake.reads().len(),
+            12,
+            "start-up read the fleet more than once"
+        );
+
+        // Later: a sweep is under way when the user presses `r`. The rows it
+        // read before that are read again.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let before = fake.reads().len();
+        source.refresh();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let read_before = fake.reads().len() - before;
+        assert!(read_before >= 3, "{read_before}");
+        source.refresh();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert!(
+            fake.reads().len() - before >= 12 + read_before,
+            "the user's refresh was folded into the sweep: {} reads",
+            fake.reads().len() - before
+        );
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_retries_a_sweep_whose_listing_failed() {
+        let scope = TaskScope::new();
+        let fake = Fake::new(&["a", "b"]);
+        let source = start(&scope, &fake);
+        loaded(&source).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        fake.with(|state| state.listing_error = Some("busy".into()));
+        source.refresh();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let listings = fake.with(|state| state.listings);
+        fake.with(|state| state.listing_error = None);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        source.refresh();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(fake.with(|state| state.listings) > listings);
+        assert_eq!(*source.snapshot().state(), SourceState::Ready);
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_found_just_after_a_read_is_read_when_it_ends() {
+        let scope = TaskScope::new();
+        let fake = Fake::new(&["a", "b"]);
+        let source = start_keyed_source(
+            &scope,
+            SourceSpec {
+                name: "rows",
+                domain: Domain::Git,
+                persistence: Persistence::Never("test fixture"),
+                policy: RefreshPolicy::default(),
+            },
+            KeyedPolicy {
+                concurrency: NonZeroUsize::new(4).unwrap(),
+                key_interval: Duration::from_millis(400),
+            },
+            fake.clone(),
+        );
+        loaded(&source).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let mut updates = source.subscribe();
+        source.request_keys(Request::Recheck, ["a"]);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        // The second half of a commit, seen after the first read had looked.
+        let found = Instant::now();
+        fake.with(|state| state.values.insert("a".into(), 3));
+        source.request_rows(Request::Recheck, ["a"]);
+        updates
+            .wait_for(|snapshot| value_in(snapshot, "a") == Some(3))
+            .await
+            .unwrap();
+        assert!(
+            found.elapsed() <= Duration::from_millis(110),
+            "waited for the key interval: {:?}",
+            found.elapsed()
+        );
+        // A row that keeps changing is still spaced: a third read waits.
+        let third = Instant::now();
+        fake.with(|state| state.values.insert("a".into(), 4));
+        source.request_rows(Request::Recheck, ["a"]);
+        updates
+            .wait_for(|snapshot| value_in(snapshot, "a") == Some(4))
+            .await
+            .unwrap();
+        assert!(
+            third.elapsed() >= Duration::from_millis(500),
+            "a third read in one interval pair: {:?}",
+            third.elapsed()
+        );
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_listing_adds_drops_and_replaces_rows() {
         let scope = TaskScope::new();
         let fake = Fake::new(&["a", "b"]);
@@ -1303,8 +1463,11 @@ mod tests {
         );
         loaded(&source).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
-        source.request_keys(Request::Recheck, ["a"]);
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Two reads of "a" in quick succession use up its key interval.
+        for _ in 0..2 {
+            source.request_keys(Request::Recheck, ["a"]);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
         // The listing now says something new about "a" (a new branch). Its
         // background re-read is spaced out; meanwhile a user-caused read of
         // another row publishes.
@@ -1667,16 +1830,23 @@ mod tests {
         source.request_keys(Request::Recheck, ["a"]);
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(fake.reads().len(), reads + 1);
-        // One that follows closely waits out the spacing, row and listing.
+        // A second that follows closely is a change found just after the
+        // first read: the row is read again at once, the listing waits out
+        // its spacing.
         tokio::time::sleep(Duration::from_millis(120)).await;
         source.request_keys(Request::Recheck, ["a"]);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(fake.reads().len(), reads + 1);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(fake.reads().len(), reads + 2);
         assert_eq!(fake.with(|state| state.listings), listings + 1);
+        // A third within the same two intervals waits too.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        source.request_keys(Request::Recheck, ["a"]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.reads().len(), reads + 2);
         // A user-caused read of the same row does not.
         source.request_keys(Request::Direct, ["a"]);
         tokio::time::sleep(Duration::from_millis(1)).await;
-        assert_eq!(fake.reads().len(), reads + 2);
+        assert_eq!(fake.reads().len(), reads + 3);
         assert_eq!(fake.with(|state| state.listings), listings + 2);
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }

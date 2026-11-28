@@ -350,6 +350,22 @@ pub enum UiAction {
     StopSession {
         selection: SessionSelection,
     },
+    /// `C`: where to close idle agent sessions, the section under the
+    /// cursor (its board key) or the whole board.
+    PrepareIdleSessions {
+        section: Option<String>,
+    },
+    /// The confirmation that lists what closing idle sessions in one scope
+    /// closes and keeps.
+    PrepareCloseIdleSessions {
+        scope: IdleScope,
+    },
+    /// Close the live agent sessions a confirmation showed as idle,
+    /// gracefully as `; d` does. The owning host closes only a session that
+    /// is still the one shown and still idle, and reports the others.
+    CloseIdleSessions {
+        sessions: Vec<IdleSession>,
+    },
 }
 
 impl UiAction {
@@ -570,6 +586,55 @@ pub enum ConfirmAction {
     CleanupTargets {
         targets: Vec<CleanupTarget>,
     },
+    CloseIdleSessions {
+        sessions: Vec<IdleSession>,
+    },
+}
+
+/// Where `C` closes idle agent sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IdleScope {
+    Board,
+    /// One section as the board draws it, by its board key.
+    Section {
+        key: String,
+    },
+}
+
+impl IdleScope {
+    /// The picker option value of this scope.
+    pub fn value(&self) -> String {
+        match self {
+            Self::Board => "board".into(),
+            Self::Section { key } => format!("section:{key}"),
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value.split_once(':') {
+            None if value == "board" => Some(Self::Board),
+            Some(("section", key)) => Some(Self::Section { key: key.into() }),
+            _ => None,
+        }
+    }
+}
+
+/// Why a live agent session counts as idle: no turn is in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum IdleKind {
+    /// It finished its turn and waits for the next message.
+    Finished,
+    /// It shows a question or an approval and waits for an answer.
+    Asking,
+}
+
+/// One session an idle-close confirmation showed. The selection carries the
+/// row key, conversation and tmux identity the host compares; `seen` is
+/// the state the confirmation counted it in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleSession {
+    pub selection: SessionSelection,
+    pub seen: Seen<IdleKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,6 +719,8 @@ pub enum PickerAction {
         key: String,
         seen: Seen<Option<String>>,
     },
+    /// `C` scope picker. Option values are [`IdleScope::value`].
+    IdleSessions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -191,6 +191,7 @@ impl ClaudeHarness {
                         .then(|| r.waiting_for.clone())
                         .flatten()
                 });
+                let live_status = registry.contains_key(&session_id);
                 let status_since = registry
                     .get(&session_id)
                     .map(|r| r.updated_at)
@@ -210,6 +211,7 @@ impl ClaudeHarness {
                         tail_ended_at: None,
                         session_summary: entry.session_summary,
                         context_percent,
+                        live_status,
                     },
                 }
             })

@@ -74,6 +74,9 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::StopTerminal { .. }
         | UiAction::StopSession { .. }
         | UiAction::KillSession { .. }
+        | UiAction::PrepareIdleSessions { .. }
+        | UiAction::PrepareCloseIdleSessions { .. }
+        | UiAction::CloseIdleSessions { .. }
         | UiAction::PrepareHarnesses { .. }
         | UiAction::SetIssueOverride { .. } => false,
     }
@@ -157,6 +160,13 @@ fn visit_keys(
                 visit(&mut target.key)?;
             }
         }
+        UiAction::CloseIdleSessions { sessions } => {
+            for session in sessions {
+                if let Some(key) = &mut session.selection.key {
+                    visit(key)?;
+                }
+            }
+        }
         UiAction::Session { key, .. }
         | UiAction::PrepareSessions { key, .. }
         | UiAction::DiscoverSessions { key, .. } => {
@@ -222,6 +232,8 @@ fn visit_keys(
         | UiAction::CreateResolved { .. }
         | UiAction::Create { .. }
         | UiAction::ManagedSignIn { .. }
+        | UiAction::PrepareIdleSessions { .. }
+        | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::CancelAutomations => {}
     }
     Ok(())

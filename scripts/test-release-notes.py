@@ -91,6 +91,35 @@ class ReleaseNotes(unittest.TestCase):
                             {"OPENAI_API_KEY": "k", "RELEASE_NOTES_MODEL": "chosen"}, transport)
         self.assertEqual([call[2]["model"] for call in calls], ["chosen"])
 
+    def test_the_newest_tier_is_asked_first_and_an_older_model_when_it_fails(self):
+        listed = ["gpt-4o", "gpt-5.5", "gpt-5.5-pro", "gpt-5.5-2026-04-23", "gpt-5.6-sol", "gpt-6-luna",
+                  "gpt-6-astra-healthcare", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol",
+                  "gpt-6.2-sol-healthcare", "gpt-5.4-mini", "gpt-image-2.6-flare", "gpt-realtime-2.1"]
+        listing = {"data": [{"id": name} for name in listed]}
+        self.assertEqual(notes.ranked_models(listing),
+                         ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol",
+                          "gpt-5.5"])
+        self.assertEqual(notes.attempts(notes.ranked_models(listing)),
+                         ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-5.5"])
+        asked = []
+
+        def transport(url, key, payload=None):
+            if url.endswith("/models"):
+                return listing
+            asked.append(payload["model"])
+            if "-" in payload["model"][4:]:
+                raise RuntimeError("HTTP 400 from /chat/completions")
+            return {"choices": [{"message": {"content": json.dumps(GOOD)}}]}
+
+        result = notes.release_notes("v0.1.2", self.build, {"OPENAI_API_KEY": "k"}, transport)
+        self.assertEqual(result, GOOD)
+        self.assertEqual(asked, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-5.5"])
+        # A key that lists no text model costs no request and no release.
+        asked.clear()
+        empty = lambda url, key, payload=None: {"data": [{"id": "gpt-image-2"}]}  # noqa: E731
+        self.assertEqual(notes.release_notes("v0.1.2", self.build, {"OPENAI_API_KEY": "k"}, empty),
+                         notes.release_notes("v0.1.2", self.build, {}))
+
     def test_a_failed_or_unusable_summary_falls_back_to_the_commits(self):
         def failing(url, key, payload=None):
             raise RuntimeError("HTTP 500 from /chat/completions")
@@ -98,7 +127,7 @@ class ReleaseNotes(unittest.TestCase):
         def answering(answer):
             def transport(url, key, payload=None):
                 if url.endswith("/models"):
-                    return {"data": []}
+                    return {"data": [{"id": "gpt-5.5"}]}
                 return {"choices": [{"message": {"content": answer}}]}
             return transport
 
@@ -131,8 +160,8 @@ class ReleaseNotes(unittest.TestCase):
 
         transports = [raising(ConnectionResetError("reset")), raising(OSError("closed")),
                       shaped([], {}), shaped({"data": ["gpt-5"]}, {}),
-                      shaped({"data": []}, {"choices": []}),
-                      shaped({"data": []}, {"choices": [{"message": {"content": None}}]})]
+                      shaped({"data": [{"id": "gpt-5.5"}]}, {"choices": []}),
+                      shaped({"data": [{"id": "gpt-5.5"}]}, {"choices": [{"message": {"content": None}}]})]
         for transport in transports:
             self.assertEqual(
                 notes.release_notes("v0.1.2", self.build, {"OPENAI_API_KEY": "k"}, transport), expected)
@@ -181,7 +210,7 @@ class ReleaseNotes(unittest.TestCase):
 
         def transport(url, key, payload=None):
             if url.endswith("/models"):
-                return {"data": []}
+                return {"data": [{"id": "gpt-5.5"}]}
             sent.append(payload["messages"][1]["content"])
             return {"choices": [{"message": {"content": json.dumps(GOOD)}}]}
 

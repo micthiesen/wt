@@ -64,7 +64,7 @@ A `controller request` that handed the terminal over also has `prepared_ms`
 `why`) is a retry or deferral given up on.
 
 Git reads have no scheduled sweep: rows nothing asked for in 60 seconds are
-re-read a few at a time every 3 seconds. `sweep completed` (`rows`, `of`,
+re-read a few at a time every 3 seconds. `Git change latency: noticed to published` (`n`, `p50_ms`, `p90_ms`, `max_ms`, `slowest`) is once a minute how long routed changes took to reach a published Git read. `sweep completed` (`rows`, `of`,
 `duration_ms`, `cause`: `refresh`, `unrouted change` or `user action`) is a
 read of every row, and `a change that cannot be routed to its checkouts reads
 all of them` names the path that caused one. `walking the watched files has

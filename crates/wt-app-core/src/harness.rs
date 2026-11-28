@@ -28,7 +28,8 @@ use crate::context::AppContext;
 #[path = "session_commands.rs"]
 mod session_commands;
 pub use session_commands::{
-    SessionEnd, forget_claude_session, prepare_session, stop_managed_session,
+    IdleClose, SessionEnd, close_idle_session, forget_claude_session, idle_kind, prepare_session,
+    stop_managed_session,
 };
 pub use session_commands::{picker_entries, picker_slug, visible_harnesses};
 use session_commands::{session_name, slot_name};

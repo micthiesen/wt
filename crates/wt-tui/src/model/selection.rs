@@ -45,6 +45,7 @@ impl Model {
         }
         let first_rows = self.board.rows.is_empty() && !board.rows.is_empty();
         let requested_selection = self.pending_selection.is_some();
+        let defaulted = self.selection_defaulted && !requested_selection;
         let previous_key = self.selected_row().map(|row| row.key.clone());
         let previous_review = self
             .selected_review()
@@ -175,19 +176,22 @@ impl Model {
         {
             self.selected = Some(index);
             self.pending_selection = None;
+            self.selection_defaulted = false;
             // A selection the user asked for is one they must see.
             self.list_free_scroll = false;
         }
-        if first_rows
-            && !requested_selection
-            && previous_key.is_none()
-            && previous_section
-                .as_deref()
-                .is_none_or(|section| section == INBOX_SECTION)
+        if (defaulted
+            || first_rows
+                && !requested_selection
+                && previous_key.is_none()
+                && previous_section
+                    .as_deref()
+                    .is_none_or(|section| section == INBOX_SECTION))
             && let Some(index) = (0..self.item_count())
                 .find(|&index| matches!(self.item(index), Some(VisualItem::Row(_))))
         {
             self.selected = Some(index);
+            self.selection_defaulted = true;
         }
         if self.selected_row().map(|row| row.key.as_str()) != previous_key.as_deref() {
             self.details_scroll = 0;
@@ -384,6 +388,7 @@ impl Model {
 
     pub(super) fn select(&mut self, index: usize) -> InputResult {
         self.pending_selection = None;
+        self.selection_defaulted = false;
         let selected = (self.item_count() > 0).then(|| index.min(self.item_count() - 1));
         let freed = std::mem::take(&mut self.list_free_scroll);
         if self.selected == selected {

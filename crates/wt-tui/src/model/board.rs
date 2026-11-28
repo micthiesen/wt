@@ -147,6 +147,15 @@ pub struct SessionMenuEntry {
     pub state: Option<String>,
     pub is_live: bool,
     pub last_active_ms: Option<i64>,
+    /// A terminal client is attached to the live session, so someone may
+    /// be reading or typing in it.
+    #[serde(default)]
+    pub attached: bool,
+    /// `state` came from the live process's own current status, not from a
+    /// transcript (`wt_harness::HarnessExtras::live_status`). Only such a
+    /// state counts a session as idle.
+    #[serde(default)]
+    pub live_status: bool,
 }
 
 /// A shell or diff terminal and its exact tmux identity.

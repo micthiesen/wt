@@ -235,7 +235,7 @@ version match. The controller provisions its exact native build automatically;
 the streamed host protocol also verifies that exact build before admitting
 commands. Independently installed or older worker launchers do not have to be
 manually updated first. Native wt uses worker protocol 3
-(`WORKER_PROTOCOL_VERSION`) and host-stream protocol 6 (`HOST_PROTOCOL`).
+(`WORKER_PROTOCOL_VERSION`) and host-stream protocol 7 (`HOST_PROTOCOL`).
 Host-stream protocol 2 carries each host's per-source provenance and
 observation stamps. Protocol 3 carries cleanup identities selected from the
 background board; the worker checks confirmed evidence and current hazards
@@ -243,7 +243,9 @@ before removal. Protocol 4 carries concurrent command replies and
 cancellation of read-only preparations. Protocol 5 carries the action catalog
 and the facts the palettes are built from, and `RunAction` carries what its
 palette showed. Protocol 6 carries every host's session pickers, terminals,
-reviewer pool and merge-queue removals. The
+reviewer pool and merge-queue removals. Protocol 7 says, for each session in
+those pickers, whether its state is its live process's own status and whether a
+terminal is attached, and carries the sessions `C` closes as idle. The
 hidden `_snapshot` command returns the versioned worktree snapshot contract;
 it is separate from the human-facing `wt ls --json` output. The worker reads
 development-server state in one batch without running health checks. A per-row

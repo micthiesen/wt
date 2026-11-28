@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use wt_core::{Domain, sanitize_terminal_text};
 use wt_platform::process::CommandSpec;
 use wt_runtime::{
-    Persistence, RefreshPolicy, SourceHandle, SourceSpec, SourceState, Stamp, TaskScope,
+    Persistence, RefreshPolicy, Request, SourceHandle, SourceSpec, SourceState, Stamp, TaskScope,
     derived_channel, leaf_channel,
 };
 use wt_store::RemovedWorktree;
@@ -99,7 +99,10 @@ pub fn start(
                     is_active = *active.borrow_and_update();
                     if is_active {
                         metadata.refresh();
-                        live.refresh();
+                        // Only which checkouts exist matters here, which
+                        // their listing says. A refresh would read the
+                        // status of every one each time the pane opens.
+                        live.request_keys(Request::Refresh, Vec::<String>::new());
                         refresh_needed = true;
                     }
                 }
@@ -138,7 +141,7 @@ pub fn start(
                 continue;
             }
             let Some(live_rows) = live_snapshot.data() else {
-                live.refresh();
+                live.request_keys(Request::Refresh, Vec::<String>::new());
                 continue;
             };
             if metadata_snapshot.data().is_none() {
@@ -242,8 +245,9 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
-                    history.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    history.forward(&demand);
                     continue;
                 }
                 changed = boards.changed() => if changed.is_err() { break; },
@@ -1328,7 +1332,7 @@ mod tests {
             }
         }
         let (metadata, metadata_publisher) = leaf_channel(&scope, spec(Domain::Metadata));
-        let (live, live_publisher) = leaf_channel(&scope, spec(Domain::Git));
+        let (live, mut live_publisher) = leaf_channel(&scope, spec(Domain::Git));
         metadata_publisher.publish_live(metadata_value, Stamp::now());
         live_publisher.publish_live(inventory, Stamp::now());
 
@@ -1364,6 +1368,11 @@ mod tests {
         })
         .await
         .unwrap();
+        // Opening the pane asks Git for its listing, not for a status of
+        // every checkout.
+        let demand = live_publisher.take_demand();
+        assert_eq!(demand.whole, None, "opening history read every checkout");
+        assert_eq!(demand.index, Some(Request::Refresh));
         assert_eq!(
             history.snapshot.snapshot().data().unwrap().rows,
             rows,

@@ -34,8 +34,11 @@ pub(super) fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTar
     let menu_key = session_menu_key(key, target);
     let Some(entries) = board.session_menus.get(&menu_key) else {
         return match row {
-            Some(row) => host_unknown(board, row, "session list"),
-            None => LocalMenu::NotYet("session list not loaded yet".into()),
+            Some(row) => host_unknown(board, row, "session list", Some(wt_core::Domain::Sessions)),
+            None => LocalMenu::NotYet(
+                "session list not loaded yet".into(),
+                Some(wt_core::Domain::Sessions),
+            ),
         };
     };
 
@@ -214,7 +217,7 @@ pub(super) fn stop_terminal_menu(board: &Board, key: &str, target: SessionTarget
         return LocalMenu::Notice("terminal stop requires a worktree".into());
     }
     let Some(terminals) = board.terminals.get(key) else {
-        return host_unknown(board, row, "terminal list");
+        return host_unknown(board, row, "terminal list", Some(wt_core::Domain::Sessions));
     };
     match terminals.iter().find(|terminal| terminal.target == target) {
         Some(terminal) => LocalMenu::modal(stop_terminal_confirm(key, terminal)),
@@ -320,6 +323,8 @@ mod tests {
             state: live.then(|| "Working".into()),
             is_live: live,
             last_active_ms: Some(1),
+            attached: false,
+            live_status: false,
         }
     }
 
@@ -418,15 +423,24 @@ mod tests {
         );
         assert_eq!(
             sessions_menu(&empty, None, SessionTarget::Manager),
-            LocalMenu::NotYet("session list not loaded yet".into())
+            LocalMenu::NotYet(
+                "session list not loaded yet".into(),
+                Some(wt_core::Domain::Sessions)
+            )
         );
         assert_eq!(
             sessions_menu(&unread, Some("one"), SessionTarget::Harness),
-            LocalMenu::NotYet("session list not loaded yet".into())
+            LocalMenu::NotYet(
+                "session list not loaded yet".into(),
+                Some(wt_core::Domain::Sessions)
+            )
         );
         assert_eq!(
             stop_terminal_menu(&unread, "one", SessionTarget::Shell),
-            LocalMenu::NotYet("terminal list not loaded yet".into())
+            LocalMenu::NotYet(
+                "terminal list not loaded yet".into(),
+                Some(wt_core::Domain::Sessions)
+            )
         );
         // A host that cannot be reached is named, not waited for.
         let mut lost = remote(unread.clone());
@@ -597,7 +611,7 @@ mod tests {
         );
         assert!(matches!(
             sessions_menu(&board, None, SessionTarget::Dotfiles),
-            LocalMenu::NotYet(_)
+            LocalMenu::NotYet(..)
         ));
     }
 

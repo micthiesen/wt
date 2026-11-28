@@ -32,6 +32,8 @@ pub struct BoardSources {
     pub perf: crate::perf_source::PerfCommands,
     pub hard_refresh: crate::hard_refresh::HardRefreshCommands,
     pub review_requests: crate::review_requests::ReviewRequests,
+    /// What an action's own effect rereads.
+    pub actions: crate::action_source::ActionLeaves,
 }
 
 /// The config warnings no earlier start has reported. A warning stands until
@@ -135,7 +137,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         dev_status: dev.status.as_ref().map(|status| status.view()),
         manager_sessions: sessions.discoveries.view(),
     };
-    let board = crate::action_source::overlay(
+    let (board, action_leaves) = crate::action_source::overlay(
         scope,
         context,
         issues.board,
@@ -261,6 +263,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         perf: perf.commands,
         hard_refresh,
         review_requests,
+        actions: action_leaves,
     }
 }
 
@@ -299,10 +302,11 @@ fn project(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    local.refresh();
-                    activity.refresh();
+                    let demand = publisher.take_demand();
+                    local.forward(&demand);
+                    activity.forward(&demand);
                     // The GitHub leaf skips until Git inventory is confirmed.
-                    github.refresh();
+                    github.forward(&demand);
                     continue;
                 }
                 changed = local_updates.changed() => {

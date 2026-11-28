@@ -25,9 +25,13 @@ is about>`) that links the GitHub release and carries its notes.
 - The title and notes cover every commit since the previous stable tag.
   `scripts/release-notes.py` writes them in the publish job. With the
   `OPENAI_API_KEY` secret it sends those commit messages to a model for a
-  summary: the newest plain `gpt-N` the key lists, or the one the repository
-  variable `RELEASE_NOTES_MODEL` names. Without the key, or when the call or
-  its answer fails a check, it assembles the notes from the messages: the
+  summary: the newest general text model the key lists (`gpt-N.M`, alone or
+  with one tier word such as `gpt-6.2-sol`; the job log names what the key
+  lists), or the one the repository variable `RELEASE_NOTES_MODEL` names.
+  When the newest gives no usable summary the next newest is asked, three at
+  most, then the newest name with no tier word. Without the key, when the
+  key lists no such model, or when every answer fails a check, it assembles
+  the notes from the messages: the
   release commit's summary and bullets, then the subject of each other
   commit. The script never fails the publish job: any failure falls back to
   the commit messages, or to no notes. It strips rule lines, neutralizes

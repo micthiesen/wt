@@ -437,9 +437,7 @@ async fn run_inner<'a>(
                             send_background(&mut model, outbox);
                             // A palette entry the board cannot offer yet asks
                             // the sources to read again.
-                            if std::mem::take(&mut model.refresh_requested) {
-                                source.refresh();
-                            }
+                            std::mem::take(&mut model.reread).send(&source);
                             if model.toast.is_some() && model.toast != toast_before {
                                 // Input-side feedback ("nothing needs you") expires
                                 // like any other toast.
@@ -807,9 +805,7 @@ fn apply_reply(
     let perf_was_open = model.show_perf;
     let handoff = model.reply(reply);
     send_background(model, outbox);
-    if std::mem::take(&mut model.refresh_requested) {
-        source.refresh();
-    }
+    std::mem::take(&mut model.reread).send(source);
     send_follow_up(model, outbox);
     if history_was_open && !model.history.active {
         publish_view(outbox, &crate::UiAction::SetHistoryActive { active: false });

@@ -59,6 +59,69 @@ pub enum ToastTone {
     Failed,
 }
 
+/// A read the model asks of the sources: everything, or only the domains
+/// (and, for Git, the checkouts) whose data it lacks. A menu that waits for
+/// GitHub then reads GitHub, not the status of every checkout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reread {
+    #[default]
+    Nothing,
+    Everything,
+    Domains(
+        std::collections::BTreeMap<wt_core::Domain, Option<std::collections::BTreeSet<String>>>,
+    ),
+}
+
+impl Reread {
+    pub(crate) fn everything(&mut self) {
+        *self = Self::Everything;
+    }
+
+    /// Ask for `domain`: the named rows, or all of it when `rows` is `None`.
+    pub(crate) fn domain(&mut self, domain: wt_core::Domain, rows: Option<Vec<String>>) {
+        let domains = match self {
+            Self::Everything => return,
+            Self::Nothing => {
+                *self = Self::Domains(Default::default());
+                let Self::Domains(domains) = self else { return };
+                domains
+            }
+            Self::Domains(domains) => domains,
+        };
+        let entry = domains
+            .entry(domain)
+            .or_insert_with(|| Some(Default::default()));
+        match (entry, rows) {
+            (Some(known), Some(rows)) => known.extend(rows),
+            (entry, _) => *entry = None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> bool {
+        *self != Self::Nothing
+    }
+
+    /// Send the read, through the board's source pipeline.
+    pub(crate) fn send(self, source: &wt_runtime::SourceHandle<Board>) {
+        match self {
+            Self::Nothing => {}
+            Self::Everything => {
+                source.refresh();
+            }
+            Self::Domains(domains) => {
+                for (domain, rows) in domains {
+                    source.request_domain(
+                        wt_runtime::Request::Refresh,
+                        domain,
+                        rows.map(|rows| rows.into_iter().collect()),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The request currently owning foreground feedback. This tracks transport
 /// completion, not optimistic board data (which belongs exclusively to Pending).
 pub(crate) struct PendingRequest {
@@ -118,8 +181,8 @@ pub struct Model {
     pub(crate) background: Vec<UiAction>,
     /// A palette entry waiting for GitHub to confirm its row's branch.
     pub(crate) palette_wait: Option<palette::PaletteWait>,
-    /// The sources should refresh because a commit found changed state.
-    pub(crate) refresh_requested: bool,
+    /// What the sources are asked to read again once this input is handled.
+    pub(crate) reread: Reread,
     pub board: Arc<Board>,
     pub source_state: SourceState,
     pub selected: Option<usize>,
@@ -132,6 +195,9 @@ pub struct Model {
     /// their replies may speak over the request in flight; a background
     /// read's never does.
     pub(crate) begun: std::collections::VecDeque<u64>,
+    /// The actions of the latest requests begun, as many as `begun` keeps:
+    /// what a stale refusal refused, for the read it asks.
+    pub(crate) begun_actions: std::collections::VecDeque<(u64, UiAction)>,
     /// The failure of an earlier request, said while another was in flight
     /// and kept beside that request's feedback until the user acts again.
     pub(crate) earlier_failure: Option<String>,
@@ -166,6 +232,10 @@ pub struct Model {
     pub yank: Option<usize>,
     pub toast: Option<(String, ToastTone)>,
     pub pending_selection: Option<String>,
+    /// The cursor is where wt put it when rows first arrived, and nothing
+    /// has chosen a row since. Rows read one by one land in an interim
+    /// order, so such a cursor follows the top rather than the row.
+    pub(crate) selection_defaulted: bool,
     pub(crate) last_section_target: Option<Option<String>>,
     pub(crate) items: Vec<VisualItem>,
     /// Extra close key and periodic refresh request of the open Log overlay.
@@ -229,7 +299,7 @@ impl Default for Model {
             last_menu: None,
             background: Vec::new(),
             palette_wait: None,
-            refresh_requested: false,
+            reread: Reread::default(),
             source_state: SourceState::Empty,
             selected: None,
             offset: 0,
@@ -238,6 +308,7 @@ impl Default for Model {
             ui_generation: 0,
             pending_request: None,
             begun: Default::default(),
+            begun_actions: Default::default(),
             earlier_failure: None,
             pr_chord: None,
             help: false,
@@ -262,6 +333,7 @@ impl Default for Model {
             yank: None,
             toast: None,
             pending_selection: None,
+            selection_defaulted: false,
             last_section_target: None,
             items: Vec::new(),
             log_close_key: None,

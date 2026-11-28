@@ -422,7 +422,7 @@ fn checks_the_board_does_not_show_failing_are_answered_without_a_host() {
         // loaded asks every source again. A pull request the last read did
         // not find may have been opened since: only that branch is read
         // again, not the whole board with its Git sweep.
-        assert_eq!(std::mem::take(&mut model.refresh_requested), refreshes);
+        assert_eq!(std::mem::take(&mut model.reread).asked(), refreshes);
         let read = UiAction::ReadPullRequest { key: "one".into() };
         assert_eq!(
             std::mem::take(&mut model.background),
@@ -466,7 +466,7 @@ fn github_keys_never_wait_on_a_host_for_a_row_without_a_shown_pr() {
             }));
             assert_eq!(ch(&mut model, letter), InputResult::Draw, "{letter}");
             assert_eq!(model.toast, Some((said.into(), ToastTone::Notice)));
-            assert_eq!(std::mem::take(&mut model.refresh_requested), refreshes);
+            assert_eq!(std::mem::take(&mut model.reread).asked(), refreshes);
             assert_eq!(model.background.len(), usize::from(!refreshes));
             // Nothing is in flight, so the next key is the board's.
             assert!(model.pending_request.is_none());
@@ -541,7 +541,10 @@ fn the_reviewer_picker_opens_from_the_board_and_a_stale_commit_reopens_it() {
         ui_generation: Some(generation),
         ..UiReply::stale("the requested reviewer list changed; reopen the picker")
     });
-    assert!(model.refresh_requested);
+    assert_eq!(
+        model.reread,
+        crate::model::Reread::Domains([(wt_core::Domain::Github, None)].into())
+    );
     let Interaction::Reviewers(picker) = &model.interaction else {
         panic!("a stale commit reopens the picker")
     };
@@ -601,6 +604,8 @@ fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
                 state: Some("working".into()),
                 is_live: true,
                 last_active_ms: None,
+                attached: false,
+                live_status: false,
             }],
         )]
         .into(),
@@ -1414,7 +1419,7 @@ fn with_github_off_the_pr_keys_and_the_palette_say_so() {
             Some((off.into(), ToastTone::Notice)),
             "{letter}"
         );
-        assert!(!model.refresh_requested, "{letter} asked for a read");
+        assert!(!model.reread.asked(), "{letter} asked for a read");
         assert!(model.pending_request.is_none());
     }
     // The palette gives one reason for the one fact.
@@ -1445,14 +1450,14 @@ fn with_github_off_the_pr_keys_and_the_palette_say_so() {
     for _ in 0..index {
         ch(&mut model, 'j');
     }
-    model.refresh_requested = false;
+    model.reread = Default::default();
     assert_eq!(model.input(key(KeyCode::Enter), 20), InputResult::Draw);
     assert!(matches!(model.interaction, Interaction::Picker(_)));
     assert!(
         model.palette_wait.is_none(),
         "it waits for a read that never comes"
     );
-    assert!(!model.refresh_requested);
+    assert!(!model.reread.asked());
     assert!(model.toast.as_ref().unwrap().0.ends_with(off));
 }
 
@@ -1716,3 +1721,102 @@ async fn a_reopened_confirmation_waits_for_a_board_newer_than_the_one_refused() 
 
 const STILL_READING_LINE: &str =
     "Reading what changed. This updates, and takes Enter, in a moment.";
+
+/// `C` on a folded section opens the scope picker from the board, `C`
+/// again takes the section, and the confirmation commits the sessions it
+/// listed by their tmux identity. From a row, its own section comes first.
+#[test]
+fn closing_idle_sessions_goes_from_the_section_under_the_cursor_to_a_witnessed_commit() {
+    let mut shown = sessions(None);
+    {
+        let board = shown.test_data_mut();
+        board.rows.push(row("two"));
+        let entry = board.session_menus["one"][0].clone();
+        board.session_menus.insert(
+            "two".into(),
+            vec![crate::SessionMenuEntry {
+                state: Some("Waiting".into()),
+                live_status: true,
+                selection: crate::SessionSelection {
+                    key: Some("two".into()),
+                    ..entry.selection.clone()
+                },
+                ..entry
+            }],
+        );
+        board.sections = vec![
+            BoardSection {
+                key: "\0inbox".into(),
+                title: "Inbox".into(),
+                folded: false,
+                rows: vec![0],
+            },
+            BoardSection {
+                key: "Shipped".into(),
+                title: "Shipped".into(),
+                folded: true,
+                rows: vec![1],
+            },
+        ];
+    }
+    let mut model = Model::default();
+    model.apply(shown);
+    let shift = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::SHIFT);
+    // On the row in the Inbox, its section is offered first.
+    assert_eq!(model.input(shift('C'), 20), InputResult::Draw);
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!("the scope picker opens at the keypress")
+    };
+    assert_eq!(picker.options[0].label, "in Inbox");
+    assert_eq!(
+        picker.options[0].detail.as_deref(),
+        Some("none idle · 1 kept")
+    );
+    assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
+    // On the folded section's header, `C C` takes that section.
+    ch(&mut model, 'j');
+    assert!(model.selected_row().is_none());
+    model.input(shift('C'), 20);
+    assert_eq!(model.input(shift('C'), 20), InputResult::Draw);
+    let Interaction::Confirm(confirm) = &model.interaction else {
+        panic!("the confirmation opens from the board")
+    };
+    assert_eq!(confirm.title, "Close 1 idle agent session in Shipped?");
+    let InputResult::Action(UiAction::CloseIdleSessions { sessions }) =
+        model.input(key(KeyCode::Enter), 20)
+    else {
+        panic!("the confirmation commits the sessions it listed")
+    };
+    let [session] = sessions.as_slice() else {
+        panic!("{sessions:?}")
+    };
+    assert_eq!(session.selection.key.as_deref(), Some("two"));
+    assert_eq!(session.selection.live_slot.as_ref().unwrap().id, "$1");
+    assert_eq!(session.seen, crate::Seen(crate::IdleKind::Finished));
+}
+
+/// With no section under the cursor the picker offers only the board, and
+/// `C C` does not widen to it: that takes `a`.
+#[test]
+fn closing_idle_sessions_never_widens_to_the_board_on_c_c() {
+    let mut model = Model::default();
+    model.apply(sessions(None));
+    let shift = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::SHIFT);
+    model.input(shift('C'), 20);
+    assert_eq!(model.input(shift('C'), 20), InputResult::Draw);
+    assert!(
+        matches!(model.interaction, Interaction::Picker(_)),
+        "C C chose the whole board"
+    );
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("no section here; a closes idle sessions on the whole board")
+    );
+    // The letter is an explicit choice. Nothing here is idle on its own
+    // live status, so the board answers with what it keeps.
+    assert_eq!(ch(&mut model, 'a'), InputResult::Draw);
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("No idle agent sessions on the board; keeping 1 working")
+    );
+}

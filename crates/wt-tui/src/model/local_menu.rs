@@ -77,10 +77,13 @@ impl Model {
                 self.local_menu = None;
                 self.toast = Some((text, ToastTone::Notice));
             }
-            LocalMenu::NotYet(text) => {
+            LocalMenu::NotYet(text, lacks) => {
                 self.local_menu = None;
                 self.toast = Some((text, ToastTone::Notice));
-                self.refresh_requested = true;
+                match lacks {
+                    Some(domain) => self.reread.domain(domain, None),
+                    None => self.reread.everything(),
+                }
             }
             LocalMenu::Ask { text, read } => {
                 self.local_menu = None;
@@ -342,7 +345,7 @@ impl Model {
                 }
             }
             // What it asked about is gone from the newer board.
-            Menu::Local(LocalMenu::Notice(text) | LocalMenu::NotYet(text))
+            Menu::Local(LocalMenu::Notice(text) | LocalMenu::NotYet(text, _))
             | Menu::Local(LocalMenu::Ask { text, .. }) => {
                 self.toast = Some((text.clone(), ToastTone::Notice));
                 self.interaction = Interaction::None;

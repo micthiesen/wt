@@ -69,6 +69,10 @@ pub(crate) fn select(model: &mut Model, event: MouseEvent, area: Rect) -> bool {
             redraw
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            // The user is reading what is on screen: a cursor wt placed
+            // stops following the top, so the pane does not change under
+            // the drag.
+            model.selection_defaulted = false;
             let Some(selection) = &mut model.mouse_selection else {
                 return false;
             };

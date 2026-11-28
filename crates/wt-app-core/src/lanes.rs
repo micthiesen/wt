@@ -70,6 +70,9 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         // It owns only the checkouts it removes; unrelated work proceeds.
         return cleanup_lane(action, None);
     }
+    if let Some(lane) = idle_close_lane(action, None)? {
+        return Ok(lane);
+    }
     let (host, action, _) = crate::host_routing::resolve(action.clone())?;
     if action.is_preparation() {
         // Menu ownership stays in UiAction::menu, not in the scheduler.
@@ -126,6 +129,8 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         | A::PrepareSessions { .. }
         | A::PrepareHarnesses { .. }
         | A::PrepareStopTerminal { .. }
+        | A::PrepareIdleSessions { .. }
+        | A::PrepareCloseIdleSessions { .. }
         | A::GithubFailedChecks { .. } => unreachable!("menu declaration handles preparations"),
         A::Create { .. } | A::CreateResolved { .. } => Lane::Creation(host),
         A::Remove { key, .. } | A::DismissFailedRemoval { key, .. } => Lane::Removal(host, key),
@@ -160,7 +165,46 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         A::CleanupTargets { .. } => {
             unreachable!("cleanup lanes are resolved before host routing")
         }
+        A::CloseIdleSessions { .. } => {
+            unreachable!("idle-close lanes are resolved before host routing")
+        }
     })
+}
+
+/// Closing idle sessions is one confirmation that may name sessions on
+/// several hosts. The host owning them all takes it as a session stop with
+/// no single checkout; the controller only routes each host its share,
+/// which that host's worker schedules in this lane on its own side.
+fn idle_close_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result<Option<Lane>> {
+    let sessions = match action {
+        wt_tui::UiAction::OnHost { host, action } => {
+            if matches!(**action, wt_tui::UiAction::OnHost { .. }) {
+                anyhow::bail!("nested host routing is not allowed");
+            }
+            return idle_close_lane(action, host.as_deref());
+        }
+        wt_tui::UiAction::CloseIdleSessions { sessions } => sessions,
+        _ => return Ok(None),
+    };
+    let mut hosts = BTreeSet::new();
+    for key in sessions
+        .iter()
+        .filter_map(|session| session.selection.key.as_deref())
+    {
+        hosts.insert(
+            match wt_core::parse_worktree_ledger_key(key)
+                .ok_or_else(|| anyhow::anyhow!("invalid worktree identity {key:?}"))?
+            {
+                wt_core::WorktreeRef::Local { .. } => explicit.map(str::to_owned),
+                wt_core::WorktreeRef::Remote { host, .. } => Some(host),
+            },
+        );
+    }
+    let host = match hosts.len() {
+        1 => hosts.pop_first().flatten(),
+        _ => None,
+    };
+    Ok(Some(Lane::SessionControl(host, None)))
 }
 
 /// [`lane_for`], with the board the request was made against. A restack then
@@ -1043,5 +1087,48 @@ mod tests {
         // A prompt for the manager or a slot holds no checkout in place.
         assert!(!lanes_conflict(&Lane::Action(None, None), &removal("row")));
         assert!(lanes_conflict(&Lane::Action(None, None), &Lane::Host(None)));
+    }
+
+    #[test]
+    fn closing_idle_sessions_takes_its_hosts_session_lane_without_a_checkout() {
+        let idle = |key: &str| wt_tui::IdleSession {
+            selection: wt_tui::SessionSelection {
+                key: Some(key.into()),
+                target: SessionTarget::Harness,
+                harness: wt_core::HarnessId::Claude,
+                session_id: Some("id".into()),
+                live_slot: None,
+                managed_name: None,
+                mode: wt_tui::SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            seen: wt_tui::Seen(wt_tui::IdleKind::Finished),
+        };
+        let close = |keys: &[String]| {
+            lane_for(&UiAction::CloseIdleSessions {
+                sessions: keys.iter().map(|key| idle(key)).collect(),
+            })
+            .unwrap()
+        };
+        let remote = wt_core::remote_worktree_ledger_key("builder", "one");
+        assert_eq!(
+            close(&["one".into(), "two".into()]),
+            Lane::SessionControl(None, None)
+        );
+        assert_eq!(
+            close(std::slice::from_ref(&remote)),
+            Lane::SessionControl(Some("builder".into()), None)
+        );
+        // Several hosts: each host's worker schedules its own share.
+        assert_eq!(
+            close(&["one".into(), remote]),
+            Lane::SessionControl(None, None)
+        );
+        // It holds no checkout, so removal elsewhere is not held up.
+        assert!(!lanes_conflict(
+            &Lane::SessionControl(None, None),
+            &removal("one")
+        ));
     }
 }

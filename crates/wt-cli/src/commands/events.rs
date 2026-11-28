@@ -354,7 +354,12 @@ pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
                     "GitHub events agent belongs to another configuration; run `wt events restart` there"
                 ),
                 events::Reconciled::Restarted { build } => {
-                    println!("restarted GitHub events daemon on build {build}")
+                    match events::running_daemon(context).await {
+                        Some(daemon) => {
+                            println!("restarted GitHub events daemon on build {build}: {daemon}")
+                        }
+                        None => println!("restarted GitHub events daemon on build {build}"),
+                    }
                 }
             }
             Ok(0)

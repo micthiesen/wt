@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use wt_core::Domain;
+
 use super::{InputResult, Interaction, Model, ToastTone};
 use crate::menus::palette::{self, Scope};
 use crate::{
@@ -65,10 +67,10 @@ impl Model {
         if let (Some(reason), ActionSurface::Slot { target }) =
             (scope.slot_blocked(surface), surface)
         {
-            return self.unavailable(format!(
-                "{} slot unavailable: {reason}",
-                crate::slot_name(*target)
-            ));
+            return self.unavailable(
+                format!("{} slot unavailable: {reason}", crate::slot_name(*target)),
+                Some(None),
+            );
         }
         match (surface, id) {
             (ActionSurface::Row { key }, AUTO_MERGE_ACTION_ID) => {
@@ -77,7 +79,8 @@ impl Model {
                     if scope.display.github_off {
                         return self.github_off("merge when ready");
                     }
-                    return self.unavailable("merge when ready: no PR".into());
+                    return self
+                        .unavailable("merge when ready: no PR".into(), Some(Some(Domain::Github)));
                 }
                 // The direction comes from what the palette showed.
                 let armed = pr.is_some_and(|pr| pr.auto_merge_armed || pr.merge_queue.is_some());
@@ -100,7 +103,7 @@ impl Model {
             _ => {}
         }
         let Some(entry) = scope.display.actions.entry(surface, id) else {
-            return self.unavailable("that action is no longer available".into());
+            return self.unavailable("that action is no longer available".into(), Some(None));
         };
         match palette::blocker(entry, surface, scope.facts()) {
             Some(Blocker::PrUnconfirmed) if scope.display.github_off => {
@@ -113,7 +116,7 @@ impl Model {
                     until: Instant::now() + GITHUB_WAIT,
                     generation: self.ui_generation,
                 });
-                self.refresh_requested = true;
+                self.reread.domain(Domain::Github, None);
                 let branch = scope.row.map_or("its branch", |row| row.branch.as_str());
                 self.toast = Some((
                     format!(
@@ -127,16 +130,22 @@ impl Model {
                     keep_open: true,
                 }
             }
-            Some(blocker) => self.unavailable(format!("{}: {}", entry.name, blocker.reason())),
+            Some(blocker) => self.unavailable(
+                format!("{}: {}", entry.name, blocker.reason()),
+                blocker.lacks(),
+            ),
             None => {
                 let seen = scope.seen(entry);
                 if entry.needs_pr() && scope.row.is_some() && seen.0.pr.is_none() {
                     // Its host would refuse a run for a pull request the
                     // board has not shown.
-                    return self.unavailable(format!(
-                        "{}: the board does not show its pull request yet",
-                        entry.name
-                    ));
+                    return self.unavailable(
+                        format!(
+                            "{}: the board does not show its pull request yet",
+                            entry.name
+                        ),
+                        Some(Some(Domain::Github)),
+                    );
                 }
                 Pick::close(self.proceed(surface, entry, None, seen, scope.state))
             }
@@ -211,9 +220,15 @@ impl Model {
     }
 
     /// An entry the palette lists as unavailable was chosen. The sources
-    /// are asked again, in case the board is behind what the person knows.
-    fn unavailable(&mut self, text: String) -> Pick {
-        self.refresh_requested = true;
+    /// are asked again, in case the board is behind what the person knows:
+    /// `lacks` is the domain that could lift it (`Some(None)` when that is
+    /// not known), `None` when no read can.
+    fn unavailable(&mut self, text: String, lacks: Option<Option<Domain>>) -> Pick {
+        match lacks {
+            Some(Some(domain)) => self.reread.domain(domain, None),
+            Some(None) => self.reread.everything(),
+            None => {}
+        }
         self.toast = Some((text, ToastTone::Notice));
         Pick {
             result: InputResult::Draw,

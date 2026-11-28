@@ -1154,11 +1154,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let section = crate::BoardSection {
-            rows: vec![0],
-            ..Default::default()
-        };
-        let details = details::section_rollup_lines(&section, &[&row])
+        let details = details::section_rollup_lines(&[&row])
             .into_iter()
             .map(|line| {
                 line.spans
@@ -1166,9 +1162,13 @@ mod tests {
                     .map(|span| span.content.to_string())
                     .collect::<String>()
             })
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(details.contains("api: waiting for review"));
+            .collect::<Vec<_>>();
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains("api  waiting for review")),
+            "{details:?}"
+        );
     }
 
     #[test]

@@ -45,11 +45,14 @@ pub use opencode::{
     opencode_display_title,
 };
 pub use output::{HarnessOutputKind, HarnessOutputLine, HarnessOutputTarget, HarnessOutputUpdate};
-pub use pi::{PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome, PiStatus};
+pub use pi::{
+    PI_SEND_LOCK_PREFIX, PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome,
+    PiStatus,
+};
 pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, HarnessTarget};
 pub use status::{DerivedState, derive_session_state, registry_status_to_state};
 pub use types::{
-    DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, SessionSummary,
-    SessionSummarySource, SpawnCommand,
+    DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCloseOutcome,
+    LiveWitness, SessionSummary, SessionSummarySource, SpawnCommand,
 };
 pub use wt_core::HarnessId;

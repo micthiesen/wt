@@ -6,6 +6,7 @@
 # warmed main commit then recompiles only what changed since. This must build
 # with the same toolchain, profile, Cargo environment, and shared-key as the
 # package job in release.yml, or the tag restores a cache it cannot reuse.
+# Neither build sees SOURCE_DATE_EPOCH (see docs/ci.md, rule 3).
 name: Release cache
 
 on:

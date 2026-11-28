@@ -135,16 +135,17 @@ pub async fn cleanup_targets(
 
 /// What the owning hosts answered, folded into the one reply the pending
 /// removal settles on. Each host classified its own write; this only combines
-/// those answers and never upgrades an ambiguous one.
+/// those answers and never upgrades an ambiguous one. Closing idle sessions
+/// on several hosts folds its answers the same way.
 #[derive(Default)]
-struct CleanupSummary {
-    failed: bool,
-    uncertain: bool,
+pub(crate) struct CleanupSummary {
+    pub(crate) failed: bool,
+    pub(crate) uncertain: bool,
     accepted: bool,
 }
 
 impl CleanupSummary {
-    fn record(&mut self, reply: &UiReply) {
+    pub(crate) fn record(&mut self, reply: &UiReply) {
         if reply.failed {
             self.failed = true;
             return;
@@ -156,7 +157,7 @@ impl CleanupSummary {
         }
     }
 
-    fn reply(self, message: String) -> UiReply {
+    pub(crate) fn reply(self, message: String) -> UiReply {
         if self.failed {
             return UiReply {
                 message,

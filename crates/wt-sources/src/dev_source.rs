@@ -118,8 +118,9 @@ fn project(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
-                    dev.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    dev.forward(&demand);
                     continue;
                 }
                 changed = local_updates.changed() => {

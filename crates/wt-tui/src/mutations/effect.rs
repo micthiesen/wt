@@ -50,6 +50,29 @@ impl Effect {
 }
 
 impl UiAction {
+    /// What a stale refusal of this action may have been about beyond the
+    /// domains its effect writes: the facts its commit's witness carried.
+    /// A palette run is refused when the pull request or the checkout the
+    /// palette showed changed; a removal or a restack when the branch's
+    /// landing, its base or the advertised origin did.
+    pub fn witnessed(&self) -> &'static [Domain] {
+        match self {
+            UiAction::OnHost { action, .. } => action.witnessed(),
+            UiAction::RunAction { .. } => &[Domain::Github, Domain::Git],
+            UiAction::Restack { .. } => &[Domain::Github, Domain::Git, Domain::Metadata],
+            UiAction::Remove { .. }
+            | UiAction::CleanupTargets { .. }
+            | UiAction::DismissFailedRemoval { .. }
+            | UiAction::RestoreRemoved { .. } => &[
+                Domain::Github,
+                Domain::Git,
+                Domain::Origin,
+                Domain::Metadata,
+            ],
+            _ => &[],
+        }
+    }
+
     /// The effect of this action given the board the user is looking at.
     /// Direction-dependent actions (toggles) resolve against that board, so
     /// the request carries what the user saw rather than what the host's
@@ -134,6 +157,8 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareSessions { .. }
         | UiAction::PrepareHarnesses { .. }
         | UiAction::PrepareStopTerminal { .. }
+        | UiAction::PrepareIdleSessions { .. }
+        | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::DiscoverSessions { .. }
         | UiAction::ReadPullRequest { .. } => Effect::ReadOnly,
         // Credentials and any resumed action are handled by the interactive
@@ -374,6 +399,26 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         }
         UiAction::StopSession { .. } => {
             unprojected(host, None, "stopping session", &[Domain::Sessions])
+        }
+        UiAction::CloseIdleSessions { sessions } => {
+            // Settle on a read of the host that owns them when one host
+            // does; a close spanning hosts settles on this one's.
+            let mut hosts = sessions.iter().map(|session| {
+                match session
+                    .selection
+                    .key
+                    .as_deref()
+                    .and_then(wt_core::parse_worktree_ledger_key)
+                {
+                    Some(wt_core::WorktreeRef::Remote { host, .. }) => Some(host),
+                    _ => host.clone(),
+                }
+            });
+            let owner = match hosts.next() {
+                Some(first) if hosts.all(|other| other == first) => first,
+                _ => host.clone(),
+            };
+            unprojected(&owner, None, "closing idle sessions", &[Domain::Sessions])
         }
     }
 }

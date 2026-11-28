@@ -12,6 +12,7 @@ pub mod deploys;
 pub mod events;
 pub mod fork_base;
 pub mod host_cleanup;
+pub mod host_facts;
 pub mod install;
 pub mod lifecycle_ops;
 pub mod maintenance;

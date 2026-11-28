@@ -522,6 +522,11 @@ impl Model {
                         ConfirmAction::CleanupTargets { targets } => UiAction::CleanupTargets {
                             targets: targets.clone(),
                         },
+                        ConfirmAction::CloseIdleSessions { sessions } => {
+                            UiAction::CloseIdleSessions {
+                                sessions: sessions.clone(),
+                            }
+                        }
                     });
                 }
                 self.interaction = interaction;
@@ -666,12 +671,32 @@ impl Model {
                     PickerAction::Section { .. } => KeyCode::Char('l'),
                     PickerAction::Output { .. } => KeyCode::Char('\''),
                     PickerAction::Sessions { .. } => KeyCode::Char(';'),
+                    PickerAction::IdleSessions => KeyCode::Char('C'),
                 };
                 let pick = if matches!(picker.action, PickerAction::Actions { .. }) {
                     direct.or(quick_pick)
                 } else {
                     quick_pick.or(direct)
                 };
+                // `C C` means this section. With no section under the cursor
+                // the board is all that is offered, and widening to it takes
+                // its own letter.
+                if matches!(picker.action, PickerAction::IdleSessions)
+                    && pick.is_none()
+                    && code == opener
+                    && picker
+                        .options
+                        .get(picker.selected)
+                        .and_then(|option| option.value.as_deref())
+                        == Some(crate::IdleScope::Board.value().as_str())
+                {
+                    self.interaction = interaction;
+                    self.toast = Some((
+                        "no section here; a closes idle sessions on the whole board".into(),
+                        ToastTone::Notice,
+                    ));
+                    return InputResult::Draw;
+                }
                 // Enter or the opener re-press confirms; Space never does.
                 let chosen = pick.or_else(|| {
                     (code == KeyCode::Enter || code == opener).then_some(picker.selected)
@@ -739,6 +764,18 @@ impl Model {
                         host: option.value,
                         action: action.clone(),
                     }),
+                    PickerAction::IdleSessions => {
+                        match option
+                            .value
+                            .as_deref()
+                            .and_then(crate::IdleScope::from_value)
+                        {
+                            Some(scope) => {
+                                InputResult::Action(UiAction::PrepareCloseIdleSessions { scope })
+                            }
+                            None => InputResult::Draw,
+                        }
+                    }
                     PickerAction::ActionArg { surface, id, seen } => {
                         if let Some(value) = option.value {
                             self.action_arg(surface, id, seen.clone(), value)

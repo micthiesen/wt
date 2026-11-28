@@ -818,12 +818,42 @@ pub async fn agent_mutation(context: &AppContext, action: &str) -> Result<i32> {
         let build = agent_build(&context.home).await;
         wait_for_new_daemon(context, &build, old_pid, Duration::from_secs(10)).await?;
     }
-    println!(
-        "{} {}",
-        if verb == "load" { "started" } else { "stopped" },
-        LAUNCHD_LABEL
-    );
+    if verb != "load" {
+        println!("stopped {LAUNCHD_LABEL}");
+        return Ok(0);
+    }
+    if action != "restart" {
+        // launchctl returns before the daemon has written its state.
+        let build = agent_build(&context.home).await;
+        let _ = wait_for_new_daemon(context, &build, None, Duration::from_secs(3)).await;
+    }
+    match running_daemon(context).await {
+        Some(daemon) => println!("started {LAUNCHD_LABEL}: {daemon}"),
+        None => println!("started {LAUNCHD_LABEL}"),
+    }
     Ok(0)
+}
+
+/// The live daemon's version, build and pid, for a command that just started
+/// it: which build answers is otherwise a second command away.
+pub async fn running_daemon(context: &AppContext) -> Option<String> {
+    let state = wt_events::read_state(&events_directory(&context.config))
+        .await
+        .ok()
+        .flatten()
+        .filter(daemon_alive)?;
+    let build = state.writer_sha.as_deref()?;
+    let version = state
+        .writer_version
+        .as_deref()
+        .filter(|_| state.writer_version_sha == state.writer_sha);
+    let pid = state
+        .pid
+        .map_or(String::new(), |pid| format!(", pid {pid}"));
+    Some(match version {
+        Some(version) => format!("wt {version} ({build}){pid}"),
+        None => format!("build {build}{pid}"),
+    })
 }
 
 async fn install_agent_locked(context: &AppContext, plist: &Path) -> Result<()> {

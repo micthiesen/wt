@@ -20,6 +20,32 @@ pub struct HarnessExtras {
     pub session_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_percent: Option<u8>,
+    /// `derived_state` was read just now from the live process's own status:
+    /// Claude Code's registry entry for this very conversation, a thread the
+    /// Codex app-server has loaded, Pi's control socket. A state read from a
+    /// transcript alone, or one restored from a saved snapshot, leaves this
+    /// false. Only this evidence may call a running session idle.
+    #[serde(default, skip_serializing)]
+    pub live_status: bool,
+}
+
+/// The live tmux session a person was shown, which a close must still find.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveWitness {
+    pub tmux_id: String,
+    pub created_at: i64,
+}
+
+/// What closing one session shown as idle did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IdleCloseOutcome {
+    /// Closed; `asking` when it was waiting on a question or approval
+    /// rather than having finished its turn.
+    Closed { asking: bool },
+    /// It had ended before it was reached.
+    Gone,
+    /// Left running, and why.
+    Kept(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

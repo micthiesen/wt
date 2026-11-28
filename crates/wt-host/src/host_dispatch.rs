@@ -22,6 +22,26 @@ pub async fn execute(
     if let UiAction::CleanupTargets { targets } = command {
         return Ok(crate::fleet_cleanup::cleanup_targets(fleet, targets, hold).await);
     }
+    // The same for closing idle sessions: each host gets the sessions it
+    // owns through the normal path, which waits for a remote to connect.
+    let command = match command {
+        UiAction::CloseIdleSessions { sessions } => {
+            let mut groups = idle_session_groups(sessions);
+            if groups.len() > 1 {
+                return Ok(Box::pin(close_idle_on_hosts(
+                    context, fleet, groups, replies, shutdown, hold,
+                ))
+                .await);
+            }
+            UiAction::CloseIdleSessions {
+                sessions: groups
+                    .pop_first()
+                    .map(|(_, group)| group)
+                    .unwrap_or_default(),
+            }
+        }
+        command => command,
+    };
     let (host, action, _) = wt_app_core::host_routing::resolve(command)?;
     if let UiAction::SetPerf {
         active,
@@ -574,6 +594,74 @@ async fn managed_sign_in(
     .await
 }
 
+/// Sessions an idle-close confirmation showed, by the host that owns them.
+fn idle_session_groups(
+    sessions: Vec<wt_tui::IdleSession>,
+) -> std::collections::BTreeMap<Option<String>, Vec<wt_tui::IdleSession>> {
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for session in sessions {
+        let host = match session
+            .selection
+            .key
+            .as_deref()
+            .and_then(wt_core::parse_worktree_ledger_key)
+        {
+            Some(wt_core::WorktreeRef::Remote { host, .. }) => Some(host),
+            _ => None,
+        };
+        groups.entry(host).or_default().push(session);
+    }
+    groups
+}
+
+/// Close each host's share of an idle-close confirmation, one host at a
+/// time, and fold their answers into one notice. A lost reply from a host
+/// is reported as unknown and never resent.
+async fn close_idle_on_hosts(
+    context: &AppContext,
+    fleet: &Fleet,
+    groups: std::collections::BTreeMap<Option<String>, Vec<wt_tui::IdleSession>>,
+    replies: &crate::controller::RequestReplies,
+    shutdown: &CancellationToken,
+    hold: &wt_app_core::lanes::LaneHold,
+) -> UiReply {
+    let mut summary = crate::fleet_cleanup::CleanupSummary::default();
+    let mut lines = Vec::new();
+    for (host, sessions) in groups {
+        let label = match &host {
+            None => "This machine".to_owned(),
+            Some(host) => fleet
+                .remotes
+                .iter()
+                .find(|remote| remote.endpoint.key() == *host)
+                .map_or_else(
+                    || host.clone(),
+                    |remote| wt_core::sanitize_terminal_text(&remote.endpoint.label),
+                ),
+        };
+        let command = UiAction::CloseIdleSessions { sessions };
+        match Box::pin(execute(context, fleet, command, replies, shutdown, hold)).await {
+            Ok(reply) => {
+                summary.record(&reply);
+                lines.push(format!("{label}: {}", reply.message));
+            }
+            Err(error) if crate::remote_host::RemoteHostError::is_ambiguous(&error) => {
+                summary.uncertain = true;
+                lines.push(format!(
+                    "{label}: {error:#}; the result is unknown and will not be resent"
+                ));
+            }
+            Err(error) => {
+                summary.failed = true;
+                lines.push(format!("{label}: {error:#}"));
+            }
+        }
+    }
+    let mut reply = summary.reply(lines.join("\n"));
+    reply.notice = true;
+    reply
+}
+
 fn local_entry<'a>(
     (prepared, navigation): (
         wt_app_core::harness::PreparedSession,
@@ -692,6 +780,42 @@ async fn clear_migrated_pin(context: &AppContext, key: &str, revision: u64) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_close_is_split_by_the_host_each_session_lives_on() {
+        let idle = |key: String| wt_tui::IdleSession {
+            selection: wt_tui::SessionSelection {
+                key: Some(key),
+                target: SessionTarget::Harness,
+                harness: wt_core::HarnessId::Codex,
+                session_id: Some("id".into()),
+                live_slot: None,
+                managed_name: None,
+                mode: wt_tui::SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            seen: wt_tui::Seen(wt_tui::IdleKind::Finished),
+        };
+        let remote = |host: &str| wt_core::remote_worktree_ledger_key(host, "one");
+        let groups = idle_session_groups(vec![
+            idle("one".into()),
+            idle(remote("builder")),
+            idle("two".into()),
+            idle(remote("other")),
+        ]);
+        let keys = |host: Option<&str>| {
+            groups[&host.map(str::to_owned)]
+                .iter()
+                .map(|session| session.selection.key.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(groups.len(), 3);
+        assert_eq!(keys(None), ["one", "two"]);
+        // Keys stay as the board named them, so each share routes as one.
+        assert_eq!(keys(Some("builder")), [remote("builder")]);
+        assert_eq!(keys(Some("other")), [remote("other")]);
+    }
 
     #[test]
     fn perf_prompt_carries_the_guardrail_and_the_report() {

@@ -480,6 +480,11 @@ def main():
         delay_inventory.unlink()
         os.write(master, b"\x1b")
         drain_for(0.2)
+        # The probe below needs `j` to move the cursor. Where startup left it
+        # varies with the order rows were read in, so put it on the top row
+        # first; the measured key then always repaints a newly selected row.
+        os.write(master, b"g")
+        drain_for(0.2)
         delay.touch()
         os.write(master, b"r")
         wait_for(lambda _: started.exists())

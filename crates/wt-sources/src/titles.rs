@@ -28,7 +28,7 @@ pub fn overlay(scope: &TaskScope, board: SourceHandle<Board>) -> SourceHandle<Bo
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
+                    board.forward(&publisher.take_demand());
                     continue;
                 }
                 changed = boards.changed() => if changed.is_err() { break; },

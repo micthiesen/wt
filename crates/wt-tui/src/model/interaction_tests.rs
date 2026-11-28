@@ -1313,6 +1313,8 @@ fn board_built_session_picker_keeps_the_live_row_under_the_cursor() {
         state: None,
         is_live: true,
         last_active_ms: None,
+        attached: false,
+        live_status: false,
     };
     let mut prepared = board(&["one"]);
     prepared.display.harnesses = vec![Claude, Codex];
@@ -1484,6 +1486,8 @@ fn a_vanished_picker_option_drops_the_next_commit_key() {
         state: None,
         is_live: true,
         last_active_ms: None,
+        attached: false,
+        live_status: false,
     };
     let menu_key = crate::session_menu_key(Some("one"), SessionTarget::Harness);
     let mut before = board(&["one"]);

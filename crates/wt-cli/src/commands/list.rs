@@ -30,13 +30,24 @@ pub struct ListArgs {
     /// Include confirmed inventory from every configured host; fail if any host is unavailable.
     #[arg(long, requires = "json")]
     pub all: bool,
+    /// Read every checkout's Git status now instead of taking a running
+    /// host's recent reads where its scanner vouches for them.
+    #[arg(long)]
+    pub fresh: bool,
 }
 
 pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
-    let records = ctx.repository.inventory(&ctx.cancellation).await?;
+    // The main clone is never a row, so its status, as costly as any
+    // checkout's, is not read.
+    let records = ctx
+        .repository
+        .inventory(&ctx.cancellation)
+        .await?
+        .into_iter()
+        .filter(|record| !record.is_main)
+        .collect::<Vec<_>>();
     let (live_slugs, branches): (BTreeSet<_>, Vec<_>) = records
         .iter()
-        .filter(|record| !record.is_main)
         .map(|record| {
             (
                 record.target.slug().to_owned(),
@@ -52,8 +63,8 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     // of a read that was never made.
     let github_off = std::env::var("WT_GITHUB").as_deref() == Ok("off");
     let wants_prs = !args.json && !branches.is_empty() && !github_off;
-    let (snapshots, stored, prs) = tokio::join!(
-        wt_ops::worktree_facts::statuses(ctx, records),
+    let ((snapshots, sources), stored, prs) = tokio::join!(
+        wt_ops::worktree_facts::display_statuses(ctx, records, args.fresh),
         ctx.database.call(move |store| {
             Ok((
                 store.read_wt_state()?,
@@ -118,6 +129,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                         LiveFacts {
                             remote_url: remote_url.as_deref(),
                             push: pushes.get(slug).copied().unwrap_or_default(),
+                            facts: sources.get(&snapshot.worktree.target.path).copied(),
                             lock: locks.get(slug).and_then(|lock| lock.as_ref()),
                             dev: dev.get(slug).and_then(|row| row.status.as_ref()),
                             dev_error: dev.get(slug).and_then(|row| row.error.as_deref()),
@@ -145,9 +157,11 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                 // it is missing; listing must never install or rewrite a host.
                 let client = wt_remote::RemoteClient::new(ctx.processes.clone(), remote.clone())
                     .with_expected_build_id(wt_app_core::build_info::build_id().into());
-                let output = client
-                    .run_worker(&["ls".into(), "--json".into()], &ctx.cancellation)
-                    .await?;
+                let mut worker_args = vec!["ls".to_owned(), "--json".to_owned()];
+                if args.fresh {
+                    worker_args.push("--fresh".to_owned());
+                }
+                let output = client.run_worker(&worker_args, &ctx.cancellation).await?;
                 if output.exit_code != Some(0) {
                     anyhow::bail!(
                         "inventory unavailable on {}: {}",
@@ -447,6 +461,7 @@ struct LiveFacts<'a> {
     /// What this command could establish of the row's landing, for what it
     /// owes.
     landing: super::landing::RowLanding,
+    facts: Option<wt_ops::worktree_facts::FactSource>,
 }
 
 fn live_json(
@@ -458,6 +473,7 @@ fn live_json(
     let LiveFacts {
         remote_url,
         push,
+        facts,
         lock,
         dev,
         dev_error,
@@ -509,6 +525,7 @@ fn live_json(
         "dev": dev,
         "dev_error": dev_error,
         "dirty": snapshot.status.as_ref().is_some_and(|status| status.dirty),
+        "facts": facts,
         "unpushed": push.unpushed,
         "pushed": push.pushed,
         "ahead_of_base": push.ahead_of_base,
@@ -587,6 +604,44 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{is_merged, removed_json};
+
+    /// A host's cached Git facts are display data: only the two listings
+    /// may take them. Every other command, and everything that decides
+    /// (removal, cleanup, landings, `wt next`), reads statuses directly.
+    #[test]
+    fn only_the_listings_take_a_hosts_cached_git_facts() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut users = Vec::new();
+        let mut pending = vec![crates.clone()];
+        while let Some(path) = pending.pop() {
+            for entry in std::fs::read_dir(&path).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| name != "target") {
+                        pending.push(path);
+                    }
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains(concat!("display_", "statuses("))
+                {
+                    users.push(path.strip_prefix(&crates).unwrap().display().to_string());
+                }
+            }
+        }
+        users.sort();
+        assert_eq!(
+            users,
+            [
+                "wt-cli/src/commands/fleet.rs",
+                "wt-cli/src/commands/list.rs",
+                "wt-ops/src/worktree_facts.rs",
+            ]
+        );
+        // And the reader of the files is reached through that one function.
+        let worktree_facts = include_str!("../../../wt-ops/src/worktree_facts.rs");
+        assert_eq!(worktree_facts.matches("host_facts::read(").count(), 1);
+    }
     use serde_json::json;
     use wt_store::RemovedWorktree;
 

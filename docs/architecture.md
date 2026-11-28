@@ -233,8 +233,15 @@ content its host fetches live into an overlay that opens at the keypress
 makes as a step of another request (`Menu::Host`, with the reason; no key
 opens one), or is not a menu. Board builders are pure functions of `Board`
 and answer any board, including an empty one. A board that cannot answer yet
-returns `LocalMenu::NotYet`: the notice says so and the sources are asked to
-read again. The host service refuses any action whose menu is board-built. An
+returns `LocalMenu::NotYet`: the notice says so and the sources of the domain
+it lacks are asked to read again. A stage passes a request on no wider than
+it came: `SourceHandle::request_domain` names a domain (and, for Git, its
+rows), each derived stage hands its `Demand` to its inputs with
+`SourceHandle::forward`, and only leaves of that domain read. A whole
+refresh (`r`, start, hard refresh) still reaches every leaf. Palette
+"unavailable" picks ask for the domain their blocker names, and a stale
+refusal for the domains of the refused write (its rows for Git). A remote
+host still takes only a whole refresh. The host service refuses any action whose menu is board-built. An
 open board menu rebuilds on each presented snapshot and keeps its selection
 by option value, so option values identify choices, never list positions.
 
@@ -706,15 +713,58 @@ without listing again. A row a change was just routed to is skipped (for an
 unrouted change, rows count as asked for when the read of every checkout is
 requested, not when the change is seen), and an archived row waits 300 seconds. The
 checkout listing is re-read once per 60 seconds. A sweep of every row runs
-on `r`, on hard refresh, at start and for an unrouted change. Whole refresh requests within 2 seconds of the previous one are one
-request, so `r` pressed twice is one sweep; an unrouted change and a
-user-priority read of every row are never folded into it, and neither is an
-unrouted change that arrives together with a refresh. Each completed
+on `r`, on hard refresh, at start and for an unrouted change. A whole
+refresh within 2 seconds of the previous one or of a sweep's start, or
+during the first sweep or within 2 seconds of its end, is served by that
+sweep, so `r` pressed twice is one sweep and the terminal's first refresh
+after the host's start read is none. A later refresh during a sweep (`r`,
+hard refresh) is a sweep of its own: the rows already read are read again.
+A sweep whose listing failed is retried by the next refresh.
+An unrouted change and a user-priority read of every row are never folded
+into it, and neither is an unrouted change that arrives together with a
+refresh. An action's own effect (start, stop, restack) rereads the action
+runs and the rows it names, not the whole board, and opening the history
+pane asks for the checkout listing only. Once a minute the watcher logs `Git change latency: noticed to published`
+(`n`, `p50_ms`, `p90_ms`, `max_ms`, `slowest` row) for changes it routed
+to rows, from the moment it noticed each to the first live Git publish whose
+read of that row started after it; at most 256 rows are timed at once and a
+change unanswered for 60 seconds is dropped. Each completed
 sweep logs one info record, `sweep completed`, with `source`, `rows`, `of`,
 `duration_ms` and `cause` (`refresh`, `unrouted change` or `user action`).
 
+Listings take Git status from a running host (`wt_ops::host_facts`). Each
+status read the Git leaf makes writes one small file per checkout under
+`<cache root>/host-facts/<repository id>/rows/` (a cache root may be shared
+by several repositories), with the read's start time and the
+signatures (the scanner's `FileSignature`: size, mtime, inode, ctime) of the
+checkout's hot files taken just before it. An upstream the read only then
+learned is vouched for by a later look only when those refs were not written
+after the read began. The files are written by a thread of their own from a
+bounded queue, so a status read stats the hot files inline and never waits
+on a write; a write the full queue drops costs a direct read. The scanner
+rewrites `live.json` at each walk and, at most every 250 ms, after any change
+is routed, whether the walk, the hot-file tick or native notifications
+found it: schema, pid and build for
+diagnostics, the writer's start time, the last walk and its interval, and the
+time of the last change noticed for each row and of the last unroutable one.
+One process per repository holds `writer.lock` (flock, released by the
+kernel when it exits) and is the only writer; another retries every 5 s.
+Taking the lock deletes staged leftovers of a writer that died mid-write,
+and each new listing deletes the rows of checkouts it no longer shows.
+A listing also refuses a host of another build (a status may change meaning
+without a schema bump), times ahead of its own clock, and missing or
+prunable checkouts.
+`wt ls` and `wt fleet` take a row only under the rules
+[docs/cli.md](cli.md#wt-ls) lists and read the rest; nothing that decides
+reads these files. On the 40-checkout, 16k-files-each fixture this is
+writes of about 2 KB per status read plus a 0.4 KB heartbeat a second.
+
 Git reads are ordered: user-caused first, then event-caused, then sweeps. A
-sweep read that has waited 5 seconds is served with the event reads. Sweeps
+sweep read that has waited 5 seconds is served with the event reads. At most
+two event-caused or sweep reads of one checkout start in any 800 ms, so a
+change found just after a read (the second half of a commit) is read when
+that read ends, while a checkout that changes continuously still costs about
+2.5 reads a second. Sweeps
 wait for a fleet-scan turn ([External effects](#external-effects-and-failures)),
 and one process holds at most one turn, shared by its fleet reads. A board
 refresh asks for an origin fetch unless one was asked for in the last 2

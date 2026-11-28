@@ -218,11 +218,15 @@ fn spawn_overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
-                    // The terminal asks for its first board moments after
-                    // the startup fetch was asked for. That is one request,
-                    // not a second fetch waiting out the leaf's floor.
-                    if asked.elapsed() >= REFRESH_BURST {
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    // A request scoped to other domains (a menu that lacks
+                    // GitHub data) fetches nothing. The terminal asks for
+                    // its first board moments after the startup fetch was
+                    // asked for: that is one request, not a second fetch
+                    // waiting out the leaf's floor.
+                    let fetch = demand.whole.is_some() || demand.scoped.contains_key(&Domain::Origin);
+                    if fetch && asked.elapsed() >= REFRESH_BURST {
                         trigger.request(&origin, "refresh");
                         asked = tokio::time::Instant::now();
                     }
@@ -344,6 +348,19 @@ mod tests {
             (demand.whole, demand.index, demand.keys.len()),
             (None, Some(wt_runtime::Request::Recheck), 0)
         );
+        // A read scoped to GitHub, long after the last fetch, fetches
+        // nothing; one scoped to the origin does.
+        tokio::time::advance(REFRESH_BURST).await;
+        output.request_domain(wt_runtime::Request::Refresh, Domain::Github, None);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), origin_requests.requested())
+                .await
+                .is_err(),
+            "a GitHub read fetched the origin"
+        );
+        output.request_domain(wt_runtime::Request::Refresh, Domain::Origin, None);
+        assert_eq!(origin_requests.requested().await, Some(()));
+        assert_eq!(trigger.take(), "refresh");
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 }

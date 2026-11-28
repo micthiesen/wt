@@ -182,9 +182,66 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// `cargo xtask` is `cargo run`, which gives xtask the variables Cargo sets
+/// for a running crate, and every command xtask starts inherits them. ring's
+/// build script reruns when `CARGO_MANIFEST_DIR` changes, so each cargo command
+/// xtask ran rebuilt ring and every crate above it (about 35 s of a preflight),
+/// and the next cargo command a person ran rebuilt them back. Variables that
+/// configure Cargo (`CARGO_TARGET_DIR`, `CARGO_BUILD_JOBS`, `CARGO`) are kept.
+fn is_cargo_run_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_CRATE_NAME"
+            | "CARGO_BIN_NAME"
+            | "CARGO_PRIMARY_PACKAGE"
+    ) || name.starts_with("CARGO_PKG_")
+}
+
 fn main() {
+    let inherited: Vec<_> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| is_cargo_run_variable(name))
+        .collect();
+    for name in inherited {
+        // SAFETY: nothing else runs yet; xtask starts no threads before this.
+        unsafe { std::env::remove_var(name) };
+    }
     if let Err(error) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("error: {error:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_cargo_run_variable;
+
+    #[test]
+    fn only_the_variables_cargo_run_sets_are_dropped() {
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION",
+            "CARGO_CRATE_NAME",
+            "CARGO_BIN_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+        ] {
+            assert!(is_cargo_run_variable(name), "{name} should be dropped");
+        }
+        for name in [
+            "CARGO",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_JOBS",
+            "CARGO_INCREMENTAL",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_TERM_COLOR",
+            "WT_BUILD_ID",
+        ] {
+            assert!(!is_cargo_run_variable(name), "{name} should be kept");
+        }
     }
 }

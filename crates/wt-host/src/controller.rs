@@ -601,6 +601,10 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::ReadPullRequest { .. } => "read pull request",
         A::PrepareHarnesses { .. } => "prepare harness picker",
         A::PrepareStopTerminal { .. } => "prepare session stop",
+        A::PrepareIdleSessions { .. } | A::PrepareCloseIdleSessions { .. } => {
+            "prepare idle session close"
+        }
+        A::CloseIdleSessions { .. } => "close idle sessions",
         A::GithubFailedChecks { .. } => "load failed checks",
         A::ResolveCreation { .. } => "resolve worktree creation",
         A::SetTitle { .. } => "save title",
@@ -719,6 +723,13 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         A::CleanupTargets { .. } => {
             return cleanup_target_summary(action);
         }
+        A::CloseIdleSessions { sessions } => {
+            return match sessions.as_slice() {
+                [] => None,
+                [session] => session.selection.key.clone(),
+                sessions => Some(format!("{} sessions", sessions.len())),
+            };
+        }
         A::ReviewCheckout { branch, .. } | A::PrepareReviewCheckout { branch, .. } => {
             return Some(branch.clone());
         }
@@ -743,6 +754,8 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::FoldSection { .. }
         | A::PrepareSection { .. }
         | A::PrepareDeleteSection { .. }
+        | A::PrepareIdleSessions { .. }
+        | A::PrepareCloseIdleSessions { .. }
         | A::Reorder { .. }
         | A::RenameSection { .. }
         | A::DeleteSection { .. }

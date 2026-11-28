@@ -270,13 +270,31 @@ impl RefreshTargets {
     }
 }
 
+/// The leaves behind the board's action facts, for a host whose write
+/// changed only them: refreshing the whole board would also read the Git
+/// status of every checkout.
+#[derive(Clone)]
+pub struct ActionLeaves {
+    runs: SourceHandle<ActionHistory>,
+    logs: SourceHandle<ActionLogs>,
+    checkouts: SourceHandle<CheckoutFacts>,
+}
+
+impl ActionLeaves {
+    pub fn refresh(&self) {
+        self.runs.refresh();
+        self.logs.refresh();
+        self.checkouts.refresh();
+    }
+}
+
 pub fn overlay(
     scope: &TaskScope,
     context: &AppContext,
     board: SourceHandle<Board>,
     metadata: SourceHandle<crate::local_source::Metadata>,
     targets: RefreshTargets,
-) -> SourceHandle<Board> {
+) -> (SourceHandle<Board>, ActionLeaves) {
     let service = wt_app_core::actions::service(context).map_err(|error| error.to_string());
     let run_service = service.clone();
     let reconciled = Arc::new(AtomicBool::new(false));
@@ -395,7 +413,12 @@ pub fn overlay(
             async move { checkout_facts(config, &git, &arg_actions, probe_deployments).await }
         },
     );
-    project(
+    let leaves = ActionLeaves {
+        runs: runs.view(),
+        logs: logs.view(),
+        checkouts: checkouts.view(),
+    };
+    let board = project(
         scope,
         board,
         runs.view(),
@@ -408,7 +431,8 @@ pub fn overlay(
             checkouts: checkouts.view(),
             probe_deployments,
         },
-    )
+    );
+    (board, leaves)
 }
 
 /// What the board's palette facts are prepared from, beside the runs.
@@ -703,7 +727,8 @@ fn project(
                 _ = cancel.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh(); runs.refresh(); logs.refresh(); palettes.checkouts.refresh(); continue;
+                    let demand = publisher.take_demand();
+                    board.forward(&demand); runs.forward(&demand); logs.forward(&demand); palettes.checkouts.forward(&demand); continue;
                 }
                 changed = boards.changed() => {
                     if changed.is_err() { break; }

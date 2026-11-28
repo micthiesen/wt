@@ -6,6 +6,7 @@ mod mainline;
 mod origin;
 mod repository;
 mod status;
+mod unpushed;
 
 pub use backup::backup_owner;
 pub use deployed::{
@@ -24,3 +25,4 @@ pub use repository::{
     StageConfig, WorktreeRecord, WorktreeSnapshot, operation_in_progress, stack_parent_refs,
 };
 pub use status::GitStatus;
+pub use unpushed::{origin_base_refs, unpushed_beyond};

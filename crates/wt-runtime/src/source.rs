@@ -139,6 +139,19 @@ pub struct Demand {
     pub index: Option<Request>,
     /// Read these keys again.
     pub keys: BTreeMap<String, Request>,
+    /// Read these domains again, and only these: what a stage asks of its
+    /// inputs when it knows what is missing (a menu that lacks GitHub data,
+    /// say). Each leaf below serves the entry for its own domain and none
+    /// other; `whole` asks every leaf.
+    pub scoped: BTreeMap<Domain, Scoped>,
+}
+
+/// One domain's part of a scoped request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scoped {
+    pub request: Request,
+    /// The rows (for Git, checkout keys) to read; `None` is the whole domain.
+    pub rows: Option<std::collections::BTreeSet<String>>,
 }
 
 impl Demand {
@@ -166,6 +179,7 @@ struct Intake {
 struct Keyed {
     index: Option<Request>,
     keys: BTreeMap<String, Request>,
+    scoped: BTreeMap<Domain, Scoped>,
 }
 
 impl Intake {
@@ -183,8 +197,28 @@ impl Intake {
         }
     }
 
+    fn raise_scoped(&self, request: Request, domain: Domain, rows: Option<Vec<String>>) {
+        let mut keyed = self
+            .keyed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = keyed.scoped.entry(domain).or_insert_with(|| Scoped {
+            request,
+            rows: Some(Default::default()),
+        });
+        entry.request = entry.request.max(request);
+        match (&mut entry.rows, rows) {
+            (Some(known), Some(rows)) => known.extend(rows),
+            (known, _) => *known = None,
+        }
+    }
+
     fn take(&self) -> Demand {
-        let Keyed { index, keys } = std::mem::take(
+        let Keyed {
+            index,
+            keys,
+            scoped,
+        } = std::mem::take(
             &mut *self
                 .keyed
                 .lock()
@@ -198,6 +232,7 @@ impl Intake {
             recheck,
             index,
             keys,
+            scoped,
         }
     }
 }
@@ -207,6 +242,9 @@ pub struct SourceHandle<T> {
     requests: mpsc::Sender<()>,
     intake: Intake,
     snapshots: watch::Receiver<SourceSnapshot<T>>,
+    /// A leaf's domain; `None` for a derived source, which passes scoped
+    /// requests on to its inputs.
+    domain: Option<Domain>,
 }
 
 impl<T> Clone for SourceHandle<T> {
@@ -215,6 +253,7 @@ impl<T> Clone for SourceHandle<T> {
             requests: self.requests.clone(),
             intake: self.intake.clone(),
             snapshots: self.snapshots.clone(),
+            domain: self.domain,
         }
     }
 }
@@ -265,6 +304,69 @@ impl<T> SourceHandle<T> {
         self.wake()
     }
 
+    /// Ask for one domain (and, where known, its rows) to be read again. A
+    /// leaf of another domain ignores it; a leaf of this one serves it as
+    /// `request_keys` for the rows or `request` for the whole domain; a
+    /// derived source hands it to its inputs (`forward`).
+    pub fn request_domain(
+        &self,
+        request: Request,
+        domain: Domain,
+        rows: Option<Vec<String>>,
+    ) -> bool {
+        match self.domain {
+            Some(own) if own != domain => true,
+            Some(_) => match rows {
+                Some(rows) => self.request_keys(request, rows),
+                None => self.request(request),
+            },
+            None => {
+                self.intake.raise_scoped(request, domain, rows);
+                self.wake()
+            }
+        }
+    }
+
+    /// Pass what a derived stage was asked on to one of its inputs, no
+    /// wider: a whole request stays whole, a scoped one reaches only the
+    /// leaves of its domains, and named checkouts (the Git leaf's keys)
+    /// reach only the Git leaf.
+    pub fn forward(&self, demand: &Demand) {
+        if let Some(request) = demand.whole {
+            self.request(request);
+            if demand.recheck && request != Request::Recheck {
+                self.request(Request::Recheck);
+            }
+        }
+        for (domain, scoped) in &demand.scoped {
+            self.request_domain(
+                scoped.request,
+                *domain,
+                scoped
+                    .rows
+                    .as_ref()
+                    .map(|rows| rows.iter().cloned().collect()),
+            );
+        }
+        if self.domain.is_some_and(|domain| domain != Domain::Git) {
+            return;
+        }
+        let mut by_request = BTreeMap::<Request, Vec<String>>::new();
+        for (key, request) in &demand.keys {
+            by_request.entry(*request).or_default().push(key.clone());
+        }
+        if let Some(index) = demand.index {
+            by_request.entry(index).or_default();
+        }
+        for (request, keys) in by_request {
+            if demand.index.is_some() {
+                self.request_keys(request, keys);
+            } else {
+                self.request_rows(request, keys);
+            }
+        }
+    }
+
     fn wake(&self) -> bool {
         match self.requests.try_send(()) {
             Ok(()) | Err(mpsc::error::TrySendError::Full(())) => true,
@@ -288,6 +390,7 @@ impl<T> SourceHandle<T> {
             requests,
             intake: Intake::default(),
             snapshots,
+            domain: None,
         }
     }
 }
@@ -511,6 +614,7 @@ pub fn derived_channel<T>(
             requests,
             intake: intake.clone(),
             snapshots,
+            domain: None,
         },
         DerivedPublisher {
             intake,
@@ -541,6 +645,7 @@ pub fn leaf_channel<T: Send + Sync + 'static>(
                 requests,
                 intake: intake.clone(),
                 snapshots,
+                domain: Some(domain),
             },
             domain,
         },
@@ -914,4 +1019,75 @@ where
         }
     });
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec<T>(domain: Domain) -> SourceSpec<T> {
+        SourceSpec {
+            name: "test",
+            domain,
+            persistence: Persistence::Never("test fixture"),
+            policy: RefreshPolicy::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scoped_request_reaches_only_the_leaves_of_its_domain() {
+        let scope = TaskScope::new();
+        let (git, mut git_publisher) = leaf_channel::<u32>(&scope, spec(Domain::Git));
+        let (github, mut github_publisher) = leaf_channel::<u32>(&scope, spec(Domain::Github));
+        let (board, mut stage) = derived_channel::<u32>(&scope, "stage");
+        board.request_domain(Request::Refresh, Domain::Github, None);
+        board.request_domain(Request::Refresh, Domain::Git, Some(vec!["one".into()]));
+        assert_eq!(stage.requested().await, Some(()));
+        let demand = stage.take_demand();
+        assert_eq!(demand.whole, None);
+        git.forward(&demand);
+        github.forward(&demand);
+        assert_eq!(github_publisher.requested().await, Some(()));
+        let asked = github_publisher.take_demand();
+        assert_eq!(asked.whole, Some(Request::Refresh));
+        assert!(asked.keys.is_empty());
+        assert_eq!(git_publisher.requested().await, Some(()));
+        let asked = git_publisher.take_demand();
+        assert_eq!(
+            asked.whole, None,
+            "a request for one row read every checkout"
+        );
+        assert_eq!(asked.keys, [("one".to_owned(), Request::Refresh)].into());
+        // A leaf of another domain is not woken at all.
+        github.request_domain(Request::Refresh, Domain::Git, None);
+        assert_eq!(github_publisher.take_demand(), Demand::default());
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_whole_request_is_forwarded_whole_and_named_checkouts_only_to_git() {
+        let scope = TaskScope::new();
+        let (git, mut git_publisher) = leaf_channel::<u32>(&scope, spec(Domain::Git));
+        let (metadata, mut metadata_publisher) =
+            leaf_channel::<u32>(&scope, spec(Domain::Metadata));
+        let keyed = Demand {
+            index: Some(Request::Recheck),
+            keys: [("one".to_owned(), Request::Recheck)].into(),
+            ..Demand::default()
+        };
+        git.forward(&keyed);
+        metadata.forward(&keyed);
+        assert_eq!(git_publisher.take_demand().index, Some(Request::Recheck));
+        assert_eq!(metadata_publisher.take_demand(), Demand::default());
+        let whole = Demand {
+            whole: Some(Request::Refresh),
+            ..Demand::default()
+        };
+        metadata.forward(&whole);
+        assert_eq!(
+            metadata_publisher.take_demand().whole,
+            Some(Request::Refresh)
+        );
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
 }

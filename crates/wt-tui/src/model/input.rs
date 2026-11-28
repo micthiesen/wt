@@ -208,6 +208,8 @@ impl Model {
     }
 
     pub(crate) fn input(&mut self, key: KeyEvent, height: usize) -> InputResult {
+        // Whatever the key does, it was aimed at the row on screen.
+        self.selection_defaulted = false;
         if matches!(self.interaction, Interaction::Loading(_)) {
             return self.loading_input(key);
         }
@@ -838,10 +840,21 @@ impl Model {
             }
             KeyCode::Char('c') if !control => {
                 self.show_modal(crate::cleanup::menu(&self.board), None);
-                // Use the normal background refresh path after opening the
-                // cached menu. The displayed confirmation keeps its targets.
-                InputResult::Refresh
+                // The menu is built from the board, and removal checks
+                // current state again. What it shows that ages fastest is
+                // whether each branch landed: GitHub says whether its PR
+                // merged, and a merge GitHub did not see at the checkout's
+                // HEAD (a squash after a rebase, a direct push) is proven
+                // only by the merge commit in the base ref an origin fetch
+                // brings. Git rows themselves are kept current by the
+                // watcher. The displayed confirmation keeps its targets.
+                self.reread.domain(wt_core::Domain::Github, None);
+                self.reread.domain(wt_core::Domain::Origin, None);
+                InputResult::Draw
             }
+            KeyCode::Char('C') if !control => InputResult::Action(UiAction::PrepareIdleSessions {
+                section: self.selected_section().map(|section| section.key.clone()),
+            }),
             KeyCode::Char('a') if !control => {
                 if let Some(row) = self.actionable_row()
                     && row.host.is_none()

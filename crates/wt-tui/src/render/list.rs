@@ -454,7 +454,7 @@ impl RowContext<'_> {
             (false, true) => theme::FG_DIM,
         };
         let mut title_style = style(title_color);
-        if row.busy.as_ref().is_some_and(|busy| busy.op == "remove") {
+        if being_removed(row) {
             title_style = title_style
                 .fg(theme::FG_DIM)
                 .add_modifier(Modifier::CROSSED_OUT);
@@ -501,7 +501,7 @@ impl RowContext<'_> {
 /// What a row in the Landed block waits for next, from the block
 /// `wt owed --all` lists it under: `due staging`, `production`, a time in
 /// the controller's clock (`22:32`, `Fri 18:12`), `other work`, `done`.
-fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String, Color)> {
+pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String, Color)> {
     use crate::OwedBlock;
     // A row on its way out waits for nothing; it says that instead.
     if row
@@ -540,6 +540,11 @@ fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String, Color)> {
         _ => theme::FG_DIM,
     };
     Some((block.waits_for(due_stage, at), color))
+}
+
+/// A worker holds the row's remove lock: its title is crossed out.
+pub(crate) fn being_removed(row: &BoardRow) -> bool {
+    row.busy.as_ref().is_some_and(|busy| busy.op == "remove")
 }
 
 /// How many rows of the Landed block have something due, wait, and are

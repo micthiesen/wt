@@ -91,6 +91,12 @@ overflow-checks = true
 
 [profile.dev]
 debug = "line-tables-only"
+# macOS defaults to "unpacked": every incremental rebuild leaves a new set of
+# per-codegen-unit object files beside each binary, and Cargo never deletes
+# them (14.6 GB in ten hours of agent work here). "off" keeps none (macOS
+# backtraces then show functions without line numbers) and is already the
+# default on Linux, which keeps its line tables.
+split-debuginfo = "off"
 
 [profile.dev.package."*"]
 debug = false

@@ -15,7 +15,7 @@ binary-only package and say so explicitly.
 `cargo xtask preflight` is what to run before pushing to `main` or a `v*`
 tag. It runs the workspace gate, the packaging helper tests the CI lint job
 runs, a `WT_BUILD_ID`-stamped debug build, and the native end-to-end suite
-(`scripts/native-check.py`, four checks at a time; `WT_NATIVE_JOBS`
+(`scripts/native-check.py`, eight checks at a time; `WT_NATIVE_JOBS`
 overrides). On a clean tree whose HEAD did not move during the run it writes a
 stamp for that commit under the common Git directory (`wt-preflight/<sha>`),
 which linked worktrees share. `cargo xtask install-hooks` points the clone at
@@ -54,12 +54,19 @@ or if the workspace `target/` is a symlink. External targets are measured but
 never cleaned. If incremental state is insufficient, the target may remain over
 the soft limit; use a separately reviewed, Cargo-aware cleanup for other build
 artifacts. Build concurrency defaults to four jobs (`CARGO_BUILD_JOBS` overrides
-it), and nextest defaults to four test processes.
+it), and nextest defaults to eight test processes. Most tests wait on
+subprocesses and timers, so eight use about four cores on average and take
+half the wall time of four; CI keeps four (`--profile ci`) for its 3- and
+4-core runners.
 
 The workspace's development profile keeps line tables for project code and
-disables dependency debug symbols to reduce disk use while retaining useful
-backtraces. Do not replace the soft size report with an automatic `cargo clean`
-or a broad artifact sweep.
+disables dependency debug symbols to reduce disk use. It sets
+`split-debuginfo = "off"`: macOS's default, `unpacked`, leaves a new set of
+object files beside each binary on every incremental rebuild and Cargo never
+removes them, the main way a shared `target/` reached 714 GiB. On macOS,
+backtraces therefore name functions without line numbers; panic messages
+still give the file and line. Linux is unchanged. Do not replace the soft size
+report with an automatic `cargo clean` or a broad artifact sweep.
 
 ## CI and release checks
 

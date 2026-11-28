@@ -39,7 +39,10 @@ fn no_shown_pr(board: &Board, row: &BoardRow) -> LocalMenu {
         return LocalMenu::Notice(GITHUB_OFF.into());
     }
     if let Some(error) = row.pr.as_ref().and_then(|pr| pr.error.as_ref()) {
-        return LocalMenu::NotYet(format!("GitHub data is unavailable: {error}"));
+        return LocalMenu::NotYet(
+            format!("GitHub data is unavailable: {error}"),
+            Some(wt_core::Domain::Github),
+        );
     }
     match row.action_facts.pr {
         // Only this branch's pull request is in doubt: its host reads that
@@ -50,9 +53,10 @@ fn no_shown_pr(board: &Board, row: &BoardRow) -> LocalMenu {
                 key: row.key.clone(),
             }),
         },
-        PrFact::Unknown | PrFact::Present { .. } => {
-            LocalMenu::NotYet("GitHub data is still loading for this branch".into())
-        }
+        PrFact::Unknown | PrFact::Present { .. } => LocalMenu::NotYet(
+            "GitHub data is still loading for this branch".into(),
+            Some(wt_core::Domain::Github),
+        ),
     }
 }
 
@@ -155,7 +159,10 @@ pub(super) fn reviewers(board: &Board, key: &str) -> LocalMenu {
     // Without the pool the signed-in login is unknown, and the picker
     // would offer the person themselves.
     let Some(pool) = pool else {
-        return LocalMenu::NotYet("reviewer list is still loading".into());
+        return LocalMenu::NotYet(
+            "reviewer list is still loading".into(),
+            Some(wt_core::Domain::Github),
+        );
     };
     let candidates = reviewer_candidates(pr, pool);
     if candidates.is_empty() {
@@ -428,15 +435,24 @@ mod tests {
             );
             assert_eq!(
                 menu(&board(None, None), "one", ship),
-                LocalMenu::NotYet("GitHub data is still loading for this branch".into())
+                LocalMenu::NotYet(
+                    "GitHub data is still loading for this branch".into(),
+                    Some(wt_core::Domain::Github)
+                )
             );
             assert_eq!(
                 menu(&arriving, "one", ship),
-                LocalMenu::NotYet("GitHub data is still loading for this branch".into())
+                LocalMenu::NotYet(
+                    "GitHub data is still loading for this branch".into(),
+                    Some(wt_core::Domain::Github)
+                )
             );
             assert_eq!(
                 menu(&failed, "one", ship),
-                LocalMenu::NotYet("GitHub data is unavailable: gh failed".into())
+                LocalMenu::NotYet(
+                    "GitHub data is unavailable: gh failed".into(),
+                    Some(wt_core::Domain::Github)
+                )
             );
             assert_eq!(
                 menu(&Board::default(), "one", ship),
@@ -504,7 +520,10 @@ mod tests {
         );
         assert_eq!(
             reviewers(&board(Some(reviewed()), None), "one"),
-            LocalMenu::NotYet("reviewer list is still loading".into())
+            LocalMenu::NotYet(
+                "reviewer list is still loading".into(),
+                Some(wt_core::Domain::Github)
+            )
         );
         let mut draft = board(Some(pr(true, &[], false)), None);
         draft.reviewers = Some(pool());
@@ -540,7 +559,10 @@ mod tests {
         );
         assert_eq!(
             reviewers(&board, "one"),
-            LocalMenu::NotYet("reviewer list is still loading".into())
+            LocalMenu::NotYet(
+                "reviewer list is still loading".into(),
+                Some(wt_core::Domain::Github)
+            )
         );
         board.host_reviewers.insert(
             "builder".into(),

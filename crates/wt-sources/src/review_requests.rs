@@ -255,8 +255,9 @@ fn combine_snapshot(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    requests.refresh();
-                    dismissals.refresh();
+                    let demand = publisher.take_demand();
+                    requests.forward(&demand);
+                    dismissals.forward(&demand);
                 }
                 changed = request_updates.changed() => {
                     if changed.is_err() { break; }
@@ -322,8 +323,9 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh();
-                    requests.refresh();
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    requests.forward(&demand);
                 }
                 changed = board_updates.changed() => {
                     if changed.is_err() { break; }

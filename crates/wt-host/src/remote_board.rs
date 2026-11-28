@@ -66,7 +66,9 @@ pub fn start(scope: &TaskScope, context: &AppContext, local: Arc<HostService>) -
                 _ = cancelled.cancelled() => break,
                 refresh = publisher.requested() => {
                     if refresh.is_none() { break; }
-                    owned_local.sources.board.refresh();
+                    owned_local.sources.board.forward(&publisher.take_demand());
+                    // A remote host takes only whole refreshes; it rereads
+                    // its own sources and sends the board back.
                     for remote in &owned_remotes { remote.refresh(); }
                     continue;
                 }
@@ -888,6 +890,8 @@ mod tests {
             state: Some("work\u{1b}[31ming".into()),
             is_live: true,
             last_active_ms: None,
+            attached: false,
+            live_status: false,
         };
         let harness = wt_tui::SessionTarget::Harness;
         let manager = wt_tui::SessionTarget::Manager;
@@ -1018,7 +1022,7 @@ mod tests {
                     target: wt_tui::SessionTarget::Shell,
                 }
                 .menu(&board),
-                wt_tui::Menu::Local(wt_tui::LocalMenu::Notice(_) | wt_tui::LocalMenu::NotYet(_))
+                wt_tui::Menu::Local(wt_tui::LocalMenu::Notice(_) | wt_tui::LocalMenu::NotYet(..))
             ));
         }
         fixture.close().await.unwrap();

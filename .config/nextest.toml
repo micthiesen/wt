@@ -1,7 +1,10 @@
 [profile.default]
-# Avoid letting a full integration-test suite saturate the machine used by the
-# interactive terminal and agent sessions.
-test-threads = 4
+# Most tests wait on subprocesses, sockets and timers rather than the CPU: the
+# suite uses about the same CPU time at 4, 8 or 12 threads (about 190 s on an
+# M-series Mac), so 8 averages about four busy cores, the budget 4 was meant to
+# set, and halves the wall time. Raise it no further: the point is to leave the
+# interactive terminal and agent sessions room.
+test-threads = 8
 
 [profile.ci]
 retries = 0

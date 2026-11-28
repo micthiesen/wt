@@ -325,6 +325,13 @@ pub struct UnknownRun {
     pub reason: String,
 }
 
+/// A queued fire told as held an hour or more by wt itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LongWait {
+    pub slug: String,
+    pub text: String,
+}
+
 /// A fire whose shell action exited non-zero.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedRun {
@@ -367,6 +374,16 @@ pub struct AutomationEngine {
     /// Runs ended with an unknown exit since the last
     /// [`AutomationEngine::take_unknown_runs`].
     unknown_runs: Vec<UnknownRun>,
+    /// Intents the latest pass held for something wt itself owns: a slot,
+    /// another automation, an unconfirmed attempt, a requirement decision.
+    /// Nothing on the target explains such a wait, so a long one is told.
+    engine_held: BTreeSet<String>,
+    /// Undeferred queue episodes, by identity and queue time, already told
+    /// as waiting long. A deferral keeps its own told mark, in the ledger.
+    waits_reported: BTreeSet<(String, i64)>,
+    /// Fires told as waiting long since the last
+    /// [`AutomationEngine::take_long_waits`].
+    long_waits: Vec<LongWait>,
     /// Quit arriving right after this many claims of one pass: timing alone
     /// cannot place a cancellation between two claims on every platform.
     #[cfg(test)]
@@ -388,6 +405,9 @@ impl AutomationEngine {
             awaited: BTreeMap::new(),
             skipped: Vec::new(),
             unknown_runs: Vec::new(),
+            engine_held: BTreeSet::new(),
+            waits_reported: BTreeSet::new(),
+            long_waits: Vec::new(),
             #[cfg(test)]
             quit_after_claims: None,
         }
@@ -464,6 +484,22 @@ impl AutomationEngine {
         self.intents.contains_key(id) || self.deferrals.contains_key(id)
     }
 
+    /// Whether the fire `id` left the queue only because no pass produces
+    /// it now: its backoff and retry wait for the same occurrence to return.
+    pub fn is_away(&self, id: &str) -> bool {
+        !self.intents.contains_key(id)
+            && self
+                .deferrals
+                .get(id)
+                .is_some_and(|deferral| deferral.dormant.is_some())
+    }
+
+    /// Fires held an hour or more by wt itself since the last call, for the
+    /// caller to put on the attention feed once each.
+    pub fn take_long_waits(&mut self) -> Vec<LongWait> {
+        std::mem::take(&mut self.long_waits)
+    }
+
     /// The queue as of the latest pass, oldest first, without intents held
     /// only by unmet requirements (docs/automations.md does not count those).
     pub fn queued(&self) -> Vec<QueuedFire> {
@@ -508,26 +544,53 @@ impl AutomationEngine {
     /// this build cannot read is left for a build that can. A fire no pass
     /// produced when it was last looked at comes back without an intent:
     /// its condition has to be seen to hold again before it may run.
-    /// Returns how many were requeued.
+    /// A record whose fire keys the ledger holds again is not requeued: the
+    /// fire ran another way. Returns how many were requeued.
     pub async fn restore_deferred(&mut self, now_ms: i64) -> Result<usize> {
         let records = self
             .ledger
             .deferred()
             .await
             .context("read deferred automation fires")?;
+        let ledger = self
+            .ledger
+            .snapshot()
+            .await
+            .context("read automation ledger")?;
         let mut restored = 0;
         for (id, record) in records {
             let Ok(fire) = serde_json::from_value::<AutomationFire>(record["fire"].clone()) else {
                 tracing::warn!(%id, "skipping an unreadable deferred automation fire");
                 continue;
             };
+            // Deferring and retrying both release the fire's keys, so a key
+            // recorded again means the fire was claimed since: under the
+            // same landing's other sighting, which shares its landed key, or
+            // by another process. Restored, it would show in the queue with
+            // the age of its first deferral at every start, and be refused
+            // at its claim. One still in flight elsewhere is that process's.
+            if fire.fire_keys.iter().any(|key| ledger.recorded(key)) {
+                if !ledger.in_flight_elsewhere(&fire.fire_keys) {
+                    self.ledger
+                        .clear_deferred(&id, &self.cancellation)
+                        .await
+                        .context("clear a deferral whose fire was handled")?;
+                    tracing::info!(
+                        fire = %id,
+                        reason = record["reason"].as_str().unwrap_or_default(),
+                        why = "its fire was already handled",
+                        "automation backoff forgotten"
+                    );
+                }
+                continue;
+            }
             let queued_at_ms = record["queuedAtMs"].as_i64().unwrap_or(now_ms);
             let frozen = serde_json::from_value(record["frozen"].clone()).unwrap_or_default();
             self.deferrals.insert(
                 id.clone(),
                 Deferral {
                     reason: record["reason"].as_str().unwrap_or_default().to_owned(),
-                    reported: false,
+                    reported: record["reported"].as_bool().unwrap_or(false),
                     frozen,
                     failed_runs: record["failedRuns"]
                         .as_u64()
@@ -722,6 +785,7 @@ impl AutomationEngine {
         self.waiting.clear();
         self.settling.clear();
         self.unmet.clear();
+        self.engine_held.clear();
         if input.globally_paused || !input.enabled {
             self.cancel_pending(input).await?;
             return Ok(());
@@ -1023,6 +1087,7 @@ impl AutomationEngine {
                 .filter(|active| active.class == class)
                 .count();
             if running >= class.cap() {
+                self.engine_held.insert(id.clone());
                 self.waiting.insert(id, slots_taken(class));
                 continue;
             }
@@ -1056,6 +1121,7 @@ impl AutomationEngine {
                 .iter()
                 .any(|slug| occupied_slugs.contains(slug))
             {
+                self.engine_held.insert(id.clone());
                 self.waiting
                     .insert(id, "another automation on the same worktree".into());
                 continue;
@@ -1066,11 +1132,13 @@ impl AutomationEngine {
                     .as_ref()
                     .is_some_and(|id| restack_stacks.contains(id))
             {
+                self.engine_held.insert(id.clone());
                 self.waiting
                     .insert(id, "a restack of the same stack".into());
                 continue;
             }
             if manager_run && manager_in_flight {
+                self.engine_held.insert(id.clone());
                 self.waiting.insert(id, "another manager prompt".into());
                 continue;
             }
@@ -1094,6 +1162,7 @@ impl AutomationEngine {
             if requirements.is_none() && !rule.run.starts_with("builtin:") {
                 // Unknown action data is never treated as satisfied. A source
                 // adapter must explicitly publish a requirement decision.
+                self.engine_held.insert(id.clone());
                 self.waiting
                     .insert(id, "action requirements to be evaluated".into());
                 continue;
@@ -1202,11 +1271,31 @@ impl AutomationEngine {
             {
                 DispatchClaimResult::AlreadyHandled => {
                     self.intents.remove(&id);
+                    // Ran another way (see `restore_deferred`): a backoff
+                    // kept for it would wait for a fire that cannot run.
+                    let in_flight = self
+                        .ledger
+                        .snapshot()
+                        .await
+                        .context("read automation ledger")?
+                        .in_flight_elsewhere(&fire.fire_keys);
+                    if let Some(deferral) = self.deferrals.get(&id).filter(|_| !in_flight) {
+                        tracing::info!(
+                            fire = %id,
+                            failed_runs = deferral.failed_runs,
+                            reason = %deferral.reason,
+                            why = "its fire was already handled",
+                            "automation backoff forgotten"
+                        );
+                        let cancellation = self.cancellation.clone();
+                        self.forget_deferral(&id, &cancellation).await?;
+                    }
                 }
                 DispatchClaimResult::CoolingDown { .. } => {
                     self.waiting.insert(id, "its cooldown".into());
                 }
                 DispatchClaimResult::BreakerReserved { .. } => {
+                    self.engine_held.insert(id.clone());
                     self.waiting
                         .insert(id, "an earlier attempt to be confirmed".into());
                 }
@@ -1264,7 +1353,59 @@ impl AutomationEngine {
                 }
             }
         }
+        self.note_long_waits(input.now_ms).await?;
         report.pending = self.intents.len();
+        Ok(())
+    }
+
+    /// Tell, once per queued fire, a wait of an hour or more on wt itself.
+    /// A target that is busy, paused or cooling down shows why on its own
+    /// row; a slot or a confirmation that never frees shows nowhere else.
+    async fn note_long_waits(&mut self, now_ms: i64) -> Result<()> {
+        // A deferral that goes dormant and returns keeps its queue time, so
+        // an episode is not over while either map holds the fire.
+        self.waits_reported
+            .retain(|(id, _)| self.intents.contains_key(id) || self.deferrals.contains_key(id));
+        let mut told_deferrals = Vec::new();
+        for id in &self.engine_held {
+            let Some(intent) = self.intents.get(id) else {
+                continue;
+            };
+            let waited_ms = now_ms.saturating_sub(intent.queued_at_ms);
+            if waited_ms < DEFER_REPORT_AFTER_MS || self.long_waits.len() >= 256 {
+                continue;
+            }
+            match self.deferrals.get_mut(id) {
+                Some(deferral) if deferral.reported => continue,
+                Some(deferral) => {
+                    deferral.reported = true;
+                    told_deferrals.push(id.clone());
+                }
+                None => {
+                    if !self
+                        .waits_reported
+                        .insert((id.clone(), intent.queued_at_ms))
+                    {
+                        continue;
+                    }
+                }
+            }
+            let reason = self.waiting.get(id).map_or("its turn", String::as_str);
+            self.long_waits.push(LongWait {
+                slug: intent.fire.slug.clone(),
+                text: format!(
+                    "auto {}: still waiting after {} min: {reason}",
+                    shown_rule(&intent.fire),
+                    waited_ms / 60_000
+                ),
+            });
+        }
+        for id in told_deferrals {
+            self.ledger
+                .mark_deferred_reported(&id, &self.cancellation)
+                .await
+                .context("record a deferral told as waiting long")?;
+        }
         Ok(())
     }
 
@@ -1455,11 +1596,17 @@ impl AutomationEngine {
                     .map(|deferral| deferral.frozen.clone())
                     .unwrap_or_default();
                 carried.extend(frozen);
+                let age = now_ms.saturating_sub(active.queued_at_ms);
+                let reported_before = self
+                    .deferrals
+                    .get(&claim.id)
+                    .is_some_and(|deferral| deferral.reported);
                 let record = serde_json::json!({
                     "fire": serde_json::to_value(&active.fire).context("encode deferred fire")?,
                     "queuedAtMs": active.queued_at_ms,
                     "reason": reason,
                     "frozen": carried,
+                    "reported": reported_before || age >= DEFER_REPORT_AFTER_MS,
                 });
                 self.ledger
                     .release_deferred(&ledger_claim, &claim.id, record, cancellation)
@@ -1469,7 +1616,6 @@ impl AutomationEngine {
                     .active
                     .remove(&claim.id)
                     .context("deferred automation dispatch is not active")?;
-                let age = now_ms.saturating_sub(active.queued_at_ms);
                 let delay = if age < DEFER_SLOW_AFTER_MS {
                     DEFER_RETRY_MS
                 } else {
@@ -3989,10 +4135,383 @@ mod tests {
         assert_eq!(record.reason.as_deref(), Some("exit 7 after 4 runs"));
         assert!(last.retried);
         assert_eq!(snapshot.breaker_state("test", "worktree", at).count, 1);
-        // Failed is terminal: the still-true condition does not fire again.
+        // Failed is terminal: the still-true condition does not fire again,
         let after = engine.tick(pass(at + 2)).await.unwrap();
         assert!(after.claims.is_empty());
         assert_eq!(engine.pending_count(), 0);
+        // nor once it has lapsed and come back across a restart.
+        let lapsed = engine
+            .tick(input(
+                &rules,
+                &[],
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                at + 3,
+            ))
+            .await
+            .unwrap();
+        assert!(lapsed.claims.is_empty());
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        assert_eq!(engine.restore_deferred(at + 4).await.unwrap(), 0);
+        let back = engine.tick(pass(at + 5 + DEFER_RETRY_MS)).await.unwrap();
+        assert!(back.claims.is_empty());
+        assert!(engine.queued().is_empty());
+        assert_eq!(engine.pending_count(), 0);
+    }
+
+    /// Another process claims and delivers `keys`.
+    async fn ran_elsewhere(ledger: &AutomationLedger, keys: &[String], at: i64) {
+        let claim = claimed_elsewhere(ledger, keys, at).await;
+        ledger
+            .mark_delivered(&claim, at, &CancellationToken::new())
+            .await
+            .unwrap();
+    }
+
+    /// Another process claims `keys` and is still delivering them.
+    async fn claimed_elsewhere(
+        ledger: &AutomationLedger,
+        keys: &[String],
+        at: i64,
+    ) -> DispatchClaim {
+        let cancel = CancellationToken::new();
+        let DispatchClaimResult::Claimed(claim) = ledger
+            .claim_dispatch_checked(
+                DispatchRequest {
+                    keys,
+                    rule_id: "delete-branch-on-merge",
+                    slug: "worktree",
+                    kind: DispatchKind::ExternalSend,
+                    policy: DispatchPolicy::default(),
+                    now_ms: at,
+                },
+                &cancel,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("the other claim was refused");
+        };
+        claim
+    }
+
+    /// A deferred fire that then ran another way (here another process,
+    /// as a landing seen through its PR and through trunk alone shares a
+    /// key) leaves a deferral that can never run. It is not requeued at a
+    /// restart, where it showed with the age of its first deferral, and a
+    /// running engine drops it at the claim that finds the key handled.
+    #[tokio::test]
+    async fn a_deferral_whose_fire_ran_another_way_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "delete-branch-on-merge".into(),
+            on: AutomationTrigger::WtMerged,
+            run: "builtin:delete-branch".into(),
+            settle_seconds: 0.0,
+            ..AutomationDef::default()
+        }];
+        let landed = [AutomationRow {
+            local_merged: Some(true),
+            clean_candidate: true,
+            ..row()
+        }];
+        let context = AutomationEvalContext::default();
+        let requirements = BTreeMap::new();
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+        let pass = |at| {
+            input(
+                &rules,
+                &landed,
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                at,
+            )
+        };
+        let defer = AutomationOutcome::Deferred {
+            reason: "open PR(s) #7 still target worktree".into(),
+            frozen: BTreeMap::new(),
+        };
+
+        let first = engine.tick(pass(start)).await.unwrap();
+        let claim = first.claims.first().unwrap().clone();
+        let id = fire_identity(claim.fire());
+        let keys = claim.fire().fire_keys.clone();
+        engine
+            .finish(&claim, defer.clone(), start + 1)
+            .await
+            .unwrap();
+        ran_elsewhere(&ledger, &keys, start + 2).await;
+
+        // Restarted: the record is not a fire to run, and it is gone.
+        let mut restarted = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        assert_eq!(restarted.restore_deferred(start + 3).await.unwrap(), 0);
+        assert!(restarted.queued().is_empty());
+        assert!(!restarted.retains(&id));
+        assert!(ledger.deferred().await.unwrap().is_empty());
+
+        // Running: the re-check's claim finds the key handled and the
+        // deferral goes with it.
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        let first = engine.tick(pass(start)).await.unwrap();
+        let claim = first.claims.first().unwrap().clone();
+        engine.finish(&claim, defer, start + 1).await.unwrap();
+        ran_elsewhere(&ledger, &keys, start + 2).await;
+        // The worktree is gone, so only the kept intent can bring it back.
+        let gone = engine
+            .tick(input(
+                &rules,
+                &[],
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                start + 2 + DEFER_RETRY_MS,
+            ))
+            .await
+            .unwrap();
+        assert!(gone.claims.is_empty());
+        assert!(!engine.retains(&id));
+        assert!(ledger.deferred().await.unwrap().is_empty());
+    }
+
+    /// A deferral another process has claimed again is that process's: the
+    /// claim it finds in flight is no reason to forget it.
+    #[tokio::test]
+    async fn a_deferral_claimed_elsewhere_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "delete-branch-on-merge".into(),
+            on: AutomationTrigger::WtMerged,
+            run: "builtin:delete-branch".into(),
+            settle_seconds: 0.0,
+            ..AutomationDef::default()
+        }];
+        let landed = [AutomationRow {
+            local_merged: Some(true),
+            clean_candidate: true,
+            ..row()
+        }];
+        let context = AutomationEvalContext::default();
+        let requirements = BTreeMap::new();
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+        let pass = |rows, at| {
+            input(
+                &rules,
+                rows,
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                at,
+            )
+        };
+        let first = engine.tick(pass(&landed, start)).await.unwrap();
+        let claim = first.claims.first().unwrap().clone();
+        let id = fire_identity(claim.fire());
+        let keys = claim.fire().fire_keys.clone();
+        engine
+            .finish(
+                &claim,
+                AutomationOutcome::Deferred {
+                    reason: "open PR(s) #7 still target worktree".into(),
+                    frozen: BTreeMap::new(),
+                },
+                start + 1,
+            )
+            .await
+            .unwrap();
+        claimed_elsewhere(&ledger, &keys, start + 2).await;
+
+        let tick = engine
+            .tick(pass(&[], start + 2 + DEFER_RETRY_MS))
+            .await
+            .unwrap();
+        assert!(tick.claims.is_empty());
+        assert!(ledger.deferred().await.unwrap().contains_key(&id));
+        let mut restarted = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        assert_eq!(restarted.restore_deferred(start + 3).await.unwrap(), 0);
+        assert!(ledger.deferred().await.unwrap().contains_key(&id));
+    }
+
+    /// A retried fire held by wt itself is told once, however often its
+    /// condition lapses and returns (it keeps its queue time) and across a
+    /// restart.
+    #[tokio::test]
+    async fn a_long_wait_is_told_once_across_lapses_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        let rules = [AutomationDef {
+            on: AutomationTrigger::WtMerged,
+            ..rule("tracker", 0.0)
+        }];
+        let landed = [AutomationRow {
+            local_merged: Some(true),
+            clean_candidate: true,
+            ..row()
+        }];
+        let lapsed = [row()];
+        let mut context = AutomationEvalContext::default();
+        context.actions.insert(
+            "tracker".into(),
+            wt_automations::ActionTraits {
+                shell: true,
+                external: false,
+                audience: wt_automations::ActionAudience::None,
+                retry_on_failure: true,
+            },
+        );
+        let ready = BTreeMap::from([("test|worktree".into(), RequirementState::Ready)]);
+        let undecided = BTreeMap::new();
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let cancel = CancellationToken::new();
+        let start = now_ms();
+        let pass = |rows, requirements, at| {
+            input(
+                &rules,
+                rows,
+                &context,
+                requirements,
+                &quiescence,
+                &activity,
+                at,
+            )
+        };
+
+        let first = engine.tick(pass(&landed, &ready, start)).await.unwrap();
+        let claim = first.claims.first().unwrap().clone();
+        let keys = claim.fire().fire_keys.clone();
+        engine
+            .finish(
+                &claim,
+                AutomationOutcome::Delivered {
+                    slot: DeliverySlot::Headless,
+                },
+                start,
+            )
+            .await
+            .unwrap();
+        engine
+            .run_ended(
+                &keys,
+                start,
+                RunEnd::ShellFailed { exit_code: 2 },
+                start + 1,
+                &cancel,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut told = Vec::new();
+        let mut at = start + DEFER_REPORT_AFTER_MS + 60_000;
+        for _ in 0..3 {
+            engine.tick(pass(&landed, &undecided, at)).await.unwrap();
+            told.extend(engine.take_long_waits());
+            // Its evidence goes stale, then fresh again.
+            engine
+                .tick(pass(&lapsed, &undecided, at + 1))
+                .await
+                .unwrap();
+            assert_eq!(engine.queued().len(), 0);
+            at += 10 * 60_000;
+        }
+        assert_eq!(told.len(), 1, "{told:?}");
+
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        engine.restore_deferred(at).await.unwrap();
+        engine
+            .tick(pass(&landed, &undecided, at + 1))
+            .await
+            .unwrap();
+        assert_eq!(engine.queued().len(), 1);
+        assert!(engine.take_long_waits().is_empty());
+    }
+
+    /// A fire held by wt itself (here a requirement decision that never
+    /// arrives) is told once after an hour. One held by its busy target is
+    /// not: the target's row shows why.
+    #[tokio::test]
+    async fn a_fire_held_an_hour_by_wt_itself_is_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [rule("custom-action", 0.0)];
+        let rows = [row()];
+        let context = AutomationEvalContext::default();
+        let quiescence = BTreeMap::from([(
+            "worktree".to_owned(),
+            WorktreeQuiescence {
+                session_busy: true,
+                ..WorktreeQuiescence::default()
+            },
+        )]);
+        let ready = BTreeMap::from([("test|worktree".into(), RequirementState::Ready)]);
+        let undecided = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+
+        // Busy for two hours: nothing told.
+        let none = BTreeMap::new();
+        for at in [
+            start,
+            start + DEFER_REPORT_AFTER_MS,
+            start + 2 * DEFER_REPORT_AFTER_MS,
+        ] {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &ready,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            assert!(tick.claims.is_empty());
+        }
+        assert_eq!(engine.queued()[0].waiting_for, "session busy on worktree");
+        assert!(engine.take_long_waits().is_empty());
+
+        // The same fire, now held for a decision wt never makes.
+        let mut at = start + 2 * DEFER_REPORT_AFTER_MS;
+        for _ in 0..3 {
+            at += 60_000;
+            engine
+                .tick(input(
+                    &rules, &rows, &context, &undecided, &none, &activity, at,
+                ))
+                .await
+                .unwrap();
+        }
+        let told = engine.take_long_waits();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].slug, "worktree");
+        assert!(
+            told[0].text.contains("action requirements to be evaluated"),
+            "{told:?}"
+        );
+        assert_eq!(
+            told[0].text,
+            "auto test: still waiting after 121 min: action requirements to be evaluated"
+        );
     }
 
     /// A deferred branch delete whose condition stopped being produced must

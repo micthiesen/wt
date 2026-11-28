@@ -71,7 +71,6 @@ jobs:
       WT_BUILD_ID: ${{ needs.identity.outputs.sha }}
       RELEASE_VERSION: ${{ needs.identity.outputs.release }}
       RELEASE_TARGET: ${{ matrix.target }}
-      SOURCE_DATE_EPOCH: ${{ needs.identity.outputs.epoch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +84,14 @@ jobs:
           name: native-release-${{ matrix.target }}
           mode: restore
       - run: cargo build -p wt-app -p wt-launcher --release --locked
+      # SOURCE_DATE_EPOCH dates the archive entries. It is kept out of the
+      # cargo build: the cc crate makes ring and libsqlite3-sys rebuild when it
+      # changes, and with them every crate above, so a tag could not reuse the
+      # release cache main warmed without it. Neither compiles __DATE__ or
+      # __TIME__, so the binaries do not depend on it.
       - name: Verify binary identity and package immutable assets
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.identity.outputs.epoch }}
         run: python3 scripts/package-native.py package --release "$RELEASE_VERSION" --build-id "$WT_BUILD_ID" --target "$RELEASE_TARGET" --bin-dir target/release --output dist
       - name: Exercise optimized install, update, rollback, and launcher recovery
         run: python3 scripts/native-release-check.py --binary target/release/wt --launcher target/release/wt-launcher

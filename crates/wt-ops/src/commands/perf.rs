@@ -11,6 +11,8 @@ use wt_tui::{PerfGroupView, PerfProcessView, PerfTone, PerfView};
 
 use wt_app_core::context::AppContext;
 
+pub mod vnode_cache;
+
 #[derive(Debug, Clone, Args, Default)]
 pub struct PerfArgs {
     #[arg(long)]
@@ -72,18 +74,24 @@ pub struct SessionSummary {
 }
 
 pub async fn run(ctx: &AppContext, args: &PerfArgs) -> Result<i32> {
-    let snapshot = match snapshot(ctx, true).await {
+    let (snapshot, vnodes) = tokio::join!(snapshot(ctx, true), vnode_cache::check(ctx));
+    let snapshot = match snapshot {
         Err(error) if process_listing_denied(&error) => {
-            return machine_only(ctx, args).await;
+            return machine_only(ctx, args, vnodes).await;
         }
         result => result?,
     };
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+        let mut value = serde_json::to_value(&snapshot)?;
+        value["vnode_shortfall"] = serde_json::to_value(&vnodes)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(0);
     }
     for line in report(&snapshot) {
         println!("{line}");
+    }
+    if let Some(vnodes) = vnodes {
+        println!("{}", vnodes.line());
     }
     Ok(0)
 }
@@ -91,7 +99,11 @@ pub async fn run(ctx: &AppContext, args: &PerfArgs) -> Result<i32> {
 /// An agent sandbox may refuse to run `ps` (macOS's is setuid). Load and
 /// memory still answer "is the machine busy?", so report those rather than
 /// fail the command, and say plainly that the process list is missing.
-async fn machine_only(ctx: &AppContext, args: &PerfArgs) -> Result<i32> {
+async fn machine_only(
+    ctx: &AppContext,
+    args: &PerfArgs,
+    vnodes: Option<vnode_cache::VnodeShortfall>,
+) -> Result<i32> {
     let reason = if std::env::var_os("CODEX_SANDBOX").is_some() {
         "the Codex sandbox denied running ps; rerun with escalation for processes"
     } else {
@@ -107,12 +119,16 @@ async fn machine_only(ctx: &AppContext, args: &PerfArgs) -> Result<i32> {
             "cores": cores,
             "load_average": load_average,
             "memory": memory,
+            "vnode_shortfall": vnodes,
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(0);
     }
     println!("wt perf: process list unavailable: {reason}.");
     println!("{}", machine_line(cores, memory.as_ref(), load_average));
+    if let Some(vnodes) = vnodes {
+        println!("{}", vnodes.line());
+    }
     Ok(0)
 }
 

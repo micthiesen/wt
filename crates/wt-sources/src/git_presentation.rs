@@ -597,7 +597,11 @@ pub fn overlay(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
-                    board.refresh(); facts.refresh(); git.refresh(); metadata.refresh(); github.refresh(); continue;
+                    // The board's own inputs reach the Git, state and GitHub
+                    // leaves; forwarding to them here as well would ask them
+                    // twice, and a second named-row read supersedes the first.
+                    let demand = publisher.take_demand();
+                    board.forward(&demand); facts.forward(&demand); continue;
                 }
                 changed = board_updates.changed() => if changed.is_err() { break; },
                 changed = fact_updates.changed() => if changed.is_err() { break; },

@@ -30,6 +30,9 @@ of the list. The cursor keeps three rows of context while scrolling and the
 list border carries a scrollbar when rows overflow. When the board changes on
 its own (a refresh adds, removes or moves rows), the cursor's row stays on the
 same screen line, and a viewport scrolled with the wheel keeps its top row.
+At startup the cursor stays on the top row while rows arrive and sort into
+place, until a key is pressed or wt selects a row it created; from then on it
+follows its row.
 
 Work-status markers use color for state: red for needs-human, yellow for
 needs-testing or blocked, cyan for working, purple for review, green for ready
@@ -60,8 +63,8 @@ Sections fold with `Tab`. Only folded and empty sections are cursor stops; an
 expanded section is just its rows. A folded header reads `[×NN] Name` with a
 right-aligned count of each marker its rows wear, most urgent first, so it
 shows exactly the glyphs you would see expanded (dim markers such as todo,
-finished and archived are left out), plus conflicts and failing checks. Selecting it shows the full rollup and blocker notes (for the Landed block, [what its header counts](#the-landed-blocks-pane)) in the
-details pane. `[ui].sort = "status"` orders rows by work status; manual section
+finished and archived are left out), plus conflicts and failing checks. Selecting it shows the
+[section's pane](#a-section-headers-pane) in the details pane. `[ui].sort = "status"` orders rows by work status; manual section
 placement remains separate. Within a section, rows without a manual order sort
 first, and the rows of a stack drawn in the same section sort as one unit,
 placed by the shallowest of them. A stack member
@@ -120,17 +123,45 @@ until the worker has recorded the removal, then `removing`, or `removal
 failed` in the error colour, in place of what the row waited for, and the
 header stops counting the row.
 
+#### A section header's pane
+
+Selecting a section header shows a roll call. The border names the section
+and its row count (`To Merge · 12`). The counts by state come first, with
+the glyphs and colours their markers wear (`● 3 ready · ● 1 needs-human`).
+When they do not fit on one line they wrap over two lines (three in a pane
+24 rows or taller), and only a pane short of both width and height drops the
+words for glyphs and counts alone (`● 3  ● 1`). An ordinary section and the
+Landed block follow the same rule. An ordinary section adds its risk counts
+and the mechanical facts (`risk 1 high`, PR-open, failing-check and dirty
+glyphs with their counts, stale statuses, what landed rows owe). Then each
+row takes exactly one line: its marker, its title cut with an ellipsis, and
+in aligned columns its risk once ready and the badge cluster the list gives
+it. The columns sit beside the longest title, but a title column never takes
+more than half the pane (or 44 cells), so one long title does not push every
+status away from the short ones. A row being removed is crossed out as in
+the list. Under the rows, a red `blocked on you` group gives each
+needs-human member's slug and note, and a yellow `blocked on` group each
+merge gate. With room to spare a note takes up to two lines; otherwise each
+takes one, and the row's own pane has the rest. When the pane is too short,
+rows past what fits fold into a `+N more` line. The blocker groups keep
+their notes as long as five rows still fit. Below that they shrink to one
+count line (`‼ 1 blocked on you · ‼ 1 gated`), and with no room for that
+line the counts ride on the `+N more` line. The key hint sits on the pane's
+bottom edge and drops whole keys rather than cut one.
+
 #### The Landed block's pane
 
-Selecting the folded block shows what its header counts and nothing else.
-After the name and the counts (`1 due · 4 waiting · 1 done`) come the groups
-that have rows: `● due`, each row followed by one line per thing due (`staging
-Import preview renders`, `since 19:34  delete the flag`); `◷ waiting for
-staging`, `◷ waiting for production`, `◷ scheduled` (with the time its next
-item comes due at the right edge) and `◷ waiting on other work` (with what it
-waits for); and `✓ done · c cleans up`. There is no rollup of asserted states
-or risks, no attention count and no "blocked on" group: those describe rows
-before they merge.
+The Landed block's pane is the same roll call, counting what its header
+counts plus the rows on their way out (`● 3 due · ● 8 waiting · 4 done ·
+1 removal failed · 2 removing`, each with its marker's glyph). Its rows
+sort most urgent first: what is due and a failed removal, then by what they
+wait for, then the rows that owe nothing, then removals in flight. Beside
+each title, in one column, is what the row waits for next, in the words its
+row in the block uses (`due staging`, `production`, `Fri 09:00`, `other
+work`, `done`, `checking removal`). What a row owes is listed in its own
+pane, not here. There is no rollup of asserted states or risks, no attention
+count and no "blocked on" group: those describe rows before they merge. The
+keys add `c cleans up` while a row owes nothing.
 
 The block cannot be renamed, deleted or used as a move target, and a row in
 it cannot be moved or reordered: the notice reads `Landed is derived from
@@ -176,9 +207,8 @@ pre-flight), paused automations, the session summary, PR comments, and the
 unresolved thread count (`+N or more unresolved threads` when GitHub holds
 more threads than one read returns, so N is a lower bound). The status line wraps only between its ` · `
 separated items, so a continuation line starts under the first line's text
-and never with a separator. A folded section's details show its rollup, member
-rows, a red "blocked on you" group with each needs-human member's note, and a
-yellow "blocked on" group with external gates. A review request's details show its state, branch,
+and never with a separator. A folded section's details are described under
+[A section header's pane](#a-section-headers-pane). A review request's details show its state, branch,
 author, checks, and keys. The details pane scrolls with `Ctrl+J`/`Ctrl+K` and
 shows a scrollbar when it overflows.
 
@@ -775,6 +805,7 @@ armed or the unconfirmed attempt expires.
 |---|---|
 | `F10` / `F11` / `F12` | Enter shell / diff / agent session |
 | `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
+| `C` | Close idle agent sessions after confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
 | `Shift+F12` | Start a new agent session: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
 | `;` | Pick a session. Inside: `d` closes the highlighted live session gracefully and `x` kills it (a dead Claude row is forgotten), both without confirmation; `c`/`x`/`o`/`p` on a New row jump between harnesses; an empty Claude name picks one automatically |
 | `Shift+Tab` | Cycle the primary harness |
@@ -783,6 +814,63 @@ armed or the unconfirmed attempt expires.
 | `,` / `.` / `/` | Enter the wt repo / main clone / dotfiles session when configured |
 | `<` / `>` / `\` | Open the corresponding special-session palette (`g` continue, `m` compact, `z` open in editor, `c` custom) |
 | `O` | Open the main clone in the editor |
+
+#### Closing idle sessions
+
+`C` closes agent sessions that only hold resources, typically on the
+Landed block. Idle means no turn is in progress, as the live process itself
+reports it now: the session finished its turn, or it shows a question or an
+approval and waits for an answer. Evidence comes only from the harness's
+own live status, never from a transcript:
+
+- **Claude Code**: the running process's registry entry, for the
+  conversation the slot was launched on, says `idle` (finished) or
+  `waiting` (a question or approval). After `/clear` or `/resume` the
+  process holds another conversation, which `;` would not resume, so the
+  session is kept.
+- **Codex**: the shared app-server has the thread loaded and reports it
+  idle, or active only on an approval or a question. A thread it has not
+  loaded is kept.
+- **Pi**: its control socket reports it waiting for the next message and
+  not compacting.
+- **OpenCode**: no live status is used yet, so its sessions are always kept.
+
+Everything else is kept and listed as kept with why: a session that is
+working, one running a foreground command (`wt wait` and the like: Claude
+Code's `shell` status), one with a message queued (Codex, Pi), one a terminal is
+attached to, one still starting, and one whose state is unknown (no live
+status, or any ambiguity). Only worktree rows' agent sessions are listed;
+the manager, the main, wt and dotfiles slot sessions, shells, diff viewers
+and dev servers are never closed.
+
+The picker shows each scope with its counts (`2 idle · 1 kept`). `C C`
+takes the section under the cursor; when the cursor has no section (a
+review request, a board without sections) only the whole board is offered,
+and `C C` says so instead of widening to it: press `a` for the board. The
+confirmation says how many finished their turn and how many wait on a
+question or approval, lists each session it closes, and lists each live
+agent session it keeps with why. Rows whose sessions a host has not listed
+yet are named and left out.
+
+Each session closes as `; d` does, and its conversation stays, so `;`
+resumes it later. The commit names every session by its tmux id and
+creation time and by the kind it was shown in, and the host that owns it
+checks again just before closing it:
+
+- **Claude Code**: under the slot's session lock, which its start and stop
+  take, and only when no message is being delivered (the send lock that
+  `wt send`, wakes and manager nudges hold is free); then its tmux session
+  is ended.
+- **Codex and Pi**: under the slot's start lock, and only when their send
+  lock is free; then Ctrl+D twice. The close counts only once the pane has
+  exited: one that ignores Ctrl+D (a draft in its composer, an open prompt)
+  is reported as still running.
+
+A session replaced since, attached since, found in another kind than shown,
+busy, or without live status is left running, and the notice says which and
+why, naming the first five and counting the rest (`Closed 3 idle sessions
+(2 finished, 1 asking); kept two · Codex: working now`). Sessions on remote
+rows are closed by their own host.
 
 F12 opens the existing live agent session even after Shift+Tab changes the
 primary harness. It retains the exact session, including a named Claude session.
@@ -803,7 +891,7 @@ lookup error, including GitHub 404 when that is the cause.
 Every menu opens at the keypress, from the board on screen, for local and
 remote rows: status `u`, notify `W`, fork base `b`, section move, sessions
 `;`, start agent Shift+F12, stop a terminal Shift+F10/F11 (including one kept
-after its process exited), reviewers `v`, GitHub `e`/`E`, review checkout
+after its process exited), close idle sessions `C`, reviewers `v`, GitHub `e`/`E`, review checkout
 `w`, history restore, hard refresh, create (on this machine, a chosen host or
 a remote row's host), removal `d`, cleanup `c`, and the action palettes (`!`,
 `M`, `<` `>` `\`). An open menu updates as newer data
@@ -830,8 +918,12 @@ read failed, `no PR for this branch` when the read covered the branch, and
 it is read again about once a day and on a hard refresh. A remote row reads
 `session list not loaded yet` before its host's lists arrive, and `session
 list unknown: <error>` while that host is disconnected. An answer about
-data that is unavailable or still loading also asks the sources to read
-again. `no PR for this branch` asks its host to read that one branch from
+data that is unavailable or still loading also asks the sources of that
+data to read again (GitHub for a PR menu, the session lists for a session
+menu), not every source. `c` asks GitHub and the origin to read again as
+the review opens: a landing is proven by the merged PR or by the merge commit
+in the fetched base. It reads no checkout's status; those stay current
+through the watcher. `no PR for this branch` asks its host to read that one branch from
 GitHub: a pull request opened since the last read is absent only until the
 next one.
 
