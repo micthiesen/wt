@@ -94,7 +94,12 @@ def main() -> None:
         server_file.write_text(
             "import http.server, os, pathlib, socketserver, sys\n"
             "port = int(sys.argv[1])\n"
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            # Published whole or not at all: a server stopped while it starts
+            # must not leave an empty file for the reaped check to read.
+            f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+            "staged = pid_file.with_name(pid_file.name + '.' + str(os.getpid()))\n"
+            "staged.write_text(str(os.getpid()))\n"
+            "os.replace(staged, pid_file)\n"
             "class Handler(http.server.BaseHTTPRequestHandler):\n"
             "    def do_GET(self):\n"
             "        self.send_response(200)\n"
@@ -330,10 +335,24 @@ def main() -> None:
                     capture_output=True,
                 ).returncode == 0
 
+            def start_published(slug: str) -> None:
+                # `wt dev start` returns once the server is launched, which
+                # can be before it has published its pid. The removal that
+                # follows must be checked against this server, not the last.
+                before = pid_file.read_text(encoding="utf-8").strip() if pid_file.is_file() else ""
+                wt("dev", "start", slug)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    now = pid_file.read_text(encoding="utf-8").strip() if pid_file.is_file() else ""
+                    if now and now != before:
+                        return
+                    time.sleep(0.02)
+                raise AssertionError(f"dev server for {slug} never published a new pid")
+
             # Removal must stop the supervised server under the lifecycle
             # lock, and a failed teardown must leave the checkout intact
             # unless the removal is forced.
-            wt("dev", "start", "dev-two")
+            start_published("dev-two")
             refused = wt("rm", "--yes", "dev-two", expected=1)
             assert_process_reaped(pid_file)
             assert not dev_session("dev-two"), "refused removal left the dev session running"
@@ -347,7 +366,7 @@ def main() -> None:
 
             # --force gets past the failing hook, says so, and leaves nothing
             # of the server behind: no process, session, or held slot.
-            wt("dev", "start", "dev-two")
+            start_published("dev-two")
             forced = wt("rm", "--yes", "--force", "dev-two")
             assert_process_reaped(pid_file)
             assert not (worktree_root / "dev-two").exists(), "forced removal left its checkout"
@@ -361,7 +380,7 @@ def main() -> None:
             assert all(row["slug"] != "dev-two" for row in slots["worktrees"]), slots
             settings.pop("stop_command")
             write_config()
-            wt("dev", "start", "dev-one")
+            start_published("dev-one")
             wt("rm", "--yes", "--force", "dev-one")
             assert_process_reaped(pid_file)
             assert not (worktree_root / "dev-one").exists(), "successful removal left its checkout"
