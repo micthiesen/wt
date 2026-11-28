@@ -499,6 +499,12 @@ fn spawn_discoveries(
                     Some(()) => {
                         force_refresh = true;
                         asked_at.get_or_insert_with(Stamp::now);
+                        // The inputs that can answer this ask must be read
+                        // after it. A refresh of them asked just before this
+                        // one can start before it is taken here, and would
+                        // then never count: ask for them from here, after.
+                        inventory.refresh();
+                        git.request_keys(wt_runtime::Request::Refresh, Vec::<String>::new());
                     }
                     None => break,
                 },
@@ -924,7 +930,7 @@ mod tests {
         .unwrap();
 
         let scope = TaskScope::new();
-        let (git, git_publisher) = leaf_channel(
+        let (git, mut git_publisher) = leaf_channel(
             &scope,
             SourceSpec {
                 name: "test-session-git",
@@ -941,7 +947,7 @@ mod tests {
         .await
         .expect("fixture Git cache should restore");
 
-        let (inventory, inventory_publisher) = leaf_channel(
+        let (inventory, mut inventory_publisher) = leaf_channel(
             &scope,
             SourceSpec {
                 name: "test-session-inventory",
@@ -1020,6 +1026,39 @@ mod tests {
         })
         .await
         .expect("manual refresh should reach the discovery source");
+
+        // A refresh of the inputs asked just before the discoveries' own can
+        // be read before the discoveries take theirs, and would never count
+        // as newer. The discoveries ask for their inputs themselves, after
+        // the ask, and publish once both were read after it.
+        while git_publisher.take_demand() != wt_runtime::Demand::default()
+            || inventory_publisher.take_demand() != wt_runtime::Demand::default()
+        {}
+        inventory_publisher.publish_live(SessionInventory::default(), Stamp::now());
+        git_publisher.publish_live(Vec::new(), Stamp::now());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let asked = Stamp::now();
+        assert!(discoveries.refresh());
+        tokio::time::timeout(Duration::from_secs(3), inventory_publisher.requested())
+            .await
+            .expect("the discoveries did not ask for the session inventory");
+        tokio::time::timeout(Duration::from_secs(3), git_publisher.requested())
+            .await
+            .expect("the discoveries did not ask for the checkout listing");
+        inventory_publisher.publish_live(SessionInventory::default(), Stamp::now());
+        git_publisher.publish_live(Vec::new(), Stamp::now());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while discoveries
+                .snapshot()
+                .domains()
+                .get(&Domain::Sessions)
+                .is_none_or(|meta| meta.observed().at_or_after(&asked) != Some(true))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the discoveries never published a read newer than the ask");
 
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
         fixture.close().await.unwrap();

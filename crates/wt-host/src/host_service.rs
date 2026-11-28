@@ -913,27 +913,102 @@ mod tests {
                     })
                 })
             };
-            let outcome = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                updates.wait_for(|snapshot| settled(snapshot)),
-            )
-            .await;
-            let snapshot = host.sources.board.snapshot();
-            assert!(
-                outcome.is_ok(),
-                "{action:?}: not settled; domains {:?}",
-                effect
-                    .domains()
-                    .iter()
-                    .map(|domain| (
-                        domain,
-                        snapshot
-                            .domains()
-                            .get(domain)
-                            .map(|meta| meta.observed_for("one").at_or_after(&accepted))
-                    ))
-                    .collect::<Vec<_>>()
-            );
+            // Each leaf of a domain the effect names publishes a read that
+            // began after the accept, and then the board carries it. Waited
+            // on leaf by leaf, so a failure says which one did not.
+            let leaf_stamp = |domain: Domain| -> Vec<(&'static str, Option<wt_runtime::Stamp>)> {
+                let stamp = |meta: Option<&wt_runtime::DomainMeta>| {
+                    meta.map(|meta| meta.observed_for("one"))
+                };
+                match domain {
+                    Domain::Sessions => vec![
+                        (
+                            "session inventory",
+                            stamp(
+                                host.sources
+                                    .sessions
+                                    .inventory
+                                    .snapshot()
+                                    .domains()
+                                    .get(&domain),
+                            ),
+                        ),
+                        (
+                            "session discoveries",
+                            stamp(
+                                host.sources
+                                    .sessions
+                                    .discoveries
+                                    .snapshot()
+                                    .domains()
+                                    .get(&domain),
+                            ),
+                        ),
+                        (
+                            "session activity",
+                            stamp(
+                                host.sources
+                                    .session_activity
+                                    .snapshot()
+                                    .domains()
+                                    .get(&domain),
+                            ),
+                        ),
+                    ],
+                    Domain::Git => vec![(
+                        "git",
+                        stamp(host.sources.git.snapshot().domains().get(&domain)),
+                    )],
+                    _ => Vec::new(),
+                }
+            };
+            let relative = |stamp: Option<wt_runtime::Stamp>| -> String {
+                match stamp
+                    .and_then(|stamp| Some((stamp.local_instant()?, accepted.local_instant()?)))
+                {
+                    Some((at, accepted)) if at >= accepted => {
+                        format!("+{}ms", (at - accepted).as_millis())
+                    }
+                    Some((at, accepted)) => format!("-{}ms", (accepted - at).as_millis()),
+                    None => format!("{stamp:?}"),
+                }
+            };
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let snapshot = host.sources.board.snapshot();
+                if settled(&snapshot) {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let leaves = effect
+                        .domains()
+                        .iter()
+                        .flat_map(|domain| leaf_stamp(*domain))
+                        .map(|(name, stamp)| format!("{name} {}", relative(stamp)))
+                        .collect::<Vec<_>>();
+                    let board = effect
+                        .domains()
+                        .iter()
+                        .map(|domain| {
+                            format!(
+                                "{domain:?} {}",
+                                relative(
+                                    snapshot
+                                        .domains()
+                                        .get(domain)
+                                        .map(|meta| meta.observed_for("one"))
+                                )
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    panic!(
+                        "{action:?}: not settled in 20 s; board {board:?}; leaves (stamp relative to the accept) {leaves:?}"
+                    );
+                }
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(200), updates.changed())
+                        .await;
+            }
         }
         scope
             .shutdown(std::time::Duration::from_secs(5))

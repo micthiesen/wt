@@ -326,7 +326,7 @@ pub fn pane_work(
 /// checkout's `.mcp.json`. Plugin-provided servers are not read, and run as
 /// commands, which keeps the session.
 pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
-    let mut servers = Vec::new();
+    let mut servers: Vec<Vec<String>> = Vec::new();
     let read = |path: &Path| {
         std::fs::read(path)
             .ok()
@@ -348,18 +348,28 @@ pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
                 .flatten()
                 .filter_map(serde_json::Value::as_str)
                 .map(str::to_owned);
-            servers.push(std::iter::once(command.to_owned()).chain(args).collect());
+            let server: Vec<String> = std::iter::once(command.to_owned()).chain(args).collect();
+            // A server listed in several places is one allowance.
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
         }
     };
     if let Some(user) = read(&home.join(".claude.json")) {
         add(user.get("mcpServers"));
-        for key in [
-            cwd.to_path_buf(),
-            std::fs::canonicalize(cwd).unwrap_or_default(),
-        ] {
+        // The project may be recorded under the path as given or its
+        // canonical form; on most Linux systems they are the same path.
+        let mut keys = vec![cwd.to_string_lossy().into_owned()];
+        if let Ok(canonical) = std::fs::canonicalize(cwd) {
+            let canonical = canonical.to_string_lossy().into_owned();
+            if !keys.contains(&canonical) {
+                keys.push(canonical);
+            }
+        }
+        for key in &keys {
             add(user
                 .get("projects")
-                .and_then(|projects| projects.get(key.to_string_lossy().as_ref()))
+                .and_then(|projects| projects.get(key.as_str()))
                 .and_then(|project| project.get("mcpServers")));
         }
     }
@@ -691,6 +701,30 @@ mod tests {
         assert!(servers.contains(&vec!["uvx".into(), "db-mcp".into()]));
         assert!(servers.contains(&vec!["./serve".into()]));
         assert_eq!(servers.len(), 3, "{servers:?}");
+        // A cwd that is its own canonical form, the usual case on Linux,
+        // with the project recorded under it: each server once.
+        let canonical = std::fs::canonicalize(&cwd).unwrap();
+        std::fs::write(
+            dir.path().join(".claude.json"),
+            serde_json::json!({
+                "mcpServers": {"gh": {"command": "npx", "args": ["-y", "server-github"]}},
+                "projects": {canonical.to_string_lossy(): {"mcpServers": {
+                    "db": {"command": "uvx", "args": ["db-mcp"]},
+                    // The same server again under another name.
+                    "gh-again": {"command": "npx", "args": ["-y", "server-github"]}
+                }}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_mcp_servers(dir.path(), &canonical),
+            vec![
+                vec!["npx".to_owned(), "-y".into(), "server-github".into()],
+                vec!["uvx".to_owned(), "db-mcp".into()],
+                vec!["./serve".to_owned()],
+            ]
+        );
         let config = dir.path().join("config.toml");
         std::fs::write(
             &config,
