@@ -107,10 +107,10 @@ impl CodexMessenger {
         }
         let tmux_name = format!("{}-codex", target.slug);
         let _lock = FileLock::acquire_async(
-            &self
-                .paths
-                .lock_dir
-                .join(format!("__codex_send__{tmux_name}.lock")),
+            &self.paths.lock_dir.join(format!(
+                "{}.lock",
+                crate::locks::codex_send_lock_key(&tmux_name)
+            )),
             cancel,
         )
         .await?;

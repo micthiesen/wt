@@ -341,7 +341,10 @@ impl CodexHarness {
     ) -> Result<bool, CodexHarnessError> {
         let name = self.tmux_session_name(&request.slug);
         let _start_lock = FileLock::acquire_async(
-            &self.paths.lock_dir.join(format!("__start__{name}.lock")),
+            &self
+                .paths
+                .lock_dir
+                .join(format!("{}.lock", crate::locks::start_lock_key(&name))),
             cancellation,
         )
         .await?;
@@ -857,6 +860,7 @@ fn enrich_native_status(
         .into_iter()
         .map(|mut session| {
             if let Some(native) = map.get(&session.session_id) {
+                let rollout = session.extras.derived_state;
                 session.extras.queued = native.queued;
                 let (state, waiting_for) = match &native.status {
                     CodexThreadStatus::NotLoaded | CodexThreadStatus::Idle => {
@@ -890,11 +894,15 @@ fn enrich_native_status(
                 session.extras.derived_state = Some(state);
                 session.extras.waiting_for = waiting_for;
                 // A thread the app-server has not loaded reads Waiting for
-                // display, but says nothing of the live TUI's turn.
-                session.extras.live_status = matches!(
-                    native.status,
-                    CodexThreadStatus::Idle | CodexThreadStatus::Active(_)
-                );
+                // display, but says nothing of the live TUI's turn. A TUI
+                // that runs its own embedded app-server can be mid-turn
+                // while the shared daemon holds the same thread Idle, so an
+                // Idle thread is evidence only when its rollout agrees.
+                session.extras.live_status = match native.status {
+                    CodexThreadStatus::Active(_) => true,
+                    CodexThreadStatus::Idle => rollout != Some(DerivedState::Working),
+                    _ => false,
+                };
             }
             session
         })
@@ -925,6 +933,25 @@ mod tests {
         assert_eq!(unloaded.derived_state, Some(DerivedState::Waiting));
         assert!(!unloaded.live_status);
         assert!(read(CodexThreadStatus::Idle).live_status);
+        // Idle on the shared daemon while the rollout shows a turn under way
+        // (a TUI on its own embedded app-server): no evidence.
+        let embedded = enrich_native_status(
+            vec![HarnessSession {
+                extras: HarnessExtras {
+                    derived_state: Some(DerivedState::Working),
+                    ..HarnessExtras::default()
+                },
+                ..session()
+            }],
+            HashMap::from([(
+                "thread".to_owned(),
+                NativeSnapshot {
+                    status: CodexThreadStatus::Idle,
+                    queued: 0,
+                },
+            )]),
+        );
+        assert!(!embedded[0].extras.live_status);
         assert!(read(CodexThreadStatus::Active(Vec::new())).live_status);
         assert!(!read(CodexThreadStatus::SystemError).live_status);
         // Without a snapshot the rollout is all there is.

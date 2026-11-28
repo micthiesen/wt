@@ -104,6 +104,11 @@ your whole mandate until they change it; with none, the fleet is.
 - `work.by` (flat `.by` in `wt status --all --json`) is who asserted the
   status: the slug's agent, `manager` (you, earlier), or null (the human). An
   all-null column usually means a wrong path; spot-check `wt status <slug>`.
+- `dirty` and `status` may come from a running wt's own read of the
+  checkout: each live row says so in `facts` (`source` `"host"` or
+  `"direct"`, `age_ms`). An edit below a checkout's top level can take up to
+  90 seconds to show there. Pass `--fresh` when a row's dirtiness decides
+  something.
 - `pr: null` with a `pr_note` means GitHub was unreachable, not "no PR".
   `"computing"` merge fields: re-run once after a few seconds.
 - `other_prs` on a row lists other branches its checkout was on; wt tracks

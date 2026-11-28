@@ -24,9 +24,6 @@ use crate::{
 
 const EXTENSION: &str = include_str!("pi/extension.ts");
 pub const PI_VERSION: &str = "1.2.0";
-/// Prefix of the lock (`<prefix><tmux name>.lock` in the lock directory) a
-/// Pi send holds; see [`PiHarness::send_to`].
-pub const PI_SEND_LOCK_PREFIX: &str = "__pi_send__";
 const MAX_TAIL: u64 = 512 * 1024;
 const MAX_REPLY: u64 = 1024 * 1024;
 /// How long a cold-started Pi has to bind its control socket.
@@ -182,9 +179,8 @@ impl PiHarness {
     async fn send_lock(&self, slug: &str, cancel: &CancellationToken) -> Result<FileLock, PiError> {
         Ok(FileLock::acquire_async(
             &self.paths.lock_dir.join(format!(
-                "{}{}.lock",
-                PI_SEND_LOCK_PREFIX,
-                self.tmux_session_name(slug)
+                "{}.lock",
+                crate::locks::pi_send_lock_key(&self.tmux_session_name(slug))
             )),
             cancel,
         )
@@ -340,7 +336,10 @@ impl PiHarness {
     ) -> Result<bool, PiError> {
         let name = self.tmux_session_name(&request.slug);
         let _guard = FileLock::acquire_async(
-            &self.paths.lock_dir.join(format!("__start__{name}.lock")),
+            &self
+                .paths
+                .lock_dir
+                .join(format!("{}.lock", crate::locks::start_lock_key(&name))),
             cancel,
         )
         .await?;
@@ -569,7 +568,7 @@ impl PiHarness {
         }
         let slug = request.slug.as_str();
         let cwd = request.worktree_path.as_path();
-        let _sending = self.send_lock(slug, cancel).await?;
+        let sending = self.send_lock(slug, cancel).await?;
         let cold_started = self.start(request, cancel).await?;
         let id = self.identity(slug, cancel).await?;
         if cold_started {
@@ -595,11 +594,12 @@ impl PiHarness {
             .strip_prefix("/compact")
             .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            self.compact_with_instructions(slug, cwd, instructions.trim(), cancel)
+            self.compact_with_instructions(slug, cwd, &id, instructions.trim(), sending, cancel)
                 .await?;
         } else {
             self.request(slug, cwd, &id, "send", Some(text), cancel)
                 .await?;
+            drop(sending);
         }
         Ok(PiSendOutcome { cold_started })
     }
@@ -609,21 +609,29 @@ impl PiHarness {
         cwd: &Path,
         cancel: &CancellationToken,
     ) -> Result<(), PiError> {
-        let _sending = self.send_lock(slug, cancel).await?;
-        self.compact_with_instructions(slug, cwd, "", cancel).await
+        let sending = self.send_lock(slug, cancel).await?;
+        let id = self.identity(slug, cancel).await?;
+        self.compact_with_instructions(slug, cwd, &id, "", sending, cancel)
+            .await
     }
+    /// `sending` is the slot's send lock. It covers only the compact
+    /// request: once Pi accepted it, Pi queues later messages behind the
+    /// compaction itself, and a close sees `compacting` in its status.
     async fn compact_with_instructions(
         &self,
         slug: &str,
         cwd: &Path,
+        id: &str,
         instructions: &str,
+        sending: FileLock,
         cancel: &CancellationToken,
     ) -> Result<(), PiError> {
-        let id = self.identity(slug, cancel).await?;
         let operation_id = fresh_id();
         let request = json!({"id": operation_id, "session_id": id, "cwd": cwd, "op": "compact", "instructions": instructions});
         let socket = self.paths.socket(slug);
-        let mut receipt = socket_request(&socket, request, true, cancel).await?;
+        let accepted = socket_request(&socket, request, true, cancel).await;
+        drop(sending);
+        let mut receipt = accepted?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         loop {
             match receipt["status"].as_str() {
@@ -1568,5 +1576,65 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, PiError::Io(_)));
+    }
+
+    /// A compaction runs for up to two minutes. Only its request holds the
+    /// send lock, so a message sent meanwhile goes to Pi's own queue as
+    /// before instead of waiting for the compaction to finish.
+    #[tokio::test]
+    async fn a_compaction_holds_the_send_lock_only_for_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PiPaths::new(dir.path(), dir.path());
+        let socket = paths.socket("fixture");
+        private_directory(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let runner = ProcessRunner::new(std::num::NonZeroUsize::new(1).unwrap());
+        let tmux = TmuxClient::new(
+            runner.clone(),
+            wt_tmux::TmuxServer::at(dir.path().join("missing-tmux")),
+        );
+        let harness = PiHarness::new(paths.clone(), runner, tmux);
+        let lock_path = paths.lock_dir.join(format!(
+            "{}.lock",
+            crate::locks::pi_send_lock_key("fixture-pi")
+        ));
+        let held = move || {
+            use std::os::fd::AsRawFd;
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            // SAFETY: a nonblocking flock on a descriptor this closure owns.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+        };
+        let server = tokio::spawn(async move {
+            let mut free_while_pending = Vec::new();
+            for status in ["pending", "pending", "completed"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                if request["op"] == "receipt" {
+                    free_while_pending.push(!held());
+                }
+                let response = json!({"id":request["id"],"ok":true,"result":{"status":status}});
+                reader
+                    .get_mut()
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            free_while_pending
+        });
+        let cancel = CancellationToken::new();
+        let sending = harness.send_lock("fixture", &cancel).await.unwrap();
+        harness
+            .compact_with_instructions("fixture", Path::new("/fixture"), "id", "", sending, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(server.await.unwrap(), [true, true]);
     }
 }

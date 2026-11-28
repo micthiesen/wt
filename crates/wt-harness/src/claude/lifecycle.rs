@@ -510,6 +510,7 @@ impl ClaudeSessionManager {
         target: &ClaudeSessionTarget,
         witness: &crate::LiveWitness,
         seen_asking: bool,
+        runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
     ) -> Result<crate::IdleCloseOutcome, ClaudeSessionManagerError> {
         use crate::IdleCloseOutcome as Outcome;
@@ -527,7 +528,7 @@ impl ClaudeSessionManager {
         let name = self.tmux_name(target);
         let Some(_sending) = SessionLock::acquire_within(
             &self.paths.lock_dir,
-            &format!("__claude_send__{name}"),
+            &crate::locks::claude_send_lock_key(&name),
             Duration::ZERO,
             cancel,
         )
@@ -572,6 +573,18 @@ impl ClaudeSessionManager {
             } else {
                 "it was asking, it is finished now"
             });
+        }
+        // A turn that ended on a background command (`wt wait`) waits for
+        // it; the registry still says idle.
+        let panes = self.tmux.list_panes(&live.id, cancel).await?;
+        let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
+        let Some(processes) = crate::process_tree::list_processes(runner, cancel).await else {
+            return kept("state unknown: the process list is unavailable");
+        };
+        if let Some(command) =
+            crate::process_tree::running_command(&processes, &pids, wt_core::HarnessId::Claude)
+        {
+            return Ok(Outcome::Kept(format!("running {command}")));
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
             Outcome::Closed { asking }
@@ -971,7 +984,7 @@ impl ClaudeSessionManager {
     }
 
     fn lock_key(&self, target: &ClaudeSessionTarget) -> String {
-        format!("__claude_session__{}", self.tmux_name(target))
+        crate::locks::claude_session_lock_key(&self.tmux_name(target))
     }
 }
 

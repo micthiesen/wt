@@ -684,10 +684,8 @@ impl Model {
                 if matches!(picker.action, PickerAction::IdleSessions)
                     && pick.is_none()
                     && code == opener
-                    && picker
-                        .options
-                        .get(picker.selected)
-                        .and_then(|option| option.value.as_deref())
+                    && picker.options.len() == 1
+                    && picker.options[0].value.as_deref()
                         == Some(crate::IdleScope::Board.value().as_str())
                 {
                     self.interaction = interaction;

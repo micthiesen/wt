@@ -1820,3 +1820,36 @@ fn closing_idle_sessions_never_widens_to_the_board_on_c_c() {
         Some("No idle agent sessions on the board; keeping 1 working")
     );
 }
+
+/// In a section the picker offers the section and the board. Moving to the
+/// board and pressing `C` takes the board, as the opener takes any
+/// highlighted choice; and opening it asks for a fresh read of sessions.
+#[test]
+fn c_on_the_highlighted_board_option_takes_the_board() {
+    let mut shown = sessions(None);
+    shown.test_data_mut().sections = vec![BoardSection {
+        key: "Shipped".into(),
+        title: "Shipped".into(),
+        folded: false,
+        rows: vec![0],
+    }];
+    let mut model = Model::default();
+    model.apply(shown);
+    let shift = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::SHIFT);
+    model.reread = Default::default();
+    model.input(shift('C'), 20);
+    assert_eq!(
+        std::mem::take(&mut model.reread),
+        crate::model::Reread::Domains([(wt_core::Domain::Sessions, None)].into())
+    );
+    ch(&mut model, 'j');
+    assert_eq!(model.input(shift('C'), 20), InputResult::Draw);
+    assert!(
+        !matches!(model.interaction, Interaction::Picker(_)),
+        "C on the board option was refused"
+    );
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("No idle agent sessions on the board; keeping 1 working")
+    );
+}

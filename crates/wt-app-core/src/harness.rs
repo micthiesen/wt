@@ -653,6 +653,23 @@ impl AppHarness {
         }
     }
 
+    /// [`Self::new`] with every harness's paths under the fixture home, never
+    /// the `CODEX_HOME` or `PI_CODING_AGENT_*` of the process running tests.
+    #[cfg(test)]
+    pub(crate) fn isolated(context: &AppContext) -> Self {
+        let mut app = Self::new(context);
+        let cache_root = &context.config.paths.cache_root;
+        app.service = HarnessService::new(
+            ClaudePaths::new(&context.home, cache_root),
+            wt_harness::CodexPaths::new(&context.home, cache_root),
+            OpenCodePaths::new(&context.home, cache_root),
+            wt_harness::PiPaths::new(&context.home, cache_root),
+            context.processes.clone(),
+            app.tmux.clone(),
+        );
+        app
+    }
+
     /// Start `target`'s Claude session on `model` if this harness is what
     /// creates it. A session already running keeps the model it has.
     pub fn with_claude_model(mut self, target: &AgentTarget, model: &str) -> Self {

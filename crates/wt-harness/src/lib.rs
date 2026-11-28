@@ -5,11 +5,13 @@
 
 mod claude;
 mod codex;
+pub mod locks;
 mod opencode;
 pub use opencode::service::{OpenCodeConnection, OpenCodeService};
 mod output;
 mod persist;
 mod pi;
+pub mod process_tree;
 mod service;
 mod shims;
 mod status;
@@ -45,10 +47,7 @@ pub use opencode::{
     opencode_display_title,
 };
 pub use output::{HarnessOutputKind, HarnessOutputLine, HarnessOutputTarget, HarnessOutputUpdate};
-pub use pi::{
-    PI_SEND_LOCK_PREFIX, PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome,
-    PiStatus,
-};
+pub use pi::{PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome, PiStatus};
 pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, HarnessTarget};
 pub use status::{DerivedState, derive_session_state, registry_status_to_state};
 pub use types::{

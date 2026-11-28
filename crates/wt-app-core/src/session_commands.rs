@@ -626,10 +626,62 @@ fn idle_now(session: Option<&HarnessSession>) -> Result<wt_tui::IdleKind, &'stat
 /// one. A close tries it and keeps the session while it is held.
 fn send_lock_key(harness: HarnessId, tmux_name: &str) -> Option<String> {
     match harness {
-        HarnessId::Codex => Some(format!("__codex_send__{tmux_name}")),
-        HarnessId::Pi => Some(format!("{}{tmux_name}", wt_harness::PI_SEND_LOCK_PREFIX)),
+        HarnessId::Codex => Some(wt_harness::locks::codex_send_lock_key(tmux_name)),
+        HarnessId::Pi => Some(wt_harness::locks::pi_send_lock_key(tmux_name)),
         HarnessId::Claude | HarnessId::Opencode => None,
     }
+}
+
+/// How long closing an idle session waits for a start of its slot, the
+/// same bound Claude Code's close uses.
+const IDLE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `lock_dir/key`, or `None` when another holder kept it for `wait`.
+async fn lock_within(
+    lock_dir: &std::path::Path,
+    key: &str,
+    wait: std::time::Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<FileLock>> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        if let Some(lock) =
+            FileLock::try_acquire(lock_dir, key, "close idle harness session").await?
+        {
+            return Ok(Some(lock));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => bail!("cancelled while waiting for {key}"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(80)) => {}
+        }
+    }
+}
+
+/// Why the session's pane is still at work although its agent's turn is
+/// over: a command it runs (a background `wt wait`), or no process list to
+/// tell. `None` when only the agent and its helpers run there.
+async fn background_work(
+    context: &AppContext,
+    app: &AppHarness,
+    live: &wt_tmux::SessionInfo,
+    harness: HarnessId,
+) -> Result<Option<String>> {
+    let panes = app.tmux.list_panes(&live.id, &context.cancellation).await?;
+    let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
+    let Some(processes) =
+        wt_harness::process_tree::list_processes(&context.processes, &context.cancellation).await
+    else {
+        return Ok(Some(
+            "state unknown: the process list is unavailable".into(),
+        ));
+    };
+    Ok(
+        wt_harness::process_tree::running_command(&processes, &pids, harness)
+            .map(|command| format!("running {command}")),
+    )
 }
 
 /// Close one live worktree agent session that a board confirmation showed
@@ -645,6 +697,15 @@ pub async fn close_idle_session(
     selection: &SessionSelection,
     seen: wt_tui::IdleKind,
 ) -> Result<IdleClose> {
+    close_idle_session_with(context, &AppHarness::new(context), selection, seen).await
+}
+
+async fn close_idle_session_with(
+    context: &AppContext,
+    app: &AppHarness,
+    selection: &SessionSelection,
+    seen: wt_tui::IdleKind,
+) -> Result<IdleClose> {
     if selection.target != SessionTarget::Harness || selection.mode != SessionMode::Resume {
         bail!("only a worktree's live agent session closes as idle");
     }
@@ -655,7 +716,6 @@ pub async fn close_idle_session(
     else {
         bail!("an idle close names the live session and conversation it showed");
     };
-    let app = AppHarness::new(context);
     let mut agent = resolve_target(context, selection.key.as_deref(), selection.target).await?;
     if selection.harness == HarnessId::Claude
         && let Some(managed_name) = selection.managed_name.as_ref()
@@ -683,6 +743,7 @@ pub async fn close_idle_session(
                     created_at: witness.created_at,
                 },
                 seen == wt_tui::IdleKind::Asking,
+                &context.processes,
                 &context.cancellation,
             )
             .await
@@ -699,13 +760,16 @@ pub async fn close_idle_session(
     }
     let name = session_name(&agent, selection.harness);
     let lock_dir = context.config.paths.cache_root.join("locks");
-    let _guard = FileLock::acquire(
+    let Some(_guard) = lock_within(
         &lock_dir,
-        &format!("__start__{name}"),
-        "close idle harness session",
+        &wt_harness::locks::start_lock_key(&name),
+        IDLE_LOCK_WAIT,
         &context.cancellation,
     )
-    .await?;
+    .await?
+    else {
+        return Ok(IdleClose::Kept("it is starting or stopping".into()));
+    };
     let _sending = match send_lock_key(selection.harness, &name) {
         Some(key) => {
             match FileLock::try_acquire(&lock_dir, &key, "close idle harness session").await? {
@@ -725,7 +789,7 @@ pub async fn close_idle_session(
     if live.attached_clients > 0 {
         return Ok(IdleClose::Kept("a terminal is attached".into()));
     }
-    if let Err(error) = validate_live_selection(context, &app, &agent, selection, live).await {
+    if let Err(error) = validate_live_selection(context, app, &agent, selection, live).await {
         if crate::host_errors::error_reply(&error).stale {
             return Ok(IdleClose::Kept("its conversation changed".into()));
         }
@@ -760,7 +824,10 @@ pub async fn close_idle_session(
     if now != seen {
         return Ok(changed(now));
     }
-    close_by_eof(context, &app, &agent, selection, live, now).await
+    if let Some(why) = background_work(context, app, live, selection.harness).await? {
+        return Ok(IdleClose::Kept(why));
+    }
+    close_by_eof(context, app, &agent, selection, live, now).await
 }
 
 fn idle_label(kind: wt_tui::IdleKind) -> &'static str {
@@ -1103,6 +1170,18 @@ fn slot_matches_selection(
 mod tests {
     use super::*;
 
+    /// Stops a test's own tmux server when the test ends, a panic included.
+    struct KillServer(String);
+
+    impl Drop for KillServer {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("tmux")
+                .args(["-L", &self.0, "kill-server"])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn session_identity_and_routes_do_not_scan_git_status() {
@@ -1202,7 +1281,8 @@ mod tests {
             fixture._root.path().file_name().unwrap().to_string_lossy()
         );
         let cancel = &fixture.ctx.cancellation;
-        let app = AppHarness::new(&fixture.ctx);
+        let app = AppHarness::isolated(&fixture.ctx);
+        let _server = KillServer(fixture.ctx.config.tmux.socket.clone());
         let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
             .await
             .unwrap();
@@ -1256,7 +1336,7 @@ mod tests {
         };
         let kept = |why: &str| IdleClose::Kept(why.into());
         let close = async |selection: &SessionSelection, seen| {
-            close_idle_session(&fixture.ctx, selection, seen)
+            close_idle_session_with(&fixture.ctx, &app, selection, seen)
                 .await
                 .unwrap()
         };
@@ -1293,20 +1373,28 @@ mod tests {
         // Idle, but a sender is typing a message into it.
         register(&launched, "idle");
         let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
-        let sending = FileLock::try_acquire(&lock_dir, "__claude_send__one", "test sender")
-            .await
-            .unwrap()
-            .unwrap();
+        let sending = FileLock::try_acquire(
+            &lock_dir,
+            &wt_harness::locks::claude_send_lock_key("one"),
+            "test sender",
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             close(&shown, Finished).await,
             kept("a message is being delivered")
         );
         drop(sending);
         // A start or stop of the slot holds its session lock.
-        let starting = FileLock::try_acquire(&lock_dir, "__claude_session__one", "test start")
-            .await
-            .unwrap()
-            .unwrap();
+        let starting = FileLock::try_acquire(
+            &lock_dir,
+            &wt_harness::locks::claude_session_lock_key("one"),
+            "test start",
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             close(&shown, Finished).await,
             kept("it is starting or stopping")
@@ -1347,6 +1435,68 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        // Its turn ended on a background command (`wt wait` and the like):
+        // the registry says idle, and the command would be killed with it.
+        // The pane's process stands in for Claude Code (its argv0 is
+        // `claude`) and for its registry entry.
+        let background = wt_tmux::CreateSession {
+            name: "one~bg".into(),
+            cwd: fixture.ctx.cwd.clone(),
+            command: vec![
+                "bash".into(),
+                "-c".into(),
+                "exec -a claude bash -c \"sh -c 'sleep 301; :' & wait\"".into(),
+            ],
+            width: None,
+            height: None,
+        };
+        app.tmux.create_session(&background, cancel).await.unwrap();
+        let bg = app
+            .session_inventory(&fixture.ctx)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|slot| slot.name == "one~bg")
+            .unwrap();
+        let pane_pid = app
+            .tmux
+            .list_panes(&bg.id, cancel)
+            .await
+            .unwrap()
+            .iter()
+            .find_map(|pane| pane.pid)
+            .unwrap();
+        let bg_id = wt_harness::claude_session_id(&cwd, Some("bg"));
+        std::fs::write(
+            registry.join(format!("{pane_pid}.json")),
+            serde_json::json!({"pid": pane_pid, "sessionId": bg_id, "cwd": cwd,
+                "name": "one~bg", "status": "idle", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let shown_bg = SessionSelection {
+            session_id: Some(bg_id),
+            live_slot: Some(live_identity(&bg)),
+            managed_name: Some("bg".into()),
+            ..shown.clone()
+        };
+        let mut found = None;
+        for _ in 0..50 {
+            found = Some(close(&shown_bg, Finished).await);
+            if found == Some(kept("running sleep 301")) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(found, Some(kept("running sleep 301")));
+        assert!(
+            app.session_inventory(&fixture.ctx)
+                .await
+                .unwrap()
+                .iter()
+                .any(|slot| slot.id == bg.id),
+            "a session waiting on its background command was closed"
+        );
         // A named session that has ended is reported, not an error.
         let mut ended = shown.clone();
         ended.managed_name = Some("ended".into());
@@ -1356,14 +1506,14 @@ mod tests {
         let mut manager = shown.clone();
         manager.managed_name = Some(wt_tui::IDLE_MANAGER_NAME.into());
         assert!(
-            close_idle_session(&fixture.ctx, &manager, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &manager, Finished)
                 .await
                 .is_err()
         );
         let mut slot = shown.clone();
         slot.target = SessionTarget::Main;
         assert!(
-            close_idle_session(&fixture.ctx, &slot, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &slot, Finished)
                 .await
                 .is_err()
         );
@@ -1391,7 +1541,8 @@ mod tests {
             fixture._root.path().file_name().unwrap().to_string_lossy()
         );
         let cancel = &fixture.ctx.cancellation;
-        let app = AppHarness::new(&fixture.ctx);
+        let app = AppHarness::isolated(&fixture.ctx);
+        let _server = KillServer(fixture.ctx.config.tmux.socket.clone());
         let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
             .await
             .unwrap();
@@ -1445,15 +1596,15 @@ mod tests {
             shown(HarnessId::Pi, "one-pi"),
         );
         for (selection, key) in [
-            (&codex, "__codex_send__one-codex"),
-            (&pi, "__pi_send__one-pi"),
+            (&codex, wt_harness::locks::codex_send_lock_key("one-codex")),
+            (&pi, wt_harness::locks::pi_send_lock_key("one-pi")),
         ] {
-            let sending = FileLock::try_acquire(&lock_dir, key, "test sender")
+            let sending = FileLock::try_acquire(&lock_dir, &key, "test sender")
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                close_idle_session(&fixture.ctx, selection, Finished)
+                close_idle_session_with(&fixture.ctx, &app, selection, Finished)
                     .await
                     .unwrap(),
                 IdleClose::Kept("a message is being delivered".into()),
@@ -1464,11 +1615,79 @@ mod tests {
         // No app-server holds the Codex thread here, so nothing says what
         // its live TUI is doing.
         assert_eq!(
-            close_idle_session(&fixture.ctx, &codex, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &codex, Finished)
                 .await
                 .unwrap(),
             IdleClose::Kept("state unknown: no live status from its process".into())
         );
+        // A command under the agent keeps it, whatever its status said.
+        app.tmux
+            .create_session(
+                &wt_tmux::CreateSession {
+                    name: "two-codex".into(),
+                    cwd: fixture.ctx.cwd.clone(),
+                    command: vec![
+                        "bash".into(),
+                        "-c".into(),
+                        "exec -a codex bash -c \"sh -c 'sleep 302; :' & wait\"".into(),
+                    ],
+                    width: None,
+                    height: None,
+                },
+                cancel,
+            )
+            .await
+            .unwrap();
+        let busy = app
+            .session_inventory(&fixture.ctx)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|slot| slot.name == "two-codex")
+            .unwrap();
+        let mut work = None;
+        for _ in 0..50 {
+            work = background_work(&fixture.ctx, &app, &busy, HarnessId::Codex)
+                .await
+                .unwrap();
+            if work.as_deref() == Some("running sleep 302") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(work.as_deref(), Some("running sleep 302"));
+        // An agent with nothing under it runs nothing.
+        app.tmux
+            .create_session(
+                &wt_tmux::CreateSession {
+                    name: "three-codex".into(),
+                    cwd: fixture.ctx.cwd.clone(),
+                    command: vec!["bash".into(), "-c".into(), "exec -a codex sleep 303".into()],
+                    width: None,
+                    height: None,
+                },
+                cancel,
+            )
+            .await
+            .unwrap();
+        let quiet = app
+            .session_inventory(&fixture.ctx)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|slot| slot.name == "three-codex")
+            .unwrap();
+        let mut work = Some(String::new());
+        for _ in 0..50 {
+            work = background_work(&fixture.ctx, &app, &quiet, HarnessId::Codex)
+                .await
+                .unwrap();
+            if work.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(work, None);
         // Past the checks, Ctrl+D: `sleep` ignores it, `cat` exits.
         assert_eq!(
             close_by_eof(

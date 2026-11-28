@@ -253,7 +253,10 @@ impl OpenCodeHarness {
     ) -> Result<bool, OpenCodeError> {
         let name = self.tmux_session_name(&request.slug);
         let _start_lock = FileLock::acquire_async(
-            &self.paths.lock_dir.join(format!("__start__{name}.lock")),
+            &self
+                .paths
+                .lock_dir
+                .join(format!("{}.lock", crate::locks::start_lock_key(&name))),
             cancellation,
         )
         .await?;

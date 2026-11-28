@@ -852,9 +852,14 @@ impl Model {
                 self.reread.domain(wt_core::Domain::Origin, None);
                 InputResult::Draw
             }
-            KeyCode::Char('C') if !control => InputResult::Action(UiAction::PrepareIdleSessions {
-                section: self.selected_section().map(|section| section.key.clone()),
-            }),
+            KeyCode::Char('C') if !control => {
+                // The confirmation is built from the board's session states;
+                // read them again so it shows the newest the host has.
+                self.reread.domain(wt_core::Domain::Sessions, None);
+                InputResult::Action(UiAction::PrepareIdleSessions {
+                    section: self.selected_section().map(|section| section.key.clone()),
+                })
+            }
             KeyCode::Char('a') if !control => {
                 if let Some(row) = self.actionable_row()
                     && row.host.is_none()

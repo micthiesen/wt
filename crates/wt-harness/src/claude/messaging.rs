@@ -319,7 +319,7 @@ impl ClaudeMessenger {
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<Result<SessionLock, String>, ClaudeSessionManagerError> {
-        let key = format!("__claude_send__{name}");
+        let key = crate::locks::claude_send_lock_key(name);
         let queued_until = tokio::time::Instant::now() + self.queue_wait;
         let mut waiting_since = None;
         loop {

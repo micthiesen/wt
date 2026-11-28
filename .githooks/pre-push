@@ -39,7 +39,7 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
     fi
     if ! verified "$commit"; then
         echo "pre-push: ${commit:0:12} -> $remote_ref has not passed 'cargo xtask preflight'." >&2
-        echo "pre-push: run it on this commit (about 5 minutes), then push again." >&2
+        echo "pre-push: run it on this commit (about 3 minutes), then push again." >&2
         failed=1
     fi
 done <<< "$input"

@@ -830,10 +830,25 @@ own live status, never from a transcript:
   session is kept.
 - **Codex**: the shared app-server has the thread loaded and reports it
   idle, or active only on an approval or a question. A thread it has not
-  loaded is kept.
+  loaded is kept, and so is an idle one whose rollout still shows a turn
+  under way: a TUI running its own embedded app-server can be mid-turn
+  while the shared daemon holds the thread idle. One known limit remains:
+  such a TUI, thinking with no command running and its rollout not yet
+  written, can read as idle.
 - **Pi**: its control socket reports it waiting for the next message and
   not compacting.
 - **OpenCode**: no live status is used yet, so its sessions are always kept.
+
+A session whose turn is over but whose pane still runs a command is kept
+too, as `running <command>` (`running wt wait green --timeout 9m`): a
+`wt wait` an agent started as a background command is how it waits to be
+woken, and closing the session would kill it. Every harness runs commands
+through a shell; anything under the agent other than its own helpers
+counts. The helpers are what an idle agent starts directly: for Claude Code
+every direct child that is not a shell (MCP servers, `caffeinate`), for
+Codex and Pi MCP servers and copies of the harness itself. Any other
+process keeps the session. Only the host knows its processes, so the
+confirmation cannot show this; the host's recheck names it in the notice.
 
 Everything else is kept and listed as kept with why: a session that is
 working, one running a foreground command (`wt wait` and the like: Claude
@@ -843,10 +858,12 @@ status, or any ambiguity). Only worktree rows' agent sessions are listed;
 the manager, the main, wt and dotfiles slot sessions, shells, diff viewers
 and dev servers are never closed.
 
-The picker shows each scope with its counts (`2 idle · 1 kept`). `C C`
-takes the section under the cursor; when the cursor has no section (a
-review request, a board without sections) only the whole board is offered,
-and `C C` says so instead of widening to it: press `a` for the board. The
+`C` also asks for a fresh read of every session's state, so a confirmation
+left open updates to it. The picker shows each scope with its counts
+(`2 idle · 1 kept`). `C C` takes the highlighted choice, the section under
+the cursor at first; when the cursor has no section (a review request, a
+board without sections) only the whole board is offered, and `C C` says so
+instead of widening to it: press `a` for the board. The
 confirmation says how many finished their turn and how many wait on a
 question or approval, lists each session it closes, and lists each live
 agent session it keeps with why. Rows whose sessions a host has not listed
@@ -862,9 +879,14 @@ checks again just before closing it:
   `wt send`, wakes and manager nudges hold is free); then its tmux session
   is ended.
 - **Codex and Pi**: under the slot's start lock, and only when their send
-  lock is free; then Ctrl+D twice. The close counts only once the pane has
-  exited: one that ignores Ctrl+D (a draft in its composer, an open prompt)
-  is reported as still running.
+  lock is free (a Pi compaction holds it only while Pi accepts the request);
+  then Ctrl+D twice. The close counts only once the pane has exited: one
+  that ignores Ctrl+D (a draft in its composer, an open prompt) is reported
+  as still running.
+- Each waits at most 5 seconds for a start or stop of the slot to finish,
+  and otherwise keeps the session as `it is starting or stopping`.
+- Each lists the pane's processes just before closing and keeps a session
+  that runs a command, as above.
 
 A session replaced since, attached since, found in another kind than shown,
 busy, or without live status is left running, and the notice says which and

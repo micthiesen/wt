@@ -19,7 +19,7 @@ flag. Invoke `wt` by name so session shims apply.
 ## Cheat sheet
 
 ```text
-wt ls [--json]                         # rows with PR, status, issue links
+wt ls [--json] [--fresh]               # rows with PR, status, issue links; --fresh rereads every checkout
 wt new <ID> [title words…] [--base <branch>] [--gh <n>]
 wt new <ID> --attach                   # check out the id's existing branch
 wt new <ID> --slug <s> --brief <file> --section <name> -m <note> --start   # launch a task in one step
