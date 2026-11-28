@@ -725,10 +725,17 @@ into it, and neither is an unrouted change that arrives together with a
 refresh. An action's own effect (start, stop, restack) rereads the action
 runs and the rows it names, not the whole board, and opening the history
 pane asks for the checkout listing only. Once a minute the watcher logs `Git change latency: noticed to published`
-(`n`, `p50_ms`, `p90_ms`, `max_ms`, `slowest` row) for changes it routed
-to rows, from the moment it noticed each to the first live Git publish whose
-read of that row started after it; at most 256 rows are timed at once and a
-change unanswered for 60 seconds is dropped. Each completed
+(`n`, `p50_ms`, `p90_ms`, `max_ms`, `slowest` row, `walk_every_ms`) for
+changes it routed to rows, from the moment it noticed each to the first live
+Git publish whose read of that row started after it; at most 256 rows are
+timed at once and a change unanswered for 60 seconds is dropped. The wait
+before the notice is not in it: up to one walk (`walk_every_ms`) for a
+change found by walking. The checkout the terminal shows is read again every
+5 seconds while it is shown (`local_source::SELECTED_REREAD`, one `git
+status` per period for that one checkout, through `request_rows`; none
+while no row is shown or a session holds the terminal), so an edit below its
+top level shows within about 5 seconds there and within the backstop's minute
+elsewhere. Each completed
 sweep logs one info record, `sweep completed`, with `source`, `rows`, `of`,
 `duration_ms` and `cause` (`refresh`, `unrouted change` or `user action`).
 

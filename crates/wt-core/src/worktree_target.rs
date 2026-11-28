@@ -125,6 +125,31 @@ pub fn worktree_target_key(target: &WorktreeTarget) -> String {
     worktree_ledger_key(&target.reference)
 }
 
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unfailed_record_for_this_checkout_is_a_removal_in_progress() {
+        let target = local_worktree_target("one", "feature/one", "/w/one", "stage-one");
+        let state = |path: &str, error: serde_json::Value| serde_json::json!({"removals": {"one": {"path": path, "branch": "feature/one", "error": error}}});
+        assert!(removal_in_progress(
+            &state("/w/one", serde_json::Value::Null),
+            &target
+        ));
+        assert!(!removal_in_progress(
+            &state("/w/one", "hook failed".into()),
+            &target
+        ));
+        // A reused slug at another path is not this checkout.
+        assert!(!removal_in_progress(
+            &state("/w/old", serde_json::Value::Null),
+            &target
+        ));
+        assert!(!removal_in_progress(&serde_json::json!({}), &target));
+    }
+}
+
 /// Whether an accepted removal of this checkout is under way: its record in
 /// `state["removals"]` names this path and branch and has not failed. The
 /// TUI, a background job and a foreground `wt rm` all record one.

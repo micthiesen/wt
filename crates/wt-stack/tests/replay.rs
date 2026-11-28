@@ -257,6 +257,38 @@ async fn merged_parent_squash_rebases_child_from_recorded_anchor() -> Result<()>
     Ok(())
 }
 
+/// A branch already on its base whose local tip is ahead of origin is
+/// pushed by the restack, and says so as a replayed one does.
+#[tokio::test]
+async fn every_push_a_restack_makes_is_reported() -> Result<()> {
+    let fixture = Fixture::squash_parent()?;
+    let cancel = CancellationToken::new();
+    fixture
+        .service
+        .restack("child", RestackOptions::default(), &cancel, &mut |_| {})
+        .await?;
+    fs::write(fixture.child.join("child.txt"), "more child work\n")?;
+    git(&fixture.child, ["commit", "-am", "more child work"])?;
+    let mut events = Vec::new();
+    fixture
+        .service
+        .restack("child", RestackOptions::default(), &cancel, &mut |event| {
+            events.push(event)
+        })
+        .await?;
+    assert_eq!(
+        output(&fixture.child, ["rev-parse", "HEAD"])?,
+        output(&fixture.child, ["rev-parse", "origin/child"])?
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StackEvent::Log(line) if line == "pushed child")),
+        "{events:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn conflicting_replay_aborts_clean_and_retains_the_original_tip_backup() -> Result<()> {
     let fixture = Fixture::squash_parent()?;

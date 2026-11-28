@@ -52,6 +52,9 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         if !gone.unknown.is_empty() {
             println!("not judged (could not read): {}", gone.unknown.join(", "));
         }
+        if gone.common_cache_root {
+            println!("{}", common_cache_root_line(&ctx.config.paths.cache_root));
+        }
         for check in &gone.redated_checks {
             println!(
                 "{}: {} check dated from history, due {:.1} h earlier than recorded",
@@ -696,6 +699,12 @@ async fn leftover_lines(
             found.unknown.join(", ")
         ));
     }
+    if found.common_cache_root {
+        lines.push(format!(
+            "info {}",
+            common_cache_root_line(&ctx.config.paths.cache_root)
+        ));
+    }
     if legacy > 0 {
         lines.push(format!(
             "info {legacy} file(s) from before the native rewrite ({}): old logs, state backups and the migration archive; wt keeps them",
@@ -901,6 +910,15 @@ async fn check_merged(ctx: &AppContext, worktree: &Path, trunk: &str) -> Check {
             format!("cannot compare with {trunk}: {error}"),
         ),
     }
+}
+
+/// Why files named by slug or session are not judged: they are not known
+/// to be shared, only possibly so.
+fn common_cache_root_line(root: &std::path::Path) -> String {
+    format!(
+        "leftovers named by slug or session not judged: this repository has no .wt.toml of its own, so {} is the cache root every such repository uses, and their files would look ownerless from here",
+        root.display()
+    )
 }
 
 #[cfg(test)]

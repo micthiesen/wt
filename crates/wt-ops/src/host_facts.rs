@@ -628,8 +628,18 @@ mod tests {
         let leftover = rows_dir(&fixture.root).join("00.json.4242");
         std::fs::write(&leftover, "{").unwrap();
         drop(writer);
-        // Taking the lock clears what a dead writer left staged.
-        let writer = Writer::acquire(&fixture.root).unwrap();
+        // Taking the lock clears what a dead writer left staged. A process
+        // another test forks shares the old descriptor until it execs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let writer = loop {
+            match Writer::acquire(&fixture.root) {
+                Some(writer) => break writer,
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None => panic!("the lock was never released"),
+            }
+        };
         assert!(!leftover.exists());
         assert_eq!(writer.prune(&[fact.path.clone()].into()), 1);
         assert!(!row_path(&fixture.root, "/worktrees/gone").exists());
@@ -824,6 +834,14 @@ mod tests {
         let writer = Writer::acquire(&fixture.root).unwrap();
         assert!(Writer::acquire(&fixture.root).is_none());
         drop(writer);
-        assert!(Writer::acquire(&fixture.root).is_some());
+        // A process another test forks shares the locked descriptor until it
+        // execs, so the release can take a moment to show.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut again = Writer::acquire(&fixture.root);
+        while again.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            again = Writer::acquire(&fixture.root);
+        }
+        assert!(again.is_some());
     }
 }

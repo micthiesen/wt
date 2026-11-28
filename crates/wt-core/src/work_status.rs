@@ -972,9 +972,10 @@ pub fn check_standing(
     now_ms: i64,
 ) -> CheckStanding {
     let deferred = check.deferred(now_ms);
+    let reached = landing.base && landing.reached(stage) || earlier_work_reached(check);
     CheckStanding {
         stage,
-        due: landing.base && landing.reached(stage) && !deferred,
+        due: reached && !deferred,
         awaiting_deploy: landing.base && landing.awaiting_deploy(stage),
         deferred,
         overdue: check_overdue(
@@ -986,6 +987,16 @@ pub fn check_standing(
             VERIFY_OVERDUE_DAYS as f64,
         ),
     }
+}
+
+/// A check an earlier `wt next` left for landed work that was already seen
+/// due in its stage: that work reached the stage, and nothing undoes it.
+/// The landing a caller passes is the worktree's current branch's, which
+/// has no say in it. One left before it came due still waits on the current
+/// landing, until asserting other steps turns it into a wake for its own
+/// pull request (docs/owed.md).
+fn earlier_work_reached(check: &Check) -> bool {
+    check.left_for().is_some() && check.due_since_ms.is_some()
 }
 
 /// Every check the record still owes with where it stands, staging first.
@@ -1109,7 +1120,8 @@ fn check_overdue(
     days: f64,
 ) -> bool {
     let landing = landing.git_only();
-    if !(landing.base && landing.reached(stage)) || check.deferred(now_ms) {
+    let reached = landing.base && landing.reached(stage) || earlier_work_reached(check);
+    if !reached || check.deferred(now_ms) {
         return false;
     }
     let Some(at) = check.due_since_ms.or_else(|| parse_iso_millis(&record.at)) else {
@@ -2108,6 +2120,26 @@ mod tests {
         );
         ready.set_check(STAGING, "open the other page");
         assert_eq!(ready.open_check(STAGING).unwrap().not_before_ms, None);
+    }
+
+    /// After `wt next` the branch is new and has not landed; a check left
+    /// for the merged pull request that was already due stays due, and one
+    /// that had not come due yet still waits.
+    #[test]
+    fn a_due_check_left_for_landed_work_stays_due_on_the_next_branch() {
+        let stored = serde_json::json!({
+            "state": "ready", "at": AT,
+            "checks": {
+                "staging": { "steps": "open the page", "forPr": 7, "dueSinceMs": 5 },
+                "production": { "steps": "watch the logs", "forPr": 7 },
+            },
+        });
+        let left = parse_work_status(&stored).unwrap();
+        assert_eq!(checks_due(Some(&left), Landing::NONE, 10), [STAGING]);
+        // The current work's own check waits for the current landing.
+        let mut own = left.clone();
+        own.set_check(STAGING, "open the page");
+        assert!(checks_due(Some(&own), Landing::NONE, 10).is_empty());
     }
 
     #[test]

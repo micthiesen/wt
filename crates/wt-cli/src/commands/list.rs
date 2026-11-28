@@ -213,10 +213,14 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     }
     for snapshot in live {
         let row = &snapshot.worktree;
-        let status = status_label(
-            snapshot,
-            locks.get(row.target.slug()).and_then(|lock| lock.as_ref()),
-        );
+        let status = if wt_core::removal_in_progress(&state, &row.target) {
+            "removing".to_owned()
+        } else {
+            status_label(
+                snapshot,
+                locks.get(row.target.slug()).and_then(|lock| lock.as_ref()),
+            )
+        };
         let pr = prs
             .as_ref()
             .map(|prs| {

@@ -49,7 +49,7 @@ impl FoldSummary {
             markers: badges::marker_tally(rows, policy),
             conflicted: rows
                 .iter()
-                .filter(|row| !row.git.conflict_files.is_empty())
+                .filter(|row| badges::shows_conflict(row, policy))
                 .count(),
             failing_checks: rows
                 .iter()
@@ -962,6 +962,28 @@ mod scroll_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folded header counts the red conflict glyph exactly where its rows
+    /// wear it: a branch that will not rebase cleanly. A rebase in progress
+    /// wears the restack glyph and is not counted as one.
+    #[test]
+    fn a_folded_header_counts_the_conflicts_its_rows_show() {
+        let policy = crate::DisplayPolicy::default();
+        let mut wont_rebase = BoardRow::default();
+        wont_rebase.git.base_conflicts = Some(vec!["notes.md".into()]);
+        let mut mid_rebase = BoardRow::default();
+        mid_rebase.git.conflict_files = vec!["notes.md".into()];
+        let rows = [&wont_rebase, &mid_rebase, &wont_rebase];
+        assert_eq!(FoldSummary::of(&rows, &policy).conflicted, 2);
+        for row in rows {
+            assert_eq!(
+                badges::shows_conflict(row, &policy),
+                badges::cluster_spans(&badges::cluster(row, &policy), None)
+                    .iter()
+                    .any(|span| span.content.contains(glyphs::CONFLICT))
+            );
+        }
+    }
 
     #[test]
     fn an_empty_named_section_is_one_selectable_rule() {

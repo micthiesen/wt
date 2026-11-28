@@ -224,26 +224,23 @@ async fn handoff_conflict(
     detail: &str,
     backup_ref: &str,
 ) -> Result<Handoff> {
-    let inventory = context
-        .repository
-        .inventory_status(&context.cancellation)
-        .await?;
-    let Some(row) = inventory.iter().find(|snapshot| {
-        !snapshot.worktree.is_main
-            && snapshot.worktree.target.branch == branch
-            && matches!(
-                snapshot.worktree.target.location(),
-                wt_core::WorktreeLocation::Local
-            )
+    // Finding the failing checkout needs the listing, not a status of every
+    // checkout: `inventory_status` here read the whole fleet on every
+    // conflict.
+    let inventory = context.repository.inventory(&context.cancellation).await?;
+    let Some(record) = inventory.iter().find(|record| {
+        !record.is_main
+            && record.target.branch == branch
+            && matches!(record.target.location(), wt_core::WorktreeLocation::Local)
     }) else {
         bail!("the failing local worktree is no longer present")
     };
-    let slug = row.worktree.target.slug();
+    let slug = record.target.slug();
     let archived = context
         .database
         .call(|store| Ok(store.read_archived_keys()?))
         .await?;
-    if archived.contains(slug) || !std::path::Path::new(&row.worktree.target.path).is_dir() {
+    if archived.contains(slug) || !std::path::Path::new(&record.target.path).is_dir() {
         bail!("the failing worktree is gone or being cleaned")
     }
     let lock = FileLock::try_acquire(

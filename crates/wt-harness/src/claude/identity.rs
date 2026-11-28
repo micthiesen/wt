@@ -14,12 +14,18 @@ pub fn claude_session_id(worktree_path: &Path, managed_name: Option<&str>) -> St
 
 /// Claude slugifies every non-ASCII-alphanumeric character in cwd to `-`.
 pub fn project_dir(home: &Path, worktree_path: &Path) -> PathBuf {
-    let slug: String = worktree_path
+    home.join(".claude")
+        .join("projects")
+        .join(project_slug(worktree_path))
+}
+
+/// The name of a checkout's directory under Claude Code's `projects`.
+pub(crate) fn project_slug(worktree_path: &Path) -> String {
+    worktree_path
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    home.join(".claude").join("projects").join(slug)
+        .collect()
 }
 
 pub fn session_jsonl_path(home: &Path, worktree_path: &Path, session_id: &str) -> PathBuf {

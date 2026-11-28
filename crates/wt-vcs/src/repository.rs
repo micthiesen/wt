@@ -450,7 +450,14 @@ impl GitRepository {
                     source,
                 }
             };
-            let entries = std::fs::read_dir(&root).map_err(io("scan worktree root", &root))?;
+            // A root nothing has been created in yet holds no clones; the
+            // first `wt new` creates it.
+            let entries = match std::fs::read_dir(&root) {
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok((HashSet::new(), Vec::new()));
+                }
+                entries => entries.map_err(io("scan worktree root", &root))?,
+            };
             let known: HashSet<PathBuf> = listed
                 .iter()
                 .map(|path| normalize_path_blocking(path))

@@ -1796,6 +1796,14 @@ fn start_with_notifications(
                             p90_ms = summary.p90_ms,
                             max_ms = summary.max_ms,
                             slowest = %summary.slowest,
+                            // Timing starts when the watcher noticed the
+                            // change, so the wait before that is not in the
+                            // numbers: up to one walk for a change found by
+                            // walking, up to the rolling backstop or the
+                            // selected-row reread for one no detector sees.
+                            from = "watcher notice",
+                            excludes = "time before the watcher noticed",
+                            walk_every_ms = liveness.walk_every.as_millis() as u64,
                             "Git change latency: noticed to published"
                         );
                     }

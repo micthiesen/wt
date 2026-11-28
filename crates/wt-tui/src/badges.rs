@@ -227,7 +227,12 @@ pub(crate) fn marker(row: &BoardRow, policy: &DisplayPolicy) -> Badge {
     let owed = row
         .owed_phase
         .and_then(|phase| owed_phase_badge(phase, row.owes.iter().any(|item| item.overdue)));
-    let color = owed.map_or(work.color, |owed| owed.color);
+    // A landed row that owes nothing is green whatever its asserted state,
+    // as the merge glyph it wears without a production branch is.
+    let color = match row.owed_phase {
+        Some(wt_core::OwedPhase::Done) => theme::OK,
+        _ => owed.map_or(work.color, |owed| owed.color),
+    };
     let base = match (row.git.landed_on, policy.production) {
         (Some(LandingKind::Production), true) => badge(glyphs::PRODUCTION, color),
         (Some(LandingKind::Base), true) => badge(glyphs::MERGE, color),
@@ -695,6 +700,9 @@ fn shows(policy: &DisplayPolicy, slot: &str) -> bool {
 
 /// One fixed-width cell group in the right-hand cluster.
 pub(crate) struct ClusterSlot {
+    /// The slot's place in the fixed order, so a view that lines slots up
+    /// in columns can give each kind its own.
+    pub kind: u8,
     text: String,
     color: Color,
     width: usize,
@@ -707,8 +715,9 @@ pub(crate) struct ClusterSlot {
 pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot> {
     let mut slots = Vec::new();
     let dim = row.archived.then_some(theme::FG_DIM);
-    let mut push = |glyph: &str, color: Color, width: usize| {
+    let mut push = |kind: u8, glyph: &str, color: Color, width: usize| {
         slots.push(ClusterSlot {
+            kind,
             text: glyph.to_owned(),
             color,
             width,
@@ -724,6 +733,7 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
                     due.to_string()
                 };
                 push(
+                    0,
                     &format!("{} {count}", mark.glyph),
                     dim.unwrap_or(mark.color),
                     4,
@@ -732,30 +742,31 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
             // A landed row's marker already wears its phase; saying it
             // again here would be one signal twice.
             Some((mark, _)) if row.owed_phase.is_none() => {
-                push(mark.glyph, dim.unwrap_or(mark.color), 2);
+                push(0, mark.glyph, dim.unwrap_or(mark.color), 2);
             }
             Some(_) | None => {}
         }
         if let Some(watch) = watch_badge(&row.watches) {
-            push(watch.glyph, dim.unwrap_or(watch.color), 2);
+            push(1, watch.glyph, dim.unwrap_or(watch.color), 2);
         }
     }
     if row.action_running && shows(policy, "action") {
-        push(glyphs::COMMENT, theme::OK, 2);
+        push(2, glyphs::COMMENT, theme::OK, 2);
     }
     if is_dirty(row) && shows(policy, "dirty") {
-        push(glyphs::PENCIL, dim.unwrap_or(theme::WARN), 2);
+        push(3, glyphs::PENCIL, dim.unwrap_or(theme::WARN), 2);
     }
     if shows(policy, "rebase")
         && let Some(rebase) = rebase_badge(row, session.map(|(_, state)| state))
     {
-        push(rebase.glyph, dim.unwrap_or(rebase.color), 2);
+        push(4, rebase.glyph, dim.unwrap_or(rebase.color), 2);
     }
     if row.environment_live && shows(policy, "deploy") {
-        push(glyphs::BOLT, dim.unwrap_or(theme::WARN), 2);
+        push(5, glyphs::BOLT, dim.unwrap_or(theme::WARN), 2);
     }
     if let Some((harness, state)) = session.filter(|_| shows(policy, "session")) {
         push(
+            6,
             harness_glyph(harness),
             session_state_color(harness, state),
             2,
@@ -765,14 +776,14 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
         if shows(policy, "review_bot")
             && let Some(bot) = review_bot_badge(pr, policy)
         {
-            push(bot.glyph, dim.unwrap_or(bot.color), 2);
+            push(7, bot.glyph, dim.unwrap_or(bot.color), 2);
         }
         if shows(policy, "review")
             && pr.is_open()
             && !pr.draft
             && let Some(review) = review_badge(pr.review, policy)
         {
-            push(review.glyph, dim.unwrap_or(review.color), 2);
+            push(8, review.glyph, dim.unwrap_or(review.color), 2);
         }
         if shows(policy, "pr") {
             if let Some(queue) = &pr.merge_queue {
@@ -782,23 +793,62 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
                     queue.position.to_string()
                 };
                 push(
+                    9,
                     &format!("{} {position}", glyphs::MERGE_QUEUE),
                     dim.unwrap_or(merge_queue_state(&queue.state).1),
                     4,
                 );
             } else {
                 let slot = pr_slot_badge(pr);
-                push(slot.glyph, dim.unwrap_or(slot.color), 2);
+                push(9, slot.glyph, dim.unwrap_or(slot.color), 2);
             }
         }
         if shows(policy, "checks")
             && pr.is_open()
             && let Some(checks) = check_badge(pr.checks)
         {
-            push(checks.glyph, dim.unwrap_or(checks.color), 2);
+            push(10, checks.glyph, dim.unwrap_or(checks.color), 2);
         }
     }
     slots
+}
+
+impl ClusterSlot {
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The slot padded to `cells`, for a view that gives each kind its own
+    /// column.
+    pub(crate) fn span(&self, cells: usize) -> Span<'static> {
+        let pad = cells.saturating_sub(self.text.width());
+        Span::styled(
+            format!("{}{}", self.text, " ".repeat(pad)),
+            Style::new().fg(self.color),
+        )
+    }
+}
+
+/// Whether the row's cluster shows the red conflict glyph: its branch will
+/// not rebase cleanly onto its base. A rebase in progress wears the restack
+/// glyph instead. Folded headers and section panes count from here so they
+/// count exactly what the rows show.
+pub(crate) fn shows_conflict(row: &BoardRow, policy: &DisplayPolicy) -> bool {
+    rebase_glyph(row, policy) == Some(glyphs::CONFLICT)
+}
+
+/// Whether the row's cluster shows the restack glyph: a rebase or restack
+/// in flight, or one that stopped on conflicts.
+pub(crate) fn shows_rebasing(row: &BoardRow, policy: &DisplayPolicy) -> bool {
+    rebase_glyph(row, policy) == Some(glyphs::RESTACK)
+}
+
+fn rebase_glyph(row: &BoardRow, policy: &DisplayPolicy) -> Option<&'static str> {
+    if !shows(policy, "rebase") {
+        return None;
+    }
+    let session = row_session_activity(row, policy);
+    rebase_badge(row, session.map(|(_, state)| state)).map(|badge| badge.glyph)
 }
 
 /// Cells the cluster occupies including its two-cell lead gap; zero when

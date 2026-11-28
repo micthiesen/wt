@@ -502,6 +502,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             "facts":sources.get(&row.worktree.target.path),
             "session":{"alive":alive,"busy":busy,"last_activity":last_activity}, "session_note":session_note,
             "operation":operation,"operation_note":operation_note,
+            "removing":wt_core::removal_in_progress(&state, &row.worktree.target),
             "dev":{"status":dev_status,"error":dev_error,"note":dev_note,"slots":dev.as_ref().map(|snapshot| &snapshot.slots)},
             "pr":pr_json, "pr_note":pr_note,"merge_queue":pr_queue,"queue_removal":queue_removal,
             "pr_snapshot_age_seconds":pr_snapshot.as_ref().map(|snapshot| snapshot.newer.get(&row.worktree.target.branch).copied().unwrap_or(snapshot.age_ms) / 1000),
@@ -627,6 +628,9 @@ fn pr_cell(row: &Value) -> String {
 /// puts it: `due/<state>` or `waiting/<state>` until nothing is left, read
 /// from the same `owed_phase` the JSON reports.
 fn work_label(row: &Value) -> String {
+    if row["removing"] == true {
+        return "removing".into();
+    }
     let work = &row["work"];
     let Some(state) = work["state"].as_str() else {
         return "—".into();

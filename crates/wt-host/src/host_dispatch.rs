@@ -720,6 +720,22 @@ pub fn apply_views(fleet: &Fleet, views: wt_tui::ViewState, perf_revision: &mut 
     *perf_revision = views.perf_revision;
     set_history_active(fleet, views.history);
     set_perf(fleet, views.perf, views.perf_continuous, refresh);
+    let selected = views.selected.as_ref();
+    let local = selected
+        .filter(|row| row.host.is_none())
+        .map(|row| row.key.clone());
+    fleet.local.sources.selected.send_if_modified(|current| {
+        let changed = *current != local;
+        *current = local;
+        changed
+    });
+    for remote in &fleet.remotes {
+        remote.set_selected(
+            selected
+                .filter(|row| row.host.as_deref() == Some(remote.host_key().as_str()))
+                .map(|row| row.slug.clone()),
+        );
+    }
 }
 
 /// A fresh Claude session; the host picks the next automatic name.

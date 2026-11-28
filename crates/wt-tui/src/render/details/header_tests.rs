@@ -334,8 +334,22 @@ pub(super) fn section_rows() -> Vec<BoardRow> {
     );
     draft.pr = pr(3810, CheckState::None);
     draft.pr.as_mut().unwrap().draft = true;
+    let mut long = with(
+        "long-title",
+        "Make the folded section header pane list one line per worktree with aligned columns, glyphs, and a short summary at the top",
+        WorkState::NeedsTesting,
+        None,
+    );
+    long.pr = pr(3811, CheckState::Pass);
+    // Branches that will not rebase cleanly onto their base wear the red
+    // conflict glyph; so does nothing else here.
+    let mut unset = unset;
+    for row in [&mut ready, &mut testing, &mut draft, &mut unset, &mut long] {
+        row.git.base_conflicts = Some(vec!["notes.md".into()]);
+    }
     vec![
-        ready, medium, gated, asking, testing, review, working, working2, todo, stale, unset, draft,
+        ready, medium, gated, asking, testing, review, working, working2, todo, stale, unset,
+        draft, long,
     ]
 }
 
@@ -359,6 +373,18 @@ pub(super) fn header_pane(
     width: u16,
     height: u16,
 ) -> Vec<String> {
+    header_pane_with(key, title, rows, width, height, false)
+}
+
+/// [`header_pane`] with `[branch] production` configured or not.
+pub(super) fn header_pane_with(
+    key: &str,
+    title: &str,
+    rows: Vec<BoardRow>,
+    width: u16,
+    height: u16,
+    production: bool,
+) -> Vec<String> {
     let count = rows.len();
     let mut board = Board {
         rows,
@@ -370,6 +396,7 @@ pub(super) fn header_pane(
         }],
         display: DisplayPolicy {
             primary_harness: "Claude".into(),
+            production,
             ..Default::default()
         },
         ..Default::default()
@@ -421,8 +448,17 @@ fn print_header_renders() {
         (ARCHIVED_SECTION, "Archived", archived_rows),
         (crate::model::INBOX_SECTION, "Inbox", section_rows),
     ];
+    let sizes = [
+        (44u16, 16u16),
+        (64, 24),
+        (94, 40),
+        (44, 40),
+        (120, 48),
+        (60, 18),
+        (60, 9),
+    ];
     for (key, title, rows) in kinds {
-        for (width, height) in [(44u16, 16u16), (64, 24), (94, 40), (44, 40)] {
+        for (width, height) in sizes {
             println!(
                 "=== {title} {}x{} (content {} cols)",
                 width,
@@ -434,6 +470,24 @@ fn print_header_renders() {
             }
             println!();
         }
+    }
+    for (width, height) in [(64u16, 24u16), (94, 40)] {
+        println!(
+            "=== Landed production {width}x{height} (content {} cols)",
+            width - 4
+        );
+        let pane = header_pane_with(
+            crate::LANDED_SECTION,
+            crate::LANDED_TITLE,
+            landed_rows(),
+            width,
+            height,
+            true,
+        );
+        for line in pane {
+            println!("{line}");
+        }
+        println!();
     }
 }
 
@@ -494,8 +548,8 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
     let at_due = column("Import preview", "due staging");
     assert_eq!(column("Renewal reminders", "Fri 09:00"), at_due);
     assert_eq!(column("Drop the legacy", "removing"), at_due);
-    // Beside the titles, not across the pane: half the pane at most.
-    assert!(at_due <= 3 + 45 + 2, "{at_due}");
+    // Beside the titles, not across the pane.
+    assert!(at_due <= 3 + TITLE_COLUMN_MAX + 2, "{at_due}");
     // One summary line, counting the rows on their way out as well.
     assert_eq!(
         lines[1].replace('\u{a0}', " "),
@@ -618,15 +672,18 @@ fn blockers_take_one_line_each_and_give_way_to_rows() {
         mid[you + 1]
     );
     assert_eq!(mid[you + 2], "");
-    assert!(mid.contains(&"+5 more".to_owned()), "{}", mid.join("\n"));
+    assert!(
+        mid.iter()
+            .any(|line| line.starts_with('+') && line.ends_with(" more")),
+        "{}",
+        mid.join("\n")
+    );
     // Each row once; the states on one line that never starts with a
     // separator.
     for row in section_rows() {
+        let title: String = row.title.chars().take(40).collect();
         assert_eq!(
-            lines
-                .iter()
-                .filter(|line| line.contains(&row.title))
-                .count(),
+            lines.iter().filter(|line| line.contains(&title)).count(),
             1,
             "{}",
             row.title
@@ -635,10 +692,11 @@ fn blockers_take_one_line_each_and_give_way_to_rows() {
     for line in &lines {
         assert!(!line.trim_start().starts_with('·'), "{line}");
     }
-    // Short of room, the first five rows outrank the notes, and what is
-    // blocked is counted on the +N line.
+    // Short of room, the first five rows outrank the notes and the facts,
+    // and what is blocked is still counted.
     let short = inner(&header_pane("To Merge", "To Merge", section_rows(), 44, 16));
-    let more = find_line(&short, "+7 more").replace('\u{a0}', " ");
+    find_line(&short, "+7 more");
+    let more = find_line(&short, "blocked on you").replace('\u{a0}', " ");
     assert!(
         more.contains("1 blocked on you") && more.contains("1 gated"),
         "{more}"
@@ -784,4 +842,151 @@ fn plain_text(lines: &[Line<'_>]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The pane counts the conflict glyph its rows wear, from the rule that
+/// draws it: a branch that will not rebase cleanly, not only one mid-rebase.
+#[test]
+fn the_pane_counts_the_conflicts_its_rows_show() {
+    let policy = DisplayPolicy::default();
+    let rows = section_rows();
+    let shown = rows
+        .iter()
+        .filter(|row| {
+            badges::cluster(row, &policy)
+                .iter()
+                .any(|slot| slot.span(2).content.contains(glyphs::CONFLICT))
+        })
+        .count();
+    assert_eq!(shown, 5);
+    let lines = inner(&header_pane("To Merge", "To Merge", rows, 120, 48));
+    find_line(&lines, &format!("{}\u{a0}5 conflicting", glyphs::CONFLICT));
+}
+
+/// Each badge kind keeps one column, so reading down it answers which rows
+/// wear it.
+#[test]
+fn each_badge_kind_has_its_own_column() {
+    let lines = inner(&header_pane(
+        "To Merge",
+        "To Merge",
+        section_rows(),
+        120,
+        48,
+    ));
+    let columns: Vec<usize> = lines
+        .iter()
+        .filter(|line| line.contains("  ") && !line.contains("blocked"))
+        .filter_map(|line| line.find(glyphs::CONFLICT).map(|at| line[..at].width()))
+        .collect();
+    assert_eq!(columns.len(), 5, "{}", lines.join("\n"));
+    assert!(
+        columns.windows(2).all(|pair| pair[0] == pair[1]),
+        "{columns:?}"
+    );
+}
+
+/// A long title is cut at the title column so statuses sit beside the
+/// short ones too.
+#[test]
+fn one_long_title_does_not_push_every_status_away() {
+    let lines = inner(&header_pane(
+        "To Merge",
+        "To Merge",
+        section_rows(),
+        200,
+        50,
+    ));
+    let line = find_line(&lines, "Calendar sync");
+    let risk = line[..line.find("low").unwrap()].width();
+    assert!(risk <= 3 + TITLE_COLUMN_MAX + 2, "{risk}");
+    assert!(find_line(&lines, "Make the folded section").contains(crate::render::text::ELLIPSIS));
+}
+
+/// However short the pane, a section with rows shows one of them or its
+/// `+N more` line, and the keys.
+#[test]
+fn a_short_pane_still_shows_a_row() {
+    for height in 4..=12u16 {
+        let lines = inner(&header_pane(
+            "To Merge",
+            "To Merge",
+            section_rows(),
+            100,
+            height,
+        ));
+        let text = lines.join("\n");
+        assert!(
+            text.contains("Calendar sync") || text.contains(" more"),
+            "{height}:\n{text}"
+        );
+        assert!(
+            lines.last().unwrap().starts_with("TAB expand"),
+            "{height}:\n{text}"
+        );
+    }
+    // The facts give way before the rows drop below five.
+    assert_eq!(
+        section_layout(13, 2, 3, 14),
+        SectionLayout {
+            states: true,
+            facts: false,
+            gaps: true,
+            room: 8
+        }
+    );
+    assert_eq!(section_layout(13, 2, 3, 6).room, 2);
+    assert_eq!(section_layout(13, 2, 3, 3).room, 2);
+}
+
+/// Every landed count wears the glyph and colour its rows wear in the list,
+/// with or without a production branch.
+#[test]
+fn landed_counts_wear_the_markers_of_their_rows() {
+    for production in [false, true] {
+        let policy = DisplayPolicy {
+            production,
+            ..Default::default()
+        };
+        let rows = landed_rows();
+        let board = Board {
+            sections: vec![BoardSection {
+                key: crate::LANDED_SECTION.into(),
+                title: crate::LANDED_TITLE.into(),
+                folded: true,
+                rows: (0..rows.len()).collect(),
+            }],
+            rows,
+            display: policy.clone(),
+            ..Default::default()
+        };
+        let model = Model {
+            board: Arc::new(board),
+            ..Model::default()
+        };
+        let lines = section_lines(&model.board.sections[0], &model, 120, usize::MAX);
+        let counts = &lines[0].spans;
+        let mark_of = |word: &str| {
+            let at = counts
+                .iter()
+                .position(|span| span.content.ends_with(word))
+                .unwrap();
+            (counts[at - 1].content.to_string(), counts[at - 1].style.fg)
+        };
+        let row = |slug: &str| {
+            let row = model
+                .board
+                .rows
+                .iter()
+                .find(|row| row.slug == slug)
+                .unwrap();
+            let badge = badges::marker(row, &policy);
+            (badge.glyph.to_owned(), Some(badge.color))
+        };
+        assert_eq!(mark_of("\u{a0}due"), row("addon-route"), "{production}");
+        assert_eq!(mark_of("waiting"), row("login-flake"), "{production}");
+        assert_eq!(mark_of("done"), row("old-banner"), "{production}");
+        // Owing nothing is green in both vocabularies.
+        assert_eq!(row("old-banner").1, Some(theme::OK));
+    }
 }

@@ -2038,11 +2038,12 @@ fn review_lines(review: &ReviewRequestRow, width: usize) -> Vec<Line<'static>> {
 // ---------------------------------------------------------------------------
 // Folded sections
 
-/// A section header's pane is a roll call: a one-line count of its rows,
-/// one line per row (its marker, its title and the one status the section
-/// is about), what blocks the batch, and the keys. `height` is the pane's
-/// content height; rows past it fold into a `+N more` line so the counts,
-/// the blockers and the keys stay on screen.
+/// A section header's pane is a roll call: the counts of its rows, one line
+/// per row (its marker, its title and the one status the section is about),
+/// what blocks the batch, and the keys. `height` is the pane's content
+/// height; when it is short the pane gives up, in order, the facts line,
+/// its blank lines and the counts before it shows no row, and rows past
+/// what fits fold into a `+N more` line.
 fn section_lines(
     section: &BoardSection,
     model: &Model,
@@ -2050,6 +2051,7 @@ fn section_lines(
     height: usize,
 ) -> Vec<Line<'static>> {
     let board = &model.board;
+    let policy = &board.display;
     let landed = section.key == crate::LANDED_SECTION;
     let mut members: Vec<&BoardRow> = section
         .rows
@@ -2062,10 +2064,13 @@ fn section_lines(
         members.sort_by_key(|row| landed_rank(row));
     }
     let count_lines = summary_lines(height);
-    let mut lines = if landed {
-        landed_summary(&members, width, count_lines)
+    let (states, facts) = if landed {
+        (
+            landed_summary(&members, policy, width, count_lines),
+            Vec::new(),
+        )
     } else {
-        section_summary(&members, width, count_lines)
+        section_summary(&members, policy, width, count_lines)
     };
     let blockers = if landed {
         Blockers::default()
@@ -2077,32 +2082,43 @@ fn section_lines(
         .last()
         .map(|line| line.spans.clone())
         .unwrap_or_default();
-    // The blank `render` puts on top, the one under the summary, and the
-    // blank and key line at the bottom.
-    let fixed = usize::from(height > 3) + lines.len() + 1 + 2;
+    let rows = members.len().max(1);
+    let layout = section_layout(rows, states.len(), facts.len(), height);
     let options = [
         (blockers.wrapped.len(), false),
         (blockers.lines.len(), true),
+        (blockers.tight.len(), true),
         (blockers.summary.len(), true),
         (blockers.summary.len().min(1), true),
     ];
-    let (chosen, shown) = fold_rows(members.len(), &options, height.saturating_sub(fixed));
+    let (chosen, shown) = fold_rows(rows, &options, layout.room);
+    let shown = shown.min(members.len());
     let mut blocked = match chosen {
         Some(0) => blockers.wrapped,
         Some(1) => blockers.lines,
-        Some(2) => blockers.summary,
+        Some(2) => blockers.tight,
+        Some(3) => blockers.summary,
         // The count line alone, without the blank above it.
         Some(_) => blockers.summary.into_iter().skip(1).collect(),
         None => Vec::new(),
     };
-    lines.push(Line::default());
+    let mut lines = Vec::new();
+    if layout.states {
+        lines.extend(states);
+    }
+    if layout.facts {
+        lines.extend(facts);
+    }
+    if layout.gaps && !lines.is_empty() {
+        lines.push(Line::default());
+    }
     if members.is_empty() {
         lines.push(Line::styled("no worktrees", theme::dim()));
     }
     lines.extend(if landed {
         landed_member_lines(&members[..shown], board, width)
     } else {
-        member_lines(&members[..shown], &board.display, width)
+        member_lines(&members[..shown], policy, width)
     });
     if shown < members.len() {
         let mut more = vec![Span::styled(
@@ -2117,13 +2133,65 @@ fn section_lines(
         lines.push(fit_line(more, width));
     }
     lines.append(&mut blocked);
-    lines.push(Line::default());
+    if layout.gaps {
+        lines.push(Line::default());
+    }
     lines.push(key_line(&section_keys(section, &members, landed), width));
     lines
 }
 
+/// What a section pane of `height` keeps above and around its rows, and
+/// the lines left for the rows and the blockers.
+#[derive(Debug, PartialEq, Eq)]
+struct SectionLayout {
+    states: bool,
+    facts: bool,
+    /// The blank under the counts and the one above the keys.
+    gaps: bool,
+    room: usize,
+}
+
+/// The richest layout that still leaves room for its rows: everything while
+/// [`SECTION_ROWS_KEPT`] rows fit, then without the facts, then without
+/// the blank lines, then without the counts, each while one row (or the
+/// `+N more` line) fits. `rows` is at least one, so a pane always says
+/// what it holds.
+fn section_layout(rows: usize, states: usize, facts: usize, height: usize) -> SectionLayout {
+    // The blank `render` puts on top, and the key line on the bottom row.
+    let budget = height.saturating_sub(usize::from(height > 3) + 1);
+    // `kept` rows, and a `+N more` line when some stay hidden.
+    let rows_lines = |kept: usize| if rows > kept { kept + 1 } else { rows };
+    let layouts = [
+        (true, true, true, SECTION_ROWS_KEPT),
+        (true, false, true, 1),
+        (true, false, false, 1),
+        (false, false, false, 0),
+    ];
+    let mut last = None;
+    for (with_states, with_facts, gaps, kept) in layouts {
+        let head = usize::from(with_states) * states + usize::from(with_facts) * facts;
+        let fixed = head + if gaps { usize::from(head > 0) + 1 } else { 0 };
+        let layout = SectionLayout {
+            states: with_states,
+            facts: with_facts,
+            gaps,
+            room: budget.saturating_sub(fixed),
+        };
+        if fixed + rows_lines(kept.min(rows)) <= budget {
+            return layout;
+        }
+        last = Some(layout);
+    }
+    last.unwrap_or(SectionLayout {
+        states: false,
+        facts: false,
+        gaps: false,
+        room: 0,
+    })
+}
+
 /// Rows a short section pane keeps before a `+N more` line, however
-/// much the blockers under them would take.
+/// much the blockers or facts would take.
 const SECTION_ROWS_KEPT: usize = 5;
 
 /// How a section pane with `room` lines spends them on `rows` and one of
@@ -2131,8 +2199,8 @@ const SECTION_ROWS_KEPT: usize = 5;
 /// room for it), fullest first: the form chosen, if any, and how many rows
 /// show. A form that may fold keeps its place over the rows past the
 /// [`SECTION_ROWS_KEPT`]th, so what is blocked on you outranks the tail of
-/// the list but never the head of it. When even one row and its `+N more`
-/// line do not fit, both are still drawn and the pane scrolls.
+/// the list but never the head of it. With one line, it is the `+N more`
+/// line; with none, one row is still drawn and the pane scrolls.
 fn fold_rows(rows: usize, options: &[(usize, bool)], room: usize) -> (Option<usize>, usize) {
     for (index, &(lines, folds)) in options.iter().enumerate() {
         if rows + lines <= room {
@@ -2146,7 +2214,10 @@ fn fold_rows(rows: usize, options: &[(usize, bool)], room: usize) -> (Option<usi
     if rows <= room {
         return (None, rows);
     }
-    (None, room.saturating_sub(1).max(1).min(rows))
+    match room {
+        0 => (None, 1.min(rows)),
+        room => (None, room - 1),
+    }
 }
 
 /// Lines the counts at the top may wrap over before they give up their
@@ -2219,19 +2290,19 @@ const MEMBER_GAP: usize = 2;
 
 /// The title column: as wide as the longest title shown, so what follows
 /// sits beside the titles rather than across a wide pane from them, but no
-/// wider than half the pane (or [`TITLE_COLUMN_MIN`]), so one long title
-/// does not push every row's status away from the short ones.
-fn title_column(labels: &[String], width: usize) -> usize {
+/// wider than [`TITLE_COLUMN_MAX`], so one long title does not push every
+/// row's status away from the short ones. A narrow pane cuts it further.
+fn title_column(labels: &[String]) -> usize {
     labels
         .iter()
         .map(|label| label.width())
         .max()
         .unwrap_or(0)
-        .min(TITLE_COLUMN_MIN.max(width / 2))
+        .min(TITLE_COLUMN_MAX)
 }
 
-/// Cells a title column may always take, however narrow half the pane is.
-const TITLE_COLUMN_MIN: usize = 44;
+/// Cells a title column takes at most.
+const TITLE_COLUMN_MAX: usize = 48;
 
 fn labels(rows: &[&BoardRow]) -> Vec<String> {
     rows.iter().map(|row| super::list::row_label(row)).collect()
@@ -2249,7 +2320,7 @@ fn landed_member_lines(
         .map(|row| super::list::waits_for(row, board))
         .collect();
     let labels = labels(rows);
-    let titles = title_column(&labels, width);
+    let titles = title_column(&labels);
     let column = waits
         .iter()
         .flatten()
@@ -2277,8 +2348,8 @@ fn landed_member_lines(
         .collect()
 }
 
-/// Any other row shows its risk once ready, then the badge cluster the list
-/// gives it, right-aligned so the risk words line up.
+/// Any other row shows its risk once ready, then the badges the list gives
+/// it, each kind in a column of its own so one glyph reads down one column.
 fn member_lines(rows: &[&BoardRow], policy: &DisplayPolicy, width: usize) -> Vec<Line<'static>> {
     let risk_cells = rows
         .iter()
@@ -2287,18 +2358,21 @@ fn member_lines(rows: &[&BoardRow], policy: &DisplayPolicy, width: usize) -> Vec
         .max()
         .unwrap_or(0);
     let labels = labels(rows);
-    let titles = title_column(&labels, width);
+    let titles = title_column(&labels);
     let clusters: Vec<_> = rows
         .iter()
         .map(|row| badges::cluster(row, policy))
         .collect();
-    // The cluster's own lead gap is the row's gap here.
-    let content = |slots: &[badges::ClusterSlot]| badges::cluster_width(slots).saturating_sub(2);
-    let cluster_cells = clusters
-        .iter()
-        .map(|slots| content(slots))
-        .max()
-        .unwrap_or(0);
+    // Each kind shown on any row, in the cluster's fixed order, and the
+    // cells its widest slot takes.
+    let mut columns: Vec<(u8, usize)> = Vec::new();
+    for slot in clusters.iter().flatten() {
+        match columns.iter_mut().find(|(kind, _)| *kind == slot.kind) {
+            Some(column) => column.1 = column.1.max(slot.width()),
+            None => columns.push((slot.kind, slot.width())),
+        }
+    }
+    columns.sort_unstable();
     rows.iter()
         .zip(clusters)
         .zip(&labels)
@@ -2312,11 +2386,15 @@ fn member_lines(rows: &[&BoardRow], policy: &DisplayPolicy, width: usize) -> Vec
                     risk.map_or(theme::dim(), |risk| theme::fg(badges::risk_color(risk))),
                 ));
             }
-            if risk_cells > 0 && cluster_cells > 0 {
+            if risk_cells > 0 && !columns.is_empty() {
                 right.push(Span::raw(" "));
             }
-            right.push(Span::raw(" ".repeat(cluster_cells - content(&slots))));
-            right.extend(badges::cluster_spans(&slots, None).into_iter().skip(1));
+            for &(kind, cells) in &columns {
+                right.push(match slots.iter().find(|slot| slot.kind == kind) {
+                    Some(slot) => slot.span(cells),
+                    None => Span::raw(" ".repeat(cells)),
+                });
+            }
             member_line(row, label, policy, right, titles, width)
         })
         .collect()
@@ -2407,70 +2485,77 @@ fn wrap_flush(items: Vec<Spans>, width: usize) -> Vec<Line<'static>> {
 
 /// The Landed pane counts what its header counts, with the glyphs its rows
 /// wear, plus the rows on their way out.
-fn landed_summary(members: &[&BoardRow], width: usize, wrap_lines: usize) -> Vec<Line<'static>> {
-    let [due, waiting, done] = super::list::landed_counts(members);
-    let failed = members
-        .iter()
-        .filter(|row| {
-            row.removal
-                .as_ref()
-                .is_some_and(|removal| removal.error.is_some())
+fn landed_summary(
+    members: &[&BoardRow],
+    policy: &DisplayPolicy,
+    width: usize,
+    wrap_lines: usize,
+) -> Vec<Line<'static>> {
+    // Each count wears the marker its rows wear in the list (with a
+    // production branch, the merge or production glyph in the phase's
+    // colour; without one, the dots and the green merge glyph), taken from
+    // its most urgent row: an overdue one, if any, for what is due.
+    let kind = |row: &BoardRow| -> Option<usize> {
+        if let Some(removal) = &row.removal {
+            return Some(if removal.error.is_some() { 3 } else { 4 });
+        }
+        if super::list::being_removed(row) {
+            return Some(4);
+        }
+        Some(match row.owed_block? {
+            crate::OwedBlock::Due => 0,
+            crate::OwedBlock::Done => 2,
+            _ => 1,
         })
-        .count();
-    let removing = members
-        .iter()
-        .filter(|row| {
-            row.removal
-                .as_ref()
-                .is_some_and(|removal| removal.error.is_none())
-                || (row.removal.is_none() && super::list::being_removed(row))
-        })
-        .count();
-    let due_color = if members
-        .iter()
-        .any(|row| row.owes.iter().any(|item| item.overdue))
-    {
-        theme::ERR
-    } else {
-        theme::WARN
     };
-    let pieces: Vec<_> = [
-        (glyphs::DOT, due_color, due, "due", due_color),
-        (
-            glyphs::DOT,
-            theme::FG_DIM,
-            waiting,
-            "waiting",
-            theme::FG_MID,
-        ),
-        (glyphs::MERGE, theme::OK, done, "done", theme::FG_MID),
-        (
-            glyphs::CONFLICT,
-            theme::ERR,
-            failed,
-            "removal failed",
-            theme::ERR,
-        ),
-        (
-            glyphs::TRASH,
-            theme::ERR,
-            removing,
-            "removing",
-            theme::FG_MID,
-        ),
-    ]
-    .into_iter()
-    .filter(|piece| piece.2 > 0)
-    .map(|(glyph, color, count, word, text)| (glyph, color, count, word.to_owned(), text))
-    .collect();
+    let mut counts = [0usize; 5];
+    let mut marks: [Option<(badges::Badge, bool)>; 5] = [None; 5];
+    for row in members {
+        let Some(kind) = kind(row) else { continue };
+        counts[kind] += 1;
+        let overdue = row.owes.iter().any(|item| item.overdue);
+        if marks[kind].is_none_or(|(_, was)| overdue && !was) {
+            marks[kind] = Some((badges::marker(row, policy), overdue));
+        }
+    }
+    let words = ["due", "waiting", "done", "removal failed", "removing"];
+    let pieces: Vec<_> = (0..5)
+        .filter(|&kind| counts[kind] > 0)
+        .filter_map(|kind| {
+            let (mark, _) = marks[kind]?;
+            // Only what is due or failed is loud in words too.
+            let text = if matches!(kind, 0 | 3) {
+                mark.color
+            } else {
+                theme::FG_MID
+            };
+            Some((
+                mark.glyph,
+                mark.color,
+                counts[kind],
+                words[kind].to_owned(),
+                text,
+            ))
+        })
+        .collect();
     count_lines(&pieces, width, wrap_lines)
 }
 
 /// The batch view: work states most urgent first, in the colours the
 /// markers wear, then risk and the mechanical facts that decide whether
 /// the batch can move, with the list's glyph where it has one.
-fn section_summary(members: &[&BoardRow], width: usize, wrap_lines: usize) -> Vec<Line<'static>> {
+/// Returned as (counts, facts).
+fn section_summary(
+    members: &[&BoardRow],
+    policy: &DisplayPolicy,
+    width: usize,
+    wrap_lines: usize,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let rollup = &crate::SectionRollup::of(members);
+    // What the rows' clusters show, counted by the same rule that draws them.
+    let showing = |shows: fn(&BoardRow, &DisplayPolicy) -> bool| {
+        members.iter().filter(|row| shows(row, policy)).count()
+    };
     let states: Vec<_> = ranked_states(&rollup.states)
         .map(|entry| match entry.state {
             Some(state) => (
@@ -2489,7 +2574,7 @@ fn section_summary(members: &[&BoardRow], width: usize, wrap_lines: usize) -> Ve
             ),
         })
         .collect();
-    let mut lines = count_lines(&states, width, wrap_lines);
+    let lines = count_lines(&states, width, wrap_lines);
     let mut facts: Vec<Spans> = Vec::new();
     for (index, entry) in rollup.risks.iter().enumerate() {
         let lead = if index == 0 { "risk " } else { "" };
@@ -2543,14 +2628,14 @@ fn section_summary(members: &[&BoardRow], width: usize, wrap_lines: usize) -> Ve
     );
     fact(
         Some(glyphs::RESTACK),
-        rollup.rebasing,
+        showing(badges::shows_rebasing),
         "rebasing",
         theme::WARN,
     );
     fact(
         Some(glyphs::CONFLICT),
-        rollup.conflicted,
-        "conflicted",
+        showing(badges::shows_conflict),
+        "conflicting",
         theme::ERR,
     );
     fact(None, rollup.unknown_git, "Git unknown", theme::FG_DIM);
@@ -2595,10 +2680,12 @@ fn section_summary(members: &[&BoardRow], width: usize, wrap_lines: usize) -> Ve
         },
         theme::WARN,
     );
-    if !facts.is_empty() {
-        lines.extend(wrap_items(facts, width));
-    }
-    lines
+    let facts = if facts.is_empty() {
+        Vec::new()
+    } else {
+        wrap_items(facts, width)
+    };
+    (lines, facts)
 }
 
 /// What holds the batch: the needs-human members' notes (what is asked of
@@ -2609,6 +2696,8 @@ struct Blockers {
     wrapped: Vec<Line<'static>>,
     /// Each note on one line, cut; the row's own pane has the rest.
     lines: Vec<Line<'static>>,
+    /// The same with one blank above the groups instead of one each.
+    tight: Vec<Line<'static>>,
     /// A blank and one line of counts: `‼ 1 blocked on you · ‼ 1 gated`.
     summary: Vec<Line<'static>>,
 }
@@ -2668,6 +2757,10 @@ fn blocked_lines(members: &[&BoardRow], width: usize) -> Blockers {
             form.push(Line::default());
             form.push(head.clone());
         }
+        if blockers.tight.is_empty() {
+            blockers.tight.push(Line::default());
+        }
+        blockers.tight.push(head.clone());
         for (row, note) in entries {
             let slug = truncate_end(&row.slug, slug_cells);
             let pad = slug_cells.saturating_sub(slug.width());
@@ -2675,13 +2768,15 @@ fn blocked_lines(members: &[&BoardRow], width: usize) -> Blockers {
                 format!("{}{slug}{}  ", " ".repeat(MARKER_CELLS), " ".repeat(pad)),
                 theme::dim(),
             );
-            blockers.lines.push(fit_line(
+            let line = fit_line(
                 vec![
                     label.clone(),
                     Span::styled(note.clone(), theme::fg(theme::FG)),
                 ],
                 width,
-            ));
+            );
+            blockers.tight.push(line.clone());
+            blockers.lines.push(line);
             let mut parts = wrap(note, note_cells);
             if parts.len() > BLOCKER_NOTE_LINES {
                 parts.truncate(BLOCKER_NOTE_LINES);
@@ -2761,7 +2856,8 @@ fn key_line(keys: &[&str], width: usize) -> Line<'static> {
 /// Summary and blocker lines for tests that read them without a pane width.
 #[cfg(test)]
 pub(crate) fn section_rollup_lines(members: &[&BoardRow]) -> Vec<Line<'static>> {
-    let mut lines = section_summary(members, 200, 1);
+    let (mut lines, facts) = section_summary(members, &DisplayPolicy::default(), 200, 1);
+    lines.extend(facts);
     lines.extend(blocked_lines(members, 200).lines);
     lines
 }

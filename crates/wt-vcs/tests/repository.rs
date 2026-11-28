@@ -79,6 +79,20 @@ fn repository(main: PathBuf, root: PathBuf, runner: ProcessRunner) -> GitReposit
     )
 }
 
+/// A repository whose configured worktree root nothing has created yet
+/// lists its main clone; the first `wt new` creates the root.
+#[tokio::test]
+async fn a_worktree_root_not_created_yet_holds_no_checkouts() {
+    let (_scratch, runner, main, root) = fixture().await;
+    tokio::fs::remove_dir(&root).await.unwrap();
+    let rows = repository(main, root, runner)
+        .inventory(&CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_main);
+}
+
 #[tokio::test]
 async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
     let (_scratch, runner, main, root) = fixture().await;

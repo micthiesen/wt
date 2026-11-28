@@ -278,7 +278,7 @@ pub fn start(
                 _ = busy.changed() => {},
                 changed = port.views.changed(), if views_open => match changed {
                     Ok(()) => {
-                        let views = *port.views.borrow_and_update();
+                        let views = port.views.borrow_and_update().clone();
                         crate::host_dispatch::apply_views(&fleet, views, &mut perf_revision);
                     },
                     Err(_) => views_open = false,

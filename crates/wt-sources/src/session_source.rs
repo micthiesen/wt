@@ -202,12 +202,15 @@ fn spawn_inventory(
         let mut requests = tokio::time::interval(INVENTORY_INTERVAL);
         requests.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
+            // A read someone asked for is published even when nothing
+            // changed: its newer stamp is what settles a pending change
+            // that names the sessions (an action that started none).
+            let asked = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                _ = requests.tick() => {},
-                requested = publisher.requested() => if requested.is_none() { break; },
-            }
+                _ = requests.tick() => false,
+                requested = publisher.requested() => if requested.is_none() { break; } else { true },
+            };
             let observed = Stamp::now();
             let fetched = async {
                 let sessions = tmux.list_sessions(&cancel).await?;
@@ -230,7 +233,7 @@ fn spawn_inventory(
                     }
                     failed_panes = now_failed;
                     let inventory = running_session_inventory(sessions, &panes);
-                    if previous.as_ref() != Some(&inventory) || !healthy {
+                    if previous.as_ref() != Some(&inventory) || !healthy || asked {
                         previous = Some(inventory.clone());
                         publisher.publish_live(inventory, observed);
                     }
@@ -466,6 +469,9 @@ fn spawn_discoveries(
         let mut data = SessionDiscoveries::new();
         let mut has_published = false;
         let mut force_refresh = false;
+        // When a read was last asked for, until a pass with nothing to
+        // discover has published inputs read after it.
+        let mut asked_at = None::<Stamp>;
         let mut pending = BTreeSet::<(String, HarnessId)>::new();
         // Start of the discovery pass that produced `data`. A liveness-only
         // republish keeps it: liveness is not a newer discovery.
@@ -490,7 +496,10 @@ fn spawn_discoveries(
                     inventory_updates.borrow_and_update();
                 }
                 request = publisher.requested() => match request {
-                    Some(()) => force_refresh = true,
+                    Some(()) => {
+                        force_refresh = true;
+                        asked_at.get_or_insert_with(Stamp::now);
+                    }
                     None => break,
                 },
                 request = requests.recv() => match request {
@@ -553,13 +562,28 @@ fn spawn_discoveries(
                 .collect::<std::collections::VecDeque<_>>();
             let has_work = !work.is_empty();
             if !has_work {
-                if force_refresh || !has_published || liveness_changed {
+                // An asked-for pass with nothing live to discover is a
+                // discovery as of its inputs, once both were read after the
+                // ask: the checkout listing and the session inventory. That
+                // newer stamp is what settles a pending change naming the
+                // sessions. Otherwise a republish keeps the last discovery's
+                // stamp: liveness is not a newer discovery.
+                let answered = asked_at.filter(|asked| {
+                    worktrees.listed().at_or_after(asked) == Some(true)
+                        && inv.observed().at_or_after(asked) == Some(true)
+                });
+                if answered.is_some() {
+                    asked_at = None;
+                }
+                if force_refresh || !has_published || liveness_changed || answered.is_some() {
                     // Discovery takes checkout paths from the listing, which
                     // is read far more often than the least active row.
                     let (observed, state) = no_discovery_publication(
                         worktrees.listed(),
                         inv.observed(),
-                        has_published.then(|| (discovered_at, discovery_state.clone())),
+                        has_published
+                            .then(|| (discovered_at, discovery_state.clone()))
+                            .filter(|_| answered.is_none()),
                     );
                     publisher.publish_live_with_state(data.clone(), observed, state.clone());
                     discovered_at = observed;
@@ -571,6 +595,9 @@ fn spawn_discoveries(
             }
             force_refresh = false;
             let observed = Stamp::now();
+            if asked_at.is_some_and(|asked| observed.at_or_after(&asked) == Some(true)) {
+                asked_at = None;
+            }
             let mut join_set = tokio::task::JoinSet::new();
             let mut errors = Vec::new();
             for _ in 0..MAX_DISCOVERY_WORKERS {

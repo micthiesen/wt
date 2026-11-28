@@ -437,6 +437,7 @@ async fn replay_one(
                 &before_tip,
                 remote_tip,
                 cancellation,
+                on_event,
             )
             .await
             {
@@ -621,6 +622,7 @@ async fn replay_one(
                 &new_tip,
                 remote_tip,
                 cancellation,
+                on_event,
             )
             .await
             {
@@ -657,13 +659,13 @@ async fn replay_one(
         &new_tip,
         &remote_tip,
         cancellation,
+        on_event,
     )
     .await
     {
         return Ok(Err(ReplayFailure::Error(error)));
     }
     delete_backup(runner, cwd, &backup_ref, cancellation).await;
-    on_event(StackEvent::Log(format!("pushed {}", step.branch)));
     prune_superseded_backups(runner, cwd, &step.branch, on_event).await;
     Ok(Ok(ReplayStepResult {
         new_tip,
@@ -673,6 +675,8 @@ async fn replay_one(
     }))
 }
 
+/// Every push a restack makes goes through here and is reported here, so
+/// none goes unsaid.
 async fn force_with_lease(
     runner: &ProcessRunner,
     cwd: &Path,
@@ -680,6 +684,7 @@ async fn force_with_lease(
     local_tip: &str,
     remote_tip: &str,
     cancellation: &CancellationToken,
+    on_event: &mut (dyn FnMut(StackEvent) + Send),
 ) -> Result<(), String> {
     if !local_branch_had(runner, cwd, branch, local_tip, remote_tip, cancellation)
         .await
@@ -703,6 +708,7 @@ async fn force_with_lease(
     .await
     .map_err(|e| e.to_string())?;
     if out.status.success() {
+        on_event(StackEvent::Log(format!("pushed {branch}")));
         Ok(())
     } else {
         Err(format!(

@@ -213,6 +213,7 @@ where
                         host.sources.perf.set_active(views.perf);
                         host.sources.perf.set_continuous(views.perf_continuous);
                         if views.perf_revision != perf_revision { perf_revision = views.perf_revision; host.sources.perf.refresh(); }
+                        host.sources.selected.send_if_modified(|current| { let changed = *current != views.selected; *current = views.selected.clone(); changed });
                     },
                     ClientFrame::CancelPreparation { id } => {
                         if let Some(position) = queued.iter().position(|(_, (queued_id, action))| *queued_id == id && action.is_preparation()) {

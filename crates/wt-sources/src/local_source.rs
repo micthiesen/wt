@@ -24,6 +24,42 @@ pub struct LocalSources {
     pub metadata: LeafHandle<Metadata>,
     pub git: LeafHandle<Vec<WorktreeSnapshot>>,
     pub edits: SourceHandle<std::collections::BTreeMap<String, i64>>,
+    /// The checkout the terminal shows, by Git leaf key. While one is set
+    /// it is reread every `SELECTED_REREAD`.
+    pub selected: tokio::sync::watch::Sender<Option<String>>,
+}
+
+/// How often the checkout on screen is read again. What no detector sees,
+/// an edit below a checkout's top level, otherwise waits for the rolling
+/// backstop (60 s); this bounds it to about this long for the row the user
+/// is looking at, at the cost of one `git status` per period for that one
+/// checkout, and nothing while no row is shown.
+pub const SELECTED_REREAD: Duration = Duration::from_secs(5);
+
+/// Reread the selected checkout every `SELECTED_REREAD` while one is set.
+fn reread_selected(
+    scope: &TaskScope,
+    git: SourceHandle<Vec<WorktreeSnapshot>>,
+    mut selected: tokio::sync::watch::Receiver<Option<String>>,
+) {
+    let cancellation = scope.token();
+    scope.spawn(async move {
+        loop {
+            let key = selected.borrow_and_update().clone();
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => break,
+                changed = selected.changed() => if changed.is_err() { break; },
+                _ = tokio::time::sleep(SELECTED_REREAD), if key.is_some() => {
+                    if let Some(key) = key {
+                        // An event-class read of the one row, paced like any
+                        // other; the listing is not read again.
+                        git.request_rows(wt_runtime::Request::Recheck, [key]);
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Spacing of background work: listings one per interval from the start of
@@ -277,11 +313,18 @@ fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe
         metadata.view(),
         covering,
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "which row the terminal shows: a control signal, not board data"
+    )]
+    let (selected, selection) = tokio::sync::watch::channel(None);
+    reread_selected(scope, git.view(), selection);
     LocalSources {
         board,
         metadata,
         git,
         edits,
+        selected,
     }
 }
 
@@ -841,6 +884,66 @@ mod tests {
             meta.observed_for("one").at_or_after(&meta.observed()),
             Some(true)
         );
+        scope.shutdown(Duration::from_secs(5)).await.unwrap();
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_row_on_screen_sees_an_edit_below_its_top_level_within_its_reread() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let one = fixture.ctx.config.paths.worktree_root.join("one");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&one)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        std::fs::create_dir_all(one.join("src/deep")).unwrap();
+        std::fs::write(one.join("src/deep/file.txt"), "one\n").unwrap();
+        git(&["add", "src"]);
+        git(&["commit", "-q", "-m", "deep file"]);
+        let probe = ReadProbe::default();
+        let scope = TaskScope::new();
+        let local = start_probed(&scope, &fixture.ctx, Some(probe.clone()));
+        let mut updates = local.git.subscribe();
+        local.board.refresh();
+        updates
+            .wait_for(|snapshot| dirty(snapshot, "one") == Some(false))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let reads = |slug: &str| {
+            probe
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|read| *read == slug)
+                .count()
+        };
+        let two_before = reads("two");
+        local.selected.send_replace(Some("one".into()));
+        // An edit no detector sees: below the top level, index untouched.
+        std::fs::write(one.join("src/deep/file.txt"), "edited\n").unwrap();
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            SELECTED_REREAD + Duration::from_secs(3),
+            updates.wait_for(|snapshot| dirty(snapshot, "one") == Some(true)),
+        )
+        .await
+        .expect("the selected row did not see the edit within its reread")
+        .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        // Nothing else was read for it, and once nothing is selected the
+        // reread stops.
+        assert_eq!(reads("two"), two_before, "{:?}", probe.lock().unwrap());
+        local.selected.send_replace(None);
+        let one_after = reads("one");
+        tokio::time::sleep(SELECTED_REREAD + Duration::from_secs(1)).await;
+        assert_eq!(reads("one"), one_after, "a row no longer shown was reread");
         scope.shutdown(Duration::from_secs(5)).await.unwrap();
         fixture.close().await.unwrap();
     }

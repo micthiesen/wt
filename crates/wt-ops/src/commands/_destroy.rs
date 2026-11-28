@@ -1093,6 +1093,50 @@ mod tests {
         assert_eq!(process_start_identity(pid, &runner).await, identity);
     }
 
+    /// A foreground `wt rm` shows as removing while it runs, as a worker's
+    /// job does; it ends with its entry gone, or failed and kept; and one
+    /// whose process died is reconciled as failed, never left removing.
+    #[tokio::test]
+    async fn a_foreground_removal_is_recorded_like_a_workers() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
+        let state = || async {
+            ctx.database
+                .call(|store| Ok(store.read_wt_state()?))
+                .await
+                .unwrap()
+        };
+        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        assert!(wt_core::removal_in_progress(&state().await, &row.target));
+        // While it runs, it owns the worktree.
+        assert!(begin_foreground(ctx, &row, false).await.unwrap().is_none());
+        finish_foreground(ctx, shown, None).await.unwrap();
+        assert!(state().await["removals"]["one"].is_null());
+
+        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        finish_foreground(ctx, shown, Some("hook failed".into()))
+            .await
+            .unwrap();
+        let failed = state().await;
+        assert_eq!(failed["removals"]["one"]["error"], "hook failed");
+        assert!(!wt_core::removal_in_progress(&failed, &row.target));
+
+        // A retry whose process then dies without finishing.
+        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let mut job = read_job(&shown.job_path).await.unwrap();
+        job["workerPid"] = json!(dead);
+        atomic_write(&shown.job_path, &job).await.unwrap();
+        reconcile_removals(ctx, &state().await).await.unwrap();
+        let reconciled = state().await;
+        assert!(reconciled["removals"]["one"]["error"].is_string());
+        assert!(!wt_core::removal_in_progress(&reconciled, &row.target));
+        fixture.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn accepted_failure_is_published_and_a_lost_success_reply_is_reconciled() {
         let fixture = CommandFixture::new().await.unwrap();

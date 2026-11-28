@@ -395,6 +395,7 @@ async fn run_inner<'a>(
             }
             model.last_frame_micros = start.elapsed().as_micros();
             model.frame_count += 1;
+            publish_selected(outbox, &model);
             if let Some(at) = input_at.take() {
                 let elapsed: Duration = Instant::now().duration_since(at);
                 latencies.push(elapsed.as_secs_f64() * 1000.0);
@@ -517,6 +518,10 @@ async fn run_inner<'a>(
                     toast_until = Some(tokio::time::Instant::now() + Duration::from_secs(4));
                     dirty = true;
                     if let Some(ticket) = handoff {
+                        // A session holds the terminal: no row is shown, so
+                        // none is reread on its behalf. The next frame after
+                        // the return publishes the selection again.
+                        outbox.views.send_if_modified(|views| views.selected.take().is_some());
                         drop(events);
                         let suspended = suspend_for_handoff(
                             ticket,
@@ -781,10 +786,26 @@ impl LogRefresh {
 }
 
 /// Publish a view change. Returns false for an action that is a request.
+/// Tell the controller which row is on screen, when that changed.
+fn publish_selected(outbox: Outbox<'_>, model: &Model) {
+    let selected = model.selected_row().map(|row| crate::SelectedRow {
+        host: row.host.clone(),
+        key: row.key.clone(),
+        slug: row.slug.clone(),
+    });
+    outbox.views.send_if_modified(|views| {
+        if views.selected == selected {
+            return false;
+        }
+        views.selected = selected;
+        true
+    });
+}
+
 fn publish_view(outbox: Outbox<'_>, action: &crate::UiAction) -> bool {
     let mut view = false;
     outbox.views.send_if_modified(|state| {
-        let before = *state;
+        let before = state.clone();
         view = state.apply(action);
         *state != before
     });
@@ -1151,6 +1172,7 @@ mod request_channel_tests {
                 perf: true,
                 perf_continuous: true,
                 perf_revision: 1,
+                selected: None,
             }
         );
         // Repeating the state wakes nobody; a request is not a view.

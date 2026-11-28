@@ -42,7 +42,7 @@ differs from the current observed HEAD, and overdue post-merge verification is
 red. A yellow hourglass replaces the marker while a
 worktree initializes: from the creation request until its checkout exists, and
 then while the dependency install that creation started is still running. The
-ordinary marker returns when the worktree is ready for a session. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, ✦ while HEAD is the stamped commit and ✧ once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends `· ✦ <skill>`. A landed row's marker follows what it still owes, not its asserted state: a yellow dot while something is due (red once anything is overdue), a dim dot while everything it owes waits, and the green merge glyph when it owes nothing. Landed
+ordinary marker returns when the worktree is ready for a session. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, ✦ while HEAD is the stamped commit and ✧ once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends `· ✦ <skill>`. A landed row's marker follows what it still owes, not its asserted state: a yellow dot while something is due (red once anything is overdue), a dim dot while everything it owes waits, and the green merge glyph when it owes nothing. With `[branch] production` set, the shape says where the change is instead (the merge glyph on the base, the production glyph once released) and the colour still says what it owes: yellow or red while something is due, dim while it waits, green when it owes nothing. Landed
 means the branch's own commits reached the base: its PR merged at this HEAD,
 or at a head this checkout holds only copies of (rebased onto a newer base,
 or with the base merged in, after the push), or its HEAD is in the base and
@@ -132,28 +132,38 @@ When they do not fit on one line they wrap over two lines (three in a pane
 24 rows or taller), and only a pane short of both width and height drops the
 words for glyphs and counts alone (`● 3  ● 1`). An ordinary section and the
 Landed block follow the same rule. An ordinary section adds its risk counts
-and the mechanical facts (`risk 1 high`, PR-open, failing-check and dirty
-glyphs with their counts, stale statuses, what landed rows owe). Then each
-row takes exactly one line: its marker, its title cut with an ellipsis, and
-in aligned columns its risk once ready and the badge cluster the list gives
-it. The columns sit beside the longest title, but a title column never takes
-more than half the pane (or 44 cells), so one long title does not push every
-status away from the short ones. A row being removed is crossed out as in
+and the mechanical facts (`risk 1 high`, PR-open, failing-check, dirty,
+restack and conflict glyphs with their counts, stale statuses, what landed
+rows owe). The conflict and restack counts, here and in the folded header,
+count the rows whose badges show those glyphs: a branch that will not rebase
+cleanly onto its base wears the conflict glyph, a rebase in progress the
+restack glyph. Then each row takes exactly one line: its marker, its title
+cut with an ellipsis, and in aligned columns its risk once ready and the
+badges the list gives it, each badge kind in a column of its own so one
+glyph reads down one column. The columns sit beside the longest title, but
+a title column takes at most 48 cells (less in a narrow pane), so one long
+title does not push every status away from the short ones. A row being removed is crossed out as in
 the list. Under the rows, a red `blocked on you` group gives each
 needs-human member's slug and note, and a yellow `blocked on` group each
 merge gate. With room to spare a note takes up to two lines; otherwise each
 takes one, and the row's own pane has the rest. When the pane is too short,
 rows past what fits fold into a `+N more` line. The blocker groups keep
-their notes as long as five rows still fit. Below that they shrink to one
+their notes as long as five rows still fit, first with a blank line between
+the groups and then with one blank above both. Below that they shrink to one
 count line (`‼ 1 blocked on you · ‼ 1 gated`), and with no room for that
-line the counts ride on the `+N more` line. The key hint sits on the pane's
-bottom edge and drops whole keys rather than cut one.
+line the counts ride on the `+N more` line. A pane too short for five rows
+drops the facts lines, then its blank lines, then the state counts, before
+it shows no row: a section with rows always shows at least one, or its
+`+N more` line. The key hint sits on the pane's bottom edge and drops whole
+keys rather than cut one.
 
 #### The Landed block's pane
 
 The Landed block's pane is the same roll call, counting what its header
 counts plus the rows on their way out (`● 3 due · ● 8 waiting · 4 done ·
-1 removal failed · 2 removing`, each with its marker's glyph). Its rows
+1 removal failed · 2 removing`). Each count wears the marker its rows wear
+in the list, so with a production branch the counts wear the merge or
+production glyph in the phase's colour, as the rows below them do. Its rows
 sort most urgent first: what is due and a failed removal, then by what they
 wait for, then the rows that owe nothing, then removals in flight. Beside
 each title, in one column, is what the row waits for next, in the words its
@@ -292,6 +302,16 @@ names the conflicting operation or capacity wait; this is progress, not a
 completed request. Independent controls do not wait for checkout creation.
 
 ### Cached, pending and failed states
+
+**How soon a change shows.** A commit, a checkout, staging, or a file at a
+checkout's top level shows within about a second on any row. An edit below a
+checkout's top level that touches nothing else is not watched: the row you
+have selected is read again every 5 seconds while it is on screen, so it
+shows there within about 5 seconds, and on any other row within about a
+minute. Nothing is reread for selection while a session holds the terminal.
+The details pane's base counts (`[↑a ↓b]`) and conflict check come from a
+second, heavier read after the status, so they follow a commit a little
+later than the list's dirty mark.
 
 At launch every pane shows the last data wt saved for it, so the board is
 populated before the first fetch. Each pane's title names its state the same
@@ -848,11 +868,14 @@ their program (`codex`, `pi`, or the script a `node` launcher runs). When
 the pane or the agent is not found, the session is kept as `state unknown`.
 Under the agent, every process counts as a command unless it is on an
 explicit allowlist, matched on the program and never on a word in its
-arguments: `caffeinate`, Codex's own `codex` and
-`codex-responses-api-proxy`, and the MCP servers the harness's
-configuration starts, matched on their whole command line (Claude Code's
-`~/.claude.json` and the checkout's `.mcp.json`, Codex's
-`config.toml`; a server added by a plugin counts as a command). Shells and
+arguments: `caffeinate`, Codex's `codex-responses-api-proxy`, and the MCP
+servers the harness's configuration starts, matched on their whole command
+line (Claude Code's `~/.claude.json` and the checkout's `.mcp.json`,
+Codex's `config.toml` and a trusted project's `.codex/config.toml`; a
+server added by a plugin counts as a command). Under npm's launcher the
+native `codex` is the agent itself; any other `codex` under it, such as a
+`codex exec` it started, is a command. Exited processes waiting to be
+reaped are left out. Shells and
 sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`, `bwrap`) are
 commands too, and the notice names the command inside them; a command a
 shell replaced itself with is seen as itself. Only the host knows its
@@ -867,6 +890,12 @@ finished (`subagents/agent-<id>.meta.json`) and its transcript was
 written in the last 30 minutes. An unfinished agent silent for longer is
 taken to belong to a process that has exited, so one that thinks for over
 30 minutes without writing is not seen.
+
+Known limit: Claude Code's in-process scheduled work (`/loop`, a scheduled
+wakeup, a session cron) has no process and no agent of its own, and neither
+the registry nor the conversation's files record that one is pending. A
+session whose turn ended waiting for one reads as idle, and `C` closes it;
+keep such a session out of the scope, or let it finish first.
 
 Everything else is kept and listed as kept with why: a session that is
 working, one running a foreground command (`wt wait` and the like: Claude

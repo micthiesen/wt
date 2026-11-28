@@ -206,6 +206,15 @@ impl HostService {
                     self.sources.sessions.inventory.refresh();
                     self.sources.sessions.discoveries.refresh();
                     self.sources.session_activity.refresh();
+                    // Discovery stamps what it found with the checkout
+                    // listing it read paths from, so the session lanes are
+                    // newer than the write only once the Git leaf lists the
+                    // checkouts again: one `git worktree list`, no status.
+                    // Without it a session change settled on the next
+                    // listing backstop, up to a minute later.
+                    self.sources
+                        .git
+                        .request_keys(wt_runtime::Request::Refresh, Vec::<String>::new());
                 }
                 // Starting, stopping or restacking changes the action runs.
                 // The rows it names are read through `Domain::Git`, so the
@@ -818,6 +827,120 @@ mod tests {
             );
             assert_eq!(reply.outcome, Some(outcome));
         }
+    }
+
+    /// What an accepted action, restack or stop asks the sources to read
+    /// must reach the board as reads that started after the acceptance, in
+    /// every domain its effect names, or its pending change waits out its
+    /// deadline (a "starting action" spinner for a minute).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_narrowed_refresh_settles_every_domain_its_effect_names() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        // A private tmux server, so the session lanes read live state.
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-narrowed-settle-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let tmux = wt_tmux::TmuxClient::new(
+            fixture.ctx.processes.clone(),
+            wt_tmux::TmuxServer::named(fixture.ctx.config.tmux.socket.clone())
+                .with_cwd(fixture.ctx.home.clone()),
+        );
+        tmux.create_session(
+            &wt_tmux::CreateSession {
+                name: "one-shell".into(),
+                cwd: fixture.ctx.cwd.clone(),
+                command: vec!["sleep".into(), "300".into()],
+                width: None,
+                height: None,
+            },
+            &fixture.ctx.cancellation,
+        )
+        .await
+        .unwrap();
+        let scope = TaskScope::new();
+        let host = HostService::start(
+            &scope,
+            fixture.ctx.clone(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let mut updates = host.sources.board.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            updates.wait_for(|snapshot| {
+                snapshot.data().is_some_and(|board| !board.rows.is_empty())
+                    && snapshot
+                        .domains()
+                        .get(&Domain::Git)
+                        .is_some_and(|meta| meta.is_live())
+            }),
+        )
+        .await
+        .expect("the board never loaded")
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let board = host.sources.board.snapshot().data().cloned().unwrap();
+        for action in [
+            UiAction::RunAction {
+                surface: wt_tui::ActionSurface::Row { key: "one".into() },
+                id: "echo".into(),
+                arg: None,
+                extras: String::new(),
+                seen: None,
+            },
+            UiAction::Restack { key: "one".into() },
+            UiAction::KillAction {
+                action_key: "one".into(),
+                run_id: "run".into(),
+            },
+        ] {
+            let effect = action.effect(&board);
+            // As the terminal does while a change is pending: stages pass on
+            // a newer read even when it shows the same data.
+            wt_runtime::hold_for_settlement(std::time::Duration::from_secs(30));
+            let accepted = Stamp::now();
+            host.refresh_after(&effect, &UiReply::default());
+            let settled = |snapshot: &wt_runtime::SourceSnapshot<Board>| {
+                effect.domains().iter().all(|domain| {
+                    snapshot.domains().get(domain).is_some_and(|meta| {
+                        // As the terminal's pending engine reads it.
+                        let stamp = meta.observed_for("one");
+                        stamp.at_or_after(&accepted) == Some(true)
+                    })
+                })
+            };
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                updates.wait_for(|snapshot| settled(snapshot)),
+            )
+            .await;
+            let snapshot = host.sources.board.snapshot();
+            assert!(
+                outcome.is_ok(),
+                "{action:?}: not settled; domains {:?}",
+                effect
+                    .domains()
+                    .iter()
+                    .map(|domain| (
+                        domain,
+                        snapshot
+                            .domains()
+                            .get(domain)
+                            .map(|meta| meta.observed_for("one").at_or_after(&accepted))
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
+        scope
+            .shutdown(std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        let _ = tmux.kill_server(&CancellationToken::new()).await;
+        fixture.close().await.unwrap();
     }
 
     #[tokio::test]

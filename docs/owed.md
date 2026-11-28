@@ -44,8 +44,11 @@ state, `waiting` or `due`.
   status is asserted again.
 - Each stage holds one check: the current pull request's. A worktree can
   carry several pull requests (`wt next`), and a check an earlier one still
-  owes is never replaced unseen. `wt next` marks every open check as the
-  landed work's: the pull request merged at the branch's head (`forPr`),
+  owes is never replaced unseen. A check left that way that was already
+  due stays due on the next branch, whose own work has not landed: the
+  work it is for reached the stage. One that had not come due waits on the
+  current landing until it becomes a wake for its own work (below).
+  `wt next` marks every open check as the landed work's: the pull request merged at the branch's head (`forPr`),
   or that head itself where no pull request merged there (`forCommit`).
   Asserting the same steps again takes the check up for the next pull
   request. Other steps in that stage become the next pull request's check,

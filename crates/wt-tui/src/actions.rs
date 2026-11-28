@@ -1020,13 +1020,26 @@ pub struct TerminalHandoff {
 /// Which read-only views the terminal has open. This is state, not a request:
 /// the terminal publishes the whole value and the controller applies the
 /// newest, so a view change is never queued behind, or lost among, actions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ViewState {
     pub history: bool,
     pub perf: bool,
     pub perf_continuous: bool,
     /// Incremented to ask for a fresh performance sample.
     pub perf_revision: u64,
+    /// The row the terminal is showing; `None` while it shows none or has
+    /// handed the terminal to a session. Its host rereads that one checkout
+    /// on a short period (`local_source::SELECTED_REREAD`).
+    pub selected: Option<SelectedRow>,
+}
+
+/// A row on screen: its host (`None` for this machine), its board key, and
+/// its slug, which is the key its own host's Git leaf reads it under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedRow {
+    pub host: Option<String>,
+    pub key: String,
+    pub slug: String,
 }
 
 impl ViewState {

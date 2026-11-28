@@ -281,6 +281,19 @@ impl RemoteHost {
         self.views.send_modify(|views| views.history = active);
     }
 
+    /// The row of this host the terminal shows, by its slug there.
+    pub fn set_selected(&self, slug: Option<String>) {
+        self.views.send_if_modified(|views| {
+            let changed = views.selected != slug;
+            views.selected = slug;
+            changed
+        });
+    }
+
+    pub fn host_key(&self) -> String {
+        self.endpoint.key()
+    }
+
     pub fn set_perf(&self, active: bool, continuous: bool, refresh: bool) {
         self.views.send_modify(|views| {
             views.perf = active;

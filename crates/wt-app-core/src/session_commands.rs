@@ -668,6 +668,7 @@ async fn background_work(
     app: &AppHarness,
     live: &wt_tmux::SessionInfo,
     harness: HarnessId,
+    cwd: &std::path::Path,
 ) -> Result<Option<String>> {
     let panes = app.tmux.list_panes(&live.id, &context.cancellation).await?;
     let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
@@ -681,6 +682,14 @@ async fn background_work(
     let mut allow = wt_harness::process_tree::Allowlist::builtin(harness);
     if harness == HarnessId::Codex {
         allow.servers = wt_harness::process_tree::codex_mcp_servers(&app.codex_config);
+        // Codex also starts a trusted project's own servers.
+        if wt_harness::process_tree::codex_project_trusted(&app.codex_config, cwd) {
+            allow
+                .servers
+                .extend(wt_harness::process_tree::codex_mcp_servers(
+                    &cwd.join(".codex").join("config.toml"),
+                ));
+        }
     }
     // Neither Codex's app-server nor Pi's control socket reports the TUI's
     // pid, so the agent is found by its program, or nothing is known.
@@ -835,7 +844,7 @@ async fn close_idle_session_with(
     if now != seen {
         return Ok(changed(now));
     }
-    if let Some(why) = background_work(context, app, live, selection.harness).await? {
+    if let Some(why) = background_work(context, app, live, selection.harness, &agent.cwd).await? {
         return Ok(IdleClose::Kept(why));
     }
     close_by_eof(context, app, &agent, selection, live, now).await
@@ -1584,6 +1593,74 @@ mod tests {
         );
         std::fs::remove_file(&elsewhere).unwrap();
         register(&launched, "idle");
+        // Idle by its registry, but one of its background agents has not
+        // finished and is writing: kept.
+        let subagents = wt_harness::project_dir(&fixture.ctx.home, &cwd)
+            .join(&launched)
+            .join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(subagents.join("agent-a1.meta.json"), r#"{"agentType":"x"}"#).unwrap();
+        std::fs::write(subagents.join("agent-a1.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            close(&shown, Finished).await,
+            kept("a background agent is running")
+        );
+        std::fs::write(
+            subagents.join("agent-a1.meta.json"),
+            r#"{"agentType":"x","finished":true}"#,
+        )
+        .unwrap();
+        // A slot whose only child is an MCP server the checkout configures
+        // (its `.mcp.json`) is idle and closes.
+        std::fs::write(
+            agent.cwd.join(".mcp.json"),
+            r#"{"mcpServers":{"local":{"command":"sleep","args":["310"]}}}"#,
+        )
+        .unwrap();
+        let served = wt_tmux::CreateSession {
+            name: "one~srv".into(),
+            cwd: fixture.ctx.cwd.clone(),
+            command: vec![
+                "bash".into(),
+                "-c".into(),
+                "exec -a claude bash -c 'sleep 310 & wait'".into(),
+            ],
+            width: None,
+            height: None,
+        };
+        app.tmux.create_session(&served, cancel).await.unwrap();
+        let srv = app
+            .session_inventory(&fixture.ctx)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|slot| slot.name == "one~srv")
+            .unwrap();
+        let srv_pid = agent_in(&srv).await;
+        let srv_id = wt_harness::claude_session_id(&cwd, Some("srv"));
+        std::fs::write(
+            registry.join(format!("{srv_pid}.json")),
+            serde_json::json!({"pid": srv_pid, "sessionId": srv_id, "cwd": cwd,
+                "name": "one~srv", "status": "idle", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let shown_srv = SessionSelection {
+            session_id: Some(srv_id),
+            live_slot: Some(live_identity(&srv)),
+            managed_name: Some("srv".into()),
+            ..shown.clone()
+        };
+        let mut served_close = None;
+        for _ in 0..50 {
+            served_close = Some(close(&shown_srv, Finished).await);
+            if served_close == Some(IdleClose::Closed(Finished)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(served_close, Some(IdleClose::Closed(Finished)));
+        std::fs::remove_file(agent.cwd.join(".mcp.json")).unwrap();
         // Its live registry entry, for the conversation `;` resumes, says
         // its turn is over, and nothing else holds it: it closes.
         assert_eq!(close(&shown, Finished).await, IdleClose::Closed(Finished));
@@ -1713,7 +1790,7 @@ mod tests {
             .unwrap();
         let mut work = None;
         for _ in 0..50 {
-            work = background_work(&fixture.ctx, &app, &busy, HarnessId::Codex)
+            work = background_work(&fixture.ctx, &app, &busy, HarnessId::Codex, &agent.cwd)
                 .await
                 .unwrap();
             if work.as_deref() == Some("running sleep 302") {
@@ -1745,7 +1822,7 @@ mod tests {
             .unwrap();
         let mut work = Some(String::new());
         for _ in 0..50 {
-            work = background_work(&fixture.ctx, &app, &quiet, HarnessId::Codex)
+            work = background_work(&fixture.ctx, &app, &quiet, HarnessId::Codex, &agent.cwd)
                 .await
                 .unwrap();
             if work.is_none() {

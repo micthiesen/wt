@@ -600,7 +600,19 @@ impl ClaudeSessionManager {
         }
         // An in-process background agent has no process and leaves the
         // registry idle; its transcript says it has not finished.
-        if background_agent_running(&self.paths.home, &canonical(&target.cwd), &launched) {
+        // Under the same configuration root the registry is read from.
+        let project = self
+            .paths
+            .config_dir
+            .join("projects")
+            .join(super::identity::project_slug(&canonical(&target.cwd)));
+        let conversation = launched.clone();
+        let agent_running =
+            tokio::task::spawn_blocking(move || background_agent_running(&project, &conversation))
+                .await
+                // A scan that could not finish proves nothing: keep the session.
+                .unwrap_or(true);
+        if agent_running {
             return kept("a background agent is running");
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
@@ -1076,42 +1088,53 @@ fn url_path_safe(path: &str) -> bool {
 /// agent its process took with it).
 const BACKGROUND_AGENT_RECENT: Duration = Duration::from_secs(30 * 60);
 
+/// At most this many recently written agents' metadata is read per close;
+/// more than that reads as one still running.
+const BACKGROUND_AGENT_SCAN: usize = 64;
+
 /// Whether a background agent of this conversation is still running: its
-/// `subagents/agent-<id>.meta.json` (which Claude Code marks `"finished":
-/// true` when the agent ends) is not finished, and its transcript was
-/// written within [`BACKGROUND_AGENT_RECENT`]. An unreadable directory is
-/// no evidence either way and reads as none running.
-fn background_agent_running(home: &Path, cwd: &Path, session_id: &str) -> bool {
-    let dir = super::project_dir(home, cwd)
-        .join(session_id)
-        .join("subagents");
+/// transcript (`<project>/<conversation>/subagents/agent-<id>.jsonl`, or its
+/// meta when it has none) was written within [`BACKGROUND_AGENT_RECENT`]
+/// and its `agent-<id>.meta.json`, which Claude Code marks `"finished":
+/// true` when the agent ends, is not finished. File times are checked before
+/// any meta is parsed. An unreadable directory is no evidence either way and
+/// reads as none running. Blocking: run it off the async executor.
+fn background_agent_running(project: &Path, session_id: &str) -> bool {
+    let dir = project.join(session_id).join("subagents");
     let Ok(entries) = fs::read_dir(&dir) else {
         return false;
     };
     let now = std::time::SystemTime::now();
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        let Some(stem) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".meta.json"))
-        else {
-            return false;
-        };
-        let finished = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|meta| meta.get("finished") == Some(&serde_json::Value::Bool(true)));
-        if finished {
-            return false;
-        }
-        let transcript = dir.join(format!("{stem}.jsonl"));
-        fs::metadata(&transcript)
-            .or_else(|_| fs::metadata(&path))
+    let recent = |path: &Path| {
+        fs::metadata(path)
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age <= BACKGROUND_AGENT_RECENT)
+    };
+    let candidates = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".meta.json")?.to_owned();
+            let transcript = dir.join(format!("{stem}.jsonl"));
+            let written = if transcript.exists() {
+                recent(&transcript)
+            } else {
+                recent(&entry.path())
+            };
+            written.then(|| entry.path())
+        })
+        .take(BACKGROUND_AGENT_SCAN + 1)
+        .collect::<Vec<_>>();
+    if candidates.len() > BACKGROUND_AGENT_SCAN {
+        return true;
+    }
+    candidates.iter().any(|meta| {
+        !fs::read(meta)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|meta| meta.get("finished") == Some(&serde_json::Value::Bool(true)))
     })
 }
 
@@ -1185,11 +1208,10 @@ mod tests {
     fn an_unfinished_recent_background_agent_is_running() {
         let home = tempfile::tempdir().unwrap();
         let cwd = Path::new("/work/repo");
-        let dir = super::super::project_dir(home.path(), cwd)
-            .join("conversation")
-            .join("subagents");
+        let project = super::super::project_dir(home.path(), cwd);
+        let dir = project.join("conversation").join("subagents");
         fs::create_dir_all(&dir).unwrap();
-        let running = || background_agent_running(home.path(), cwd, "conversation");
+        let running = || background_agent_running(&project, "conversation");
         assert!(!running(), "no agents");
         fs::write(
             dir.join("agent-a1.meta.json"),
@@ -1210,7 +1232,12 @@ mod tests {
             .set_modified(old)
             .unwrap();
         assert!(!running(), "an agent its exited process left unfinished");
-        assert!(!background_agent_running(home.path(), cwd, "other"));
+        assert!(!background_agent_running(&project, "other"));
+        // Old agents are never parsed, and many recent ones read as running.
+        for index in 0..=BACKGROUND_AGENT_SCAN {
+            fs::write(dir.join(format!("agent-n{index}.meta.json")), "not json").unwrap();
+        }
+        assert!(running(), "more recent agents than a close reads");
     }
     use std::num::NonZeroUsize;
     use tempfile::tempdir;

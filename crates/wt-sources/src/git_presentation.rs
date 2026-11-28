@@ -1057,7 +1057,8 @@ async fn enrich(
             .or(base_ref.as_deref());
         if let Some(anchor) = anchor {
             let (first_commit_title, failed) =
-                first_commit_title(context, &path, anchor, cancellation).await;
+                own_first_commit_title(context, &path, anchor, base_ref.as_deref(), cancellation)
+                    .await;
             result.first_commit_title = first_commit_title;
             if failed {
                 failures.push("first commit title");
@@ -1662,20 +1663,43 @@ fn parse_merge_tree(code: Option<i32>, stdout: &[u8]) -> Option<Vec<String>> {
     }
 }
 
+/// The subject of the row's first own commit: beyond its recorded anchor
+/// and beyond the base as it is now. A branch rebased onto a moved base
+/// still has the anchor it forked at, and the base's new commits are beyond
+/// that anchor too; the oldest of them is not the row's. Where the base
+/// holds everything (the work landed), the anchor alone answers, as it did
+/// before, so a landed row keeps a title.
+async fn own_first_commit_title(
+    context: &AppContext,
+    path: &Path,
+    anchor: &str,
+    base_ref: Option<&str>,
+    cancel: &CancellationToken,
+) -> (Option<String>, bool) {
+    if let Some(base_ref) = base_ref.filter(|base_ref| *base_ref != anchor) {
+        let (title, failed) = first_commit_title(context, path, &[anchor, base_ref], cancel).await;
+        if title.is_some() || failed {
+            return (title, failed);
+        }
+    }
+    first_commit_title(context, path, &[anchor], cancel).await
+}
+
 async fn first_commit_title(
     context: &AppContext,
     path: &Path,
-    base: &str,
+    excluded: &[&str],
     cancel: &CancellationToken,
 ) -> (Option<String>, bool) {
-    let Some(output) = run_git(
-        context,
-        path,
-        ["log", "--format=%s", "--reverse", &format!("{base}..HEAD")],
-        cancel,
-    )
-    .await
-    else {
+    let mut args = vec![
+        "log".to_owned(),
+        "--format=%s".to_owned(),
+        "--reverse".to_owned(),
+        "--end-of-options".to_owned(),
+        "HEAD".to_owned(),
+    ];
+    args.extend(excluded.iter().map(|revision| format!("^{revision}")));
+    let Some(output) = run_git(context, path, args, cancel).await else {
         return (None, true);
     };
     if !output.status.success() || output.stdout_truncated {
@@ -1853,6 +1877,52 @@ mod tests {
     use super::*;
     use wt_runtime::{DerivedPublisher, SourceSnapshot};
     use wt_tui::BoardRow;
+
+    /// Forked at the old trunk with one commit of its own, then rebased onto
+    /// a trunk that moved: the title is its own commit, not the oldest of
+    /// the trunk's new ones. Landed (the trunk holds it all), the anchor
+    /// answers alone, as it did before.
+    #[tokio::test]
+    async fn a_rebased_row_takes_its_title_from_its_own_first_commit() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let main = ctx.config.paths.main_clone.clone();
+        let one = ctx.config.paths.worktree_root.join("one");
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let fork = git(&main, &["rev-parse", "main"]);
+        std::fs::write(one.join("own.txt"), "own\n").unwrap();
+        git(&one, &["add", "own.txt"]);
+        git(&one, &["commit", "-qm", "Own work"]);
+        for n in 0..2 {
+            std::fs::write(main.join("tracked.txt"), format!("trunk {n}\n")).unwrap();
+            git(&main, &["commit", "-qam", "Trunk moved"]);
+        }
+        git(&one, &["rebase", "-q", "main"]);
+        let cancel = CancellationToken::new();
+        let title = |base_ref: Option<&'static str>| {
+            let (fork, one, cancel) = (fork.clone(), one.clone(), cancel.clone());
+            async move { own_first_commit_title(ctx, &one, &fork, base_ref, &cancel).await }
+        };
+        assert_eq!(title(Some("main")).await, (Some("Own work".into()), false));
+        // The anchor alone counts the trunk's commits as the row's.
+        assert_eq!(title(None).await, (Some("Trunk moved".into()), false));
+        git(&main, &["merge", "-q", "--ff-only", "feature/one"]);
+        assert_eq!(
+            title(Some("main")).await,
+            (Some("Trunk moved".into()), false)
+        );
+        fixture.close().await.unwrap();
+    }
 
     #[test]
     fn unused_restored_facts_do_not_mark_the_board_restored() {

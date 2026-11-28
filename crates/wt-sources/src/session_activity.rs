@@ -410,6 +410,10 @@ pub fn start(
                 inventory_updates.borrow().clone(),
                 discovery_updates.borrow().clone(),
             );
+            // A pass someone asked for is published even when nothing
+            // changed: its newer stamp is what settles a pending change that
+            // names the sessions.
+            let mut asked = false;
             let wake = tokio::select! {
                 biased;
                 _ = scope_cancel.cancelled() => break,
@@ -419,7 +423,7 @@ pub fn start(
                 changed = git_updates.changed() => if changed.is_err() { break; } else { ActivityWake::Source },
                 // An explicit refresh (e.g. after the primary harness changed)
                 // runs a pass even when no session input changed.
-                request = publisher.requested() => if request.is_none() { break; } else { ActivityWake::Source },
+                request = publisher.requested() => if request.is_none() { break; } else { asked = true; ActivityWake::Source },
                 _ = next_activity.tick(), if !active.is_empty() => ActivityWake::Backstop,
                 Some(()) = codex_watch.updates.recv(), if !active.is_empty() => ActivityWake::CodexOutput,
                 _ = tokio::time::sleep_until(next_usage) => {
@@ -506,7 +510,7 @@ pub fn start(
             if scope_cancel.is_cancelled() || cancellation.is_cancelled() {
                 continue;
             }
-            if snapshot != last_published || last_error != last_published_error {
+            if snapshot != last_published || last_error != last_published_error || asked {
                 last_published_error = last_error.clone();
                 last_published = snapshot.clone();
                 // Partial failures still carry the tails that did update.

@@ -41,12 +41,13 @@ pub struct Allowlist {
 
 impl Allowlist {
     /// The helpers every idle `harness` was seen to run, before its MCP
-    /// servers are added: Claude Code keeps `caffeinate` alive; Codex's npm
-    /// launcher runs the native `codex`, which may run its responses proxy.
+    /// servers are added: Claude Code keeps `caffeinate` alive; Codex may
+    /// run its responses proxy. (Codex's npm launcher runs the native
+    /// `codex`, which is the agent itself, not a helper.)
     pub fn builtin(harness: HarnessId) -> Self {
         let programs: &[&str] = match harness {
             HarnessId::Claude => &["caffeinate"],
-            HarnessId::Codex => &["caffeinate", "codex", "codex-responses-api-proxy"],
+            HarnessId::Codex => &["caffeinate", "codex-responses-api-proxy"],
             HarnessId::Pi | HarnessId::Opencode => &["caffeinate"],
         };
         Self {
@@ -72,7 +73,11 @@ pub async fn list_processes(
     runner: &ProcessRunner,
     cancel: &CancellationToken,
 ) -> Option<Vec<ProcessRow>> {
-    let mut ps = CommandSpec::new("ps").args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "args="]);
+    // `-ww` keeps `args` whole when the output is not a terminal; a `ps`
+    // that rejects it fails, and the session is kept.
+    let mut ps = CommandSpec::new("ps").args([
+        "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args=",
+    ]);
     ps.timeout = std::time::Duration::from_secs(2);
     let output = runner.run(ps, cancel).await.ok()?;
     if !output.status.success() {
@@ -88,7 +93,13 @@ pub fn parse_processes(listing: &str) -> Vec<ProcessRow> {
             let line = line.trim_start();
             let (pid, rest) = line.split_once(char::is_whitespace)?;
             let rest = rest.trim_start();
-            let (ppid, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            let (ppid, rest) = rest.split_once(char::is_whitespace)?;
+            let rest = rest.trim_start();
+            let (stat, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            // A zombie has exited and only waits to be reaped: it runs nothing.
+            if stat.starts_with('Z') || args.contains("<defunct>") {
+                return None;
+            }
             Some(ProcessRow {
                 pid: pid.parse().ok()?,
                 ppid: ppid.parse().ok()?,
@@ -239,9 +250,25 @@ pub fn pane_work(
             .find(|row| program(&row.args) == harness_program(harness))
             .copied(),
     };
-    let Some(agent) = agent else {
+    let Some(mut agent) = agent else {
         return PaneWork::Unknown("state unknown: the agent is not in its pane".into());
     };
+    // A script launcher (`node .../codex`) runs the native agent as its
+    // child: that child is the agent, and the launcher wraps it. Any other
+    // process with the harness's program under the agent is a command.
+    if is_launcher(basename(
+        agent.args.split_whitespace().next().unwrap_or_default(),
+    )) && let Some(native) = children
+        .get(&agent.pid)
+        .into_iter()
+        .flatten()
+        .find(|child| {
+            basename(child.args.split_whitespace().next().unwrap_or_default())
+                == harness_program(harness)
+        })
+    {
+        agent = native;
+    }
     // What runs in the panes around the agent: the wrappers it runs under
     // (wt's terminal supervisor) and nothing else.
     let mut wrappers = HashSet::new();
@@ -340,6 +367,27 @@ pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
         add(project.get("mcpServers"));
     }
     servers
+}
+
+/// Whether the user's Codex `config.toml` trusts the project at `cwd`
+/// (`[projects."<path>"] trust_level = "trusted"`), which is when Codex
+/// reads the project's own `.codex/config.toml`.
+pub fn codex_project_trusted(user_config: &Path, cwd: &Path) -> bool {
+    let Some(document) = std::fs::read_to_string(user_config)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return false;
+    };
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    [cwd.to_path_buf(), canonical].iter().any(|path| {
+        document
+            .get("projects")
+            .and_then(|projects| projects.get(path.to_string_lossy().as_ref()))
+            .and_then(|project| project.get("trust_level"))
+            .and_then(|level| level.as_str())
+            == Some("trusted")
+    })
 }
 
 /// The MCP servers Codex starts: `[mcp_servers.<name>]` with `command` and
@@ -453,6 +501,30 @@ mod tests {
             (21, 20, "/opt/homebrew/lib/codex/vendor/codex resume thread"),
             (22, 21, "codex-responses-api-proxy"),
         ]);
+        // A `codex exec` the agent started (`bash -lc` exec'd it) is a
+        // command, under the npm launcher and under a native install alike.
+        for listing in [
+            rows(&[
+                (20, 1, "node /opt/homebrew/bin/codex resume thread"),
+                (21, 20, "/opt/homebrew/lib/codex/vendor/codex resume thread"),
+                (23, 21, "codex exec --full-auto review"),
+            ]),
+            rows(&[
+                (21, 1, "codex resume thread"),
+                (23, 21, "codex exec --full-auto review"),
+            ]),
+        ] {
+            assert_eq!(
+                pane_work(
+                    &listing,
+                    &[listing[0].pid],
+                    HarnessId::Codex,
+                    None,
+                    &Allowlist::builtin(HarnessId::Codex)
+                ),
+                PaneWork::Running("codex exec --full-auto review".into())
+            );
+        }
         assert_eq!(
             pane_work(
                 &codex,
@@ -632,10 +704,31 @@ mod tests {
     }
 
     #[test]
-    fn ps_rows_parse_with_arguments_intact() {
+    fn ps_rows_parse_with_arguments_intact_and_zombies_left_out() {
         assert_eq!(
-            parse_processes("  41    40 /bin/wt wait green --timeout 9m\n bad\n"),
+            parse_processes(
+                "  41    40 S+   /bin/wt wait green --timeout 9m\n bad\n 42 40 Z (Python)\n 43 40 Z+ [sh] <defunct>\n"
+            ),
             rows(&[(41, 40, "/bin/wt wait green --timeout 9m")])
         );
+    }
+
+    #[test]
+    fn a_trusted_projects_codex_config_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let user = dir.path().join("config.toml");
+        assert!(!codex_project_trusted(&user, &cwd), "no user config");
+        std::fs::write(
+            &user,
+            format!(
+                "[projects.{:?}]\ntrust_level = \"trusted\"\n",
+                cwd.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(codex_project_trusted(&user, &cwd));
+        assert!(!codex_project_trusted(&user, &dir.path().join("other")));
     }
 }

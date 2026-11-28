@@ -87,6 +87,10 @@ pub struct Leftovers {
     pub quarantines: Vec<PathBuf>,
     pub slug_records: Vec<String>,
     pub unknown: Vec<&'static str>,
+    /// Files named by slug or session were left unjudged because this
+    /// repository has no `.wt.toml` of its own: its cache root is the common
+    /// one any such repository uses, whose files would look ownerless here.
+    pub common_cache_root: bool,
     /// Checks whose first-due time a pass read back from history. Not a
     /// leftover, and never counted as one.
     pub redated_checks: Vec<wt_store::RedatedCheck>,
@@ -472,9 +476,7 @@ fn survey_files(ctx: &AppContext, alive: &Alive, now: SystemTime) -> Leftovers {
     // knows only its own: in a shared cache root another repository's would
     // look ownerless.
     if shared_cache_root(ctx) {
-        found
-            .unknown
-            .push("files in a cache root shared by repositories");
+        found.common_cache_root = true;
         return found;
     }
     if alive.slugs.is_none() {
@@ -1238,10 +1240,8 @@ mod tests {
         }
         let found = survey(ctx, None, Scope::ASKED).await;
         assert!(found.is_empty(), "{found:?}");
-        assert_eq!(
-            found.unknown,
-            ["files in a cache root shared by repositories"]
-        );
+        assert!(found.unknown.is_empty(), "{:?}", found.unknown);
+        assert!(found.common_cache_root);
         assert!(run(ctx, None, Scope::ASKED).await.unwrap().is_empty());
         assert!(theirs.iter().all(|path| path.exists()));
 
