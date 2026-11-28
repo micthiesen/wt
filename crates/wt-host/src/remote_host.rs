@@ -281,11 +281,14 @@ impl RemoteHost {
         self.views.send_modify(|views| views.history = active);
     }
 
-    /// The row of this host the terminal shows, by its slug there.
-    pub fn set_selected(&self, slug: Option<String>) {
+    /// The row of this host the terminal shows, by its key there, with the
+    /// terminal's key count.
+    pub fn set_selected(&self, selected: Option<(String, u64)>) {
+        let (key, input) = selected.map_or((None, 0), |(key, input)| (Some(key), input));
         self.views.send_if_modified(|views| {
-            let changed = views.selected != slug;
-            views.selected = slug;
+            let changed = views.selected != key || views.selected_input != input;
+            views.selected = key;
+            views.selected_input = input;
             changed
         });
     }

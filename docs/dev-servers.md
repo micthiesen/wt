@@ -57,6 +57,6 @@ The isolated end-to-end check uses a temporary Git repository, private HOME,
 private tmux socket, and local HTTP server:
 
 ```sh
-WT_BUILD_ID=<full-build-id> cargo build -p wt-app -p wt-launcher --locked
+env -u WT_LAUNCHED_BUILD_ID WT_BUILD_ID=<full-build-id> cargo build -p wt-app -p wt-launcher --locked
 python3 scripts/native-dev-check.py --binary target/debug/wt
 ```

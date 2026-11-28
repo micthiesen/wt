@@ -5,8 +5,13 @@ fn main() {
     // An identity inherited from the wt that launched this shell names that
     // installed build, not this one: only a different value is a request.
     let launched = std::env::var("WT_LAUNCHED_BUILD_ID").ok();
-    let build = std::env::var("WT_BUILD_ID")
-        .ok()
+    let requested = std::env::var("WT_BUILD_ID").ok();
+    if requested.is_some() && requested == launched {
+        println!(
+            "cargo:warning=WT_BUILD_ID is the identity of the wt that launched this shell, so this build is a dev build; unset WT_LAUNCHED_BUILD_ID to stamp that identity on purpose"
+        );
+    }
+    let build = requested
         .filter(|build| Some(build) != launched.as_ref())
         .unwrap_or_else(|| format!("dev-{}", env!("CARGO_PKG_VERSION")));
     assert!(

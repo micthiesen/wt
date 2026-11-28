@@ -128,6 +128,13 @@ pub(crate) enum FactWrite {
     Liveness(wt_ops::host_facts::Liveness),
     /// The checkouts the leaf lists now; rows of any other are deleted.
     Listed(BTreeSet<String>),
+    /// A packed-refs rewrite changed no ref of rows outside `touched`
+    /// (`Writer::rehot`).
+    Rehot {
+        file: PathBuf,
+        signature: Option<FileSignature>,
+        touched: BTreeSet<String>,
+    },
 }
 
 /// How often a process that does not hold the writer lock tries again.
@@ -206,6 +213,17 @@ fn write_facts(dir: &Path, queued: &std::sync::mpsc::Receiver<FactWrite>) {
             (FactWrite::Liveness(mut liveness), Some(writer)) => {
                 liveness.since_ms = writer.since_ms;
                 writer.write_liveness(&liveness)
+            }
+            (
+                FactWrite::Rehot {
+                    file,
+                    signature,
+                    touched,
+                },
+                Some(writer),
+            ) => {
+                writer.rehot(&file, &signature, &touched);
+                Ok(())
             }
         };
         if let Err(error) = result {
@@ -677,6 +695,8 @@ struct Router {
     /// Set when a change is routed, so the liveness record carries it soon,
     /// whichever detector found it.
     liveness_due: tokio::sync::Notify,
+    /// Where routed packed-refs rewrites refresh the rows they did not touch.
+    facts: std::sync::OnceLock<Arc<HostFacts>>,
 }
 
 #[derive(Default)]
@@ -918,6 +938,7 @@ impl Router {
             clock: Mutex::default(),
             noticed: Mutex::default(),
             liveness_due: tokio::sync::Notify::new(),
+            facts: std::sync::OnceLock::new(),
         }
     }
 
@@ -1030,18 +1051,25 @@ impl Router {
 
     fn invalidate(&self, paths: &[PathBuf]) {
         let mut changed = Vec::with_capacity(paths.len());
+        // packed-refs rewrites compared entry by entry, with how the file
+        // looked before its entries were read.
+        let mut rehot = Vec::new();
         for path in paths {
+            let packed = path.file_name().is_some_and(|name| name == "packed-refs");
+            let signature = packed.then(|| FileSignature::of(path));
             match self.rewritten(path) {
                 Rewrite::Path => changed.push(path.clone()),
-                Rewrite::Same => {}
+                Rewrite::Same => rehot.extend(signature.map(|signature| (path.clone(), signature))),
                 // Routed as the loose refs would be, in the same directory.
                 Rewrite::Refs(refs) => {
                     let directory = path.parent().unwrap_or(path);
                     changed.extend(refs.iter().map(|name| directory.join(name)));
+                    rehot.extend(signature.map(|signature| (path.clone(), signature)));
                 }
             }
         }
         if changed.is_empty() && !paths.is_empty() {
+            self.rehot(rehot, Some(BTreeSet::new()));
             return;
         }
         let paths = changed.as_slice();
@@ -1069,6 +1097,16 @@ impl Router {
             }
             Err(_) => (Touch::All, None),
         };
+        // Rows whose refs the rewrite did not change keep their host facts;
+        // after a change no row can be named for, none do.
+        self.rehot(
+            rehot,
+            match &touch {
+                Touch::Nothing => Some(BTreeSet::new()),
+                Touch::Rows(keys) => Some(keys.iter().cloned().collect()),
+                Touch::All => None,
+            },
+        );
         match touch {
             Touch::Nothing => {}
             Touch::All => {
@@ -1100,6 +1138,23 @@ impl Router {
                 }
                 self.git.request_keys(Request::Recheck, keys);
             }
+        }
+    }
+
+    fn rehot(
+        &self,
+        files: Vec<(PathBuf, Option<FileSignature>)>,
+        touched: Option<BTreeSet<String>>,
+    ) {
+        let (Some(facts), Some(touched)) = (self.facts.get(), touched) else {
+            return;
+        };
+        for (file, signature) in files {
+            facts.send(FactWrite::Rehot {
+                file,
+                signature,
+                touched: touched.clone(),
+            });
         }
     }
 
@@ -1345,6 +1400,9 @@ fn start_with_notifications(
             ],
             UNROUTED_PACE,
         ));
+        if let Some(facts) = &coverage.host_facts {
+            let _ = router.facts.set(facts.clone());
+        }
 
         let watcher = if notifications {
             let callback_router = router.clone();

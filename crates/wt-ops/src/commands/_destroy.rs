@@ -30,6 +30,9 @@ const WORKER_LOCK_WAIT: Duration = Duration::from_secs(30);
 const HANDOVER_TIMEOUT: Duration = Duration::from_secs(75);
 /// Job field a worker sets once it holds the worktree's lifecycle lock.
 const LOCK_HELD_AT: &str = "lockHeldAt";
+/// Job field set when the removal failed before tearing anything down: its
+/// result publishes the row as it was, not a failed removal.
+const ABANDONED: &str = "abandoned";
 
 #[derive(Debug, Clone, Args)]
 pub struct DestroyWorkerArgs {
@@ -176,22 +179,78 @@ pub async fn begin_foreground(
 }
 
 /// Publish how a [`begin_foreground`] removal ended: its entry goes on
-/// success, and stays with the error on failure, as a worker's does.
+/// success, or on a refusal that changed nothing ([`changed_nothing`]),
+/// with the row as it was; any other failure keeps it with the error, as a
+/// worker's does.
 pub async fn finish_foreground(
     ctx: &AppContext,
     removal: ForegroundRemoval,
-    error: Option<String>,
+    outcome: Result<(), &wt_lifecycle::LifecycleError>,
 ) -> Result<()> {
     let ForegroundRemoval { mut job, job_path } = removal;
+    let error = outcome.as_ref().err().map(|error| error.to_string());
     job["state"] = json!(if error.is_some() {
         "failed"
     } else {
         "succeeded"
     });
+    if outcome.is_err_and(changed_nothing) {
+        job[ABANDONED] = json!(true);
+    }
     job["error"] = json!(error);
     job["completedAt"] = json!(now_string());
     atomic_write(&job_path, &job).await?;
     publish_removal_result(ctx, &job).await
+}
+
+/// How a listing shows this checkout's removal record, reading only:
+/// `removing` while its attempt runs, `failed` once it recorded an error
+/// or its process is proven gone (a killed `wt rm`, before anything has
+/// reconciled it), `None` without a record for this checkout. A job record
+/// that cannot be read proves nothing, so the attempt still reads removing.
+pub async fn removal_display(
+    ctx: &AppContext,
+    state: &Value,
+    target: &wt_core::WorktreeTarget,
+) -> Option<&'static str> {
+    let removal = &state["removals"][worktree_target_key(target)];
+    if removal["path"].as_str() != Some(target.path.as_str())
+        || removal["branch"].as_str() != Some(target.branch.as_str())
+    {
+        return None;
+    }
+    if !removal["error"].is_null() {
+        return Some("failed");
+    }
+    let job = match removal["jobId"].as_str() {
+        Some(job_id) if validate_job_id(job_id).is_ok() => {
+            read_job(&job_dir(ctx).join(format!("{job_id}.json")))
+                .await
+                .ok()
+        }
+        _ => None,
+    };
+    let worker = job.as_ref().and_then(|job| {
+        let pid = u32::try_from(job["workerPid"].as_u64()?).ok()?;
+        Some((
+            pid,
+            job["workerStartIdentity"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        ))
+    });
+    if let Some((pid, expected)) = worker {
+        let gone = pid_is_gone(pid)
+            || identities_conflict(
+                &expected,
+                &process_start_identity(pid, &ctx.processes).await,
+            );
+        if gone {
+            return Some("failed");
+        }
+    }
+    Some("removing")
 }
 
 /// Whether the row was archived before any removal of it began. A failed
@@ -632,6 +691,14 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
         Err(error) => {
             // Keep an accepted removal out of Inbox even if cleanup fails.
             // The durable job and attention event retain the failure for retry.
+            // A refusal before any teardown is no failed removal: the row
+            // goes back to how it was.
+            if error
+                .downcast_ref::<wt_lifecycle::LifecycleError>()
+                .is_some_and(changed_nothing)
+            {
+                job[ABANDONED] = json!(true);
+            }
             job["state"] = json!("failed");
             job["error"] = json!(format!("{error:#}"));
             job["completedAt"] = json!(now_string());
@@ -660,12 +727,28 @@ async fn publish_removal_result(ctx: &AppContext, job: &Value) -> Result<()> {
         Some("failed") => Some(job["error"].as_str().unwrap_or("removal failed").to_owned()),
         _ => return Ok(()),
     };
+    let abandoned = job[ABANDONED] == true;
     ctx.database
         .call(move |store| {
-            store.finish_removal(&key, &job_id, error.as_deref())?;
+            if abandoned {
+                store.abandon_removal(&key, &job_id)?;
+            } else {
+                store.finish_removal(&key, &job_id, error.as_deref())?;
+            }
             Ok(())
         })
         .await
+}
+
+/// Whether a removal that failed with `error` tore nothing down: the
+/// lifecycle refused it (a failing stop hook, unpushed work found under the
+/// lock, a stale revision) or found the checkout changing.
+fn changed_nothing(error: &wt_lifecycle::LifecycleError) -> bool {
+    matches!(
+        error,
+        wt_lifecycle::LifecycleError::Refused(_)
+            | wt_lifecycle::LifecycleError::CheckoutChanging(_)
+    )
 }
 
 /// Repair interrupted result publication from the durable job. This runs in
@@ -1111,15 +1194,19 @@ mod tests {
         assert!(wt_core::removal_in_progress(&state().await, &row.target));
         // While it runs, it owns the worktree.
         assert!(begin_foreground(ctx, &row, false).await.unwrap().is_none());
-        finish_foreground(ctx, shown, None).await.unwrap();
+        finish_foreground(ctx, shown, Ok(())).await.unwrap();
         assert!(state().await["removals"]["one"].is_null());
 
         let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
-        finish_foreground(ctx, shown, Some("hook failed".into()))
-            .await
-            .unwrap();
+        let failure = wt_lifecycle::LifecycleError::Invalid("hook failed".into());
+        finish_foreground(ctx, shown, Err(&failure)).await.unwrap();
         let failed = state().await;
-        assert_eq!(failed["removals"]["one"]["error"], "hook failed");
+        assert!(
+            failed["removals"]["one"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("hook failed")
+        );
         assert!(!wt_core::removal_in_progress(&failed, &row.target));
 
         // A retry whose process then dies without finishing.
@@ -1134,6 +1221,152 @@ mod tests {
         let reconciled = state().await;
         assert!(reconciled["removals"]["one"]["error"].is_string());
         assert!(!wt_core::removal_in_progress(&reconciled, &row.target));
+        fixture.close().await.unwrap();
+    }
+
+    /// What a person sees of a row: its section, place, status and archive
+    /// marker.
+    async fn row_as_seen(ctx: &AppContext) -> (Value, Value, Value, bool) {
+        ctx.database
+            .call(|store| {
+                let state = store.read_wt_state()?;
+                let entry = &state["slugs"]["one"];
+                Ok((
+                    entry["section"].clone(),
+                    entry["order"].clone(),
+                    entry["work"].clone(),
+                    store.read_archived_keys()?.contains("one"),
+                ))
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn filed(ctx: &AppContext) {
+        ctx.database
+            .call(|store| {
+                store.place_slug("one", Some("Review"), false)?;
+                store.set_slug_work_status(
+                    "one",
+                    Some(&serde_json::from_value(
+                        json!({"state": "ready", "at": "2026-11-28T00:00:00Z"}),
+                    )?),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A listing shows a removal as running only while its process may be:
+    /// one whose `wt rm` was killed reads as failed before anything has
+    /// reconciled it, and nothing is written by reading it.
+    #[tokio::test]
+    async fn a_listing_shows_a_dead_owners_removal_as_failed() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
+        let state = || async {
+            ctx.database
+                .call(|store| Ok(store.read_wt_state()?))
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            removal_display(ctx, &state().await, &row.target).await,
+            None
+        );
+        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        assert_eq!(
+            removal_display(ctx, &state().await, &row.target).await,
+            Some("removing")
+        );
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let mut job = read_job(&shown.job_path).await.unwrap();
+        job["workerPid"] = json!(dead);
+        atomic_write(&shown.job_path, &job).await.unwrap();
+        let before = state().await;
+        assert_eq!(
+            removal_display(ctx, &before, &row.target).await,
+            Some("failed")
+        );
+        assert_eq!(state().await, before, "a listing writes nothing");
+        fixture.close().await.unwrap();
+    }
+
+    /// A removal the lifecycle refuses before tearing anything down (here,
+    /// unpushed work found under its lock) is no failed removal: started from
+    /// the CLI or as a TUI's background job, the row is left as it was.
+    #[tokio::test]
+    async fn a_refused_removal_leaves_the_row_as_it_was() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        filed(ctx).await;
+        let before = row_as_seen(ctx).await;
+        assert_eq!(before.0, "Review");
+        assert!(!before.3);
+        let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
+
+        // The CLI's own attempt.
+        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        assert!(row_as_seen(ctx).await.3, "archived while it runs");
+        let refused = wt_lifecycle::LifecycleError::Refused("one: 1 unpushed commit".into());
+        finish_foreground(ctx, shown, Err(&refused)).await.unwrap();
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        assert!(state["removals"]["one"].is_null());
+        assert_eq!(row_as_seen(ctx).await, before);
+
+        // A worker's, whose lifecycle refuses under the lock.
+        let path = PathBuf::from(&row.target.path);
+        std::fs::write(path.join("work.txt"), "unpushed\n").unwrap();
+        run_git(ctx, &path, ["add", "work.txt"]).await.unwrap();
+        run_git(ctx, &path, ["commit", "-qm", "unpushed"])
+            .await
+            .unwrap();
+        let head = run_git(ctx, &path, ["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout_text();
+        let revision = crate::lifecycle_ops::service(ctx)
+            .unwrap()
+            .removal_revision(&row.target, false, &ctx.cancellation)
+            .await
+            .unwrap();
+        let jobs = job_dir(ctx);
+        tokio::fs::create_dir_all(&jobs).await.unwrap();
+        let job = json!({
+            "version": VERSION, "id": "3-c", "state": "starting",
+            "wasArchived": false, "operation": "remove",
+            "options": {"force": false, "deleteBranch": true, "landed": false, "destroyStage": false},
+            "target": {
+                "key": "one", "path": row.target.path, "branch": row.target.branch,
+                "head": head.trim(), "revision": revision,
+            }
+        });
+        atomic_write(&jobs.join("3-c.json"), &job).await.unwrap();
+        let error = run_worker(
+            ctx,
+            &DestroyWorkerArgs {
+                job_id: "3-c".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("unpushed"), "{error:#}");
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        assert!(state["removals"]["one"].is_null(), "{}", state["removals"]);
+        assert_eq!(row_as_seen(ctx).await, before);
+        assert!(path.exists());
         fixture.close().await.unwrap();
     }
 
@@ -1547,8 +1780,9 @@ mod tests {
     }
 
     /// A dev `stop_command` that fails is a refusal like any other made
-    /// before the checkout is touched: the job fails with the reason, the
-    /// removal record carries it for the row, and the checkout stays.
+    /// before the checkout is touched: the job fails with the reason (its
+    /// starter shows it), and the row is left as it was: no removal record,
+    /// not archived, the checkout in place.
     #[tokio::test]
     async fn a_failing_dev_stop_command_fails_the_job_and_leaves_the_checkout() {
         let mut fixture = CommandFixture::new().await.unwrap();
@@ -1600,29 +1834,18 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        assert!(
-            state["removals"]["one"]["error"]
-                .as_str()
-                .unwrap()
-                .contains("the database volume is gone"),
-            "{}",
-            state["removals"]
-        );
+        assert!(state["removals"]["one"].is_null(), "{}", state["removals"]);
+        assert!(!row_as_seen(ctx).await.3);
         fixture.close().await.unwrap();
     }
 
-    /// Each attempt archives the row before it takes the lock. A retry must
-    /// still know the row was not archived before the first one, or the
-    /// board would draw a row being removed under Archived.
+    /// Each attempt archives the row before it takes the lock. A retry after
+    /// one that failed (not a refusal, which leaves no record) must still
+    /// know the row was not archived before the first one, or the board would
+    /// draw a row being removed under Archived.
     #[tokio::test]
     async fn a_retried_removal_remembers_where_the_row_was_before_the_first_attempt() {
-        let mut fixture = CommandFixture::new().await.unwrap();
-        std::sync::Arc::make_mut(&mut fixture.ctx.config).dev_server =
-            Some(wt_config::DevServerConfig {
-                command: "true".into(),
-                stop_command: Some("exit 1".into()),
-                ..Default::default()
-            });
+        let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
         let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
         let revision = crate::lifecycle_ops::service(ctx)
@@ -1651,9 +1874,11 @@ mod tests {
                     "version": VERSION, "id": id, "state": "starting",
                     "wasArchived": was_archived, "operation": "remove",
                     "options": {"force": false, "deleteBranch": true, "landed": landed},
+                    // A head the checkout is no longer on fails the job
+                    // after it began, as a failure past a refusal would.
                     "target": {
                         "key": "one", "path": row.target.path, "branch": row.target.branch,
-                        "head": row.head_sha, "revision": revision,
+                        "head": "old-head", "revision": revision,
                     }
                 }),
             )

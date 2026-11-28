@@ -306,9 +306,11 @@ completed request. Independent controls do not wait for checkout creation.
 **How soon a change shows.** A commit, a checkout, staging, or a file at a
 checkout's top level shows within about a second on any row. An edit below a
 checkout's top level that touches nothing else is not watched: the row you
-have selected is read again every 5 seconds while it is on screen, so it
-shows there within about 5 seconds, and on any other row within about a
-minute. Nothing is reread for selection while a session holds the terminal.
+have selected is read again while it is on screen: every 5 seconds at
+first, then 10, 20, 40 and at most 60 while those reads find nothing new
+and no key is pressed. Any key, a new selection or a change starts it again
+at 5. So the edit shows there within 5 seconds while you are at the
+keyboard, and within a minute on any other row or after a long idle. Nothing is reread for selection while a session holds the terminal.
 The details pane's base counts (`[↑a ↓b]`) and conflict check come from a
 second, heavier read after the status, so they follow a commit a little
 later than the list's dirty mark.
@@ -702,7 +704,7 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `#` | Set or clear the worktree's issue identity |
 | `i` / `I` | Open the preferred issue / primary tracker issue |
 | `s` | Open the deployed stage or dev URL when available |
-| `z` | Open the row's change guide. Only with `[guides] enabled`; see [configuration.md](configuration.md#guides--change-guides) |
+| `z` | Open the row's change guide. Only with `[guides] enabled`; without it the footer says guides are not configured. See [configuration.md](configuration.md#guides--change-guides) |
 | `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Work status updated; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
 | `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
 | `y` | Copy a worktree field: `b` branch, `s` stage name, `S` stage URL, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
@@ -905,9 +907,12 @@ status, or any ambiguity). Only worktree rows' agent sessions are listed;
 the manager, the main, wt and dotfiles slot sessions, shells, diff viewers
 and dev servers are never closed.
 
-`C` also asks for a fresh read of every session's state, so a confirmation
-left open updates to it. The picker shows each scope with its counts
-(`2 idle · 1 kept`). `C C` takes the highlighted choice, the section under
+`C` also asks for a fresh read of every session's state; the picker's
+counts (`2 idle · 1 kept`) follow it while the picker is open. The
+confirmation is built from the board when the scope is chosen and, like
+every confirmation, never changes what it will do while it is open: a
+session that turns busy after that stays listed under Close, and the
+host's recheck keeps it and says so in the notice. `C C` takes the highlighted choice, the section under
 the cursor at first; when the cursor has no section (a review request, a
 board without sections) only the whole board is offered, and `C C` says so
 instead of widening to it: press `a` for the board. The
@@ -937,8 +942,9 @@ checks again just before closing it:
 
 A session replaced since, attached since, found in another kind than shown,
 busy, or without live status is left running, and the notice says which and
-why, naming the first five and counting the rest (`Closed 3 idle sessions
-(2 finished, 1 asking); kept two · Codex: working now`). Sessions on remote
+why. Every count comes first, so a narrow footer cuts only names; then
+it names the first five and counts the rest (`Closed 3 idle sessions
+(2 finished, 1 asking), kept 1: kept two · Codex: working now`). Sessions on remote
 rows are closed by their own host.
 
 F12 opens the existing live agent session even after Shift+Tab changes the

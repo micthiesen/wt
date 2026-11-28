@@ -792,6 +792,7 @@ fn publish_selected(outbox: Outbox<'_>, model: &Model) {
         host: row.host.clone(),
         key: row.key.clone(),
         slug: row.slug.clone(),
+        input: model.inputs,
     });
     outbox.views.send_if_modified(|views| {
         if views.selected == selected {

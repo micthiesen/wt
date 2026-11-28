@@ -208,6 +208,7 @@ impl Model {
     }
 
     pub(crate) fn input(&mut self, key: KeyEvent, height: usize) -> InputResult {
+        self.inputs = self.inputs.wrapping_add(1);
         // Whatever the key does, it was aimed at the row on screen.
         self.selection_defaulted = false;
         if matches!(self.interaction, Interaction::Loading(_)) {
@@ -904,8 +905,13 @@ impl Model {
             KeyCode::Char('i') if !control => self.url_action(UrlKind::Issue),
             KeyCode::Char('I') if !control => self.url_action(UrlKind::PrimaryIssue),
             KeyCode::Char('s') if !control => self.url_action(UrlKind::StageOrDev),
-            KeyCode::Char('z') if !control && self.board.display.guides => {
-                self.url_action(UrlKind::Guide)
+            KeyCode::Char('z') if !control => {
+                if self.board.display.guides {
+                    self.url_action(UrlKind::Guide)
+                } else {
+                    // Listed in help either way, so the key always answers.
+                    self.notify("change guides are not configured ([guides] enabled = true)")
+                }
             }
             KeyCode::F(10) if shift => self.row_action(|key| UiAction::PrepareStopTerminal {
                 key,

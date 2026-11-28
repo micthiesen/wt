@@ -409,6 +409,8 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             claude_activity.map(|entry| matches!(entry.status.as_str(), "busy" | "shell"))
         };
         let last_activity = claude_activity.and_then(|entry| format_timestamp_ms(entry.updated_at));
+        let removal =
+            wt_ops::commands::_destroy::removal_display(ctx, &state, &row.worktree.target).await;
         let (operation, operation_note) = locks.get(&slug).cloned().unwrap_or_else(|| {
             (
                 None,
@@ -502,7 +504,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             "facts":sources.get(&row.worktree.target.path),
             "session":{"alive":alive,"busy":busy,"last_activity":last_activity}, "session_note":session_note,
             "operation":operation,"operation_note":operation_note,
-            "removing":wt_core::removal_in_progress(&state, &row.worktree.target),
+            "removing":removal == Some("removing"),"removal":removal,
             "dev":{"status":dev_status,"error":dev_error,"note":dev_note,"slots":dev.as_ref().map(|snapshot| &snapshot.slots)},
             "pr":pr_json, "pr_note":pr_note,"merge_queue":pr_queue,"queue_removal":queue_removal,
             "pr_snapshot_age_seconds":pr_snapshot.as_ref().map(|snapshot| snapshot.newer.get(&row.worktree.target.branch).copied().unwrap_or(snapshot.age_ms) / 1000),

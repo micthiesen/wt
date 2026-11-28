@@ -730,12 +730,16 @@ changes it routed to rows, from the moment it noticed each to the first live
 Git publish whose read of that row started after it; at most 256 rows are
 timed at once and a change unanswered for 60 seconds is dropped. The wait
 before the notice is not in it: up to one walk (`walk_every_ms`) for a
-change found by walking. The checkout the terminal shows is read again every
-5 seconds while it is shown (`local_source::SELECTED_REREAD`, one `git
-status` per period for that one checkout, through `request_rows`; none
-while no row is shown or a session holds the terminal), so an edit below its
-top level shows within about 5 seconds there and within the backstop's minute
-elsewhere. Each completed
+change found by walking. The checkout the terminal shows is read again while it
+is shown (`local_source::reread_selected`, one `git status` per period for
+that one checkout, through `request_rows`; none while no row is shown or a
+session holds the terminal): every 5 seconds, doubling to at most 60 while
+consecutive rereads find the row unchanged and no key arrives; a key (the
+terminal's key count rides `ViewState.selected`), a new selection or a
+change resets it to 5. An edit below the top level then shows within
+5 seconds on the row the user is at and within the backstop's minute
+elsewhere. A remote row is named to its host by its key there, parsed from
+the board's remote ledger key. Each completed
 sweep logs one info record, `sweep completed`, with `source`, `rows`, `of`,
 `duration_ms` and `cause` (`refresh`, `unrouted change` or `user action`).
 
@@ -758,6 +762,10 @@ One process per repository holds `writer.lock` (flock, released by the
 kernel when it exits) and is the only writer; another retries every 5 s.
 Taking the lock deletes staged leftovers of a writer that died mid-write,
 and each new listing deletes the rows of checkouts it no longer shows.
+A packed-refs rewrite the scanner compares entry by entry refreshes the
+recorded packed-refs signature of every row whose refs it did not change,
+with the file's look taken before the comparison, so those rows stay the
+host's; the rows it touched are read again.
 A listing also refuses a host of another build (a status may change meaning
 without a schema bump), times ahead of its own clock, and missing or
 prunable checkouts.

@@ -18,7 +18,7 @@ pub struct BoardSources {
     pub git: LeafHandle<Vec<WorktreeSnapshot>>,
     pub metadata: LeafHandle<crate::local_source::Metadata>,
     /// The checkout the terminal shows, reread on a short period.
-    pub selected: tokio::sync::watch::Sender<Option<String>>,
+    pub selected: tokio::sync::watch::Sender<Option<(String, u64)>>,
     /// Raw PR data as GitHub (or the events daemon) reported it. There is no
     /// optimistic overlay: pending writes are shown by the TUI's own engine.
     pub github: LeafHandle<GithubData>,

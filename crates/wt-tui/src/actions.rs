@@ -1040,6 +1040,9 @@ pub struct SelectedRow {
     pub host: Option<String>,
     pub key: String,
     pub slug: String,
+    /// Keys the terminal has taken so far: a newer count means the user is
+    /// there, which resets the reread's back-off.
+    pub input: u64,
 }
 
 impl ViewState {

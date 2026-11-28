@@ -107,7 +107,10 @@ memory limits or terminal responsiveness run last, one at a time (see
 
 Install the pinned Rust toolchain, Python 3, tmux, SSH tools and lsof first
 (Linux CI also installs openssh-server). From the repository root, set
-`WT_BUILD_ID` to the full candidate commit SHA, then run:
+`WT_BUILD_ID` to the full candidate commit SHA (inside a shell that wt
+launched, also unset `WT_LAUNCHED_BUILD_ID`: a `WT_BUILD_ID` equal to it is
+read as inherited from the running wt, and the build is stamped as a dev
+build with a Cargo warning), then run:
 
 ```sh
 cargo build --workspace --bins --examples --locked

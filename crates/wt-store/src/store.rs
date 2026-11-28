@@ -354,6 +354,36 @@ impl Store {
         Ok(begun)
     }
 
+    /// End a removal attempt that changed nothing (refused before any
+    /// teardown): its entry goes, and so does the archive marker it set
+    /// when the row was not archived before it began, so the row is as it
+    /// was. Only the attempt `job_id`, still unfailed, is ended.
+    pub fn abandon_removal(&mut self, key: &str, job_id: &str) -> Result<bool, StoreError> {
+        let id = self.identity.id.clone();
+        let db = self.writable_db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ended = mutate_wt_state_tx(&tx, &id, |state| {
+            let removals = crate::mutations::object_mut(state, "removals");
+            let Some(entry) = removals.get(key) else {
+                return Ok((None, false));
+            };
+            if entry["jobId"].as_str() != Some(job_id) || !entry["error"].is_null() {
+                return Ok((None, false));
+            }
+            let was_archived = entry["wasArchived"] == true;
+            removals.remove(key);
+            Ok((Some(was_archived), true))
+        })?;
+        if ended == Some(false) {
+            tx.execute(
+                "DELETE FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2",
+                params![id, key],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ended.is_some())
+    }
+
     /// Archive or restore `key` from the state the user saw. With `seen`, the
     /// write is refused unless the marker still reads `seen`. Archiving folds
     /// `archived_section`; restoring files the row back in the Inbox. The

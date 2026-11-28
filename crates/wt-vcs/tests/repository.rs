@@ -93,6 +93,28 @@ async fn a_worktree_root_not_created_yet_holds_no_checkouts() {
     assert!(rows[0].is_main);
 }
 
+/// A root Git still lists a worktree under is not empty when it is missing:
+/// it is unreadable, and the inventory fails rather than lose its clones.
+#[tokio::test]
+async fn a_missing_root_that_git_lists_worktrees_under_fails_the_inventory() {
+    let (scratch, runner, main, root) = fixture().await;
+    let linked = root.join("linked");
+    git(
+        &runner,
+        &main,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    )
+    .await;
+    // As an unmounted volume would: the directory is gone, Git's record is not.
+    let away = scratch.path().join("unmounted");
+    tokio::fs::rename(&root, &away).await.unwrap();
+    let error = repository(main, root, runner)
+        .inventory(&CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("scan worktree root"), "{error}");
+}
+
 #[tokio::test]
 async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
     let (_scratch, runner, main, root) = fixture().await;

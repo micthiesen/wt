@@ -85,6 +85,14 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         .collect::<Vec<_>>();
     let (state, removed) = stored?;
     let locks = collect_operation_locks(ctx, &live).await?;
+    let mut removals = BTreeMap::new();
+    for snapshot in &live {
+        let target = &snapshot.worktree.target;
+        if let Some(shown) = wt_ops::commands::_destroy::removal_display(ctx, &state, target).await
+        {
+            removals.insert(target.slug().to_owned(), shown);
+        }
+    }
     if args.json {
         let (remote_url, pushes, dev) = tokio::join!(
             run_git(
@@ -130,6 +138,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                             remote_url: remote_url.as_deref(),
                             push: pushes.get(slug).copied().unwrap_or_default(),
                             facts: sources.get(&snapshot.worktree.target.path).copied(),
+                            removal: removals.get(slug).copied(),
                             lock: locks.get(slug).and_then(|lock| lock.as_ref()),
                             dev: dev.get(slug).and_then(|row| row.status.as_ref()),
                             dev_error: dev.get(slug).and_then(|row| row.error.as_deref()),
@@ -213,8 +222,12 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     }
     for snapshot in live {
         let row = &snapshot.worktree;
-        let status = if wt_core::removal_in_progress(&state, &row.target) {
-            "removing".to_owned()
+        let status = if let Some(removal) = removals.get(row.target.slug()) {
+            if *removal == "removing" {
+                "removing".to_owned()
+            } else {
+                "removal failed".to_owned()
+            }
         } else {
             status_label(
                 snapshot,
@@ -466,6 +479,8 @@ struct LiveFacts<'a> {
     /// owes.
     landing: super::landing::RowLanding,
     facts: Option<wt_ops::worktree_facts::FactSource>,
+    /// The row's removal as `removal_display` reads it.
+    removal: Option<&'static str>,
 }
 
 fn live_json(
@@ -482,6 +497,7 @@ fn live_json(
         dev,
         dev_error,
         landing,
+        removal,
     } = facts;
     let target = &snapshot.worktree.target;
     let clock = super::watch::clock();
@@ -496,7 +512,7 @@ fn live_json(
         .and_then(|entry| entry.get("issueId"))
         .and_then(Value::as_str);
     let issue_id = issue_identity::resolve(target.slug(), issue_override);
-    let removing = wt_core::removal_in_progress(state, target);
+    let removing = removal == Some("removing");
     let status = match (lock, snapshot.status.as_ref()) {
         _ if removing => ("busy", "removing".into()),
         (Some(lock), _) => ("busy", lock_label(lock)),
@@ -528,6 +544,7 @@ fn live_json(
         "status_label": status.1,
         "status_age": lock.and_then(lock_age),
         "status_op": if removing { Some("remove") } else { lock.and_then(|lock| lock.op.as_deref()) },
+        "removal": removal,
         "dev": dev,
         "dev_error": dev_error,
         "dirty": snapshot.status.as_ref().is_some_and(|status| status.dirty),

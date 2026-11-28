@@ -723,18 +723,50 @@ pub fn apply_views(fleet: &Fleet, views: wt_tui::ViewState, perf_revision: &mut 
     let selected = views.selected.as_ref();
     let local = selected
         .filter(|row| row.host.is_none())
-        .map(|row| row.key.clone());
+        .map(|row| (row.key.clone(), row.input));
     fleet.local.sources.selected.send_if_modified(|current| {
         let changed = *current != local;
         *current = local;
         changed
     });
     for remote in &fleet.remotes {
+        let host = remote.host_key();
         remote.set_selected(
-            selected
-                .filter(|row| row.host.as_deref() == Some(remote.host_key().as_str()))
-                .map(|row| row.slug.clone()),
+            selected.and_then(|row| remote_row_key(row, &host).map(|key| (key, row.input))),
         );
+    }
+}
+
+/// The key a remote row has on its own host: the board files it under
+/// `remote_worktree_ledger_key(host, <its key there>)`, which need not be
+/// its slug.
+fn remote_row_key(row: &wt_tui::SelectedRow, host: &str) -> Option<String> {
+    if row.host.as_deref() != Some(host) {
+        return None;
+    }
+    match wt_core::parse_worktree_ledger_key(&row.key)? {
+        wt_core::WorktreeRef::Remote { host: listed, slug } if listed == host => Some(slug),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod selected_tests {
+    #[test]
+    fn a_remote_rows_selection_names_its_key_on_that_host_not_its_slug() {
+        let row = wt_tui::SelectedRow {
+            host: Some("builder".into()),
+            key: wt_core::remote_worktree_ledger_key("builder", "row key/2"),
+            slug: "different-slug".into(),
+            input: 3,
+        };
+        assert_eq!(
+            super::remote_row_key(&row, "builder").as_deref(),
+            Some("row key/2")
+        );
+        assert_eq!(super::remote_row_key(&row, "other"), None);
+        let local = wt_tui::SelectedRow { host: None, ..row };
+        assert_eq!(super::remote_row_key(&local, "builder"), None);
     }
 }
 

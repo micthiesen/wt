@@ -31,6 +31,29 @@ fn first_inventory_selects_a_visible_row_after_empty_inbox() {
 }
 
 #[test]
+fn a_board_whose_sections_arrive_before_its_rows_still_starts_on_the_top_row() {
+    let section = |key: &str, rows: Vec<usize>| BoardSection {
+        key: key.into(),
+        title: key.into(),
+        rows,
+        ..Default::default()
+    };
+    let mut model = Model::default();
+    // Saved sections, no checkout listed yet: the cursor rests on a header.
+    let mut empty = snapshot(&[]);
+    empty.test_data_mut().sections = vec![section("Sessions", vec![]), section("Review", vec![])];
+    model.apply(empty);
+    let mut full = snapshot(&["fresh", "sess-a", "review-a"]);
+    full.test_data_mut().sections = vec![
+        section("\0inbox", vec![0]),
+        section("Sessions", vec![1]),
+        section("Review", vec![2]),
+    ];
+    model.apply(full);
+    assert_eq!(model.selected_row().unwrap().key, "fresh");
+}
+
+#[test]
 fn a_mouse_drag_stops_the_default_cursor_following_the_top() {
     let mut model = Model::default();
     model.apply(snapshot(&["c", "a", "b"]));
@@ -2214,7 +2237,13 @@ fn z_opens_the_recorded_guide_only_when_guides_are_enabled() {
             kind: crate::UrlKind::Guide,
         })
     );
-    assert_eq!(model(false, guide()).input(z(), 20), InputResult::Unchanged);
+    // Without guides configured the key still answers, saying why.
+    let mut off = model(false, guide());
+    assert_eq!(off.input(z(), 20), InputResult::Draw);
+    assert_eq!(
+        off.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("change guides are not configured ([guides] enabled = true)")
+    );
 }
 
 #[test]

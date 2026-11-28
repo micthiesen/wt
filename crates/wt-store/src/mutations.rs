@@ -2608,7 +2608,7 @@ fn set_slug_automations_paused(state: &mut Value, slug: &str, paused: bool) {
 const MCP_PENDING_MAX: usize = 200;
 const MCP_PENDING_MAX_AGE_MS: i64 = 7 * 24 * 3_600_000;
 
-fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
+pub(crate) fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
     if !state.get(key).is_some_and(Value::is_object) {
         state[key] = Value::Object(Map::new());
     }

@@ -63,10 +63,13 @@ pub struct HostViews {
     pub perf: bool,
     pub perf_continuous: bool,
     pub perf_revision: u64,
-    /// The slug of this host's row the terminal is showing, reread on a
-    /// short period while shown.
+    /// The key (on this host) of the row the terminal is showing, reread on
+    /// a short period while shown, with the terminal's key count, which
+    /// resets that period's back-off.
     #[serde(default)]
     pub selected: Option<String>,
+    #[serde(default)]
+    pub selected_input: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

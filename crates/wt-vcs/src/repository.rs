@@ -451,9 +451,19 @@ impl GitRepository {
                 }
             };
             // A root nothing has been created in yet holds no clones; the
-            // first `wt new` creates it.
+            // first `wt new` creates it. One Git still lists worktrees under
+            // is missing for another reason (an unmounted volume): an
+            // inventory without its clones would read as complete and let
+            // their rows and archive markers go, so that stays an error.
             let entries = match std::fs::read_dir(&root) {
-                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                Err(source)
+                    if source.kind() == std::io::ErrorKind::NotFound && {
+                        let root = normalize_missing_blocking(&root);
+                        !listed
+                            .iter()
+                            .any(|path| normalize_missing_blocking(path).starts_with(&root))
+                    } =>
+                {
                     return Ok((HashSet::new(), Vec::new()));
                 }
                 entries => entries.map_err(io("scan worktree root", &root))?,
@@ -898,6 +908,30 @@ async fn normalize_path(path: &Path) -> PathBuf {
 
 fn normalize_path_blocking(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// [`normalize_path_blocking`] for a path that may not exist: its nearest
+/// existing ancestor resolved, the rest appended, so a missing path and one
+/// Git recorded through another spelling (`/var` and `/private/var`)
+/// still compare.
+fn normalize_missing_blocking(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut base = path;
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(base) {
+            return rest
+                .iter()
+                .rev()
+                .fold(resolved, |path, part| path.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                base = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 #[cfg(test)]

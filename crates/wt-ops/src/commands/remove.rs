@@ -160,8 +160,8 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
         )
         .await;
     if let Some(shown) = shown {
-        let error = result.as_ref().err().map(|error| error.to_string());
-        if let Err(error) = super::_destroy::finish_foreground(ctx, shown, error).await {
+        let outcome = result.as_ref().map(|_| ());
+        if let Err(error) = super::_destroy::finish_foreground(ctx, shown, outcome).await {
             eprintln!("warning: could not record how the removal ended: {error:#}");
         }
     }

@@ -332,6 +332,51 @@ impl Writer {
         write_atomic(&liveness_path(&self.dir), liveness)
     }
 
+    /// A rewrite of `file` (packed-refs) that the scanner compared entry by
+    /// entry changed no ref of any row outside `touched`: their status cannot
+    /// have changed for it, so their recorded look at `file` becomes
+    /// `signature`, taken before the entries were compared. Rows in
+    /// `touched` keep theirs and are read again. Returns how many rows were
+    /// rewritten.
+    pub fn rehot(
+        &self,
+        file: &Path,
+        signature: &Option<FileSignature>,
+        touched: &std::collections::BTreeSet<String>,
+    ) -> usize {
+        let mut rewritten = 0;
+        for entry in std::fs::read_dir(rows_dir(&self.dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".json"))
+            {
+                continue;
+            }
+            let Some(mut fact) = read_json::<RowFact>(&entry.path()) else {
+                continue;
+            };
+            if fact.schema != SCHEMA || touched.contains(&fact.key) {
+                continue;
+            }
+            let Some(seen) = fact.hot.iter_mut().find(|(path, _)| path == file) else {
+                continue;
+            };
+            if seen.1 == *signature {
+                continue;
+            }
+            seen.1 = signature.clone();
+            if self.write_row(&fact).is_ok() {
+                rewritten += 1;
+            }
+        }
+        rewritten
+    }
+
     /// Delete the rows of checkouts the listing no longer shows. Returns how
     /// many were deleted.
     pub fn prune(&self, checkouts: &std::collections::BTreeSet<String>) -> usize {
@@ -826,6 +871,45 @@ mod tests {
         let signature = FileSignature::of(&index).unwrap();
         assert!(!signature.settled_before(before));
         assert!(signature.settled_before(now_ms() + 1));
+    }
+
+    #[test]
+    fn a_packed_refs_rewrite_that_touched_other_refs_keeps_a_row_taken() {
+        let fixture = fixture();
+        let (writer, fact, _) = written(&fixture);
+        let packed = fixture
+            .record
+            .common_dir
+            .clone()
+            .unwrap()
+            .join("packed-refs");
+        std::fs::write(
+            &packed,
+            "# pack-refs with: peeled fully-peeled sorted\nabc refs/heads/gone\n",
+        )
+        .unwrap();
+        assert_eq!(
+            outcome(&fixture, fact.read_started_ms),
+            Err(Refused::HotFiles)
+        );
+        let signature = FileSignature::of(&packed);
+        // Another row's ref changed: this one's recorded look is refreshed.
+        assert_eq!(
+            writer.rehot(&packed, &signature, &["other".to_owned()].into()),
+            1
+        );
+        assert!(outcome(&fixture, fact.read_started_ms).is_ok());
+        // This row's ref changed: it keeps its old look and is read again.
+        std::fs::write(&packed, "# pack-refs\nabd refs/heads/feature/one\n").unwrap();
+        let signature = FileSignature::of(&packed);
+        assert_eq!(
+            writer.rehot(&packed, &signature, &[fact.key.clone()].into()),
+            0
+        );
+        assert_eq!(
+            outcome(&fixture, fact.read_started_ms),
+            Err(Refused::HotFiles)
+        );
     }
 
     #[test]

@@ -24,38 +24,70 @@ pub struct LocalSources {
     pub metadata: LeafHandle<Metadata>,
     pub git: LeafHandle<Vec<WorktreeSnapshot>>,
     pub edits: SourceHandle<std::collections::BTreeMap<String, i64>>,
-    /// The checkout the terminal shows, by Git leaf key. While one is set
-    /// it is reread every `SELECTED_REREAD`.
-    pub selected: tokio::sync::watch::Sender<Option<String>>,
+    /// The checkout the terminal shows, by Git leaf key, with the terminal's
+    /// key count. While one is set it is reread (`reread_selected`).
+    pub selected: tokio::sync::watch::Sender<Option<(String, u64)>>,
 }
 
-/// How often the checkout on screen is read again. What no detector sees,
-/// an edit below a checkout's top level, otherwise waits for the rolling
-/// backstop (60 s); this bounds it to about this long for the row the user
-/// is looking at, at the cost of one `git status` per period for that one
-/// checkout, and nothing while no row is shown.
+/// How often the checkout on screen is first read again. What no detector
+/// sees, an edit below a checkout's top level, otherwise waits for the
+/// rolling backstop (60 s).
 pub const SELECTED_REREAD: Duration = Duration::from_secs(5);
+/// The longest spacing the reread backs off to while the row stays the same
+/// and no key is pressed.
+pub const SELECTED_REREAD_IDLE: Duration = Duration::from_secs(60);
 
-/// Reread the selected checkout every `SELECTED_REREAD` while one is set.
+/// The spacing after a reread: doubled while the row it showed is what the
+/// one before showed, back to the start on a change.
+fn next_reread(spacing: Duration, unchanged: bool) -> Duration {
+    if unchanged {
+        (spacing * 2).min(SELECTED_REREAD_IDLE)
+    } else {
+        SELECTED_REREAD
+    }
+}
+
+/// Reread the selected checkout while one is set: every `SELECTED_REREAD`
+/// at first, backing off by doubling to `SELECTED_REREAD_IDLE` while
+/// consecutive rereads find the row unchanged and no key is pressed. A new
+/// selection, a key or a change starts again at `SELECTED_REREAD`. One
+/// `git status` per period for that one checkout; nothing while no row is
+/// shown.
 fn reread_selected(
     scope: &TaskScope,
     git: SourceHandle<Vec<WorktreeSnapshot>>,
-    mut selected: tokio::sync::watch::Receiver<Option<String>>,
+    mut selected: tokio::sync::watch::Receiver<Option<(String, u64)>>,
 ) {
     let cancellation = scope.token();
     scope.spawn(async move {
+        let mut spacing = SELECTED_REREAD;
+        let mut shown = None::<(String, u64)>;
+        let mut last_row = None::<WorktreeSnapshot>;
         loop {
-            let key = selected.borrow_and_update().clone();
+            let current = selected.borrow_and_update().clone();
+            if current != shown {
+                spacing = SELECTED_REREAD;
+                if current.as_ref().map(|(key, _)| key) != shown.as_ref().map(|(key, _)| key) {
+                    last_row = None;
+                }
+                shown = current.clone();
+            }
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => break,
                 changed = selected.changed() => if changed.is_err() { break; },
-                _ = tokio::time::sleep(SELECTED_REREAD), if key.is_some() => {
-                    if let Some(key) = key {
-                        // An event-class read of the one row, paced like any
-                        // other; the listing is not read again.
-                        git.request_rows(wt_runtime::Request::Recheck, [key]);
-                    }
+                _ = tokio::time::sleep(spacing), if current.is_some() => {
+                    let Some((key, _)) = current else { continue };
+                    let row = git.snapshot().data().and_then(|rows| {
+                        rows.iter()
+                            .find(|row| wt_core::worktree_target_key(&row.worktree.target) == key)
+                            .cloned()
+                    });
+                    spacing = next_reread(spacing, last_row.is_some() && row == last_row);
+                    last_row = row;
+                    // An event-class read of the one row, paced like any
+                    // other; the listing is not read again.
+                    git.request_rows(wt_runtime::Request::Recheck, [key]);
                 }
             }
         }
@@ -888,6 +920,18 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
+    #[test]
+    fn the_selected_reread_backs_off_while_nothing_changes_and_starts_over_on_a_change() {
+        let mut spacing = SELECTED_REREAD;
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            spacing = next_reread(spacing, true);
+            seen.push(spacing.as_secs());
+        }
+        assert_eq!(seen, [10, 20, 40, 60, 60, 60]);
+        assert_eq!(next_reread(SELECTED_REREAD_IDLE, false), SELECTED_REREAD);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_row_on_screen_sees_an_edit_below_its_top_level_within_its_reread() {
         let fixture = wt_app_core::test_support::CommandFixture::new()
@@ -925,7 +969,7 @@ mod tests {
                 .count()
         };
         let two_before = reads("two");
-        local.selected.send_replace(Some("one".into()));
+        local.selected.send_replace(Some(("one".into(), 0)));
         // An edit no detector sees: below the top level, index untouched.
         std::fs::write(one.join("src/deep/file.txt"), "edited\n").unwrap();
         let started = std::time::Instant::now();
@@ -1028,6 +1072,46 @@ mod tests {
                 "the host never read it again"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Every checkout records packed-refs. Packing moves each branch's ref
+        // there, so every row is touched and read again.
+        let main = &fixture.ctx.config.paths.main_clone;
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(main)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(&["pack-refs", "--all"]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let (taken, refused) = read();
+            if taken.len() == records.len() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not taken after packing: {refused:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Deleting a branch no checkout is on rewrites packed-refs again and
+        // touches no row's refs: every row stays the host's, without waiting
+        // for a reread.
+        git(&["branch", "-D", "base-branch"]);
+        let deleted = std::time::Instant::now();
+        loop {
+            let (taken, refused) = read();
+            if taken.len() == records.len() && deleted.elapsed() > Duration::from_millis(300) {
+                break;
+            }
+            assert!(
+                deleted.elapsed() < Duration::from_secs(4),
+                "rows fell back to direct reads after an unrelated rewrite: {refused:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         scope.shutdown(Duration::from_secs(5)).await.unwrap();
         fixture.close().await.unwrap();

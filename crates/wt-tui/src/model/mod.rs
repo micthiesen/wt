@@ -218,6 +218,8 @@ pub struct Model {
     pub(crate) history: crate::history::HistoryView,
     pub(crate) reviews_folded: bool,
     pub frame_count: u64,
+    /// Keys taken so far; see `SelectedRow::input`.
+    pub(crate) inputs: u64,
     pub last_frame_micros: u128,
     pub title_prompt: Option<TitlePrompt>,
     pub interaction: Interaction,
@@ -323,6 +325,7 @@ impl Default for Model {
             history: Default::default(),
             reviews_folded: false,
             frame_count: 0,
+            inputs: 0,
             last_frame_micros: 0,
             title_prompt: None,
             interaction: Interaction::None,
@@ -333,7 +336,11 @@ impl Default for Model {
             yank: None,
             toast: None,
             pending_selection: None,
-            selection_defaulted: false,
+            // Nothing has chosen a row yet. A board that arrives in steps
+            // (sections from saved state before any checkout is listed) puts
+            // the cursor on a header the user never chose; it must still
+            // follow the top once rows arrive.
+            selection_defaulted: true,
             last_section_target: None,
             items: Vec::new(),
             log_close_key: None,
