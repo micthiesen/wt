@@ -452,20 +452,7 @@ impl GithubClient {
         probes: usize,
         cancellation: &CancellationToken,
     ) -> Result<Vec<RateLimit>, GithubError> {
-        let query = format!("{{ {RATE_LIMIT_FIELD} }}");
-        let replies: Vec<Result<Option<RateLimit>, GithubError>> =
-            stream::iter((0..probes).map(|_| async {
-                let out = self.graphql(&query, &[], false, cancellation).await?;
-                if !out.ok {
-                    return Err(out.failure());
-                }
-                let reply: Value = serde_json::from_slice(&out.body)
-                    .map_err(|e| GithubError::Protocol(format!("invalid rateLimit JSON: {e}")))?;
-                Ok(parse_rate_limit(&reply))
-            }))
-            .buffer_unordered(MAX_CHUNK_CONCURRENCY)
-            .collect()
-            .await;
+        let replies = self.budget_replies(probes, cancellation).await;
         let mut windows = std::collections::BTreeMap::new();
         let mut failure = None;
         for reply in replies {
@@ -485,6 +472,28 @@ impl GithubClient {
                 .map(|rate| RateLimit { cost: 0, ..rate })
                 .collect()),
         }
+    }
+
+    /// Each probe's own answer, so a test can tell a lost probe from a
+    /// window GitHub did not answer from.
+    async fn budget_replies(
+        &self,
+        probes: usize,
+        cancellation: &CancellationToken,
+    ) -> Vec<Result<Option<RateLimit>, GithubError>> {
+        let query = format!("{{ {RATE_LIMIT_FIELD} }}");
+        stream::iter((0..probes).map(|_| async {
+            let out = self.graphql(&query, &[], false, cancellation).await?;
+            if !out.ok {
+                return Err(out.failure());
+            }
+            let reply: Value = serde_json::from_slice(&out.body)
+                .map_err(|e| GithubError::Protocol(format!("invalid rateLimit JSON: {e}")))?;
+            Ok(parse_rate_limit(&reply))
+        }))
+        .buffer_unordered(MAX_CHUNK_CONCURRENCY)
+        .collect()
+        .await
     }
 
     pub async fn fetch_worktrees(
@@ -3889,6 +3898,18 @@ else
 fi"#;
         let client = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
             .with_gh_program(fake_gh(dir.path(), "probe-gh", body));
+        // Every probe must answer: a lost one would leave a window's lowest
+        // figure to chance.
+        let replies = client.budget_replies(4, &CancellationToken::new()).await;
+        let lost: Vec<_> = replies
+            .iter()
+            .filter(|reply| !matches!(reply, Ok(Some(_))))
+            .collect();
+        assert!(lost.is_empty(), "{lost:?} of {replies:?}");
+        let again = dir.path().join("again");
+        std::fs::create_dir(&again).unwrap();
+        let client = GithubClient::new(ProcessRunner::default(), again.clone(), options())
+            .with_gh_program(fake_gh(&again, "probe-gh", body));
         let windows = client
             .budget_windows(4, &CancellationToken::new())
             .await

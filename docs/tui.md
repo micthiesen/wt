@@ -310,7 +310,10 @@ have selected is read again while it is on screen: every 5 seconds at
 first, then 10, 20, 40 and at most 60 while those reads find nothing new
 and no key is pressed. Any key, a new selection or a change starts it again
 at 5. So the edit shows there within 5 seconds while you are at the
-keyboard, and within a minute on any other row or after a long idle. Nothing is reread for selection while a session holds the terminal.
+keyboard, and within a minute on any other row or after a long idle. A
+dirty row on screen also reads its line counts (`+N −M`) again with each
+of those rereads, so a further edit to an already changed file shows there
+on the same schedule. Nothing is reread for selection while a session holds the terminal.
 The details pane's base counts (`[↑a ↓b]`) and conflict check come from a
 second, heavier read after the status, so they follow a commit a little
 later than the list's dirty mark.
@@ -942,9 +945,9 @@ checks again just before closing it:
 
 A session replaced since, attached since, found in another kind than shown,
 busy, or without live status is left running, and the notice says which and
-why. Every count comes first, so a narrow footer cuts only names; then
-it names the first five and counts the rest (`Closed 3 idle sessions
-(2 finished, 1 asking), kept 1: kept two · Codex: working now`). Sessions on remote
+why: one sentence per outcome, each leading with its count, naming the
+first five sessions and counting the rest (`Closed 3 idle sessions
+(2 finished, 1 asking). Kept 7: a: why; b: why; +5 more`). Sessions on remote
 rows are closed by their own host.
 
 F12 opens the existing live agent session even after Shift+Tab changes the

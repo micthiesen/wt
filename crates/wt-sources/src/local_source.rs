@@ -27,6 +27,8 @@ pub struct LocalSources {
     /// The checkout the terminal shows, by Git leaf key, with the terminal's
     /// key count. While one is set it is reread (`reread_selected`).
     pub selected: tokio::sync::watch::Sender<Option<(String, u64)>>,
+    /// The selected row's diff stat rereads, for `git_presentation`.
+    pub diff: DiffRereads,
 }
 
 /// How often the checkout on screen is first read again. What no detector
@@ -47,6 +49,14 @@ fn next_reread(spacing: Duration, unchanged: bool) -> Duration {
     }
 }
 
+/// How the selected row's reread asks for that row's diff stat again, and
+/// learns that a diff stat read moved its line counts.
+#[derive(Clone)]
+pub struct DiffRereads {
+    pub due: tokio::sync::watch::Sender<Option<(String, u64)>>,
+    pub moved: Arc<std::sync::atomic::AtomicU64>,
+}
+
 /// Reread the selected checkout while one is set: every `SELECTED_REREAD`
 /// at first, backing off by doubling to `SELECTED_REREAD_IDLE` while
 /// consecutive rereads find the row unchanged and no key is pressed. A new
@@ -57,18 +67,24 @@ fn reread_selected(
     scope: &TaskScope,
     git: SourceHandle<Vec<WorktreeSnapshot>>,
     mut selected: tokio::sync::watch::Receiver<Option<(String, u64)>>,
+    diff: DiffRereads,
 ) {
     let cancellation = scope.token();
     scope.spawn(async move {
         let mut spacing = SELECTED_REREAD;
         let mut shown = None::<(String, u64)>;
         let mut last_row = None::<WorktreeSnapshot>;
+        let mut generation = 0_u64;
+        let mut moved = diff.moved.load(std::sync::atomic::Ordering::Relaxed);
         loop {
             let current = selected.borrow_and_update().clone();
             if current != shown {
                 spacing = SELECTED_REREAD;
                 if current.as_ref().map(|(key, _)| key) != shown.as_ref().map(|(key, _)| key) {
                     last_row = None;
+                    // The row left the screen: its diff stat goes back to
+                    // the shared minute.
+                    diff.due.send_replace(None);
                 }
                 shown = current.clone();
             }
@@ -83,11 +99,27 @@ fn reread_selected(
                             .find(|row| wt_core::worktree_target_key(&row.worktree.target) == key)
                             .cloned()
                     });
-                    spacing = next_reread(spacing, last_row.is_some() && row == last_row);
+                    // A dirty row's line counts move with no status change:
+                    // a diff stat read since the last reread that changed
+                    // them is a change too.
+                    let now_moved = diff.moved.load(std::sync::atomic::Ordering::Relaxed);
+                    let unchanged = last_row.is_some() && row == last_row && now_moved == moved;
+                    moved = now_moved;
+                    spacing = next_reread(spacing, unchanged);
+                    let dirty = row
+                        .as_ref()
+                        .and_then(|row| row.status.as_ref())
+                        .is_some_and(|status| status.tracked_changes + status.untracked_files > 0);
                     last_row = row;
                     // An event-class read of the one row, paced like any
                     // other; the listing is not read again.
-                    git.request_rows(wt_runtime::Request::Recheck, [key]);
+                    git.request_rows(wt_runtime::Request::Recheck, [key.clone()]);
+                    // And for a dirty row its diff stat, which the status
+                    // read cannot tell has moved (`git_presentation`).
+                    if dirty {
+                        generation = generation.wrapping_add(1);
+                        diff.due.send_replace(Some((key, generation)));
+                    }
                 }
             }
         }
@@ -350,13 +382,23 @@ fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe
         reason = "which row the terminal shows: a control signal, not board data"
     )]
     let (selected, selection) = tokio::sync::watch::channel(None);
-    reread_selected(scope, git.view(), selection);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "which row's diff stat to read again: a control signal, not board data"
+    )]
+    let (diff_due, _) = tokio::sync::watch::channel(None);
+    let diff = DiffRereads {
+        due: diff_due,
+        moved: Arc::default(),
+    };
+    reread_selected(scope, git.view(), selection, diff.clone());
     LocalSources {
         board,
         metadata,
         git,
         edits,
         selected,
+        diff,
     }
 }
 

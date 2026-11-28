@@ -93,6 +93,22 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             removals.insert(target.slug().to_owned(), shown);
         }
     }
+    // A removal that failed after Git let go of its checkout keeps its
+    // record; it is listed from that, or it would vanish unfinished.
+    let left = {
+        let records = live
+            .iter()
+            .map(|snapshot| snapshot.worktree.clone())
+            .collect::<Vec<_>>();
+        let mut left = Vec::new();
+        for removal in wt_ops::commands::_destroy::left_removals(&state, &records) {
+            let shown = wt_ops::commands::_destroy::removal_display(ctx, &state, &removal.target())
+                .await
+                .unwrap_or("failed");
+            left.push((removal, shown));
+        }
+        left
+    };
     if args.json {
         let (remote_url, pushes, dev) = tokio::join!(
             run_git(
@@ -149,6 +165,10 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                     )
                 })
                 .chain(
+                    left.iter()
+                        .map(|(removal, shown)| left_json(removal, shown)),
+                )
+                .chain(
                     removed
                         .iter()
                         .map(|entry| removed_json(entry, separate_production)),
@@ -192,7 +212,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(0);
     }
-    if live.is_empty() {
+    if live.is_empty() && left.is_empty() {
         if removed.is_empty() {
             println!("No worktrees.");
         } else {
@@ -262,6 +282,24 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                 pr,
                 status,
                 row.target.path
+            );
+        }
+    }
+    for (removal, shown) in &left {
+        let status = if *shown == "removing" {
+            "removing"
+        } else {
+            "removal failed"
+        };
+        if with_stage {
+            println!(
+                "{:<30}  {:<38}  {:<20}  {:<16}  {}  {}",
+                removal.key, removal.branch, "—", "—", status, removal.path
+            );
+        } else {
+            println!(
+                "{:<30}  {:<38}  {:<16}  {}  {}",
+                removal.key, removal.branch, "—", status, removal.path
             );
         }
     }
@@ -588,6 +626,21 @@ fn issue_url(ctx: &AppContext, id: &str, remote_url: Option<&str>) -> Option<Str
     )
 }
 
+/// A row kept only by its removal record: its checkout is out of Git.
+/// `wt rm <slug>` finishes it.
+fn left_json(removal: &wt_ops::commands::_destroy::LeftRemoval, shown: &str) -> Value {
+    json!({
+        "slug": removal.key,
+        "branch": removal.branch,
+        "path": removal.path,
+        "kind": "removal",
+        "exists": Path::new(&removal.path).exists(),
+        "removal": shown,
+        "removal_error": removal.error,
+        "status_label": if shown == "removing" { "removing" } else { "removal failed" },
+    })
+}
+
 fn removed_json(entry: &RemovedWorktree, separate_production: bool) -> Value {
     let clock = super::watch::clock();
     let owed = super::owed::derive_removed(entry, separate_production, clock.now_ms);
@@ -626,7 +679,27 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_merged, removed_json};
+    use super::{is_merged, left_json, removed_json};
+
+    /// A removal that failed after Git let go of its checkout is a row of
+    /// its own kind, from its record, so it never vanishes unfinished.
+    #[test]
+    fn a_left_removal_is_listed_from_its_record() {
+        let left = wt_ops::commands::_destroy::LeftRemoval {
+            key: "plain-b".into(),
+            job_id: "1-a".into(),
+            path: "/nowhere/plain-b".into(),
+            branch: "fx/plain-b".into(),
+            error: Some("Permission denied".into()),
+        };
+        let row = left_json(&left, "failed");
+        assert_eq!(row["kind"], "removal");
+        assert_eq!(row["slug"], "plain-b");
+        assert_eq!(row["removal"], "failed");
+        assert_eq!(row["status_label"], "removal failed");
+        assert_eq!(row["removal_error"], "Permission denied");
+        assert_eq!(row["exists"], false);
+    }
 
     /// A host's cached Git facts are display data: only the two listings
     /// may take them. Every other command, and everything that decides

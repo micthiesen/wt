@@ -1018,6 +1018,102 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
+    /// A second edit to an already-dirty file changes no status, only the
+    /// line counts. The row on screen reads its diff stat again with its
+    /// reread; no other row's is read sooner than the shared minute.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_selected_rows_line_counts_follow_a_second_edit_within_its_reread() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let scope = TaskScope::new();
+        let host = HostService::start(
+            &scope,
+            fixture.ctx.clone(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let root = fixture.ctx.config.paths.worktree_root.clone();
+        // A tracked file below the top level, which no detector watches.
+        for slug in ["one", "two"] {
+            let checkout = root.join(slug);
+            std::fs::create_dir_all(checkout.join("src/deep")).unwrap();
+            std::fs::write(checkout.join("src/deep/file.txt"), "base\n").unwrap();
+            for args in [&["add", "src"][..], &["commit", "-q", "-m", "deep"][..]] {
+                let output = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&checkout)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
+        }
+        let mut updates = host.sources.board.subscribe();
+        let added = |snapshot: &wt_runtime::SourceSnapshot<Board>, key: &str| {
+            snapshot
+                .data()
+                .and_then(|board| board.rows.iter().find(|row| row.key == key).cloned())
+                .and_then(|row| row.git.diff)
+                .map(|diff| diff.added)
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            updates.wait_for(|snapshot| snapshot.data().is_some_and(|board| board.rows.len() >= 2)),
+        )
+        .await
+        .expect("the board never loaded")
+        .unwrap();
+        host.sources.selected.send_replace(Some(("one".into(), 0)));
+        // The first edit makes the rows dirty, which is a status change.
+        for slug in ["one", "two"] {
+            std::fs::write(root.join(slug).join("src/deep/file.txt"), "base\nfirst\n").unwrap();
+            let output = std::process::Command::new("git")
+                .args(["status", "--short"])
+                .current_dir(root.join(slug))
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        }
+        // Counted since the fork point, so the commit's line is in them.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            updates.wait_for(|snapshot| {
+                added(snapshot, "one") == Some(2) && added(snapshot, "two") == Some(2)
+            }),
+        )
+        .await
+        .expect("the first edit never showed")
+        .unwrap();
+        // Let the reads the first edit caused finish.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(added(&host.sources.board.snapshot(), "two"), Some(2));
+        // Still one changed file: only the line counts move.
+        for slug in ["one", "two"] {
+            std::fs::write(
+                root.join(slug).join("src/deep/file.txt"),
+                "base\nfirst\nsecond\nthird\n",
+            )
+            .unwrap();
+        }
+        tokio::time::timeout(
+            crate::host_service::tests::SELECTED_BOUND,
+            updates.wait_for(|snapshot| added(snapshot, "one") == Some(4)),
+        )
+        .await
+        .expect("the selected row's line counts did not follow the second edit")
+        .unwrap();
+        // The unselected row waits for the shared minute.
+        assert_eq!(added(&host.sources.board.snapshot(), "two"), Some(2));
+        scope
+            .shutdown(std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        fixture.close().await.unwrap();
+    }
+
+    /// The selected row's reread period plus room for one status and one
+    /// diff stat read on a loaded machine.
+    const SELECTED_BOUND: std::time::Duration = std::time::Duration::from_secs(15);
+
     #[tokio::test]
     async fn folding_durable_metadata_returns_accepted_on_the_local_clock() {
         let fixture = wt_app_core::test_support::CommandFixture::new()

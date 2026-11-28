@@ -160,6 +160,10 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         local_sources.metadata.view(),
         github.view(),
         deploys.view(),
+        crate::git_presentation::SelectedDiff {
+            due: local_sources.diff.due.subscribe(),
+            moved: local_sources.diff.moved.clone(),
+        },
     );
     let board = crate::git_presentation::overlay(
         scope,

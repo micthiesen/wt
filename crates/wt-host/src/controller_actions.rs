@@ -28,63 +28,44 @@ fn harness_name(harness: wt_core::HarnessId) -> &'static str {
     }
 }
 
-/// Forget a failed removal record whose checkout is gone. This writes only
-/// the `removals` record: no files, branches or history change. Runs in the
-/// key's removal lane, so no removal of this key starts concurrently here; the
-/// store write rechecks the record and the path under its own transaction.
+/// End a failed removal whose checkout Git no longer lists, as `wt rm`
+/// does: [`wt_ops::commands::_destroy::finish_left_removal`] deletes an empty
+/// leftover directory and clears the record, or says what is left and why.
+/// Runs in the key's removal lane, so no removal of this key starts
+/// concurrently here; the store write rechecks the record under its own
+/// transaction.
 async fn dismiss_failed_removal(
     ctx: &AppContext,
     key: String,
     seen: wt_tui::FailedRemovalSeen,
 ) -> Result<UiReply> {
-    // Inventory is authoritative for whether Git still knows the checkout. A
-    // listed key or path means a retry, not a dismissal, is the right review.
-    let inventory = ctx.repository.inventory(&ctx.cancellation).await?;
-    if inventory.iter().any(|row| {
-        !row.is_main
-            && (wt_core::worktree_target_key(&row.target) == key || row.target.path == seen.path)
-    }) {
-        return Err(wt_app_core::host_errors::stale(
-            "the checkout is in Git inventory again; review a retry instead",
-        ));
-    }
     let wt_tui::FailedRemovalSeen {
         job_id,
         path,
         branch,
     } = seen;
-    let slug = key.clone();
-    let outcome = ctx
-        .database
-        .call(move |store| {
-            let checkout = std::path::PathBuf::from(&path);
-            Ok(
-                store.clear_failed_removal(&key, &job_id, &path, &branch, || {
-                    checkout_absent(&checkout)
-                })?,
-            )
-        })
-        .await?;
-    match outcome {
-        wt_store::ClearFailedRemoval::Cleared => {
-            Ok(message(format!("Dismissed failed removal of {slug}")))
+    let left = wt_ops::commands::_destroy::LeftRemoval {
+        key: key.clone(),
+        job_id,
+        path,
+        branch,
+        error: None,
+    };
+    match wt_ops::commands::_destroy::finish_left_removal(ctx, &left).await? {
+        wt_ops::commands::_destroy::Finished::Cleared { emptied, branch } => {
+            let mut text = format!("Finished the failed removal of {key}");
+            if emptied {
+                text.push_str("; deleted its empty directory");
+            }
+            if let Some(branch) = branch {
+                text.push_str(&format!("; branch {branch} is still in Git"));
+            }
+            Ok(message(text))
         }
-        wt_store::ClearFailedRemoval::Changed => Err(wt_app_core::host_errors::stale(
-            "the removal record changed since the dismissal menu was shown",
-        )),
-        wt_store::ClearFailedRemoval::CheckoutPresent => Err(wt_app_core::host_errors::stale(
-            "the checkout path exists again; review a retry instead",
-        )),
+        wt_ops::commands::_destroy::Finished::Kept(why) => {
+            Err(wt_app_core::host_errors::stale(&why))
+        }
     }
-}
-
-/// Only a definite "not found" proves absence. A dangling symlink still
-/// occupies the path, and an unreadable parent proves nothing.
-fn checkout_absent(path: &Path) -> bool {
-    matches!(
-        std::fs::symlink_metadata(path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
 }
 
 /// The checkout a board key names.
@@ -435,6 +416,7 @@ pub async fn execute_with_shutdown(
                     &plan.hazards,
                     dirty_file_count(board, &key),
                 ));
+                lines.extend(forced_stop_hook_line(ctx));
             }
             if plan.destroy_stage {
                 lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
@@ -513,6 +495,7 @@ pub async fn execute_with_shutdown(
                         &plan.hazards,
                         dirty_file_count(board, &key),
                     ));
+                    lines.extend(forced_stop_hook_line(ctx));
                 }
                 if plan.destroy_stage {
                     lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
@@ -1149,6 +1132,16 @@ fn dirty_file_count(board: Option<&Board>, key: &str) -> Option<u32> {
 
 /// Force-remove confirm lines in the TS style: work that disappears reads
 /// "<what> will be lost."; any other hazard is its own sentence.
+/// A confirmed hazard review removes as `--force` does, past a failing dev
+/// `stop_command` too; said only where one is configured.
+fn forced_stop_hook_line(ctx: &AppContext) -> Option<String> {
+    ctx.config
+        .dev_server
+        .as_ref()
+        .and_then(|dev| dev.stop_command.as_ref())
+        .map(|_| "If the dev server's stop_command fails, its failure will be ignored.".to_owned())
+}
+
 fn removal_hazard_lines(hazards: &[String], dirty_files: Option<u32>) -> Vec<String> {
     // The lifecycle hazard does not count files; the board's facts do.
     let hazards = hazards
@@ -1728,10 +1721,12 @@ mod tests {
 
         // Another job than the one the menu showed writes nothing.
         refused(dismiss("gone", "0-z", &gone_path, "feature/gone")).await;
-        // A checkout path that exists again keeps the record for a retry.
+        // A leftover with files in it keeps the record: wt deletes only an
+        // empty one.
         std::fs::create_dir(&gone).unwrap();
+        std::fs::write(gone.join("left.txt"), "unchecked").unwrap();
         refused(dismiss("gone", "1-a", &gone_path, "feature/gone")).await;
-        std::fs::remove_dir(&gone).unwrap();
+        std::fs::remove_file(gone.join("left.txt")).unwrap();
         // A checkout Git still lists is reviewed through normal removal.
         refused(dismiss(&listed_key, "1-a", &listed_path, "feature/one")).await;
         let state = removals().await;
@@ -1748,6 +1743,8 @@ mod tests {
         .unwrap();
         let state = removals().await;
         assert!(state["gone"].is_null());
+        // The empty leftover a removal that failed after teardown leaves goes.
+        assert!(!gone.exists());
         assert!(!state[listed_key.as_str()].is_null());
         assert!(Path::new(&listed_path).exists());
         fixture.close().await.unwrap();

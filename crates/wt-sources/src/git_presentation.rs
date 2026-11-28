@@ -254,6 +254,29 @@ fn facts_spec(context: &AppContext) -> SourceSpec<PresentationMap> {
     }
 }
 
+/// The row on screen's diff stat rereads (`local_source::DiffRereads`):
+/// which row's to read again and how often, and a count of reads that moved
+/// its line counts.
+pub struct SelectedDiff {
+    pub due: tokio::sync::watch::Receiver<Option<(String, u64)>>,
+    pub moved: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl SelectedDiff {
+    /// No row is ever on screen.
+    pub fn idle() -> Self {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "which row's diff stat to read again: a control signal, not board data"
+        )]
+        let (_, due) = tokio::sync::watch::channel(None);
+        Self {
+            due,
+            moved: Arc::default(),
+        }
+    }
+}
+
 /// Start the host-local facts lane. It consumes prepared inputs and performs
 /// bounded Git work off the input/render path. It reads only the worktrees a
 /// live Git scan names; restored facts stay shown until then.
@@ -264,7 +287,12 @@ pub fn start(
     metadata: SourceHandle<Metadata>,
     github: SourceHandle<GithubData>,
     deploys: SourceHandle<crate::deploy_source::DeploySnapshot>,
+    selected: SelectedDiff,
 ) -> SourceHandle<PresentationMap> {
+    let SelectedDiff {
+        due: mut diff_due,
+        moved: diff_moved,
+    } = selected;
     let (source, mut publisher) = leaf_channel(scope, facts_spec(context));
     let cancellation = scope.token();
     let context = context.clone();
@@ -287,6 +315,7 @@ pub fn start(
         let mut last_observed: Option<Stamp> = None;
         let mut activity_tick = tokio::time::interval(ACTIVITY_REFRESH);
         activity_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut diff_open = true;
 
         loop {
             let retry_at = cache.values().filter_map(|row| row.retry_after).min();
@@ -314,6 +343,7 @@ pub fn start(
                 },
                 _ = retry_timer => {},
                 _ = activity_tick.tick() => {},
+                changed = diff_due.changed(), if diff_open => diff_open = changed.is_ok(),
             }
 
             let observed = Stamp::now();
@@ -365,7 +395,17 @@ pub fn start(
                 let key = wt_core::worktree_target_key(target);
                 let pr = prs.and_then(|data| data.prs.get(&target.branch));
                 let identity = fact_identity(row, state, pr, &context.config.branch.base);
-                let epoch = activity_epoch(row, SystemTime::now());
+                // The row on screen asks for its diff stat again with each
+                // of its rereads (`local_source::reread_selected`): its own
+                // epoch then moves, and no other row's does.
+                let epoch = activity_epoch(row, SystemTime::now()).map(|epoch| {
+                    match diff_due.borrow().as_ref() {
+                        Some((due, generation)) if *due == key => {
+                            epoch ^ (generation.wrapping_add(1) << 40)
+                        }
+                        _ => epoch,
+                    }
+                });
                 if let Some(cached) = cache.get(&key).filter(|cached| {
                     cached.signature == serialized
                         && cached
@@ -508,6 +548,11 @@ pub fn start(
                         if let Some(cached) = cache.get_mut(&key) {
                             cached.activity_epoch = epoch;
                             if diff.is_some() {
+                                // Tells the selected row's reread that its
+                                // row still moves, so it does not back off.
+                                if cached.presentation.diff != diff {
+                                    diff_moved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 cached.presentation.diff = diff;
                             }
                         }
@@ -2334,7 +2379,15 @@ mod tests {
             Domain::Github,
         ));
         let deploys = crate::deploy_source::start(&scope, &fixture.ctx).view();
-        let facts = start(&scope, &fixture.ctx, git, metadata, github, deploys);
+        let facts = start(
+            &scope,
+            &fixture.ctx,
+            git,
+            metadata,
+            github,
+            deploys,
+            SelectedDiff::idle(),
+        );
         let mut updates = facts.subscribe();
         // Rows are published as each is read: the pass is over when every
         // row is there and the source says ready.

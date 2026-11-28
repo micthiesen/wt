@@ -325,7 +325,7 @@ def main():
     shim = tools / "git"
     shim.write_text("#!/usr/bin/env python3\nimport os, sys, time\nfrom pathlib import Path\n"
                     f"if 'fetch' in sys.argv:\n    with open({str(fetch_calls)!r}, 'a') as log: log.write('fetch\\n')\n"
-                    f"if 'status' in sys.argv:\n    with open({str(status_calls)!r}, 'a') as log: log.write('status\\n')\n"
+                    f"if 'status' in sys.argv:\n    with open({str(status_calls)!r}, 'a') as log: log.write('status ' + os.getcwd() + ' ' + ' '.join(sys.argv[1:]).replace('\\n', ' ') + '\\n')\n"
                     f"if 'status' in sys.argv and Path({str(delay)!r}).exists():\n"
                     f"    Path({str(started)!r}).touch()\n    time.sleep(2)\n"
                     f"if 'worktree' in sys.argv and 'list' in sys.argv and Path({str(delay_inventory)!r}).exists():\n"
@@ -402,8 +402,11 @@ def main():
 
         wait_for(quiet, timeout=timeout)
 
+    def status_lines():
+        return [line for line in status_calls.read_text().splitlines() if line.startswith("status ")]
+
     def status_call_count():
-        return status_calls.read_text().count("status\n")
+        return len(status_lines())
 
     def wait_for_git_quiet(timeout=10):
         previous = status_call_count()
@@ -498,11 +501,11 @@ def main():
         assert latency_ms < 500
         delay.unlink()
         drain_for(3)
-        scans_before_edit = status_calls.read_text().count("status\n")
+        scans_before_edit = status_call_count()
         (root / "worktrees/bench-001/example.txt").write_text("external edit\n")
         # A fast refresh can settle before the renderer observes Refreshing;
         # require the watcher-driven scan and a changed terminal frame instead.
-        wait_for(lambda data: status_calls.read_text().count("status\n") > scans_before_edit and bool(data))
+        wait_for(lambda data: status_call_count() > scans_before_edit and bool(data))
         # Native notifications may scan immediately while the one-second
         # metadata fallback sees this same file edit later. Wait for a complete
         # quiet interval, bounded above, so that scan cannot be attributed to
@@ -520,7 +523,14 @@ def main():
         # Include at least one metadata fallback tick after the SQLite write;
         # do not wait for quiet here, which would hide an unwanted Git refresh.
         drain_for(GIT_QUIET_WINDOW)
-        if status_call_count() != scans_before_title:
+        # The row on screen is reread on its own schedule (every five seconds
+        # after a key); that is not a rescan. Any other checkout's status, or
+        # more of the selected one's than that schedule allows, is.
+        since_title = status_lines()[scans_before_title:]
+        rescans = [line for line in since_title if "bench-001" not in line]
+        selected_rereads = len(since_title) - len(rescans)
+        allowed_rereads = int((time.time() - title_started) // 5) + 1
+        if rescans or selected_rereads > allowed_rereads:
             # Preserve the strict assertion while making an intermittent
             # watcher race diagnosable in CI. These are isolated fixture logs.
             events = []
@@ -539,7 +549,8 @@ def main():
                                   title_git_scans_after=status_call_count(),
                                   recent_freshness_events=events[-30:])), flush=True)
         assert not fetch_calls.exists(), "background origin fetch escaped the local UI fixture isolation"
-        assert status_call_count() == scans_before_title, "a title-only edit rescanned Git worktrees"
+        assert not rescans and selected_rereads <= allowed_rereads, \
+            f"a title-only edit rescanned Git worktrees: {rescans[:4]} ({selected_rereads} rereads of the selected row)"
         if args.sections:
             os.write(master, b"l")
             wait_for(lambda data: b"Move bench-001 to section" in data)

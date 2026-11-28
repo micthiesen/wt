@@ -160,23 +160,37 @@ fn header(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     let board = &model.board;
     let base = Style::new().bg(theme::BG_ALT);
     frame.render_widget(Block::new().style(base), area);
-    let removing = board
+    // A removal is in progress until its record holds an error: one that
+    // failed, or whose process died, is said as failed, not still removing.
+    let (removing, failed) = board
         .rows
         .iter()
-        .filter(|row| row.removal.is_some())
-        .count();
+        .filter_map(|row| row.removal.as_ref())
+        .fold((0, 0), |(removing, failed), removal| {
+            if removal.error.is_some() {
+                (removing, failed + 1)
+            } else {
+                (removing + 1, failed)
+            }
+        });
     let archived = board
         .rows
         .iter()
         .filter(|row| row.archived && row.removal.is_none())
         .count();
-    let active = board.rows.len() - archived - removing;
+    let active = board.rows.len() - archived - removing - failed;
     let mut title = format!(
         "wt · {active} worktree{}",
         if active == 1 { "" } else { "s" }
     );
     if removing > 0 {
         title.push_str(&format!(" · {removing} removing"));
+    }
+    if failed > 0 {
+        title.push_str(&format!(
+            " · {failed} removal{} failed",
+            if failed == 1 { "" } else { "s" }
+        ));
     }
     if archived > 0 {
         title.push_str(&format!(" · {archived} archived"));
@@ -776,6 +790,42 @@ mod tests {
         // details leave.
         let column = panes(area(120), false);
         assert_eq!(column.activity.height, 120 - 2 - DETAILS_MAX);
+    }
+
+    /// A removal whose record holds an error (it failed, or its process
+    /// died) is counted as failed, not as still removing.
+    #[test]
+    fn the_header_counts_only_removals_in_progress_as_removing() {
+        use wt_core::Domain;
+        use wt_runtime::SourceSnapshot;
+        let removal = |error: Option<&str>| crate::BoardRow {
+            removal: Some(crate::RemovalView {
+                error: error.map(Into::into),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let board = Board {
+            rows: vec![
+                crate::BoardRow::default(),
+                removal(None),
+                removal(Some("worker process disappeared")),
+            ],
+            ..Default::default()
+        };
+        let mut model = Model::default();
+        model.apply(SourceSnapshot::test_restored(board, Domain::Git, 1));
+        let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+        terminal
+            .draw(|frame| header(frame, &model, Rect::new(0, 0, 120, 1)))
+            .unwrap();
+        let line = (0..120)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+            .collect::<String>();
+        assert!(
+            line.starts_with(" wt · 1 worktree · 1 removing · 1 removal failed"),
+            "{line}"
+        );
     }
 
     #[test]

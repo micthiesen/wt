@@ -203,6 +203,178 @@ pub async fn finish_foreground(
     publish_removal_result(ctx, &job).await
 }
 
+/// A removal record whose checkout Git no longer lists: what is left of a
+/// removal that failed (or whose process died) after it took the checkout
+/// out of Git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRemoval {
+    pub key: String,
+    pub job_id: String,
+    pub path: String,
+    pub branch: String,
+    /// The recorded error; `None` while the record says it is running.
+    pub error: Option<String>,
+}
+
+/// The removal records of `state` that no checkout in `inventory` answers
+/// for, by key or by path. A listing shows them as rows from the record.
+pub fn left_removals(state: &Value, inventory: &[WorktreeRecord]) -> Vec<LeftRemoval> {
+    let Some(removals) = state["removals"].as_object() else {
+        return Vec::new();
+    };
+    removals
+        .iter()
+        .filter_map(|(key, removal)| {
+            let left = LeftRemoval {
+                key: key.clone(),
+                job_id: removal["jobId"].as_str()?.to_owned(),
+                path: removal["path"].as_str()?.to_owned(),
+                branch: removal["branch"].as_str()?.to_owned(),
+                error: removal["error"].as_str().map(str::to_owned),
+            };
+            let listed = inventory.iter().any(|row| {
+                !row.is_main
+                    && (worktree_target_key(&row.target) == left.key
+                        || row.target.path == left.path)
+            });
+            (!listed).then_some(left)
+        })
+        .collect()
+}
+
+impl LeftRemoval {
+    /// The target this record names, for [`removal_display`].
+    pub fn target(&self) -> wt_core::WorktreeTarget {
+        wt_core::local_worktree_target(
+            self.key.clone(),
+            self.branch.clone(),
+            self.path.clone(),
+            String::new(),
+        )
+    }
+}
+
+/// What finishing a [`LeftRemoval`] did, or why it could not.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Finished {
+    /// The record is gone. `emptied`: an empty leftover directory was
+    /// deleted; `branch`: the branch, still in Git, that wt did not delete.
+    Cleared {
+        emptied: bool,
+        branch: Option<String>,
+    },
+    /// Nothing was cleared; the text says what is left and why.
+    Kept(String),
+}
+
+/// Finish what a removal left once its checkout is out of Git, under wt's
+/// own removal rules: a leftover directory goes only when it is empty (a
+/// non-empty one may hold files nobody has checked), the branch is never
+/// deleted here (its unpushed check needs the checkout), and the record is
+/// cleared only if it is still the one `expected` names. A removal whose
+/// process may still run is left to it. The CLI's `wt rm` and the TUI's
+/// dismissal both end a left removal through here.
+pub async fn finish_left_removal(ctx: &AppContext, expected: &LeftRemoval) -> Result<Finished> {
+    let inventory = ctx.repository.inventory(&ctx.cancellation).await?;
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
+    let Some(current) = left_removals(&state, &inventory)
+        .into_iter()
+        .find(|left| left.key == expected.key)
+    else {
+        return Ok(Finished::Kept(
+            "its checkout is in Git inventory again, or the removal record is gone; run the removal again".into(),
+        ));
+    };
+    if current.job_id != expected.job_id
+        || current.path != expected.path
+        || current.branch != expected.branch
+    {
+        return Ok(Finished::Kept(
+            "the removal record changed since it was read; look again".into(),
+        ));
+    }
+    if current.error.is_none() {
+        if removal_display(ctx, &state, &current.target()).await == Some("removing") {
+            return Ok(Finished::Kept(format!(
+                "a removal of {} is still running (job {})",
+                current.key, current.job_id
+            )));
+        }
+        // Its process is gone: record it failed, as a reconcile would.
+        reconcile_removal(ctx, &current.key, &state["removals"][&current.key]).await?;
+    }
+    let path = PathBuf::from(&current.path);
+    let emptied = match tokio::fs::symlink_metadata(&path).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+        Ok(metadata) if metadata.is_dir() => {
+            let entries = std::fs::read_dir(&path)
+                .with_context(|| format!("read {}", path.display()))?
+                .count();
+            if entries > 0 {
+                return Ok(Finished::Kept(format!(
+                    "{} still holds {entries} entr{} and is no longer a Git checkout; wt deletes only an empty leftover, so check it, delete it, and run the removal again",
+                    path.display(),
+                    if entries == 1 { "y" } else { "ies" }
+                )));
+            }
+            tokio::fs::remove_dir(&path)
+                .await
+                .with_context(|| format!("delete the empty leftover {}", path.display()))?;
+            true
+        }
+        Ok(_) => {
+            return Ok(Finished::Kept(format!(
+                "{} is left and is not a directory; check it, delete it, and run the removal again",
+                path.display()
+            )));
+        }
+    };
+    let (key, job_id, record_path, record_branch) = (
+        current.key.clone(),
+        current.job_id.clone(),
+        current.path.clone(),
+        current.branch.clone(),
+    );
+    let checkout = path.clone();
+    let cleared = ctx
+        .database
+        .call(move |store| {
+            Ok(store.clear_failed_removal(&key, &job_id, &record_path, &record_branch, || {
+                matches!(std::fs::symlink_metadata(&checkout), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            })?)
+        })
+        .await?;
+    match cleared {
+        wt_store::ClearFailedRemoval::Cleared => {}
+        wt_store::ClearFailedRemoval::Changed => {
+            return Ok(Finished::Kept(
+                "the removal record changed while it was finished; look again".into(),
+            ));
+        }
+        wt_store::ClearFailedRemoval::CheckoutPresent => {
+            return Ok(Finished::Kept(format!(
+                "{} exists again; run the removal again",
+                path.display()
+            )));
+        }
+    }
+    let local = format!("refs/heads/{}", current.branch);
+    let branch = (!current.branch.is_empty()
+        && run_git(
+            ctx,
+            &ctx.config.paths.main_clone,
+            ["rev-parse", "--verify", "--quiet", local.as_str()],
+        )
+        .await
+        .is_ok_and(|output| output.status.success()))
+    .then(|| current.branch.clone());
+    Ok(Finished::Cleared { emptied, branch })
+}
+
 /// How a listing shows this checkout's removal record, reading only:
 /// `removing` while its attempt runs, `failed` once it recorded an error
 /// or its process is proven gone (a killed `wt rm`, before anything has
@@ -704,13 +876,15 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
             job["completedAt"] = json!(now_string());
             atomic_write(&job_path, &job).await?;
             publish_removal_result(ctx, &job).await?;
-            tracing::error!(
-                target: "wt_attention",
-                event_channel = "attention",
-                event_source = job["target"]["key"].as_str().unwrap_or("wt"),
-                event_text = %format!("Removal failed: {error:#}"),
-                "background removal failed"
-            );
+            if let Some(text) = failure_attention(&job, &format!("{error:#}")) {
+                tracing::error!(
+                    target: "wt_attention",
+                    event_channel = "attention",
+                    event_source = job["target"]["key"].as_str().unwrap_or("wt"),
+                    event_text = %text,
+                    "background removal failed"
+                );
+            }
             Err(error)
         }
     }
@@ -738,6 +912,19 @@ async fn publish_removal_result(ctx: &AppContext, job: &Value) -> Result<()> {
             Ok(())
         })
         .await
+}
+
+/// What the attention feed hears of a job that failed, from its worker. A
+/// refusal is said as one. Before the worker held the worktree's lock its
+/// starter was still waiting on the job and reports the refusal itself, so
+/// the worker says nothing then, or the feed would carry it twice.
+fn failure_attention(job: &Value, error: &str) -> Option<String> {
+    if job[ABANDONED] != true {
+        return Some(format!("Removal failed: {error}"));
+    }
+    job[LOCK_HELD_AT]
+        .is_string()
+        .then(|| format!("Removal refused, nothing was changed: {error}"))
 }
 
 /// Whether a removal that failed with `error` tore nothing down: the
@@ -1256,6 +1443,93 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// A removal that failed after Git let go of its checkout (the repro: a
+    /// read-only worktree root, so the emptied directory could not go) is
+    /// still listed from its record, and `wt rm <slug>` finishes it: an
+    /// empty leftover goes and the record is cleared; one with files in it
+    /// is kept and said.
+    #[tokio::test]
+    async fn wt_rm_finishes_a_removal_that_failed_after_git_let_go() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let left_dir = ctx.config.paths.worktree_root.join("gone");
+        let path = left_dir.to_string_lossy().into_owned();
+        let record = path.clone();
+        ctx.database
+            .call(move |store| {
+                store.begin_removal("gone", "1-a", &record, "base-branch")?;
+                store.finish_removal("gone", "1-a", Some("Permission denied"))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        std::fs::create_dir(&left_dir).unwrap();
+        std::fs::write(left_dir.join("left.txt"), "unchecked").unwrap();
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let inventory = ctx.repository.inventory(&ctx.cancellation).await.unwrap();
+        let left = left_removals(&state, &inventory);
+        assert_eq!(
+            left,
+            [LeftRemoval {
+                key: "gone".into(),
+                job_id: "1-a".into(),
+                path: path.clone(),
+                branch: "base-branch".into(),
+                error: Some("Permission denied".into()),
+            }]
+        );
+        assert_eq!(
+            removal_display(ctx, &state, &left[0].target()).await,
+            Some("failed")
+        );
+        let rm = |slug: &str| {
+            let args = super::super::remove::RemoveArgs {
+                slug: Some(slug.into()),
+                yes: true,
+                ..Default::default()
+            };
+            async move { super::super::remove::run(ctx, &args).await }
+        };
+        // Files nobody has checked keep the record.
+        assert_eq!(rm("gone").await.unwrap(), 1);
+        assert!(left_dir.join("left.txt").exists());
+        std::fs::remove_file(left_dir.join("left.txt")).unwrap();
+        assert!(matches!(
+            finish_left_removal(ctx, &left[0]).await.unwrap(),
+            Finished::Cleared { emptied: true, branch: Some(ref branch) } if branch == "base-branch"
+        ));
+        assert!(!left_dir.exists());
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        assert!(state["removals"]["gone"].is_null());
+        // Nothing is left to finish, so the name is unknown again.
+        assert_eq!(rm("gone").await.unwrap(), 1);
+        fixture.close().await.unwrap();
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_attention_feed_once_and_as_a_refusal() {
+        let refused = json!({ABANDONED: true});
+        // Its starter was still waiting and reports it.
+        assert_eq!(failure_attention(&refused, "stop failed"), None);
+        let after_lock = json!({ABANDONED: true, LOCK_HELD_AT: "now"});
+        assert_eq!(
+            failure_attention(&after_lock, "stop failed").as_deref(),
+            Some("Removal refused, nothing was changed: stop failed")
+        );
+        assert_eq!(
+            failure_attention(&json!({}), "permission denied").as_deref(),
+            Some("Removal failed: permission denied")
+        );
     }
 
     /// A listing shows a removal as running only while its process may be:

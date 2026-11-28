@@ -43,6 +43,11 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
         match resolve_exact_worktree(ctx, slug).await {
             Ok(record) => record,
             Err(error) => {
+                // A removal that failed after Git let go of the checkout
+                // still has its record; this is how it is retried.
+                if let Some(left) = left_removal_named(ctx, slug).await? {
+                    return finish_left(ctx, &left).await;
+                }
                 eprintln!("{error}");
                 return Ok(1);
             }
@@ -201,11 +206,63 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
             Ok(0)
         }
         Err(error) => {
+            // Forcing is advice for a refusal; past teardown there is
+            // nothing left to force, only the rest to finish.
+            let incomplete = matches!(
+                error,
+                wt_lifecycle::LifecycleError::IncompleteRemoval { .. }
+            );
             let error = error.to_string();
             eprintln!("Failed: {error}");
-            if let Some(hint) = force_hint(&error, record.target.slug(), args.force) {
+            if incomplete {
+                eprintln!(
+                    "  fix the cause, then run `wt rm {}` again: it finishes what is left",
+                    record.target.slug()
+                );
+            } else if let Some(hint) = force_hint(&error, record.target.slug(), args.force) {
                 eprintln!("  {hint}");
             }
+            Ok(1)
+        }
+    }
+}
+
+async fn left_removal_named(
+    ctx: &AppContext,
+    name: &str,
+) -> Result<Option<super::_destroy::LeftRemoval>> {
+    let inventory = ctx.repository.inventory(&ctx.cancellation).await?;
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
+    let left = super::_destroy::left_removals(&state, &inventory);
+    Ok(left
+        .iter()
+        .find(|left| left.key == name)
+        .or_else(|| left.iter().find(|left| left.branch == name))
+        .cloned())
+}
+
+async fn finish_left(ctx: &AppContext, left: &super::_destroy::LeftRemoval) -> Result<i32> {
+    match super::_destroy::finish_left_removal(ctx, left).await? {
+        super::_destroy::Finished::Cleared { emptied, branch } => {
+            println!(
+                "✓ finished the failed removal of {} (its checkout was already out of Git)",
+                left.key
+            );
+            if emptied {
+                println!("  deleted the empty directory {}", left.path);
+            }
+            if let Some(branch) = branch {
+                println!(
+                    "  branch {branch} is still in Git: wt deletes a branch only after checking it for unpushed work, which needs the checkout; delete it with `git branch -D {branch}` once you know it holds nothing you need"
+                );
+            }
+            Ok(0)
+        }
+        super::_destroy::Finished::Kept(why) => {
+            eprintln!("{}: the failed removal is not finished: {why}", left.key);
             Ok(1)
         }
     }

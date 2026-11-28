@@ -152,9 +152,9 @@ impl IdleReport {
             .filter(|kind| **kind == wt_tui::IdleKind::Finished)
             .count();
         let asking = self.closed.len() - finished;
-        // Every count comes first: a footer narrower than the notice cuts
-        // only the names that follow them.
-        let mut counts = Vec::new();
+        // One sentence per outcome, each leading with its count, so a
+        // narrow footer cuts names before counts.
+        let mut sentences = Vec::new();
         if !self.closed.is_empty() {
             let mut kinds = Vec::new();
             if finished > 0 {
@@ -163,39 +163,30 @@ impl IdleReport {
             if asking > 0 {
                 kinds.push(format!("{asking} asking"));
             }
-            counts.push(format!(
-                "closed {} idle session{} ({})",
+            sentences.push(format!(
+                "Closed {} idle session{} ({})",
                 self.closed.len(),
                 if self.closed.len() == 1 { "" } else { "s" },
                 kinds.join(", ")
             ));
         }
-        if !self.kept.is_empty() {
-            counts.push(format!("kept {}", self.kept.len()));
-        }
-        if !self.failed.is_empty() {
-            counts.push(format!("could not close {}", self.failed.len()));
-        }
         if self.gone > 0 {
-            counts.push(format!("{} had already ended", self.gone));
+            sentences.push(format!("{} had already ended", self.gone));
         }
-        let mut details = Vec::new();
         if !self.kept.is_empty() {
-            details.push(format!("kept {}", bounded(&self.kept)));
+            sentences.push(format!("Kept {}: {}", self.kept.len(), bounded(&self.kept)));
         }
         if !self.failed.is_empty() {
-            details.push(format!("could not close {}", bounded(&self.failed)));
+            sentences.push(format!(
+                "Could not close {}: {}",
+                self.failed.len(),
+                bounded(&self.failed)
+            ));
         }
-        let message = if counts.is_empty() {
+        let message = if sentences.is_empty() {
             "No idle sessions to close".to_owned()
         } else {
-            let mut summary = counts.join(", ");
-            summary[..1].make_ascii_uppercase();
-            if details.is_empty() {
-                summary
-            } else {
-                format!("{summary}: {}", details.join("; "))
-            }
+            sentences.join(". ")
         };
         let partial = !self.kept.is_empty() || !self.failed.is_empty();
         if self.closed.is_empty() {
@@ -258,7 +249,7 @@ mod tests {
         let reply = report.reply();
         assert_eq!(
             reply.message,
-            "Closed 3 idle sessions (2 finished, 1 asking), kept 1, 1 had already ended: kept two · Codex: working now"
+            "Closed 3 idle sessions (2 finished, 1 asking). 1 had already ended. Kept 1: two · Codex: working now"
         );
         assert!(!reply.failed && reply.notice && reply.outcome.is_none());
         // Nothing closed: nothing to confirm, but what stayed is said.
@@ -275,10 +266,7 @@ mod tests {
         }
         .reply();
         assert!(reply.failed);
-        assert_eq!(
-            reply.message,
-            "Could not close 1: could not close one · Pi: no live pane"
-        );
+        assert_eq!(reply.message, "Could not close 1: one · Pi: no live pane");
         // Forty kept sessions name five and count the rest.
         let reply = IdleReport {
             kept: (0..40)
@@ -289,7 +277,7 @@ mod tests {
         .reply();
         // The count comes first, where a narrow footer cannot cut it.
         assert!(
-            reply.message.starts_with("Kept 40: kept row0"),
+            reply.message.starts_with("Kept 40: row0"),
             "{}",
             reply.message
         );

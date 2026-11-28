@@ -512,6 +512,21 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
         });
         reports.push(report);
     }
+    // A removal that failed after Git let go of its checkout keeps its
+    // record; it is listed from that (`wt rm <slug>` finishes it).
+    if !selected {
+        for removal in wt_ops::commands::_destroy::left_removals(&state, &records) {
+            let shown = wt_ops::commands::_destroy::removal_display(ctx, &state, &removal.target())
+                .await
+                .unwrap_or("failed");
+            reports.push(json!({
+                "kind": "removal", "slug": removal.key, "branch": removal.branch,
+                "path": removal.path, "removal": shown, "removing": shown == "removing",
+                "removal_error": removal.error, "work": Value::Null, "dirty": Value::Null,
+                "session": Value::Null, "pr": Value::Null,
+            }));
+        }
+    }
     for entry in reports_removed {
         let merged = wt_store::is_merged_removal(&entry);
         let mut work = entry.work.as_ref().map(serde_json::to_value).transpose()?;
@@ -632,6 +647,9 @@ fn pr_cell(row: &Value) -> String {
 fn work_label(row: &Value) -> String {
     if row["removing"] == true {
         return "removing".into();
+    }
+    if row["removal"] == "failed" {
+        return "removal failed".into();
     }
     let work = &row["work"];
     let Some(state) = work["state"].as_str() else {

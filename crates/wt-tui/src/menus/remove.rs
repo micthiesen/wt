@@ -101,8 +101,9 @@ fn dismiss(row: &crate::BoardRow, removal: &crate::RemovalView, error: &str, key
         lines.push(format!("Host: {host}"));
     }
     lines.push(
-        "Dismissing deletes no files or branches. Delete any leftover directory manually; a \
-         remaining branch stays in Git."
+        "Dismissing deletes the leftover directory only if it is empty, and no branch; a \
+         remaining branch stays in Git. A directory with files in it keeps the record until you \
+         delete it."
             .into(),
     );
     Menu::Local(LocalMenu::modal(UiModal::Confirm {
