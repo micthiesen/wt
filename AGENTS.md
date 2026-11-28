@@ -83,6 +83,8 @@ the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
   succeeds.
 - Cleanup never forces removal. Dirty files, unpushed commits, live operation
   locks, and outstanding `verifyAfterMerge` checks remain explicit hazards.
+  Removal never deletes a branch wt has no claim to (trunk, production,
+  kept-fresh bases, origin's default, another worktree's), even forced.
   Unknown inventory, GitHub, or host state is not evidence that cleanup is safe.
   Carry the advertised-base witness through confirmation and queued removal;
   revalidate it under the remove lock. A planning-time `landed` boolean cannot

@@ -58,6 +58,8 @@ pub struct ServiceConfig {
     pub branch_prefix: String,
     pub base_branch: String,
     pub keep_fresh: Vec<String>,
+    /// The promotion branch (`[branch] production`), when one is set.
+    pub production_branch: Option<String>,
     pub auto_regen_paths: Vec<String>,
     pub branch_id_pattern: String,
     pub slug_max_len: usize,
@@ -90,6 +92,7 @@ impl ServiceConfig {
             branch_prefix: config.branch.prefix.clone(),
             base_branch: config.branch.base.clone(),
             keep_fresh: config.branch.keep_fresh.clone(),
+            production_branch: config.branch.production.clone(),
             auto_regen_paths: config
                 .sst
                 .as_ref()
@@ -174,6 +177,9 @@ pub struct RemovalRevision {
 pub struct RemoveResult {
     pub removed: bool,
     pub deleted_branch: bool,
+    /// Why the branch the checkout was on was kept although its deletion was
+    /// asked for, as a whole line (`kept branch main: ...`).
+    pub kept_branch: Option<String>,
     pub destroyed_stage: bool,
     pub warnings: Vec<String>,
 }
@@ -1898,16 +1904,28 @@ impl LifecycleService {
         let slug = row.target.slug();
         let durable_write = CancellationToken::new();
         let mut deleted_branch = false;
+        let mut kept_branch = None;
         if options.delete_branch
             && backend == BackendKind::GitWorktree
             && !row.target.branch.is_empty()
         {
-            match self
-                .delete_branch(main, &row.target.branch, &durable_write)
-                .await
-            {
-                Ok(deleted) => deleted_branch = deleted,
-                Err(error) => warnings.push(error.to_string()),
+            match self.kept_branch(row, options.force, &durable_write).await {
+                Ok(Some(kept)) => kept_branch = Some(kept),
+                Ok(None) => match self
+                    .delete_branch(main, &row.target.branch, &durable_write)
+                    .await
+                {
+                    Ok(deleted) => deleted_branch = deleted,
+                    Err(error) => warnings.push(error.to_string()),
+                },
+                // What wt recorded for the row could not be read: the
+                // branch may be one it has no claim to.
+                Err(error) => {
+                    kept_branch = Some(format!(
+                        "kept branch {}: could not check whether removal may delete it: {error}",
+                        row.target.branch
+                    ))
+                }
             }
         } else if backend == BackendKind::Rift && !row.target.branch.is_empty() {
             deleted_branch = true;
@@ -1972,6 +1990,7 @@ impl LifecycleService {
         RemoveResult {
             removed: true,
             deleted_branch,
+            kept_branch,
             destroyed_stage,
             warnings,
         }
@@ -3358,6 +3377,66 @@ impl LifecycleService {
             .checked("rift gc")
             .map_err(|source| process_error("reclaim Rift clone storage", main, source))?;
         Ok(())
+    }
+
+    /// Why removal keeps the branch `row`'s checkout is on instead of
+    /// deleting it, as the line to print, or `None` to delete it. Every
+    /// removal (CLI, TUI, cleanup, background job) asks here.
+    ///
+    /// A branch wt has no claim to is never deleted, `force` or not: the
+    /// configured trunk, production branch or a kept-fresh base, origin's
+    /// default branch, or one another worktree has checked out. A checkout
+    /// that left the branch wt made it for (`gh pr close --delete-branch`
+    /// switches it to the default branch) keeps its branch unless forced.
+    pub async fn kept_branch(
+        &self,
+        row: &WorktreeRecord,
+        force: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>, LifecycleError> {
+        let branch = row.target.branch.as_str();
+        if branch.is_empty() {
+            return Ok(None);
+        }
+        let kept = |why: String| Ok(Some(format!("kept branch {branch}: {why}")));
+        let named = |configured: &str| logical_base_branch(configured) == branch;
+        if named(&self.config.base_branch) {
+            return kept("it is the configured trunk ([branch] base)".into());
+        }
+        if self.config.production_branch.as_deref().is_some_and(named) {
+            return kept("it is the configured production branch ([branch] production)".into());
+        }
+        if self.config.keep_fresh.iter().any(|base| named(base)) {
+            return kept("it is a kept-fresh base ([branch] keep_fresh)".into());
+        }
+        let main = &self.config.main_clone;
+        if let Ok(head) = self
+            .checked_text(
+                main,
+                ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+                cancellation,
+                "read origin's default branch",
+            )
+            .await
+            && head.trim().strip_prefix("refs/remotes/origin/") == Some(branch)
+        {
+            return kept("it is the repository's default branch (origin/HEAD)".into());
+        }
+        let inventory = self.repository.inventory(cancellation).await?;
+        if let Some(other) = inventory
+            .iter()
+            .find(|other| other.target.branch == branch && other.target.path != row.target.path)
+        {
+            return kept(format!("{} has it checked out", other.target.slug()));
+        }
+        let (state, _) = self.read_owed(row.target.slug(), cancellation).await?;
+        let recorded = state.as_ref().and_then(wt_core::recorded_branch);
+        if !force && let Some(recorded) = recorded.filter(|recorded| *recorded != branch) {
+            return kept(format!(
+                "the checkout is on {branch}, not {recorded}, the branch wt made it for; force to delete it"
+            ));
+        }
+        Ok(None)
     }
 
     async fn delete_branch(
@@ -5768,6 +5847,7 @@ mod tests {
             branch_prefix: "michael".into(),
             base_branch: "main".into(),
             keep_fresh: Vec::new(),
+            production_branch: Some("production".into()),
             auto_regen_paths: Vec::new(),
             branch_id_pattern: r"([A-Z]+-\d+)".into(),
             slug_max_len: 50,
@@ -7791,6 +7871,165 @@ mod tests {
         let behind = format!("{pushed}~1");
         run(&runner, &path, &["update-ref", &pushed_ref, &behind]).await;
         assert_eq!(hazards(reverted).await, [unpushed_hazard(1)]);
+    }
+
+    /// Removal deletes the branch the checkout is on only when wt has a claim
+    /// to it. A checkout `gh pr close --delete-branch` switched to the trunk,
+    /// to the production branch or to origin's default branch keeps that
+    /// branch, forced or not; one on another branch than wt made it for keeps
+    /// it unless forced; an ordinary row's branch goes.
+    #[tokio::test]
+    async fn removal_never_deletes_a_branch_wt_has_no_claim_to() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let remote = scratch.path().join("origin.git");
+        run(
+            &runner,
+            scratch.path(),
+            &["init", "--bare", remote.to_str().unwrap()],
+        )
+        .await;
+        run(
+            &runner,
+            &main,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        run(&runner, &main, &["branch", "production"]).await;
+        run(&runner, &main, &["branch", "release"]).await;
+        run(&runner, &main, &["push", "origin", "main", "release"]).await;
+        run(
+            &runner,
+            &main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/release",
+            ],
+        )
+        .await;
+        let remove = |branch: &'static str, onto: Option<&'static str>, force: bool| {
+            let (service, runner, cancellation, main) = (&service, &runner, &cancellation, &main);
+            async move {
+                let mut target = linked(service, branch).await;
+                let path = PathBuf::from(&target.path);
+                if let Some(onto) = onto {
+                    run(
+                        runner,
+                        &path,
+                        &["checkout", "-q", "--ignore-other-worktrees", onto],
+                    )
+                    .await;
+                    target.branch = onto.into();
+                }
+                let result = service
+                    .remove(
+                        &target,
+                        RemoveOptions {
+                            delete_branch: true,
+                            force,
+                            ..RemoveOptions::default()
+                        },
+                        cancellation,
+                    )
+                    .await
+                    .unwrap();
+                assert!(result.removed);
+                let exists = |name: &str| {
+                    let name = format!("refs/heads/{name}");
+                    let main = main.to_path_buf();
+                    async move {
+                        let mut spec = CommandSpec::new("git").args([
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            name.as_str(),
+                        ]);
+                        spec.cwd = Some(main);
+                        runner
+                            .run(spec, &CancellationToken::new())
+                            .await
+                            .unwrap()
+                            .status
+                            .success()
+                    }
+                };
+                (result, exists(onto.unwrap_or(branch)).await)
+            }
+        };
+        let (result, kept) = remove("michael/ENG-41-trunk", Some("main"), false).await;
+        assert!(kept && !result.deleted_branch);
+        assert_eq!(
+            result.kept_branch.as_deref(),
+            Some("kept branch main: it is the configured trunk ([branch] base)")
+        );
+        let (result, kept) = remove("michael/ENG-42-production", Some("production"), true).await;
+        assert!(kept, "force never deletes a protected branch");
+        assert_eq!(
+            result.kept_branch.as_deref(),
+            Some(
+                "kept branch production: it is the configured production branch ([branch] production)"
+            )
+        );
+        let (result, kept) = remove("michael/ENG-43-default", Some("release"), true).await;
+        assert!(kept);
+        assert_eq!(
+            result.kept_branch.as_deref(),
+            Some("kept branch release: it is the repository's default branch (origin/HEAD)")
+        );
+        let (result, kept) = remove("michael/ENG-44-plain", None, false).await;
+        assert!(!kept && result.deleted_branch && result.kept_branch.is_none());
+        fixture_off_branch(&service, &runner, &cancellation).await;
+    }
+
+    /// A checkout on another branch than the one wt recorded for the row
+    /// keeps that branch unless the removal is forced.
+    async fn fixture_off_branch(
+        service: &LifecycleService,
+        runner: &ProcessRunner,
+        cancellation: &CancellationToken,
+    ) {
+        for force in [false, true] {
+            let recorded = if force {
+                "michael/ENG-46-forced"
+            } else {
+                "michael/ENG-45-recorded"
+            };
+            let side = if force { "side-forced" } else { "side" };
+            let mut target = linked(service, recorded).await;
+            let path = PathBuf::from(&target.path);
+            let slug = target.slug().to_owned();
+            service
+                .mutate_store(cancellation, move |store| {
+                    store.set_slug_branch(&slug, recorded)
+                })
+                .await
+                .unwrap();
+            run(runner, &path, &["checkout", "-q", "-b", side]).await;
+            target.branch = side.into();
+            let result = service
+                .remove(
+                    &target,
+                    RemoveOptions {
+                        delete_branch: true,
+                        force,
+                        ..RemoveOptions::default()
+                    },
+                    cancellation,
+                )
+                .await
+                .unwrap();
+            if force {
+                assert!(result.deleted_branch, "{result:?}");
+            } else {
+                assert_eq!(
+                    result.kept_branch.as_deref(),
+                    Some(format!(
+                        "kept branch side: the checkout is on side, not {recorded}, the branch wt made it for; force to delete it"
+                    ).as_str())
+                );
+            }
+        }
     }
 
     /// A branch pushed with one commit of its own and rebased onto a trunk

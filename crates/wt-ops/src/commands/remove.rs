@@ -186,6 +186,9 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
             if result.deleted_branch {
                 println!("✓ deleted branch {}", record.target.branch);
             }
+            if let Some(kept) = &result.kept_branch {
+                println!("✓ {kept}");
+            }
             for warning in result.warnings {
                 eprintln!("warning: {warning}");
             }

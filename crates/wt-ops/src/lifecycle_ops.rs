@@ -244,6 +244,10 @@ pub struct RemovalPlan {
     pub row: WorktreeRecord,
     pub landed: bool,
     pub hazards: Vec<String>,
+    /// What removal will do with the branch instead of deleting it, without
+    /// force (`kept branch main: ...`). Shown with the hazards; a removal
+    /// reads it again when it gets there.
+    pub branch_note: Option<String>,
     pub destroy_stage: bool,
     pub revision: wt_lifecycle::RemovalRevision,
     pub removed_snapshot: wt_store::RemovedWorktree,
@@ -1140,10 +1144,20 @@ async fn plan_row(
             && crate::commands::remove::is_our_stage_deployed(&stage_path, &stage, &prefix)
     })
     .await?;
+    let branch_note = lifecycle
+        .kept_branch(&row, false, &ctx.cancellation)
+        .await
+        .unwrap_or_else(|error| {
+            Some(format!(
+                "kept branch {}: could not check whether removal may delete it: {error}",
+                row.target.branch
+            ))
+        });
     Ok(RemovalPlan {
         row,
         landed,
         hazards,
+        branch_note,
         destroy_stage,
         revision,
         removed_snapshot,
@@ -2743,6 +2757,7 @@ mod tests {
         RemovalPlan {
             landed: true,
             hazards: Vec::new(),
+            branch_note: None,
             destroy_stage: false,
             revision: wt_lifecycle::RemovalRevision {
                 key: wt_core::worktree_target_key(&row.target),

@@ -421,6 +421,7 @@ pub async fn execute_with_shutdown(
             if plan.destroy_stage {
                 lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
             }
+            lines.extend(plan.branch_note.clone());
             if let Some(warning) = plans.warning {
                 lines.push(warning);
             }
@@ -500,6 +501,7 @@ pub async fn execute_with_shutdown(
                 if plan.destroy_stage {
                     lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
                 }
+                lines.extend(plan.branch_note.clone());
                 if let Some(warning) = warning {
                     lines.push(warning);
                 }

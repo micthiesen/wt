@@ -1115,6 +1115,16 @@ async fn execute_job(
             &ctx.cancellation,
         )
         .await?;
+    if let Some(kept) = &removed.kept_branch {
+        println!("{kept}");
+        tracing::info!(
+            target: "wt_attention",
+            event_channel = "attention",
+            event_source = key,
+            event_text = %format!("Removal {kept}"),
+            "background removal kept the branch"
+        );
+    }
     // Past the commit point, leftovers (such as an undeletable quarantine)
     // are warnings: the removal succeeded and has nothing to retry.
     for warning in removed.warnings {
