@@ -28,6 +28,7 @@ MAX_NOTES = 3500
 MAX_TITLE = 72
 MAX_COMMIT_TEXT = 60_000
 FALLBACK_MODEL = "gpt-4o"
+MODEL_ATTEMPTS = 3
 
 INSTRUCTIONS = """You write release notes for wt, a terminal application and CLI for managing Git \
 worktrees and the AI agent sessions working in them. You are given every commit message since \
@@ -125,17 +126,19 @@ def request(url: str, key: str, payload: dict | None = None) -> dict:
         raise RuntimeError(f"{type(error).__name__} from {url.removeprefix(API)}") from None
 
 
-def pick_model(listing: dict) -> str:
-    """The newest general model the key can use: the highest plain gpt-N or
+def ranked_models(listing: dict) -> list[str]:
+    """The general models the key can use, newest first: every plain gpt-N or
     gpt-N.M, so a retired default cannot break a release years on."""
-    best = None
+    found = []
     for entry in listing.get("data", []):
         match = re.fullmatch(r"gpt-(\d+)(?:\.(\d+))?", str(entry.get("id", "")))
         if match:
-            version = (int(match[1]), int(match[2] or 0))
-            if best is None or version > best[0]:
-                best = (version, entry["id"])
-    return best[1] if best else FALLBACK_MODEL
+            found.append(((int(match[1]), int(match[2] or 0)), entry["id"]))
+    return [name for _, name in sorted(found, reverse=True)] or [FALLBACK_MODEL]
+
+
+def pick_model(listing: dict) -> str:
+    return ranked_models(listing)[0]
 
 
 RULE = re.compile(r"(?m)^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*$")
@@ -174,21 +177,41 @@ def checked(answer: object) -> dict:
 
 def summarized(release: str, previous: str | None, commits: list[dict], env, transport=request) -> dict:
     key = env["OPENAI_API_KEY"]
-    model = env.get("RELEASE_NOTES_MODEL") or pick_model(transport(f"{API}/models", key))
+    if env.get("RELEASE_NOTES_MODEL"):
+        models = [env["RELEASE_NOTES_MODEL"]]
+    else:
+        listing = transport(f"{API}/models", key)
+        models = ranked_models(listing)[:MODEL_ATTEMPTS]
+        # Which names the key lists decides the choice; they are public names.
+        seen = sorted(str(entry.get("id", "")) for entry in listing.get("data", [])
+                      if str(entry.get("id", "")).startswith("gpt-"))
+        print(f"release notes: the key lists {', '.join(seen) or 'no gpt model'}", file=sys.stderr)
     log = "\n\n".join(f"{commit['subject']}\n{commit['body']}".strip() for commit in commits)
     span = f"{previous} to {release}" if previous else release
-    reply = transport(f"{API}/chat/completions", key, {
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": INSTRUCTIONS},
-            # The newest commits, and the release commit's own summary, are last.
-            {"role": "user", "content": f"Commits from {span}, oldest first:\n\n{log[-MAX_COMMIT_TEXT:]}"},
-        ],
-    })
-    result = checked(json.loads(reply["choices"][0]["message"]["content"]))
-    print(f"release notes summarized by {model}", file=sys.stderr)
-    return result
+    # The newest listed model may be one this key cannot call, or one that
+    # answers in a shape the check refuses: the next newest is asked then.
+    for attempt, model in enumerate(models):
+        try:
+            reply = transport(f"{API}/chat/completions", key, {
+                "model": model,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": INSTRUCTIONS},
+                    # The newest commits, and the release commit's own summary, are last.
+                    {"role": "user",
+                     "content": f"Commits from {span}, oldest first:\n\n{log[-MAX_COMMIT_TEXT:]}"},
+                ],
+            })
+            result = checked(json.loads(reply["choices"][0]["message"]["content"]))
+        except Exception as error:  # noqa: BLE001
+            if attempt + 1 == len(models):
+                raise
+            print(f"release notes: {model} gave no usable summary ({type(error).__name__}: {error}); "
+                  "asking the next newest", file=sys.stderr)
+            continue
+        print(f"release notes summarized by {model}", file=sys.stderr)
+        return result
+    raise ValueError("no model to ask")
 
 
 def release_notes(release: str, build: str, env, transport=request) -> dict:
