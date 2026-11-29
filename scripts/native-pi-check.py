@@ -171,7 +171,7 @@ def main():
         wait(lambda: b"Returned from session" in screen.text(), "return from F12")
         os.write(terminal, b";")
         wait(lambda: b"sessions" in screen.text().lower() and first[:8].encode() in screen.text()
-             and b"waiting" in screen.text(), "Pi session picker")
+             and b"finished" in screen.text(), "Pi session picker")
         os.write(terminal, b"\r")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-pi", "picker attaches exact live Pi")
         assert identity("bench-000") == first, "picker replaced the existing Pi conversation"
