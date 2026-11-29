@@ -208,7 +208,7 @@ impl ClaudeHarness {
             read_session_summaries(&self.paths.home, &request.worktree_path, &ids)
                 .into_iter()
                 .collect();
-        let entries = build_claude_session_entries(
+        let mut entries = build_claude_session_entries(
             &request.slug,
             &request.worktree_path,
             &unique.iter().flatten().cloned().collect::<Vec<_>>(),
@@ -217,6 +217,34 @@ impl ClaudeHarness {
             &registry_status,
             &summaries,
         );
+        // A slot whose Claude was killed before its first prompt has no
+        // conversation to list, but it ran: it is shown as not running, and
+        // F12 starts it again on the same id.
+        for name in &unique {
+            if entries.iter().any(|entry| &entry.name == name) {
+                continue;
+            }
+            let launched = claude_session_id(
+                &super::lifecycle::canonical(&request.worktree_path),
+                name.as_deref(),
+            );
+            if self.process_gone(request, &launched, name).is_some() {
+                let tail = tails
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| super::SessionTail::empty(name.clone()));
+                entries.push(super::names::ClaudeSessionPickerEntry {
+                    name: name.clone(),
+                    session_id: claude_session_id(&request.worktree_path, name.as_deref()),
+                    is_live: false,
+                    state: crate::derive_session_state(&tail, false, None),
+                    last_entry_ms: None,
+                    queued: 0,
+                    summary: None,
+                    session_summary: None,
+                });
+            }
+        }
         Ok(entries
             .into_iter()
             .map(|entry| {
@@ -319,9 +347,48 @@ impl ClaudeHarness {
                         name.clone(),
                     )
                 });
-                super::state::classify(None, None, tmux_live, &tail)
+                // The slot's tmux session may outlive its Claude (a window a
+                // person opened keeps it): a process seen to be gone is not
+                // running, whatever tmux still holds.
+                let gone = tmux_live
+                    .then(|| self.process_gone(request, &launched, name))
+                    .flatten();
+                let mut state =
+                    super::state::classify(None, None, tmux_live && gone.is_none(), &tail);
+                if let (Some(true), wt_core::session_state::Activity::Exited { mid_turn }) =
+                    (gone, &mut state.activity)
+                {
+                    *mid_turn = true;
+                }
+                state
             }
         }
+    }
+
+    /// Whether the slot's Claude is known to be gone, with no live registry
+    /// entry: an entry for the slot a dead process left (`kill -9`), or the
+    /// slot conversation's hook snapshot naming a dead pid that never
+    /// recorded its end. `Some(true)` when it died mid-turn.
+    fn process_gone(
+        &self,
+        request: &DiscoveryRequest,
+        launched: &str,
+        name: &Option<String>,
+    ) -> Option<bool> {
+        let hook_dir = super::hooks::hook_state_dir(&self.paths.cache_dir);
+        let turn_open = |session: &str| {
+            super::hooks::read_snapshot(&hook_dir, session).is_some_and(|hooks| hooks.turn_open)
+        };
+        let dead = super::registry::read_dead_registry(&self.paths.sessions_dir());
+        let cwd = super::lifecycle::canonical(&request.worktree_path);
+        let tmux_name = claude_tmux_name(&request.slug, name.as_deref());
+        match live_entry_for(&dead, &cwd, launched, &tmux_name, name.is_none()) {
+            Ok(Some(entry)) => return Some(turn_open(&entry.session_id)),
+            Err(()) => return Some(false),
+            Ok(None) => {}
+        }
+        let hooks = super::hooks::read_snapshot(&hook_dir, launched)?;
+        (hooks.ended.is_none() && !super::registry::pid_alive(hooks.pid)).then_some(hooks.turn_open)
     }
 
     /// The state of a slot's live Claude Code process, read the one way the
@@ -448,6 +515,112 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// A slot whose tmux session outlives its Claude (a window a person
+    /// opened keeps it) reads as not running at once: by the entry the dead
+    /// process left, or without one, by its hook snapshot's dead pid, and
+    /// as gone mid-turn when that snapshot had a turn open.
+    #[test]
+    fn a_killed_claude_in_a_live_tmux_session_is_not_running() {
+        use wt_core::session_state::Activity;
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        for (left_entry, mid_turn) in [(true, false), (false, false), (false, true)] {
+            let tmp = tempdir().unwrap();
+            let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+            let harness = ClaudeHarness::new(paths.clone());
+            let worktree = tmp.path().join("repo-a");
+            fs::create_dir_all(&worktree).unwrap();
+            let cwd = fs::canonicalize(&worktree).unwrap();
+            let own = claude_session_id(&cwd, None);
+            let transcript = session_jsonl_path(&paths.home, &cwd, &own);
+            fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            fs::write(
+                &transcript,
+                "{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"end_turn\"}}\n",
+            )
+            .unwrap();
+            let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
+            let record = |event: serde_json::Value| {
+                super::super::hooks::record(&dir, event.to_string().as_bytes(), dead, 1).unwrap();
+            };
+            record(
+                serde_json::json!({"hook_event_name": "SessionStart", "session_id": own, "source": "startup"}),
+            );
+            if mid_turn {
+                record(
+                    serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": own}),
+                );
+            }
+            if left_entry {
+                fs::create_dir_all(paths.sessions_dir()).unwrap();
+                fs::write(
+                    paths.sessions_dir().join(format!("{dead}.json")),
+                    serde_json::json!({"pid": dead, "sessionId": own, "cwd": cwd,
+                        "name": "repo-a", "status": "idle", "startedAt": 1, "updatedAt": 2})
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let request = DiscoveryRequest {
+                slug: "repo-a".into(),
+                worktree_path: cwd.clone(),
+                live_session_id: None,
+            };
+            let found = harness.discover(&request, &["repo-a".into()]).unwrap();
+            let state = found
+                .iter()
+                .find(|s| s.extras.managed_name.is_none())
+                .and_then(|s| s.extras.session_state.clone())
+                .unwrap();
+            assert_eq!(
+                state.activity,
+                Activity::Exited { mid_turn },
+                "entry left: {left_entry}"
+            );
+        }
+    }
+
+    /// A slot killed before its first prompt has no transcript, and its
+    /// dead tmux slot is not live: it is still listed, as not running, so
+    /// the row shows it and F12 starts it again.
+    #[test]
+    fn a_slot_killed_before_its_first_prompt_is_listed_as_not_running() {
+        use wt_core::session_state::Activity;
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let tmp = tempdir().unwrap();
+        let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        let harness = ClaudeHarness::new(paths.clone());
+        let worktree = tmp.path().join("repo-a");
+        fs::create_dir_all(&worktree).unwrap();
+        let cwd = fs::canonicalize(&worktree).unwrap();
+        let request = DiscoveryRequest {
+            slug: "repo-a".into(),
+            worktree_path: cwd.clone(),
+            live_session_id: None,
+        };
+        let primary = || {
+            harness
+                .discover(&request, &[])
+                .unwrap()
+                .into_iter()
+                .find(|s| s.extras.managed_name.is_none())
+        };
+        assert!(primary().is_none(), "a slot that never ran is not listed");
+        let own = claude_session_id(&cwd, None);
+        let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
+        let start = serde_json::json!({"hook_event_name": "SessionStart", "session_id": own, "source": "startup"});
+        super::super::hooks::record(&dir, start.to_string().as_bytes(), dead, 1).unwrap();
+        let listed = primary().expect("the killed slot is listed");
+        assert_eq!(listed.session_id, own);
+        assert_eq!(
+            listed.extras.session_state.unwrap().activity,
+            Activity::Exited { mid_turn: false }
+        );
+    }
 
     /// `/clear` stamps the registry `busy` with no prompt, ends the old
     /// conversation, renames the entry and stamps `idle`. Read anywhere in

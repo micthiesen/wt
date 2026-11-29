@@ -555,10 +555,17 @@ pub fn record(dir: &Path, input: impl Read, pid: u32, now: i64) -> std::io::Resu
     fs::create_dir_all(dir)?;
     let _lock = FileLock::take(&dir.join(format!("{session_id}.lock")))?;
     let path = dir.join(format!("{session_id}.json"));
-    let mut snapshot = fs::read(&path)
+    let stored = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<HookSnapshot>(&bytes).ok())
-        .filter(|snapshot| snapshot.session_id == session_id && snapshot.pid == pid)
+        .filter(|snapshot| snapshot.session_id == session_id);
+    // This conversation's last process stopped a turn and recorded what it
+    // left: a new process resuming it starts with none of that running.
+    let earlier_known = stored
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.pid != pid && snapshot.pending.is_some());
+    let mut snapshot = stored
+        .filter(|snapshot| snapshot.pid == pid)
         .unwrap_or_else(|| HookSnapshot {
             session_id: session_id.to_owned(),
             pid,
@@ -579,6 +586,21 @@ pub fn record(dir: &Path, input: impl Read, pid: u32, now: i64) -> std::io::Resu
         && str_field(&event, "source") == Some("startup")
         && !str_field(&event, "cwd").is_some_and(|cwd| scheduled_tasks_empty(Path::new(cwd)));
     apply(&mut snapshot, &event, now, ended.as_deref(), restorable);
+    // Resumed in a new process (`claude --resume`, as wt relaunches a slot):
+    // background tasks and session crons die with the process that made
+    // them, so pending work is known again when the conversation's last
+    // stop recorded it and the checkout keeps no durable scheduled tasks.
+    if event_name == "SessionStart"
+        && str_field(&event, "source") == Some("resume")
+        && ended.is_none()
+        && earlier_known
+        && str_field(&event, "cwd").is_some_and(|cwd| scheduled_tasks_empty(Path::new(cwd)))
+    {
+        snapshot.pending = Some(HookPending {
+            at: now,
+            ..HookPending::default()
+        });
+    }
     write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
     if event_name == "SessionEnd" {
         let _ = fs::remove_file(dir.join(format!("{session_id}.lock")));
@@ -856,6 +878,80 @@ mod tests {
             .map(|wake| wake.id.as_deref())
             .collect::<Vec<_>>();
         assert_eq!(ids, [Some("c2")]);
+    }
+
+    /// A conversation resumed in a new process (wt relaunching a killed
+    /// slot) starts with nothing pending when its last process recorded a
+    /// stop and the checkout has no durable scheduled tasks; a `/resume`
+    /// inside a running process, a conversation never seen stopping, or a
+    /// checkout whose tasks may be restored stays unknown.
+    #[test]
+    fn a_resume_in_a_new_process_knows_it_has_nothing_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("checkout");
+        fs::create_dir_all(&cwd).unwrap();
+        let state = dir.path().join("state");
+        let event = |name: &str, extra: Value| {
+            let mut event = json!({"hook_event_name": name, "session_id": "s1", "cwd": cwd});
+            event
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            event
+        };
+        let resume = |pid: u32| {
+            record(
+                &state,
+                event("SessionStart", json!({"source": "resume"}))
+                    .to_string()
+                    .as_bytes(),
+                pid,
+                50,
+            )
+            .unwrap();
+            read_snapshot(&state, "s1").unwrap().pending
+        };
+        // Never seen stopping: unknown.
+        assert!(resume(7).is_none());
+        record(
+            &state,
+            event("UserPromptSubmit", json!({})).to_string().as_bytes(),
+            7,
+            60,
+        )
+        .unwrap();
+        record(
+            &state,
+            event(
+                "Stop",
+                json!({"background_tasks": [], "session_crons": [{"id": "c1", "recurring": true}]}),
+            )
+            .to_string()
+            .as_bytes(),
+            7,
+            70,
+        )
+        .unwrap();
+        // Process 7 was killed; process 8 resumes the conversation.
+        let pending = resume(8).expect("known after a restart");
+        assert!(pending.wakes.is_empty() && pending.shells == 0);
+        // Durable tasks may come back with it.
+        fs::create_dir_all(cwd.join(".claude")).unwrap();
+        fs::write(
+            cwd.join(".claude/scheduled_tasks.json"),
+            r#"{"tasks": [{"id": "d"}]}"#,
+        )
+        .unwrap();
+        record(
+            &state,
+            event("Stop", json!({"background_tasks": [], "session_crons": []}))
+                .to_string()
+                .as_bytes(),
+            8,
+            80,
+        )
+        .unwrap();
+        assert!(resume(9).is_none());
     }
 
     /// `/clear` ends one conversation and starts another in the same

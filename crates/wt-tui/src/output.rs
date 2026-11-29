@@ -290,7 +290,11 @@ impl Model {
                             "{label} · {} / {} · {}{position}",
                             session.harness,
                             session.name,
-                            crate::session_state::words(&session.session(), None)
+                            crate::session_state::words_live(
+                                &session.session(),
+                                session.live,
+                                None
+                            )
                         ),
                         output,
                         identity,

@@ -111,6 +111,32 @@ pub fn legend() -> Vec<(SessionState, &'static str)> {
     ]
 }
 
+/// [`words`], for a session whose process is running: a state wt cannot
+/// read says the session is live and why the rest is not known, as
+/// `live · conversation not identified`.
+pub fn words_live(state: &SessionState, live: bool, now_ms: Option<i64>) -> String {
+    let Activity::Unknown { why } = &state.activity else {
+        return words(state, now_ms);
+    };
+    if !live {
+        return words(state, now_ms);
+    }
+    let reason = match (why, &state.pending) {
+        (
+            _,
+            Pending::Unknown {
+                why: PendingUnknown::NoHooks,
+            },
+        ) => "launched without wt's hooks",
+        (UnknownWhy::NotRead, _) => "state not known yet",
+        (UnknownWhy::Unproven, _) => "conversation not identified",
+        (UnknownWhy::Unrecognized, _) => "status not recognized",
+        (UnknownWhy::Unsupported, _) => "state not reported",
+        (UnknownWhy::Ambiguous, _) => "the evidence disagrees",
+    };
+    format!("live · {reason}")
+}
+
 /// An OpenCode session's typed state with what the board read of its
 /// input prompt (`asking`: a prompt waits on you; `unknown`: the prompt
 /// was not read), so the typed state says what the slot word says.
@@ -419,6 +445,28 @@ mod tests {
         read.as_of = Some(NOW - 5 * 60_000);
         assert_eq!(words(&read, Some(NOW)), "finished · as of 5m ago");
         assert_eq!(words(&read, None), "finished");
+    }
+
+    #[test]
+    fn a_running_session_wt_cannot_read_says_it_is_live() {
+        let unknown = |why| SessionState {
+            activity: Activity::Unknown { why },
+            ..legacy(Some("working"), true, true, 0)
+        };
+        assert_eq!(
+            words_live(&unknown(UnknownWhy::Unproven), true, None),
+            "live · conversation not identified"
+        );
+        assert_eq!(
+            words_live(&unknown(UnknownWhy::NotRead), true, None),
+            "live · state not known yet"
+        );
+        assert_eq!(
+            words_live(&unknown(UnknownWhy::NotRead), false, None),
+            "state not read yet"
+        );
+        let working = legacy(Some("working"), true, true, 0);
+        assert_eq!(words_live(&working, true, None), "working");
     }
 
     #[test]

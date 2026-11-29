@@ -33,6 +33,17 @@ pub struct RegistrySession {
 }
 
 pub fn read_registry(sessions_dir: &Path) -> Vec<RegistrySession> {
+    read_entries(sessions_dir, true)
+}
+
+/// The entries a process that is gone left behind (`kill -9`, a crash):
+/// Claude Code removes its own on a clean exit, and another Claude may
+/// prune them later.
+pub fn read_dead_registry(sessions_dir: &Path) -> Vec<RegistrySession> {
+    read_entries(sessions_dir, false)
+}
+
+fn read_entries(sessions_dir: &Path, alive: bool) -> Vec<RegistrySession> {
     let Ok(entries) = fs::read_dir(sessions_dir) else {
         return Vec::new();
     };
@@ -114,7 +125,7 @@ pub fn read_registry(sessions_dir: &Path) -> Vec<RegistrySession> {
             updated_at: value.get("updatedAt").and_then(Value::as_i64).unwrap_or(0),
             extra,
         };
-        if session.pid == 0 || !pid_alive(session.pid) {
+        if session.pid == 0 || pid_alive(session.pid) != alive {
             continue;
         }
         sessions.push(session);

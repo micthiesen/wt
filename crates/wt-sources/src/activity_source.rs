@@ -228,6 +228,7 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
     activity.sort_by_key(|event| event.at_ms);
     dedupe_repeats(&mut activity);
     let attention = attention_from_activity(&activity);
+    activity.retain(|event| event.channel != RESOLVED_CHANNEL);
     if activity.len() > MAX_ACTIVITY {
         activity.drain(..activity.len() - MAX_ACTIVITY);
     }
@@ -404,16 +405,26 @@ fn plain_error_text(fields: &Value) -> Option<String> {
     })
 }
 
+/// The channel of an event that takes earlier attention lines off the feed:
+/// those from its source whose text starts with its text, once what they
+/// reported is over (a failed pane running again).
+pub(crate) const RESOLVED_CHANNEL: &str = "resolved";
+
 fn attention_from_activity(activity: &[ActivityLine]) -> Vec<AttentionLine> {
-    let mut attention = activity
-        .iter()
-        .filter(|event| event.channel == "attention" || event.level == "ERROR")
-        .map(|event| AttentionLine {
-            at_ms: event.at_ms,
-            source: event.source.clone(),
-            text: event.text.clone(),
-        })
-        .collect::<Vec<_>>();
+    let mut attention = Vec::<AttentionLine>::new();
+    for event in activity {
+        if event.channel == RESOLVED_CHANNEL {
+            attention.retain(|line| {
+                !(line.source == event.source && line.text.starts_with(&event.text))
+            });
+        } else if event.channel == "attention" || event.level == "ERROR" {
+            attention.push(AttentionLine {
+                at_ms: event.at_ms,
+                source: event.source.clone(),
+                text: event.text.clone(),
+            });
+        }
+    }
     collapse_repeats(&mut attention);
     if attention.len() > MAX_ATTENTION {
         attention.drain(..attention.len() - MAX_ATTENTION);
@@ -536,6 +547,40 @@ mod tests {
         let event = parse_app_log_line(line).unwrap();
         assert_eq!(event.source, "wt");
         assert_eq!(event.text, "fetched git origin (87ms)");
+    }
+
+    #[test]
+    fn a_resolved_failure_leaves_the_attention_feed() {
+        let line = |at_ms, channel: &str, source: &str, text: &str| ActivityLine {
+            at_ms,
+            level: "WARN".into(),
+            channel: channel.into(),
+            source: source.into(),
+            text: text.into(),
+        };
+        let attention = attention_from_activity(&[
+            line(
+                1,
+                "attention",
+                "bravo",
+                "Terminal command failed. F12 starts it again.",
+            ),
+            line(
+                2,
+                "attention",
+                "echo",
+                "Terminal command failed. F12 starts it again.",
+            ),
+            line(3, RESOLVED_CHANNEL, "bravo", "Terminal command failed."),
+            line(4, "attention", "bravo", "something else"),
+        ]);
+        assert_eq!(
+            attention
+                .iter()
+                .map(|line| (line.source.as_str(), line.at_ms))
+                .collect::<Vec<_>>(),
+            [("echo", 2), ("bravo", 4)]
+        );
     }
 
     #[test]

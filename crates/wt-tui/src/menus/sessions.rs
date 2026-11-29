@@ -270,7 +270,7 @@ fn session_row_label(
     live: bool,
 ) -> String {
     let status = if live {
-        crate::session_state::words(state, None)
+        crate::session_state::words_live(state, true, None)
     } else {
         "not running".to_owned()
     };
@@ -664,7 +664,7 @@ mod tests {
         );
         assert_eq!(
             session_row_label(HarnessId::Codex, "abc", &state(None, true), true),
-            "Codex / abc · state not read yet"
+            "Codex / abc · live · state not known yet"
         );
         assert_eq!(
             session_row_label(HarnessId::Opencode, "abc", &state(None, false), false),

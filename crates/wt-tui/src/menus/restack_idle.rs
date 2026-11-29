@@ -116,7 +116,7 @@ fn blocking(kept: KeptReason) -> String {
         KeptReason::Errored => "stopped on an error".into(),
         KeptReason::Exited => "is not running".into(),
         KeptReason::Unknown | KeptReason::Attached | KeptReason::Draft => {
-            "is in an unknown state".into()
+            "is live, its state not known".into()
         }
     }
 }
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].members[0].key, "quiet");
         assert!(
-            lines.contains(&"Keep solo: an agent is in an unknown state".to_owned()),
+            lines.contains(&"Keep solo: an agent is live, its state not known".to_owned()),
             "{lines:?}"
         );
         assert!(

@@ -421,19 +421,29 @@ pub(super) async fn prepare_selected(
         let wanted_id = wanted_id.expect("validated above");
         let exact = discovered
             .iter()
-            .find(|session| session.session_id == wanted_id)
-            .ok_or_else(|| {
-                crate::host_errors::stale(format!(
+            .find(|session| session.session_id == wanted_id);
+        // A Claude slot's own conversation is always there to start: one
+        // killed before its first prompt left no transcript, and Claude Code
+        // takes `--session-id` again for an id that never wrote one.
+        let own_slot = selection.harness == HarnessId::Claude
+            && Some(wanted_id) == expected_claude_id.as_deref();
+        match exact {
+            None if own_slot => {}
+            None => {
+                return Err(crate::host_errors::stale(format!(
                     "selected {:?} conversation {wanted_id} is no longer available",
                     selection.harness
-                ))
-            })?;
-        if selection.harness == HarnessId::Claude
-            && exact.extras.managed_name.as_deref() != managed_name
-        {
-            return Err(crate::host_errors::stale(
-                "selected Claude conversation no longer matches its managed name",
-            ));
+                )));
+            }
+            Some(exact)
+                if selection.harness == HarnessId::Claude
+                    && exact.extras.managed_name.as_deref() != managed_name =>
+            {
+                return Err(crate::host_errors::stale(
+                    "selected Claude conversation no longer matches its managed name",
+                ));
+            }
+            Some(_) => {}
         }
     }
 

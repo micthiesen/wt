@@ -1074,7 +1074,15 @@ and the conversation is resumed when it exists (`--resume`), started when it
 does not (`--session-id`). The dead pane's error output is not kept on screen;
 it is in `<cache>/sessions/<slot>.err`. `Enter` on a dead pane's crash screen
 retries the same way. A slot whose every pane is dead is not live for the
-board, `C`, `S`, `wt fleet` or `wt agent ls`.
+board, `C`, `S`, `wt fleet` or `wt agent ls`. A slot whose Claude died while a
+window you opened keeps its tmux session reads `not running` at once (from the
+registry entry or hook record the dead process left). A slot killed before its
+first prompt starts again on the same conversation id, which Claude Code
+accepts while no transcript exists. A conversation resumed in a new process
+reads as having nothing pending when its last turn's stop was recorded and the
+checkout keeps no durable scheduled tasks: background work and session crons
+end with the process that made them. The attention line `Terminal command
+failed.` leaves the feed once that pane runs again or is gone.
 
 While session entry waits for a host, `Esc` cancels that connection attempt.
 Navigation or another session request also cancels the wait. A cancelled remote

@@ -763,7 +763,10 @@ fn session_spans(session: &SessionView) -> Spans {
             format!("{}  ", badges::harness_glyph(&session.harness)),
             theme::fg(color),
         ),
-        Span::styled(crate::session_state::words(&state, now), theme::fg(color)),
+        Span::styled(
+            crate::session_state::words_live(&state, session.live, now),
+            theme::fg(color),
+        ),
     ];
     if !session.name.is_empty() {
         spans.push(Span::styled(" · ", theme::dim()));

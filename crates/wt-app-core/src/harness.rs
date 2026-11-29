@@ -2182,6 +2182,130 @@ mod tests {
         result.unwrap();
     }
 
+    /// F12 on a slot whose Claude was killed before its first prompt: the
+    /// conversation the row names never wrote a transcript, and F12 starts
+    /// it again in the same slot on `--session-id`, through the same
+    /// preparation the TUI's F12 uses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn f12_restarts_a_claude_killed_before_its_first_prompt() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-killed-claude-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy(),
+        );
+        let bin = fixture._root.path().join("bin");
+        let calls = fixture._root.path().join("claude-args");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            bin.join("claude"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec /bin/sleep 30\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut app = AppHarness::new(&fixture.ctx);
+        app.service = app
+            .service
+            .clone()
+            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
+        let agent =
+            session_commands::resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
+                .await
+                .unwrap();
+        let launches = || {
+            fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let cancel = fixture.ctx.cancellation.clone();
+        let agent_pane = async || {
+            let panes = app.tmux.list_panes("one", &cancel).await.unwrap();
+            wt_harness::slots::agent_pane(&panes).cloned().unwrap()
+        };
+        let result: Result<()> = async {
+            agent_session(
+                &fixture.ctx,
+                &app,
+                &agent,
+                Some("one".into()),
+                SessionTarget::Harness,
+                Some(HarnessId::Claude),
+                None,
+            )
+            .await?;
+            for _ in 0..100 {
+                if launches().len() == 1 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let own = launches()[0]
+                .split_whitespace()
+                .skip_while(|arg| *arg != "--session-id")
+                .nth(1)
+                .context("a fresh slot starts on --session-id")?
+                .to_owned();
+            let pane = agent_pane().await.pid.context("pane pid")?;
+            let child = std::process::Command::new("pgrep")
+                .args(["-P", &pane.to_string()])
+                .output()?;
+            let claude = String::from_utf8_lossy(&child.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_owned)
+                .unwrap_or(pane.to_string());
+            std::process::Command::new("kill")
+                .args(["-9", &claude])
+                .status()?;
+            for _ in 0..100 {
+                if agent_pane().await.dead {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            anyhow::ensure!(agent_pane().await.dead, "the killed pane stayed live");
+            // What F12 on the row sends: the slot's own conversation.
+            let selection = wt_tui::SessionSelection {
+                key: Some("one".into()),
+                target: SessionTarget::Harness,
+                harness: HarnessId::Claude,
+                session_id: Some(own.clone()),
+                live_slot: None,
+                managed_name: None,
+                mode: wt_tui::SessionMode::Resume,
+                live: false,
+                seen_live: None,
+            };
+            session_commands::prepare_selected(&fixture.ctx, &app, agent.clone(), &selection, None)
+                .await?;
+            for _ in 0..100 {
+                if launches().len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let again = launches();
+            anyhow::ensure!(
+                again.len() == 2 && again[1].contains(&format!("--session-id {own}")),
+                "F12 did not start the slot again: {again:?}"
+            );
+            anyhow::ensure!(!agent_pane().await.dead, "the slot stayed dead");
+            Ok(())
+        }
+        .await;
+        app.tmux.kill_server(&cancel).await.unwrap();
+        fixture.close().await.unwrap();
+        result.unwrap();
+    }
+
     #[tokio::test]
     async fn pi_existing_attach_paths_reject_an_unowned_same_name_slot() {
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();

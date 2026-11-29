@@ -404,6 +404,11 @@ pub struct SessionSources {
     pub git: SourceHandle<Vec<WorktreeSnapshot>>,
 }
 
+/// The attention line for a pane whose command failed, and the prefix a
+/// resolving event names it by.
+const TERMINAL_FAILED: &str = "Terminal command failed. F12 starts an agent session again; open any session to read its error, Enter there retries, and its key returns to wt.";
+const TERMINAL_FAILED_PREFIX: &str = "Terminal command failed.";
+
 pub fn start(
     scope: &TaskScope,
     context: &AppContext,
@@ -511,13 +516,24 @@ fn spawn_inventory(
             match fetched {
                 Ok((sessions, panes)) => {
                     let now_failed = panes.iter().filter(|pane| pane.dead)
-                        .map(|pane| (pane.id.clone(), pane.pid)).collect::<BTreeSet<_>>();
-                    for pane in panes.iter().filter(|pane| pane.dead && !failed_panes.contains(&(pane.id.clone(), pane.pid))) {
+                        .map(|pane| (pane.id.clone(), pane.pid, pane.session_name.clone())).collect::<BTreeSet<_>>();
+                    for pane in panes.iter().filter(|pane| pane.dead && !failed_panes.contains(&(pane.id.clone(), pane.pid, pane.session_name.clone()))) {
                         tracing::warn!(target: "wt_attention",
                             event_channel = "attention",
                             event_source = %pane.session_name,
-                            event_text = "Terminal command failed. Open the session to inspect its error; Enter retries; the current session key returns to wt.",
+                            event_text = TERMINAL_FAILED,
                             "terminal command failed");
+                    }
+                    // A failed pane that runs again (F12, Enter) or is gone
+                    // takes its line off the attention feed.
+                    for (_, _, session) in failed_panes.difference(&now_failed) {
+                        if !now_failed.iter().any(|(_, _, failed)| failed == session) {
+                            tracing::info!(target: "wt_attention",
+                                event_channel = crate::activity_source::RESOLVED_CHANNEL,
+                                event_source = %session,
+                                event_text = TERMINAL_FAILED_PREFIX,
+                                "terminal command failure resolved");
+                        }
                     }
                     failed_panes = now_failed;
                     let inventory = running_session_inventory(sessions, &panes);

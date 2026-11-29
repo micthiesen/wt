@@ -252,11 +252,14 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
     if !survey.kept.is_empty() {
         lines.push(format!("Keeping {}", survey.kept_counts()));
         for (row, entry, kept) in &survey.kept {
-            lines.push(format!(
-                "Keep {}: {}",
-                session_name(row, entry),
-                kept_text(*kept)
-            ));
+            // A live session wt cannot read says so, and why.
+            let why = match kept {
+                KeptReason::Unknown => {
+                    crate::session_state::words_live(&entry.session(), true, None)
+                }
+                kept => kept_text(*kept).to_owned(),
+            };
+            lines.push(format!("Keep {}: {why}", session_name(row, entry)));
         }
     }
     if !survey.unread.is_empty() {
