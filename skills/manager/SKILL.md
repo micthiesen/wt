@@ -192,7 +192,8 @@ evidence; label theories, and verify a destructive remedy before proposing it.
   Recommend an order, flag risky ones (shared migrations, dependent branches),
   and name what to restack after each landing. A child PR whose base is its
   parent's branch merges into that branch, not trunk: after the parent lands,
-  have the child restacked before merging it.
+  have the child restacked before merging it. The person can restack every
+  idle stack at once with `S` in the TUI.
 
 ## Look up
 

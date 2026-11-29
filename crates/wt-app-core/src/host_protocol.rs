@@ -16,7 +16,9 @@ use wt_tui::{Board, UiAction, UiReply};
 /// 7: session pickers say whether a session's state is its live process's
 /// own status and whether a terminal is attached, and `CloseIdleSessions`
 /// carries the sessions an idle-close confirmation showed.
-pub const HOST_PROTOCOL: u32 = 7;
+/// 8: `RestackIdle` carries the stacks an idle-restack confirmation showed,
+/// with each row's head.
+pub const HOST_PROTOCOL: u32 = 8;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1853,3 +1853,52 @@ fn c_on_the_highlighted_board_option_takes_the_board() {
         Some("No idle agent sessions on the board; keeping 1 working")
     );
 }
+
+/// `S` opens its picker from the board in the same key, asks for fresh
+/// session and Git reads, `S S` takes the row's section, and Enter commits
+/// the stacks the confirmation listed with their heads.
+#[test]
+fn restacking_idle_stacks_goes_from_the_key_to_a_witnessed_commit() {
+    let mut shown = sessions(None);
+    {
+        let board = shown.test_data_mut();
+        let entry = &mut board.session_menus.get_mut("one").unwrap()[0];
+        entry.state = Some("Waiting".into());
+        entry.live_status = true;
+        board.rows[0].git.head_sha = Some("abc".into());
+        board.sections = vec![BoardSection {
+            key: "Work".into(),
+            title: "Work".into(),
+            folded: false,
+            rows: vec![0],
+        }];
+    }
+    let mut model = Model::default();
+    model.apply(shown);
+    model.reread = Default::default();
+    let shift = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::SHIFT);
+    assert_eq!(model.input(shift('S'), 20), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::Picker(_)));
+    assert_eq!(
+        std::mem::take(&mut model.reread),
+        crate::model::Reread::Domains(
+            [
+                (wt_core::Domain::Sessions, None),
+                (wt_core::Domain::Git, None)
+            ]
+            .into()
+        )
+    );
+    assert_eq!(model.input(shift('S'), 20), InputResult::Draw);
+    let Interaction::Confirm(confirm) = &model.interaction else {
+        panic!("the confirmation opens from the board")
+    };
+    assert_eq!(confirm.title, "Restack 1 stack in Work?");
+    let InputResult::Action(UiAction::RestackIdle { units }) = model.input(key(KeyCode::Enter), 20)
+    else {
+        panic!("the confirmation commits the stacks it listed")
+    };
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].members[0].key, "one");
+    assert_eq!(units[0].members[0].head.as_deref(), Some("abc"));
+}

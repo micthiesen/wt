@@ -138,7 +138,11 @@ neither does a notify-only watch. A landed row in phase `done` is cleanable.
 Not owed, but held the same way: a worktree whose checkout has been on
 another branch that carries an open pull request, or one GitHub has not
 answered for, stays until that branch has its own worktree
-([cli.md](cli.md#one-pr-per-worktree)).
+([cli.md](cli.md#one-pr-per-worktree)). So does one with commits origin has
+nowhere (`N unpushed commits`); removal forgives commits that are copies of
+ones the pushed branch has or that came from the base, so a branch rebased
+after its last push is not held for those. The board cannot count that way,
+so the `c` menu leaves unpushed commits to removal.
 
 A removed worktree's checks and due steps move onto its removal record:
 `wt owed --slug <slug>` shows them, `wt done --slug <slug>` closes them

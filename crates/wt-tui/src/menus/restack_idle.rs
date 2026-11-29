@@ -1,0 +1,681 @@
+//! `S`: restack every stack of a section or of the whole board whose agents
+//! are not at work, built from the board.
+//!
+//! A stack is the unit: a standalone row is a stack of one, and a stack is
+//! restacked from its first row, in one restack, only when no row of it has
+//! an agent at work. It reads the evidence `C` reads, for a restack: only a
+//! session whose turn is over (or no session) lets its stack run. One that
+//! works, runs a command, asks a question, waits for an approval or whose
+//! state is not known blocks it (`IdleKind::lets_restack`). A terminal
+//! attached to a finished session does not block, and is named. Landed
+//! rows are never restacked, though their agents are checked like the
+//! rest's, since the restack locks them too; archived rows are left alone.
+//! Whether a stack is behind is left to the restack, which fetches first:
+//! the board cannot tell that a child whose parent landed needs replaying.
+//! The owning host checks every stack again under its locks before it
+//! starts.
+
+use std::collections::BTreeMap;
+
+use super::host_unknown;
+use super::idle::{Idleness, Kept, scope_rows, session_state};
+use crate::{
+    Board, BoardRow, ConfirmAction, IdleScope, LocalMenu, PickerAction, PickerOption,
+    RestackMember, RestackUnit, UiModal,
+};
+
+/// How a whole stack is judged.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Restack,
+    Skip(String),
+}
+
+struct Unit<'a> {
+    /// Root first, in board order.
+    rows: Vec<&'a BoardRow>,
+    /// Landed members, left out of the restack.
+    landed: usize,
+    /// Finished agent sessions a terminal is attached to.
+    attached: Vec<String>,
+    verdict: Verdict,
+}
+
+fn landed(row: &BoardRow) -> bool {
+    row.owed_phase.is_some() || row.git.landed_on.is_some()
+}
+
+/// The root of the stack \`row\` is drawn in.
+fn root_of<'a>(board: &'a Board, row: &'a BoardRow) -> &'a BoardRow {
+    let mut at = row;
+    for _ in 0..board.rows.len() {
+        match at
+            .stack_parent
+            .as_deref()
+            .and_then(|parent| board.rows.iter().find(|row| row.key == parent))
+        {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    at
+}
+
+/// Why one member blocks its stack, if it does, and the attached slots it
+/// does not block on. A landed member is not restacked, so only its agents
+/// are read.
+fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> Option<String> {
+    let name = &row.slug;
+    if !landed(row)
+        && let Some(why) = row_blocks(row)
+    {
+        return Some(why);
+    }
+    let Some(entries) = board.session_menus.get(&row.key) else {
+        return Some(
+            match host_unknown(board, row, "sessions", Some(wt_core::Domain::Sessions)) {
+                LocalMenu::Notice(text) => format!("{name}: {text}"),
+                _ => format!("{name}: sessions not loaded yet"),
+            },
+        );
+    };
+    for entry in entries {
+        let kept = match session_state(entry) {
+            None => continue,
+            Some(Idleness::Idle(kind)) if kind.lets_restack() => {
+                if entry.attached {
+                    attached.push(format!("{name} · {}", entry.display_name));
+                }
+                continue;
+            }
+            Some(Idleness::Idle(kind)) => {
+                return Some(format!("{name}: {}", kind.restack_refusal()));
+            }
+            Some(Idleness::Kept(kept)) => kept,
+        };
+        return Some(format!(
+            "{name}: an agent is {}",
+            match kept {
+                Kept::Working => "working",
+                Kept::RunningCommand => "running a command",
+                Kept::Attached | Kept::Unknown => "in an unknown state",
+            }
+        ));
+    }
+    None
+}
+
+/// Why the row itself, agents aside, cannot be restacked now.
+fn row_blocks(row: &BoardRow) -> Option<String> {
+    let name = &row.slug;
+    if row.archived {
+        return Some(format!("{name} is archived"));
+    }
+    if row.pending_creation {
+        return Some(format!("{name} is still being created"));
+    }
+    if row.removal.is_some() {
+        return Some(format!("{name} is being removed"));
+    }
+    if let Some(busy) = &row.busy {
+        let what = if busy.label.is_empty() {
+            &busy.op
+        } else {
+            &busy.label
+        };
+        return Some(format!("{name} is {what}"));
+    }
+    if row.action_running {
+        return Some(format!("{name} runs an action"));
+    }
+    // The head is the witness the host compares under the stack's locks.
+    if row.git.head_sha.is_none() {
+        return Some(format!("{name}: its branch head is not read yet"));
+    }
+    None
+}
+
+/// The stacks with a member in \`rows\`, in board order of their roots. A
+/// stack never spans hosts: its rows share their root's.
+fn units<'a>(board: &'a Board, rows: &[&'a BoardRow]) -> (Vec<Unit<'a>>, usize) {
+    let mut by_root: BTreeMap<String, ()> = BTreeMap::new();
+    let mut roots = Vec::new();
+    let mut landed_alone = 0;
+    for row in rows {
+        if row.is_main {
+            continue;
+        }
+        let root = root_of(board, row);
+        if by_root.insert(root.key.clone(), ()).is_none() {
+            roots.push(root);
+        }
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        let members = board
+            .rows
+            .iter()
+            .filter(|row| !row.is_main && std::ptr::eq(root_of(board, row), root))
+            .collect::<Vec<_>>();
+        // The root first, then the rest in board order.
+        let mut ordered = vec![root];
+        ordered.extend(members.iter().copied().filter(|row| row.key != root.key));
+        let landed_count = ordered.iter().filter(|row| landed(row)).count();
+        if landed_count == ordered.len() {
+            landed_alone += landed_count;
+            continue;
+        }
+        let mut attached = Vec::new();
+        let blocked = ordered
+            .iter()
+            .find_map(|row| member_blocks(board, row, &mut attached));
+        let rows = ordered
+            .into_iter()
+            .filter(|row| !landed(row))
+            .collect::<Vec<_>>();
+        let verdict = match blocked {
+            Some(why) => Verdict::Skip(why),
+            None => Verdict::Restack,
+        };
+        out.push(Unit {
+            rows,
+            landed: landed_count,
+            attached,
+            verdict,
+        });
+    }
+    (out, landed_alone)
+}
+
+fn landed_total(units: &[Unit<'_>], alone: usize) -> usize {
+    alone + units.iter().map(|unit| unit.landed).sum::<usize>()
+}
+
+/// `2 to restack · 1 skipped`, for a picker row.
+fn counts(units: &[Unit<'_>], alone: usize) -> String {
+    let restack = units
+        .iter()
+        .filter(|unit| unit.verdict == Verdict::Restack)
+        .count();
+    let skipped = units
+        .iter()
+        .filter(|unit| matches!(unit.verdict, Verdict::Skip(_)))
+        .count();
+    let mut parts = vec![if restack == 0 {
+        "none to restack".to_owned()
+    } else {
+        format!("{restack} to restack")
+    }];
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    let landed = landed_total(units, alone);
+    if landed > 0 {
+        parts.push(format!("{landed} landed"));
+    }
+    parts.join(" · ")
+}
+
+/// `S`: the scopes to restack idle stacks in, the section under the cursor
+/// first, so `S S` takes it.
+pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
+    let mut options = Vec::new();
+    let scopes = section
+        .map(|key| IdleScope::Section {
+            key: key.to_owned(),
+        })
+        .into_iter()
+        .chain([IdleScope::Board]);
+    for scope in scopes {
+        let Some((label, rows)) = scope_rows(board, &scope) else {
+            continue;
+        };
+        let (units, alone) = units(board, &rows);
+        options.push(PickerOption {
+            value: Some(scope.value()),
+            label,
+            chord: Some(match scope {
+                IdleScope::Board => 'a',
+                IdleScope::Section { .. } => 's',
+            }),
+            note: None,
+            verify_after_merge: None,
+            verify_in: None,
+            detail: Some(counts(&units, alone)),
+        });
+    }
+    LocalMenu::modal(UiModal::Picker {
+        action: PickerAction::RestackIdle,
+        title: "Restack stacks no agent is working in".into(),
+        options,
+        selected: 0,
+    })
+}
+
+fn unit_name(unit: &Unit<'_>) -> String {
+    let root = &unit.rows[0].slug;
+    match unit.rows.len() {
+        1 => root.clone(),
+        n => format!(
+            "{root} (+{} stacked: {})",
+            n - 1,
+            unit.rows[1..]
+                .iter()
+                .map(|row| row.slug.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The confirmation for one scope: each stack it restacks, each it skips
+/// with why, and what it leaves out.
+pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
+    let Some((place, rows)) = scope_rows(board, scope) else {
+        return LocalMenu::Notice("that section is no longer on the board".into());
+    };
+    let (units, alone) = units(board, &rows);
+    let landed = landed_total(&units, alone);
+    let restack = units
+        .iter()
+        .filter(|unit| unit.verdict == Verdict::Restack)
+        .collect::<Vec<_>>();
+    let skipped = units
+        .iter()
+        .filter_map(|unit| match &unit.verdict {
+            Verdict::Skip(why) => Some((unit, why)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if restack.is_empty() {
+        let mut text = format!("Nothing to restack {place}");
+        let mut parts = Vec::new();
+        if !skipped.is_empty() {
+            parts.push(format!("{} skipped: {}", skipped.len(), skipped[0].1));
+        }
+        if landed > 0 {
+            parts.push(format!("{landed} landed, skipped"));
+        }
+        if !parts.is_empty() {
+            text.push_str("; ");
+            text.push_str(&parts.join("; "));
+        }
+        return LocalMenu::Notice(text);
+    }
+    let mut lines = vec![
+        format!(
+            "{} stack{} to restack, each from its first worktree after a fetch (one already on its base is left as it is); a few run at a time and the rest wait on their rows.",
+            restack.len(),
+            if restack.len() == 1 { "" } else { "s" }
+        ),
+        "A stack the engine cannot finish (a conflict, uncommitted changes, a rebase left mid-way, a refused push) goes to its agent with what it found; commits on origin that this checkout never had are only reported.".into(),
+    ];
+    for unit in &restack {
+        lines.push(format!("Restack {}", unit_name(unit)));
+    }
+    for (unit, why) in &skipped {
+        lines.push(format!("Keep {}: {why}", unit_name(unit)));
+    }
+    if landed > 0 {
+        lines.push(format!("{landed} landed, skipped."));
+    }
+    let attached = restack
+        .iter()
+        .flat_map(|unit| unit.attached.iter().cloned())
+        .collect::<Vec<_>>();
+    if !attached.is_empty() {
+        lines.push(format!(
+            "A terminal is attached to {} (its agent's turn is over; it restacks anyway).",
+            attached.join(", ")
+        ));
+    }
+    let count = restack.len();
+    LocalMenu::modal(UiModal::Confirm {
+        title: format!(
+            "Restack {count} stack{} {place}?",
+            if count == 1 { "" } else { "s" }
+        ),
+        lines,
+        action: ConfirmAction::RestackIdle {
+            units: restack
+                .iter()
+                .map(|unit| RestackUnit {
+                    members: unit
+                        .rows
+                        .iter()
+                        .map(|row| RestackMember {
+                            key: row.key.clone(),
+                            branch: row.branch.clone(),
+                            head: row.git.head_sha.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        },
+        cancel_key: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BoardSection, GitPresentation, LiveSessionIdentity, Menu, SessionMenuEntry, SessionMode,
+        SessionSelection, SessionTarget, UiAction,
+    };
+    use wt_core::HarnessId;
+
+    fn row(key: &str, parent: Option<&str>) -> BoardRow {
+        BoardRow {
+            key: key.into(),
+            slug: key.into(),
+            branch: format!("feature/{key}"),
+            stack_parent: parent.map(str::to_owned),
+            git: GitPresentation {
+                head_sha: Some(format!("{key}-head")),
+                base_behind: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// `Waiting` is how the board shows a finished turn, `Asking` an open
+    /// one paused on a question or an approval.
+    fn session(key: &str, state: &str, live_status: bool) -> SessionMenuEntry {
+        SessionMenuEntry {
+            selection: SessionSelection {
+                key: Some(key.into()),
+                target: SessionTarget::Harness,
+                harness: HarnessId::Claude,
+                session_id: Some(format!("{key}-id")),
+                live_slot: Some(LiveSessionIdentity {
+                    id: format!("tmux-{key}"),
+                    created_at: 1,
+                }),
+                managed_name: None,
+                mode: SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            display_name: "primary".into(),
+            state: Some(state.into()),
+            is_live: true,
+            last_active_ms: None,
+            attached: false,
+            live_status,
+        }
+    }
+
+    /// Stacks: root <- child (child's agent works), solo (idle agent), quiet
+    /// (no session), blind (sessions not read), landed (merged), and
+    /// archived.
+    fn board() -> Board {
+        let mut landed = row("landed", None);
+        landed.owed_phase = Some(wt_core::OwedPhase::Done);
+        let mut archived = row("archived", None);
+        archived.archived = true;
+        Board {
+            rows: vec![
+                row("root", None),
+                row("child", Some("root")),
+                row("solo", None),
+                row("quiet", None),
+                row("blind", None),
+                landed,
+                archived,
+            ],
+            sections: vec![
+                BoardSection {
+                    key: "Work".into(),
+                    title: "Work".into(),
+                    folded: false,
+                    rows: vec![0, 1, 2],
+                },
+                BoardSection {
+                    key: "Other".into(),
+                    title: "Other".into(),
+                    folded: false,
+                    rows: vec![3, 4, 5, 6],
+                },
+            ],
+            session_menus: [
+                ("root".to_owned(), vec![session("root", "Waiting", true)]),
+                ("child".to_owned(), vec![session("child", "Working", true)]),
+                ("solo".to_owned(), vec![session("solo", "Waiting", true)]),
+                ("quiet".to_owned(), Vec::new()),
+                ("landed".to_owned(), Vec::new()),
+                ("archived".to_owned(), Vec::new()),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn confirm(menu: LocalMenu) -> (String, Vec<String>, Vec<RestackUnit>) {
+        let LocalMenu::Modal { modal, .. } = menu else {
+            panic!("expected a confirmation, got {menu:?}")
+        };
+        let UiModal::Confirm {
+            title,
+            lines,
+            action: ConfirmAction::RestackIdle { units },
+            ..
+        } = *modal
+        else {
+            panic!("expected an idle-restack confirmation")
+        };
+        (title, lines, units)
+    }
+
+    #[test]
+    fn a_stack_restacks_once_from_its_root_only_when_no_member_has_an_agent_at_work() {
+        let (title, lines, units) = confirm(confirm_menu(&board(), &IdleScope::Board));
+        assert_eq!(title, "Restack 2 stacks on the board?");
+        // One unit per stack, root first; the busy child blocks its root.
+        assert_eq!(
+            units
+                .iter()
+                .map(|unit| unit
+                    .members
+                    .iter()
+                    .map(|m| m.key.as_str())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            [vec!["solo"], vec!["quiet"]]
+        );
+        assert_eq!(
+            units[0].members[0],
+            RestackMember {
+                key: "solo".into(),
+                branch: "feature/solo".into(),
+                head: Some("solo-head".into()),
+            }
+        );
+        assert!(lines.contains(&"Restack solo".to_owned()), "{lines:?}");
+        assert!(lines.contains(&"Restack quiet".to_owned()), "{lines:?}");
+        assert!(
+            lines.contains(&"Keep root (+1 stacked: child): child: an agent is working".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"Keep blind: blind: sessions not loaded yet".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"Keep archived: archived is archived".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"1 landed, skipped.".to_owned()),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|line| line.contains("Restack landed")));
+    }
+
+    #[test]
+    fn an_unproven_state_blocks_and_an_attached_idle_session_does_not() {
+        let mut board = board();
+        // Waiting from a transcript alone is not proof: it blocks.
+        board
+            .session_menus
+            .insert("solo".into(), vec![session("solo", "Waiting", false)]);
+        let mut attached = session("quiet", "Waiting", true);
+        attached.attached = true;
+        board.session_menus.insert("quiet".into(), vec![attached]);
+        let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].members[0].key, "quiet");
+        assert!(
+            lines.contains(&"Keep solo: solo: an agent is in an unknown state".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("A terminal is attached to quiet · primary")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_section_covers_the_stacks_with_a_member_in_it() {
+        let section = IdleScope::Section { key: "Work".into() };
+        let (title, _, units) = confirm(confirm_menu(&board(), &section));
+        assert_eq!(title, "Restack 1 stack in Work?");
+        assert_eq!(units[0].members[0].key, "solo");
+        let other = IdleScope::Section {
+            key: "Other".into(),
+        };
+        let mut board = board();
+        board
+            .session_menus
+            .insert("quiet".into(), vec![session("quiet", "Working", true)]);
+        assert_eq!(
+            confirm_menu(&board, &other),
+            LocalMenu::Notice(
+                "Nothing to restack in Other; 3 skipped: quiet: an agent is working; 1 landed, skipped".into()
+            )
+        );
+    }
+
+    /// An agent paused on a question or an approval is mid-turn: its stack
+    /// is kept, though `C` would close the same session as idle.
+    #[test]
+    fn an_asking_agent_keeps_its_stack() {
+        let mut board = board();
+        let asking = session("solo", "Asking", true);
+        assert_eq!(
+            super::super::idle::idleness(&asking),
+            Some(Idleness::Idle(crate::IdleKind::Asking))
+        );
+        board.session_menus.insert("solo".into(), vec![asking]);
+        let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(units.iter().all(|unit| unit.members[0].key != "solo"));
+        assert!(
+            lines.contains(
+                &"Keep solo: solo: an agent is asking a question or waiting for an approval (its turn is still open)"
+                    .to_owned()
+            ),
+            "{lines:?}"
+        );
+    }
+
+    /// The board cannot tell that a child whose parent squash-merged needs
+    /// replaying, so it never calls a stack up to date; a landed member's
+    /// agent is read like the rest, since the restack locks it too.
+    #[test]
+    fn a_child_of_a_landed_parent_restacks_and_the_landed_parents_agent_counts() {
+        let mut board = board();
+        board.rows[0].owed_phase = Some(wt_core::OwedPhase::Done);
+        board.rows[1].git.base_behind = Some(0);
+        board
+            .session_menus
+            .insert("child".into(), vec![session("child", "Waiting", true)]);
+        let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(
+            units
+                .iter()
+                .any(|unit| unit.members.iter().map(|m| m.key.as_str()).eq(["child"])),
+            "{units:?}"
+        );
+        assert!(
+            lines.contains(&"2 landed, skipped.".to_owned()),
+            "{lines:?}"
+        );
+        board
+            .session_menus
+            .insert("root".into(), vec![session("root", "Working", true)]);
+        let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(units.iter().all(|unit| unit.members[0].key != "child"));
+        assert!(
+            lines.contains(&"Keep child: root: an agent is working".to_owned()),
+            "{lines:?}"
+        );
+    }
+
+    /// An attached terminal is named only once the state says the turn is
+    /// over; a working agent someone watches is kept as working.
+    #[test]
+    fn an_attached_session_is_judged_by_its_state_first() {
+        let mut board = board();
+        let mut watched = session("solo", "Working", true);
+        watched.attached = true;
+        board.session_menus.insert("solo".into(), vec![watched]);
+        let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(
+            lines.contains(&"Keep solo: solo: an agent is working".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("A terminal is attached"))
+        );
+    }
+
+    /// A row whose head was not read has no witness to send: it is kept.
+    #[test]
+    fn a_member_without_a_read_head_keeps_its_stack() {
+        let mut board = board();
+        board.rows[2].git.head_sha = None;
+        let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(
+            lines.contains(&"Keep solo: solo: its branch head is not read yet".to_owned()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_scope_picker_counts_each_scope_and_every_board_answers() {
+        let LocalMenu::Modal { modal, .. } = scope_menu(&board(), Some("Work")) else {
+            panic!("a picker")
+        };
+        let UiModal::Picker {
+            options, action, ..
+        } = *modal
+        else {
+            panic!("a picker")
+        };
+        assert_eq!(action, PickerAction::RestackIdle);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| (option.label.as_str(), option.detail.as_deref().unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("in Work", "1 to restack · 1 skipped"),
+                ("on the board", "2 to restack · 3 skipped · 1 landed"),
+            ]
+        );
+        for action in [
+            UiAction::PrepareRestackIdle { section: None },
+            UiAction::PrepareRestackIdleConfirm {
+                scope: IdleScope::Board,
+            },
+        ] {
+            assert!(action.is_board_menu(), "{action:?}");
+            assert!(matches!(action.menu(&Board::default()), Menu::Local(_)));
+        }
+    }
+}

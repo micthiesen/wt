@@ -732,6 +732,12 @@ impl OpenCodeHarness {
             return Err(operation_error("send", "message is empty"));
         }
         let name = self.tmux_session_name(slug);
+        let Some(_gate) = crate::locks::CheckoutGate::enter(&self.paths.lock_dir, slug)? else {
+            return Err(operation_error(
+                "send",
+                format!("{name}: {}", crate::locks::RESTACK_RUNNING),
+            ));
+        };
         let _lock = FileLock::acquire_async(
             &self.paths.lock_dir.join(format!("__inject__{name}.lock")),
             cancellation,

@@ -106,6 +106,12 @@ impl CodexMessenger {
             });
         }
         let tmux_name = format!("{}-codex", target.slug);
+        let Some(_gate) = crate::locks::CheckoutGate::enter(&self.paths.lock_dir, &target.slug)?
+        else {
+            return Ok(CodexMessageOutcome::Failed {
+                reason: format!("{tmux_name}: {}", crate::locks::RESTACK_RUNNING),
+            });
+        };
         let _lock = FileLock::acquire_async(
             &self.paths.lock_dir.join(format!(
                 "{}.lock",

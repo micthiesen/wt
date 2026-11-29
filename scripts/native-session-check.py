@@ -90,7 +90,18 @@ def main():
         return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", data).replace(b" ", b"")
 
     try:
-        wait_for(lambda data: b"2 worktrees" in data)
+        # The board fills in row by row and the terminal patches only the
+        # cells that changed, so "2 worktrees" need not appear as one run of
+        # bytes. Ready is: the header was painted and the screen has been
+        # still for a second.
+        seen = {"size": -1, "since": time.monotonic()}
+
+        def board_settled(data):
+            if len(data) != seen["size"]:
+                seen["size"], seen["since"] = len(data), time.monotonic()
+            return b"worktrees" in data and time.monotonic() - seen["since"] >= 1.0
+
+        wait_for(board_settled, timeout=20)
         os.write(terminal, b"\x1b[21~")  # F10: selected worktree shell.
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_name}").stdout.strip() == "bench-000-shell")
         marker = root / "shell-input-received"

@@ -188,8 +188,19 @@ pub struct Model {
     pub selected: Option<usize>,
     pub offset: usize,
     pub details_scroll: u16,
+    /// `V`: the details pane shows its long text in full (a section's row
+    /// notes, a row's every notification). Per cursor stop: it closes again
+    /// whenever the cursor lands somewhere else.
+    pub(crate) details_expanded: bool,
+    /// Whether `V` would show more in the details pane as last drawn:
+    /// something there is cut or capped. The renderer sets it each frame,
+    /// so `V` answers for what is on screen.
+    pub(crate) details_more: bool,
     pub(crate) output: crate::output::OutputState,
     pub(crate) ui_generation: u64,
+    /// What the open cleanup menu draws, built with it when `c` opened it.
+    /// Its confirmation's targets say which menu it belongs to.
+    pub(crate) cleanup_review: Option<crate::cleanup::CleanupReview>,
     pub(crate) pending_request: Option<PendingRequest>,
     /// Requests begun whose final reply has not arrived, oldest first. Only
     /// their replies may speak over the request in flight; a background
@@ -306,8 +317,11 @@ impl Default for Model {
             selected: None,
             offset: 0,
             details_scroll: 0,
+            details_expanded: false,
+            details_more: false,
             output: Default::default(),
             ui_generation: 0,
+            cleanup_review: None,
             pending_request: None,
             begun: Default::default(),
             begun_actions: Default::default(),

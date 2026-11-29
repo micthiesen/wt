@@ -15,7 +15,8 @@ use wt_github::{GithubClient, GithubOptions};
 use wt_platform::lock::FileLock;
 use wt_platform::process::ProcessRunner;
 use wt_stack::{
-    RestackOptions, RestackOutcome, StackConfig, StackEvent, StackService, StateConfig,
+    RestackGuard, RestackOptions, RestackOutcome, StackConfig, StackEvent, StackService,
+    StateConfig, StuckReason,
 };
 use wt_store::{RepositoryIdentity, Store};
 use wt_vcs::{GitRepository, RepositoryConfig, StageConfig};
@@ -741,10 +742,61 @@ async fn dirty_tracked_checkout_is_refused_before_any_branch_rewrite() -> Result
             &mut |_| {},
         )
         .await?;
+    // An agent can commit or move the changes, so the restack is stuck
+    // there rather than refused outright.
     assert!(
-        matches!(result, RestackOutcome::Refused { error } if error.contains("uncommitted or untracked changes"))
+        matches!(&result, RestackOutcome::Stuck { branch, reason: StuckReason::Dirty, error, .. } if branch == "child" && error.contains("uncommitted or untracked changes")),
+        "{result:?}"
     );
     assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, old_head);
+    Ok(())
+}
+
+/// Every dirty member is named in one stop, so each agent handed one can
+/// settle its own, and nothing is rewritten.
+#[tokio::test]
+async fn every_dirty_member_is_named_before_any_rewrite() -> Result<()> {
+    let fixture = Fixture::squash_parent()?;
+    let grand = fixture.worktrees.join("grand");
+    let child_head = output(&fixture.child, ["rev-parse", "HEAD"])?;
+    git(
+        &fixture.main,
+        [
+            "worktree",
+            "add",
+            "-b",
+            "grand",
+            grand.to_str().unwrap(),
+            "child",
+        ],
+    )?;
+    fs::write(grand.join("grand.txt"), "grand work\n")?;
+    git(&grand, ["add", "grand.txt"])?;
+    git(&grand, ["commit", "-m", "grand feature"])?;
+    let grand_head = output(&grand, ["rev-parse", "HEAD"])?;
+    let mut store = Store::open(
+        fixture.root.path().join("state.sqlite"),
+        RepositoryIdentity::new("fixture", fixture.main.to_string_lossy()),
+    )?;
+    store.set_slug_base("grand", Some(("child", Some(&child_head))))?;
+    drop(store);
+    fs::write(fixture.child.join("child.txt"), "uncommitted edit\n")?;
+    fs::write(grand.join("scratch.txt"), "untracked\n")?;
+    let result = fixture
+        .service
+        .restack(
+            "child",
+            RestackOptions::default(),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await?;
+    assert!(
+        matches!(&result, RestackOutcome::Stuck { branch, others, reason: StuckReason::Dirty, replayed: 0, error } if branch == "child" && others == &["grand".to_owned()] && error.contains("(child), worktree") && error.contains("(grand) have uncommitted")),
+        "{result:?}"
+    );
+    assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, child_head);
+    assert_eq!(output(&grand, ["rev-parse", "HEAD"])?, grand_head);
     Ok(())
 }
 
@@ -762,8 +814,11 @@ async fn untracked_checkout_is_refused_without_changing_the_tip() -> Result<()> 
             &mut |_| {},
         )
         .await?;
+    // An agent can commit or move the changes, so the restack is stuck
+    // there rather than refused outright.
     assert!(
-        matches!(result, RestackOutcome::Refused { error } if error.contains("uncommitted or untracked changes"))
+        matches!(&result, RestackOutcome::Stuck { branch, reason: StuckReason::Dirty, error, .. } if branch == "child" && error.contains("uncommitted or untracked changes")),
+        "{result:?}"
     );
     assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, old_head);
     assert_eq!(
@@ -796,7 +851,10 @@ async fn unfinished_rebase_is_refused_without_touching_rebase_state() -> Result<
             &mut |_| {},
         )
         .await?;
-    assert!(matches!(result, RestackOutcome::Refused { error } if error.contains("is mid-rebase")));
+    assert!(
+        matches!(&result, RestackOutcome::Stuck { reason: StuckReason::MidRebase, error, .. } if error.contains("is mid-rebase")),
+        "{result:?}"
+    );
     assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, old_head);
     assert!(rebase_marker.join("head-name").exists());
     Ok(())
@@ -856,7 +914,7 @@ async fn stale_lease_fixture(refresh_tracking: bool) -> Result<()> {
         )
         .await?;
     assert!(
-        matches!(&result, RestackOutcome::Refused { error } if error.contains("force-with-lease") || error.contains("stale info") || error.contains("incorrect old value provided") || (error.contains("cannot lock ref") && error.contains("but expected") && error.contains("failed to update ref"))),
+        matches!(&result, RestackOutcome::Stuck { reason: StuckReason::OriginMoved, branch, error, .. } if branch == "child" && (error.contains("force-with-lease") || error.contains("stale info") || error.contains("incorrect old value provided") || (error.contains("cannot lock ref") && error.contains("but expected") && error.contains("failed to update ref")))),
         "stale lease should be refused, got {result:?}"
     );
     let replayed_tip = output(&fixture.child, ["rev-parse", "HEAD"])?;
@@ -1049,7 +1107,7 @@ async fn replay_refuses_to_overwrite_commits_that_exist_only_on_origin() -> Resu
         )
         .await?;
     assert!(
-        matches!(&result, RestackOutcome::Refused { error } if error.contains("child") && error.contains("never had")),
+        matches!(&result, RestackOutcome::Stuck { reason: StuckReason::OriginMoved, error, .. } if error.contains("child") && error.contains("never had")),
         "a remote-only commit must refuse the push, got {result:?}"
     );
     assert_eq!(remote_child_tip(&fixture)?, remote_only);
@@ -1088,10 +1146,78 @@ async fn branch_already_on_base_does_not_push_over_remote_only_commits() -> Resu
         )
         .await?;
     assert!(
-        matches!(&result, RestackOutcome::Refused { error } if error.contains("child") && error.contains("never had")),
+        matches!(&result, RestackOutcome::Stuck { reason: StuckReason::OriginMoved, error, .. } if error.contains("child") && error.contains("never had")),
         "a remote-only commit must refuse the push, got {result:?}"
     );
     assert_eq!(remote_child_tip(&fixture)?, remote_only);
     assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, local_tip);
+    Ok(())
+}
+
+/// A guard runs under the stack's locks with the locked slugs, and its
+/// refusal stops the restack before anything is fetched or rewritten.
+#[tokio::test]
+async fn a_guard_sees_the_locked_chain_and_can_refuse_before_any_rewrite() -> Result<()> {
+    let fixture = Fixture::squash_parent()?;
+    let old_head = output(&fixture.child, ["rev-parse", "HEAD"])?;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let refusing = RestackGuard(std::sync::Arc::new(move |slugs: Vec<String>| {
+        *record.lock().unwrap() = slugs;
+        Box::pin(async { Err("an agent is at work in child".to_owned()) })
+    }));
+    let result = fixture
+        .service
+        .restack(
+            "child",
+            RestackOptions {
+                guard: Some(refusing),
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await?;
+    assert_eq!(
+        result,
+        RestackOutcome::Refused {
+            error: "an agent is at work in child".into()
+        }
+    );
+    assert!(seen.lock().unwrap().contains(&"child".to_owned()));
+    assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, old_head);
+    // What a passing guard holds stays held for the restack, then goes.
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let flag = dropped.clone();
+    let passing = RestackGuard(std::sync::Arc::new(move |_| {
+        let hold: Box<dyn Send> = Box::new(Hold(flag.clone()));
+        Box::pin(async move { Ok(vec![hold]) })
+    }));
+    let mut held_during = Vec::new();
+    let watched = dropped.clone();
+    let result = fixture
+        .service
+        .restack(
+            "child",
+            RestackOptions {
+                guard: Some(passing),
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            &mut |_| held_during.push(!watched.load(std::sync::atomic::Ordering::SeqCst)),
+        )
+        .await?;
+    assert!(
+        matches!(result, RestackOutcome::Complete { .. }),
+        "{result:?}"
+    );
+    assert!(!held_during.is_empty() && held_during.iter().all(|held| *held));
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     Ok(())
 }

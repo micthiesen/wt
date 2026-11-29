@@ -77,6 +77,9 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::CloseIdleSessions { .. }
+        | UiAction::PrepareRestackIdle { .. }
+        | UiAction::PrepareRestackIdleConfirm { .. }
+        | UiAction::RestackIdle { .. }
         | UiAction::PrepareHarnesses { .. }
         | UiAction::SetIssueOverride { .. } => false,
     }
@@ -167,6 +170,11 @@ fn visit_keys(
                 }
             }
         }
+        UiAction::RestackIdle { units } => {
+            for member in units.iter_mut().flat_map(|unit| &mut unit.members) {
+                visit(&mut member.key)?;
+            }
+        }
         UiAction::Session { key, .. }
         | UiAction::PrepareSessions { key, .. }
         | UiAction::DiscoverSessions { key, .. } => {
@@ -234,6 +242,8 @@ fn visit_keys(
         | UiAction::ManagedSignIn { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
+        | UiAction::PrepareRestackIdle { .. }
+        | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::CancelAutomations => {}
     }
     Ok(())

@@ -1,8 +1,9 @@
 ---
 name: restack
 description: >-
-  Resolves the conflict `wt restack` (or the TUI's `R`) bailed on and finishes
-  the restack. Use on /restack, or when `wt restack` reports a conflict.
+  Resolves the conflict or stuck state `wt restack` (or the TUI's `R` or `S`)
+  stopped on and finishes the restack. Use on /restack, or when `wt restack`
+  reports a conflict.
 targets:
   - '*'
 argument-hint: [optional branch or notes]
@@ -17,6 +18,17 @@ and retargets its PR. A worktree with no stacked parent is a one-member stack
 on trunk. On a conflict the engine aborts cleanly, names the failing branch
 and keeps its old tip as `backup/restack-*`. Your job is that conflict; when
 `R` handed it to you, the clean members are already replayed.
+
+The TUI's `S` (restack every idle stack) also hands you a stack it stopped
+on for another reason, and its note says which: uncommitted or untracked
+changes, a rebase left mid-way, no fork point found (the branch may have no
+commits of its own), or a push origin refused (permissions, a hook, the
+network). Clean that up (commit what belongs on the branch, finish or abort
+the rebase, settle the base, or fix what blocked the push), then run
+`wt restack` and make sure every member is pushed. Never force-push over
+commits on origin that this checkout never had: if `git push` or
+`wt restack` says origin has such commits, merge them in or stop and
+report.
 
 ## Before running
 

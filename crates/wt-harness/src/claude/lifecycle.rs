@@ -546,25 +546,9 @@ impl ClaudeSessionManager {
         if live.attached_clients > 0 {
             return kept("a terminal is attached");
         }
-        if self.slot_is_own(target, cancel).await? == Some(false) {
-            return kept("its tmux name belongs to another slot");
-        }
-        let Ok(found) = self.find(target) else {
-            return kept("state unknown: more than one Claude Code process claims it");
-        };
-        let Some(found) = found else {
-            return kept("state unknown: Claude Code has not registered it");
-        };
-        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
-        if found.session_id != launched {
-            return kept("state unknown: it holds another conversation since /clear or /resume");
-        }
-        let asking = match found.status {
-            RegistryStatus::Idle => false,
-            RegistryStatus::Waiting => true,
-            RegistryStatus::Busy => return kept("working now"),
-            RegistryStatus::Shell => return kept("running a command now"),
-            RegistryStatus::Unknown => return kept("state unknown"),
+        let asking = match self.idle_evidence(target, live, runner, cancel).await? {
+            Ok(asking) => asking,
+            Err(why) => return Ok(Outcome::Kept(why)),
         };
         // The board showed it in one kind and the person agreed to that.
         if asking != seen_asking {
@@ -574,12 +558,60 @@ impl ClaudeSessionManager {
                 "it was asking, it is finished now"
             });
         }
+        Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
+            Outcome::Closed { asking }
+        } else {
+            Outcome::Gone
+        })
+    }
+
+    /// Whether the slot's live session `live` has no turn in progress, on
+    /// the evidence closing it as idle needs: the live process's registry
+    /// entry for the launch conversation says idle (`Ok(false)`) or waiting
+    /// on a person (`Ok(true)`), and nothing but its allowed helpers runs in
+    /// its pane and no background agent of it runs. Anything else is
+    /// `Err(why)`. The caller holds the slot's session and send locks.
+    async fn idle_evidence(
+        &self,
+        target: &ClaudeSessionTarget,
+        live: &wt_tmux::SessionInfo,
+        runner: &wt_platform::process::ProcessRunner,
+        cancel: &CancellationToken,
+    ) -> Result<Result<bool, String>, ClaudeSessionManagerError> {
+        if self.slot_is_own(target, cancel).await? == Some(false) {
+            return Ok(Err("its tmux name belongs to another slot".to_owned()));
+        }
+        let Ok(found) = self.find(target) else {
+            return Ok(Err(
+                "state unknown: more than one Claude Code process claims it".to_owned(),
+            ));
+        };
+        let Some(found) = found else {
+            return Ok(Err(
+                "state unknown: Claude Code has not registered it".to_owned()
+            ));
+        };
+        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
+        if found.session_id != launched {
+            return Ok(Err(
+                "state unknown: it holds another conversation since /clear or /resume".to_owned(),
+            ));
+        }
+        let asking = match found.status {
+            RegistryStatus::Idle => false,
+            RegistryStatus::Waiting => true,
+            RegistryStatus::Busy => return Ok(Err("working now".to_owned())),
+            RegistryStatus::Shell => return Ok(Err("running a command now".to_owned())),
+            RegistryStatus::Unknown => return Ok(Err("state unknown".to_owned())),
+        };
         // A turn that ended on a background command (`wt wait`) waits for
         // it; the registry still says idle.
         let panes = self.tmux.list_panes(&live.id, cancel).await?;
         let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
         let Some(processes) = crate::process_tree::list_processes(runner, cancel).await else {
-            return kept("state unknown: the process list is unavailable");
+            return Ok(Err(
+                "state unknown: the process list is unavailable".to_owned()
+            ));
         };
         let mut allow = crate::process_tree::Allowlist::builtin(wt_core::HarnessId::Claude);
         allow.servers = crate::process_tree::claude_mcp_servers(&self.paths.home, &target.cwd);
@@ -594,9 +626,9 @@ impl ClaudeSessionManager {
         ) {
             crate::process_tree::PaneWork::Idle => {}
             crate::process_tree::PaneWork::Running(command) => {
-                return Ok(Outcome::Kept(format!("running {command}")));
+                return Ok(Err(format!("running {command}")));
             }
-            crate::process_tree::PaneWork::Unknown(why) => return Ok(Outcome::Kept(why)),
+            crate::process_tree::PaneWork::Unknown(why) => return Ok(Err(why)),
         }
         // An in-process background agent has no process and leaves the
         // registry idle; its transcript says it has not finished.
@@ -613,13 +645,47 @@ impl ClaudeSessionManager {
                 // A scan that could not finish proves nothing: keep the session.
                 .unwrap_or(true);
         if agent_running {
-            return kept("a background agent is running");
+            return Ok(Err("a background agent is running".to_owned()));
         }
-        Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
-            Outcome::Closed { asking }
-        } else {
-            Outcome::Gone
-        })
+        Ok(Ok(asking))
+    }
+
+    /// For a restack of this slot's checkout: what its live session is
+    /// doing, on the evidence closing it as idle needs (`Err(why)` when
+    /// that evidence says it works or cannot tell). No live session is an
+    /// idle one. The caller holds the checkout's gate, so no wt delivery
+    /// starts or messages the slot meanwhile; a start or stop already under
+    /// way is waited out here.
+    pub async fn restack_check(
+        &self,
+        target: &ClaudeSessionTarget,
+        runner: &wt_platform::process::ProcessRunner,
+        cancel: &CancellationToken,
+    ) -> Result<Result<crate::IdleCheck, String>, ClaudeSessionManagerError> {
+        let Some(_session) = SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &self.lock_key(target),
+            IDLE_CLOSE_LOCK_WAIT,
+            cancel,
+        )
+        .await?
+        else {
+            return Ok(Err("its session is starting or stopping".to_owned()));
+        };
+        let name = self.tmux_name(target);
+        let sessions = self.tmux.list_sessions(cancel).await?;
+        Ok(Ok(
+            match sessions.iter().find(|session| session.name == name) {
+                None => crate::IdleCheck::default(),
+                Some(live) => match self.idle_evidence(target, live, runner, cancel).await? {
+                    Ok(asking) => crate::IdleCheck {
+                        asking,
+                        attached: live.attached_clients > 0,
+                    },
+                    Err(why) => return Ok(Err(why)),
+                },
+            },
+        ))
     }
 
     /// Remove only stale Inspector sockets. A failed tmux inventory is an

@@ -373,6 +373,10 @@ impl Model {
             if matches!(self.interaction, Interaction::None) {
                 self.interaction_host = None;
             }
+            // The review belongs to the cleanup menu it was opened with.
+            if self.cleanup_preview().is_none() {
+                self.cleanup_review = None;
+            }
             return match (host, result) {
                 (Some(host), InputResult::Action(action)) => {
                     InputResult::Action(UiAction::OnHost {
@@ -840,7 +844,9 @@ impl Model {
                 self.row_action(|key| UiAction::PrepareRemove { key })
             }
             KeyCode::Char('c') if !control => {
-                self.show_modal(crate::cleanup::menu(&self.board), None);
+                let (modal, review) = crate::cleanup::open(&self.board);
+                self.show_modal(modal, None);
+                self.cleanup_review = Some(review);
                 // The menu is built from the board, and removal checks
                 // current state again. What it shows that ages fastest is
                 // whether each branch landed: GitHub says whether its PR
@@ -858,6 +864,15 @@ impl Model {
                 // read them again so it shows the newest the host has.
                 self.reread.domain(wt_core::Domain::Sessions, None);
                 InputResult::Action(UiAction::PrepareIdleSessions {
+                    section: self.selected_section().map(|section| section.key.clone()),
+                })
+            }
+            KeyCode::Char('S') if !control => {
+                // Which stacks may restack rests on session states and on
+                // how far each branch is behind its base.
+                self.reread.domain(wt_core::Domain::Sessions, None);
+                self.reread.domain(wt_core::Domain::Git, None);
+                InputResult::Action(UiAction::PrepareRestackIdle {
                     section: self.selected_section().map(|section| section.key.clone()),
                 })
             }
@@ -960,6 +975,14 @@ impl Model {
             KeyCode::Char('r') if !control => InputResult::Refresh,
             KeyCode::Char('j') if control => {
                 self.details_scroll = self.details_scroll.saturating_add(3);
+                InputResult::Draw
+            }
+            KeyCode::Char('V') if !control => {
+                if !self.details_expanded && !self.details_more {
+                    return self.notify("nothing more to show here");
+                }
+                self.details_expanded = !self.details_expanded;
+                self.details_scroll = 0;
                 InputResult::Draw
             }
             KeyCode::Char('k') if control => {

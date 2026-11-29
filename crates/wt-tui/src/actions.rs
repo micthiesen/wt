@@ -366,6 +366,22 @@ pub enum UiAction {
     CloseIdleSessions {
         sessions: Vec<IdleSession>,
     },
+    /// `S`: where to restack every stack whose agents are idle, the
+    /// section under the cursor (its board key) or the whole board.
+    PrepareRestackIdle {
+        section: Option<String>,
+    },
+    /// The confirmation that lists what restacking idle stacks in one scope
+    /// restacks and skips.
+    PrepareRestackIdleConfirm {
+        scope: IdleScope,
+    },
+    /// Restack the stacks a confirmation listed, one restack per stack from
+    /// its first worktree. The owning host rechecks each under the stack's
+    /// locks and skips one that changed.
+    RestackIdle {
+        units: Vec<RestackUnit>,
+    },
 }
 
 impl UiAction {
@@ -589,6 +605,30 @@ pub enum ConfirmAction {
     CloseIdleSessions {
         sessions: Vec<IdleSession>,
     },
+    RestackIdle {
+        units: Vec<RestackUnit>,
+    },
+}
+
+/// One stack an idle-restack confirmation showed: its rows as the board
+/// drew them, first the root the restack starts at. The host compares the
+/// members and their heads with what it finds before it starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestackUnit {
+    pub members: Vec<RestackMember>,
+}
+
+impl RestackUnit {
+    pub fn root(&self) -> Option<&RestackMember> {
+        self.members.first()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestackMember {
+    pub key: String,
+    pub branch: String,
+    pub head: Option<String>,
 }
 
 /// Where `C` closes idle agent sessions.
@@ -626,6 +666,24 @@ pub enum IdleKind {
     Finished,
     /// It shows a question or an approval and waits for an answer.
     Asking,
+}
+
+impl IdleKind {
+    /// Whether a restack (`S`) may rewrite the checkout under a session
+    /// idle in this way. Closing (`C`) takes both kinds: the person agreed
+    /// to drop the question. A restack needs the turn to be over, because
+    /// an asking agent's turn is still open and resumes, once answered,
+    /// against a tree it never read. The board's `S` menu and the host's
+    /// recheck both decide here.
+    pub fn lets_restack(self) -> bool {
+        self == Self::Finished
+    }
+
+    /// Why a restack keeps a stack whose session is idle in a way that
+    /// does not let it run.
+    pub fn restack_refusal(self) -> &'static str {
+        "an agent is asking a question or waiting for an approval (its turn is still open)"
+    }
 }
 
 /// One session an idle-close confirmation showed. The selection carries the
@@ -721,6 +779,8 @@ pub enum PickerAction {
     },
     /// `C` scope picker. Option values are [`IdleScope::value`].
     IdleSessions,
+    /// `S` scope picker. Option values are [`IdleScope::value`].
+    RestackIdle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

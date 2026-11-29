@@ -89,6 +89,7 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
             &branch,
             RestackOptions {
                 onto: args.onto.clone(),
+                ..Default::default()
             },
             &ctx.cancellation,
             &mut event,
@@ -111,7 +112,7 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
             eprintln!("  resolve in that worktree, then re-run `wt restack` or use /restack.");
             Ok(3)
         }
-        RestackOutcome::Refused { error } => {
+        RestackOutcome::Refused { error } | RestackOutcome::Stuck { error, .. } => {
             eprintln!("{error}");
             Ok(1)
         }

@@ -418,6 +418,12 @@ impl HostService {
             UiAction::Restack { key } => {
                 Box::pin(wt_ops::restack_action::start(&context, &key, github, board)).await?
             }
+            UiAction::RestackIdle { units } => {
+                Box::pin(wt_ops::restack_action::start_idle(
+                    &context, units, github, board,
+                ))
+                .await?
+            }
             UiAction::CancelAutomations => {
                 let cancelled = self.sources.automations.cancel_pending().await?;
                 UiReply {

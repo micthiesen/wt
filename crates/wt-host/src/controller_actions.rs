@@ -154,6 +154,8 @@ pub async fn execute_with_shutdown(
         | UiAction::PrepareStopTerminal { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
+        | UiAction::PrepareRestackIdle { .. }
+        | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::PrepareReviewers { .. }
         | UiAction::PrepareGithub { .. } => {
             bail!("this menu is built from the board and never asks the host")
@@ -173,6 +175,7 @@ pub async fn execute_with_shutdown(
         | UiAction::SetHistoryActive { .. }
         | UiAction::SetAttentionSeen { .. }
         | UiAction::Restack { .. }
+        | UiAction::RestackIdle { .. }
         | UiAction::RestoreRemoved { .. }
         | UiAction::ToggleRemovedAutomations { .. } => {
             bail!("request must run through its host service")

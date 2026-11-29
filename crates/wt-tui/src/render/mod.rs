@@ -1214,9 +1214,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(
-            details
-                .iter()
-                .any(|line| line.contains("api  waiting for review")),
+            details.iter().any(|line| line
+                .replace('\u{a0}', " ")
+                .contains("gate  waiting for review")),
             "{details:?}"
         );
     }

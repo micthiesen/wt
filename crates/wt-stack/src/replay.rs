@@ -20,6 +20,9 @@ pub(crate) struct ReplayChainResult {
     pub replayed: usize,
     pub conflict: Option<ReplayConflict>,
     pub error: Option<String>,
+    /// For an `error` that is a [`crate::StuckReason`]: the branches in
+    /// that state, the one it stopped on first, and why.
+    pub stuck: Option<(Vec<String>, crate::StuckReason)>,
 }
 
 pub(crate) struct ReplayConflict {
@@ -49,6 +52,10 @@ pub(crate) async fn replay_chain(
     cancellation: &CancellationToken,
     on_event: &mut (dyn FnMut(StackEvent) + Send),
 ) -> Result<ReplayChainResult, StackError> {
+    // Every dirty member is named at once, so each agent handed one can
+    // settle its own; nothing is rewritten while any is dirty.
+    let mut dirty = Vec::new();
+    let mut mid_rebase = None;
     for step in &chain.steps {
         let status = run_git(
             context.runner,
@@ -78,30 +85,48 @@ pub(crate) async fn replay_chain(
                         stdout: status.stdout_text()
                     })
                 )),
+                stuck: None,
             });
         }
         if !status.stdout.is_empty() {
-            return Ok(ReplayChainResult {
-                total: chain.steps.len(),
-                replayed: 0,
-                conflict: None,
-                error: Some(format!(
-                    "worktree {} ({}) has uncommitted or untracked changes; commit, move, or stash them before restacking",
-                    step.worktree_path, step.branch
-                )),
-            });
+            dirty.push(step);
+        } else if mid_rebase.is_none()
+            && rebase_in_progress(context.runner, step, cancellation).await?
+        {
+            mid_rebase = Some(step);
         }
-        if rebase_in_progress(context.runner, step, cancellation).await? {
-            return Ok(ReplayChainResult {
-                total: chain.steps.len(),
-                replayed: 0,
-                conflict: None,
-                error: Some(format!(
-                    "worktree {} ({}) is mid-rebase; finish or `git rebase --abort` there before restacking",
-                    step.worktree_path, step.branch
-                )),
-            });
-        }
+    }
+    if !dirty.is_empty() {
+        return Ok(ReplayChainResult {
+            total: chain.steps.len(),
+            replayed: 0,
+            conflict: None,
+            error: Some(format!(
+                "{} {} uncommitted or untracked changes; commit, move, or stash them before restacking",
+                dirty
+                    .iter()
+                    .map(|step| format!("worktree {} ({})", step.worktree_path, step.branch))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if dirty.len() == 1 { "has" } else { "have" }
+            )),
+            stuck: Some((
+                dirty.iter().map(|step| step.branch.clone()).collect(),
+                crate::StuckReason::Dirty,
+            )),
+        });
+    }
+    if let Some(step) = mid_rebase {
+        return Ok(ReplayChainResult {
+            total: chain.steps.len(),
+            replayed: 0,
+            conflict: None,
+            error: Some(format!(
+                "worktree {} ({}) is mid-rebase; finish or `git rebase --abort` there before restacking",
+                step.worktree_path, step.branch
+            )),
+            stuck: Some((vec![step.branch.clone()], crate::StuckReason::MidRebase)),
+        });
     }
 
     let path_by_branch = chain
@@ -122,6 +147,7 @@ pub(crate) async fn replay_chain(
                     "could not resolve a replay anchor for {} (no recorded base sha and no merge-base with {})",
                     step.branch, parent_ref
                 )),
+                stuck: Some((vec![step.branch.clone()], crate::StuckReason::NoAnchor)),
             });
         };
         anchors.insert(step.branch.clone(), anchor);
@@ -156,6 +182,7 @@ pub(crate) async fn replay_chain(
                     step.branch,
                     step.parent_branch.as_deref().unwrap_or(trunk)
                 )),
+                stuck: None,
             });
         };
         on_event(StackEvent::Log(format!("replay {}", step.branch)));
@@ -180,6 +207,7 @@ pub(crate) async fn replay_chain(
                         error,
                     }),
                     error: None,
+                    stuck: None,
                 });
             }
             Err(ReplayFailure::Error(error)) => {
@@ -188,6 +216,23 @@ pub(crate) async fn replay_chain(
                     replayed,
                     conflict: None,
                     error: Some(error),
+                    stuck: None,
+                });
+            }
+            Err(ReplayFailure::Push(refusal)) => {
+                return Ok(ReplayChainResult {
+                    total: chain.steps.len(),
+                    replayed,
+                    conflict: None,
+                    error: Some(refusal.error),
+                    stuck: Some((
+                        vec![step.branch.clone()],
+                        if refusal.foreign {
+                            crate::StuckReason::OriginMoved
+                        } else {
+                            crate::StuckReason::Push
+                        },
+                    )),
                 });
             }
         };
@@ -227,6 +272,7 @@ pub(crate) async fn replay_chain(
         replayed,
         conflict: None,
         error: None,
+        stuck: None,
     })
 }
 
@@ -395,8 +441,31 @@ async fn resolve_new_base(
 }
 
 enum ReplayFailure {
-    Conflict { backup_ref: String, error: String },
+    Conflict {
+        backup_ref: String,
+        error: String,
+    },
     Error(String),
+    /// The branch was replayed (or already on its base) but could not be
+    /// pushed.
+    Push(PushRefusal),
+}
+
+/// Why a restack's push did not happen.
+struct PushRefusal {
+    error: String,
+    /// Origin holds work this checkout never had, or moved since the fetch
+    /// (the lease failed): another writer's, never to be pushed over.
+    foreign: bool,
+}
+
+impl PushRefusal {
+    fn other(error: String) -> Self {
+        Self {
+            error,
+            foreign: false,
+        }
+    }
 }
 
 async fn replay_one(
@@ -441,7 +510,7 @@ async fn replay_one(
             )
             .await
             {
-                return Ok(Err(ReplayFailure::Error(error)));
+                return Ok(Err(ReplayFailure::Push(error)));
             }
             pushed = true;
         }
@@ -626,7 +695,7 @@ async fn replay_one(
             )
             .await
             {
-                return Ok(Err(ReplayFailure::Error(error)));
+                return Ok(Err(ReplayFailure::Push(error)));
             }
             pushed = true;
         }
@@ -663,7 +732,7 @@ async fn replay_one(
     )
     .await
     {
-        return Ok(Err(ReplayFailure::Error(error)));
+        return Ok(Err(ReplayFailure::Push(error)));
     }
     delete_backup(runner, cwd, &backup_ref, cancellation).await;
     prune_superseded_backups(runner, cwd, &step.branch, on_event).await;
@@ -685,14 +754,17 @@ async fn force_with_lease(
     remote_tip: &str,
     cancellation: &CancellationToken,
     on_event: &mut (dyn FnMut(StackEvent) + Send),
-) -> Result<(), String> {
+) -> Result<(), PushRefusal> {
     if !local_branch_had(runner, cwd, branch, local_tip, remote_tip, cancellation)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| PushRefusal::other(error.to_string()))?
     {
-        return Err(format!(
-            "push {branch}: origin/{branch} has commits the local branch never had; pull them or reset origin/{branch} first"
-        ));
+        return Err(PushRefusal {
+            error: format!(
+                "push {branch}: origin/{branch} has commits the local branch never had; pull them or reset origin/{branch} first"
+            ),
+            foreign: true,
+        });
     }
     let out = run_git(
         runner,
@@ -706,21 +778,36 @@ async fn force_with_lease(
         cancellation,
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| PushRefusal::other(e.to_string()))?;
     if out.status.success() {
         on_event(StackEvent::Log(format!("pushed {branch}")));
         Ok(())
     } else {
-        Err(format!(
-            "push {branch}: {}",
-            process_message(&wt_platform::process::ProcessError::Exit {
-                program: "git".into(),
-                code: out.status.code(),
-                stderr: out.stderr_text(),
-                stdout: out.stdout_text()
-            })
-        ))
+        let stderr = out.stderr_text();
+        Err(PushRefusal {
+            // The lease is read straight after the fetch, so a rejected
+            // lease means someone pushed since.
+            foreign: lease_rejected(&stderr),
+            error: format!(
+                "push {branch}: {}",
+                process_message(&wt_platform::process::ProcessError::Exit {
+                    program: "git".into(),
+                    code: out.status.code(),
+                    stderr,
+                    stdout: out.stdout_text()
+                })
+            ),
+        })
     }
+}
+
+/// Whether git's refusal of a push is the lease: origin's branch was not at
+/// the value the push expected. Git says "stale info" for a remote that
+/// moved; a local (file) remote says the old value was wrong.
+fn lease_rejected(stderr: &str) -> bool {
+    ["stale info", "incorrect old value provided", "but expected"]
+        .iter()
+        .any(|marker| stderr.contains(marker))
 }
 
 /// Whether `remote_tip` is work the local branch already holds or once held.

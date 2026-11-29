@@ -141,7 +141,19 @@ impl Model {
                 self.interaction = interaction;
                 InputResult::Draw
             }
-            Interaction::Log { lines, scroll, .. } => {
+            Interaction::Log {
+                title,
+                lines,
+                scroll,
+            } => {
+                if code == KeyCode::Char('V')
+                    && !control
+                    && *title == cleanup::LOG_TITLE
+                    && self.toggle_cleanup_review(None)
+                {
+                    self.interaction = interaction;
+                    return InputResult::Draw;
+                }
                 let close_key = self
                     .log_close_key
                     .is_some_and(|close| !control && code == KeyCode::Char(close));
@@ -397,6 +409,14 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Unchanged;
                 }
+                if code == KeyCode::Char('V')
+                    && !control
+                    && let ConfirmAction::CleanupTargets { targets } = &confirm.action
+                    && self.toggle_cleanup_review(Some(targets))
+                {
+                    self.interaction = interaction;
+                    return InputResult::Draw;
+                }
                 if confirm_scroll(code, &mut confirm.selected, confirm.lines.len()) {
                     self.interaction = interaction;
                     return InputResult::Draw;
@@ -527,6 +547,9 @@ impl Model {
                                 sessions: sessions.clone(),
                             }
                         }
+                        ConfirmAction::RestackIdle { units } => UiAction::RestackIdle {
+                            units: units.clone(),
+                        },
                     });
                 }
                 self.interaction = interaction;
@@ -672,6 +695,7 @@ impl Model {
                     PickerAction::Output { .. } => KeyCode::Char('\''),
                     PickerAction::Sessions { .. } => KeyCode::Char(';'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
+                    PickerAction::RestackIdle => KeyCode::Char('S'),
                 };
                 let pick = if matches!(picker.action, PickerAction::Actions { .. }) {
                     direct.or(quick_pick)
@@ -681,16 +705,23 @@ impl Model {
                 // `C C` means this section. With no section under the cursor
                 // the board is all that is offered, and widening to it takes
                 // its own letter.
-                if matches!(picker.action, PickerAction::IdleSessions)
-                    && pick.is_none()
+                if matches!(
+                    picker.action,
+                    PickerAction::IdleSessions | PickerAction::RestackIdle
+                ) && pick.is_none()
                     && code == opener
                     && picker.options.len() == 1
                     && picker.options[0].value.as_deref()
                         == Some(crate::IdleScope::Board.value().as_str())
                 {
+                    let what = if matches!(picker.action, PickerAction::RestackIdle) {
+                        "restacks idle stacks"
+                    } else {
+                        "closes idle sessions"
+                    };
                     self.interaction = interaction;
                     self.toast = Some((
-                        "no section here; a closes idle sessions on the whole board".into(),
+                        format!("no section here; a {what} on the whole board"),
                         ToastTone::Notice,
                     ));
                     return InputResult::Draw;
@@ -770,6 +801,18 @@ impl Model {
                         {
                             Some(scope) => {
                                 InputResult::Action(UiAction::PrepareCloseIdleSessions { scope })
+                            }
+                            None => InputResult::Draw,
+                        }
+                    }
+                    PickerAction::RestackIdle => {
+                        match option
+                            .value
+                            .as_deref()
+                            .and_then(crate::IdleScope::from_value)
+                        {
+                            Some(scope) => {
+                                InputResult::Action(UiAction::PrepareRestackIdleConfirm { scope })
                             }
                             None => InputResult::Draw,
                         }
@@ -1094,6 +1137,21 @@ fn verify_prompt(stage: wt_core::VerifyStage) -> String {
 }
 
 impl Model {
+    /// `V` in the cleanup menu: show every kept row with its reasons in
+    /// full, or collapse them again. Only the review this menu was opened
+    /// with; `false` when there is none or nothing more to show.
+    fn toggle_cleanup_review(&mut self, targets: Option<&[crate::CleanupTarget]>) -> bool {
+        let Some(review) = self
+            .cleanup_review
+            .as_mut()
+            .filter(|review| review.belongs_to(targets) && review.expandable())
+        else {
+            return false;
+        };
+        review.expanded = !review.expanded;
+        true
+    }
+
     /// The cleanup menu's decisions while it is open.
     pub(crate) fn cleanup_preview(&self) -> Option<CleanupPreview<'_>> {
         match &self.interaction {

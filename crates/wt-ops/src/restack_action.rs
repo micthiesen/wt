@@ -29,6 +29,20 @@ pub async fn start(
     github: Option<&Confirmed<GithubData>>,
     board: Option<&Board>,
 ) -> Result<UiReply> {
+    let row = validate(context, key, github, board).await?;
+    enqueue(context, key, &row, None).await
+}
+
+/// Everything a restack of the row `key` must hold before it is queued:
+/// a live local worktree on a branch, its stack not already being changed,
+/// not being cleaned up, and its work not landed. `R` and `S` both start
+/// through here.
+async fn validate(
+    context: &AppContext,
+    key: &str,
+    github: Option<&Confirmed<GithubData>>,
+    board: Option<&Board>,
+) -> Result<wt_vcs::WorktreeRecord> {
     let Some(row_view) = board
         .into_iter()
         .flat_map(|board| &board.rows)
@@ -94,7 +108,18 @@ pub async fn start(
     {
         bail!("branch already landed; clean it (c) instead of rebasing")
     }
+    Ok(row.clone())
+}
 
+/// Queue the durable worker for a validated row. `idle` is the witness of
+/// an idle restack (`S`): the rows its confirmation showed and their heads,
+/// which the worker compares with the stack it locks.
+async fn enqueue(
+    context: &AppContext,
+    key: &str,
+    row: &wt_vcs::WorktreeRecord,
+    idle: Option<&[IdleMember]>,
+) -> Result<UiReply> {
     let executable = std::env::current_exe().context("resolve wt executable for restack worker")?;
     let mut config_selectors = std::collections::BTreeMap::new();
     if let Some(path) = &context.config.repository_config {
@@ -111,7 +136,7 @@ pub async fn start(
         arg_history: None,
         prompt: format!("wt restack {}", row.target.branch),
         kind: ActionRunKind::Harness,
-        command: worker_command(&executable, &row.target.branch),
+        command: worker_command(&executable, &row.target.branch, idle),
         cwd: context.config.paths.main_clone.clone(),
         affects: vec![EffectTag::Git, EffectTag::Github],
         issue_status: None,
@@ -158,6 +183,20 @@ pub async fn record_outcome(
     let (branch, ok) = match outcome {
         RestackOutcome::Complete { replayed, .. } if *replayed > 0 => (requested, true),
         RestackOutcome::Conflict { branch, .. } => (branch.as_str(), false),
+        // A push stop comes after its own branch was rewritten locally.
+        RestackOutcome::Stuck {
+            branch,
+            reason,
+            replayed,
+            ..
+        } if *replayed > 0
+            || matches!(
+                reason,
+                wt_stack::StuckReason::Push | wt_stack::StuckReason::OriginMoved
+            ) =>
+        {
+            (branch.as_str(), false)
+        }
         _ => return,
     };
     let Ok(rows) = context.repository.inventory(&context.cancellation).await else {
@@ -177,23 +216,39 @@ pub async fn record_outcome(
     wt_app_core::worktree_history::record(context, row.target.slug(), event).await;
 }
 
+/// One row an idle restack's confirmation showed, at the head it showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleMember {
+    pub slug: String,
+    pub head: String,
+}
+
+impl IdleMember {
+    /// `slug=head`, as the worker's command line carries it.
+    fn arg(&self) -> String {
+        format!("{}={}", self.slug, self.head)
+    }
+
+    pub fn parse(arg: &str) -> Result<Self> {
+        match arg.rsplit_once('=') {
+            Some((slug, head)) if !slug.is_empty() && !head.is_empty() => Ok(Self {
+                slug: slug.to_owned(),
+                head: head.to_owned(),
+            }),
+            _ => bail!("an idle restack member is slug=head, not {arg:?}"),
+        }
+    }
+}
+
 /// Entry used by the hidden durable worker command. This deliberately handles
 /// handoff in the worker process rather than the transient TUI controller.
-pub async fn worker(context: &AppContext, branch: &str) -> Result<i32> {
-    let service = stack_service(context);
-    let mut event = |event| match event {
-        StackEvent::Log(message) => println!("{message}"),
-        StackEvent::Attention(message) => eprintln!("attention: {message}"),
-    };
-    let outcome = service
-        .restack(
-            branch,
-            RestackOptions::default(),
-            &context.cancellation,
-            &mut event,
-        )
-        .await?;
-    record_outcome(context, branch, None, &outcome).await;
+pub async fn worker(
+    context: &AppContext,
+    branch: &str,
+    idle_members: Option<Vec<IdleMember>>,
+) -> Result<i32> {
+    let idle = idle_members.is_some();
+    let outcome = run(context, branch, idle_members).await?;
     match outcome {
         RestackOutcome::Complete { replayed, total } => {
             println!("restacked {branch} ({replayed}/{total} worktrees)");
@@ -207,23 +262,300 @@ pub async fn worker(context: &AppContext, branch: &str) -> Result<i32> {
             eprintln!("restack conflict: {error}");
             eprintln!("failing branch: {branch}");
             eprintln!("backup branch: {backup_ref}");
-            let handoff = handoff_conflict(context, &branch, &error, &backup_ref).await;
+            let found = Found::Conflict {
+                detail: &error,
+                backup_ref: &backup_ref,
+            };
+            let handoff = handoff(context, &branch, &found).await;
             eprintln!("{}", handoff_report(&handoff));
             Ok(CONFLICT_EXIT)
         }
-        RestackOutcome::Refused { error } => {
+        // `R` reports these as it always has. An idle restack hands the
+        // ones an agent can settle to the agent of each worktree found in
+        // that state, which is what the person chose it for.
+        RestackOutcome::Stuck {
+            branch,
+            others,
+            reason,
+            error,
+            ..
+        } if idle && reason.hand_off() => {
+            eprintln!("restack stopped: {error}");
+            for branch in std::iter::once(&branch).chain(&others) {
+                eprintln!("stopped at branch: {branch}");
+                let handoff = handoff(
+                    context,
+                    branch,
+                    &Found::Stuck {
+                        reason,
+                        error: &error,
+                    },
+                )
+                .await;
+                eprintln!("{branch}: {}", handoff_report(&handoff));
+            }
+            Ok(CONFLICT_EXIT)
+        }
+        RestackOutcome::Refused { error } | RestackOutcome::Stuck { error, .. } => {
             eprintln!("restack refused: {error}");
             Ok(1)
         }
     }
 }
 
-async fn handoff_conflict(
+/// The restack itself, recorded in the history. An idle restack (`S`) first
+/// waits for one of a few slots, so a whole board queued at once restacks a
+/// few stacks at a time, and rechecks its witness under the stack's locks.
+/// The slot is released before any handoff.
+async fn run(
     context: &AppContext,
     branch: &str,
-    detail: &str,
-    backup_ref: &str,
-) -> Result<Handoff> {
+    idle_members: Option<Vec<IdleMember>>,
+) -> Result<RestackOutcome> {
+    let service = stack_service(context);
+    let mut event = |event| match event {
+        StackEvent::Log(message) => println!("{message}"),
+        StackEvent::Attention(message) => eprintln!("attention: {message}"),
+    };
+    let _slot = match &idle_members {
+        Some(_) => Some(idle_slot(context).await?),
+        None => None,
+    };
+    let options = RestackOptions {
+        guard: idle_members.map(|members| idle_guard(context.clone(), members)),
+        ..RestackOptions::default()
+    };
+    let outcome = service
+        .restack(branch, options, &context.cancellation, &mut event)
+        .await?;
+    record_outcome(context, branch, None, &outcome).await;
+    Ok(outcome)
+}
+
+/// How many idle restacks run at once among every wt sharing this lock
+/// directory (one installation on a machine); the rest wait for a slot,
+/// shown on their rows as a running restack.
+pub const IDLE_RESTACK_SLOTS: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::new(2).expect("nonzero");
+
+async fn idle_slot(context: &AppContext) -> Result<wt_platform::lock::MachineSlot> {
+    let slots = wt_platform::lock::MachineSlots::open(
+        &context.config.paths.lock_dir,
+        "idle-restack",
+        IDLE_RESTACK_SLOTS,
+    )
+    .await?;
+    if let Some(slot) = slots.try_acquire()? {
+        return Ok(slot);
+    }
+    println!(
+        "waiting for a restack slot ({} idle restacks run at a time)",
+        IDLE_RESTACK_SLOTS
+    );
+    Ok(slots.acquire(&context.cancellation).await?)
+}
+
+/// The recheck an idle restack makes under its stack's locks: every row
+/// its confirmation showed is still in the stack at the head it showed, and
+/// no agent is at work in any locked checkout (a row stacked since, or a
+/// landed one the chain still holds, is checked too). Each checkout's gate
+/// is held until the restack ends, so no wt delivery starts a turn in a
+/// checkout being rewritten.
+fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::RestackGuard {
+    wt_stack::RestackGuard(std::sync::Arc::new(move |locked: Vec<String>| {
+        let context = context.clone();
+        let members = members.clone();
+        Box::pin(async move {
+            if let Some(gone) = members.iter().find(|member| !locked.contains(&member.slug)) {
+                return Err(format!(
+                    "{} left the stack since it was shown; nothing was restacked",
+                    gone.slug
+                ));
+            }
+            let inventory = context
+                .repository
+                .inventory(&context.cancellation)
+                .await
+                .map_err(|error| {
+                    format!("could not read the worktrees ({error:#}); nothing was restacked")
+                })?;
+            for member in &members {
+                let head = inventory
+                    .iter()
+                    .find(|record| !record.is_main && record.target.slug() == member.slug)
+                    .and_then(|record| record.head_sha.as_deref());
+                if head != Some(member.head.as_str()) {
+                    return Err(format!(
+                        "{} moved since it was shown; nothing was restacked",
+                        member.slug
+                    ));
+                }
+            }
+            let mut holds: wt_stack::GuardHolds = Vec::new();
+            for slug in &locked {
+                match wt_app_core::harness::hold_idle_agents(&context, slug).await {
+                    Ok(Ok(hold)) => {
+                        for attached in &hold.attached {
+                            println!(
+                                "{attached}: a terminal is attached; its agent's turn is over"
+                            );
+                        }
+                        holds.extend(hold.guards);
+                    }
+                    Ok(Err(why)) => {
+                        return Err(format!(
+                            "an agent is at work in {slug} ({why}); nothing was restacked"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "could not tell whether an agent is at work in {slug} ({error:#}); nothing was restacked"
+                        ));
+                    }
+                }
+            }
+            Ok(holds)
+        })
+    }))
+}
+
+/// Queue one idle restack per stack an `S` confirmation listed, each from
+/// its root and through the same validation `R` uses, after checking that
+/// every member is still there at the head shown.
+pub async fn start_idle(
+    context: &AppContext,
+    units: Vec<wt_tui::RestackUnit>,
+    github: Option<&Confirmed<GithubData>>,
+    board: Option<&Board>,
+) -> Result<UiReply> {
+    let inventory = context.repository.inventory(&context.cancellation).await?;
+    let mut started = Vec::new();
+    let mut skipped = Vec::new();
+    let mut uncertain = Vec::new();
+    for unit in units {
+        let Some(root) = unit.root() else {
+            continue;
+        };
+        let mut changed = None;
+        let mut members = Vec::new();
+        for member in &unit.members {
+            let Some(shown) = member.head.as_deref() else {
+                // No head was shown, so nothing could be compared later.
+                changed = Some(format!("{}'s head was not read", member.key));
+                break;
+            };
+            match inventory.iter().find(|record| {
+                !record.is_main && wt_core::worktree_target_key(&record.target) == member.key
+            }) {
+                None => changed = Some(format!("{} is gone", member.key)),
+                Some(record) if record.head_sha.as_deref() != Some(shown) => {
+                    changed = Some(format!("{} moved since it was shown", member.key));
+                }
+                Some(record) => members.push(IdleMember {
+                    slug: record.target.slug().to_owned(),
+                    head: shown.to_owned(),
+                }),
+            }
+            if changed.is_some() {
+                break;
+            }
+        }
+        if let Some(why) = changed {
+            skipped.push(format!("{}: {why}", root.key));
+            continue;
+        }
+        let row = match validate(context, &root.key, github, board).await {
+            Ok(row) => row,
+            Err(error) => {
+                skipped.push(format!("{}: {error:#}", root.key));
+                continue;
+            }
+        };
+        let reply = enqueue(context, &root.key, &row, Some(&members)).await?;
+        if reply.failed {
+            skipped.push(format!("{}: {}", root.key, reply.message));
+        } else if reply.outcome == Some(wt_tui::ReplyOutcome::Uncertain) {
+            uncertain.push(format!("{}: {}", root.key, reply.message));
+        } else {
+            started.push(root.key.clone());
+        }
+    }
+    Ok(idle_reply(&started, &skipped, &uncertain))
+}
+
+/// One notice, every count first: what was queued, what was skipped and
+/// why, and what may or may not have started.
+fn idle_reply(started: &[String], skipped: &[String], uncertain: &[String]) -> UiReply {
+    let mut sentences = Vec::new();
+    if !started.is_empty() {
+        sentences.push(format!(
+            "Restacking {} stack{} ({} at a time; progress and any handoff to an agent are on each row)",
+            started.len(),
+            if started.len() == 1 { "" } else { "s" },
+            IDLE_RESTACK_SLOTS
+        ));
+    }
+    if !skipped.is_empty() {
+        sentences.push(format!("Skipped {}: {}", skipped.len(), bounded(skipped)));
+    }
+    if !uncertain.is_empty() {
+        sentences.push(format!(
+            "{} may have started: {}",
+            uncertain.len(),
+            bounded(uncertain)
+        ));
+    }
+    let message = if sentences.is_empty() {
+        "No stacks to restack".to_owned()
+    } else {
+        sentences.join(". ")
+    };
+    if !uncertain.is_empty() {
+        return UiReply::uncertain(message);
+    }
+    if started.is_empty() {
+        return if skipped.is_empty() {
+            UiReply::no_change(message)
+        } else {
+            UiReply::failure(message)
+        };
+    }
+    UiReply {
+        notice: !skipped.is_empty(),
+        ..UiReply::message(message)
+    }
+}
+
+/// `a: why; b: why; +3 more`.
+fn bounded(items: &[String]) -> String {
+    const NAMED: usize = 5;
+    let mut text = items
+        .iter()
+        .take(NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if items.len() > NAMED {
+        text.push_str(&format!("; +{} more", items.len() - NAMED));
+    }
+    text
+}
+
+/// What the restack engine found where it stopped, for the agent there.
+enum Found<'a> {
+    Conflict {
+        detail: &'a str,
+        backup_ref: &'a str,
+    },
+    Stuck {
+        reason: wt_stack::StuckReason,
+        error: &'a str,
+    },
+}
+
+/// Start or message the agent of the worktree on `branch` with the restack
+/// skill and what the engine found there.
+async fn handoff(context: &AppContext, branch: &str, found: &Found<'_>) -> Result<Handoff> {
     // Finding the failing checkout needs the listing, not a status of every
     // checkout: `inventory_status` here read the whole fleet on every
     // conflict.
@@ -266,7 +598,7 @@ async fn handoff_conflict(
         .choice
         .selected
         .context("could not inspect the wt tmux session registry")?;
-    let text = conflict_handoff_text(selected, detail, backup_ref);
+    let text = handoff_text(selected, found);
     let record = wt_app_core::harness::MessageRecord {
         from: Some("wt"),
         text: None,
@@ -349,24 +681,68 @@ fn handoff_report(handoff: &Result<Handoff>) -> String {
     }
 }
 
-fn worker_command(executable: &std::path::Path, branch: &str) -> Vec<String> {
-    vec![
+fn worker_command(
+    executable: &std::path::Path,
+    branch: &str,
+    idle: Option<&[IdleMember]>,
+) -> Vec<String> {
+    let mut command = vec![
         executable.to_string_lossy().into_owned(),
         "_restack-worker".into(),
         "--branch".into(),
         branch.to_owned(),
-    ]
+    ];
+    if let Some(members) = idle {
+        command.push("--idle-members".into());
+        command.push(
+            members
+                .iter()
+                .map(IdleMember::arg)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    command
 }
 
-fn conflict_handoff_text(harness: wt_core::HarnessId, detail: &str, backup_ref: &str) -> String {
+fn handoff_text(harness: wt_core::HarnessId, found: &Found<'_>) -> String {
     let prefix = match harness {
         wt_core::HarnessId::Claude => "/",
         wt_core::HarnessId::Codex => "$",
         wt_core::HarnessId::Opencode => "@",
         wt_core::HarnessId::Pi => "/skill:",
     };
+    let body = match found {
+        Found::Conflict { detail, backup_ref } => format!(
+            "wt's restack engine just bailed on this worktree: {detail}. The pre-rebase tip is backed up at {backup_ref}. Resolve the conflict and finish the restack."
+        ),
+        Found::Stuck { reason, error } => {
+            let next = match reason {
+                wt_stack::StuckReason::Dirty => {
+                    "Nothing was rewritten. Commit the work that belongs on this branch (or stash what does not), then finish the restack and push."
+                }
+                wt_stack::StuckReason::MidRebase => {
+                    "Nothing was rewritten. Finish or abort that rebase, then finish the restack and push."
+                }
+                wt_stack::StuckReason::NoAnchor => {
+                    "Nothing was rewritten. Work out which base this branch belongs on (it may have no commits of its own), then finish the restack and push."
+                }
+                wt_stack::StuckReason::Push => {
+                    "The stack may already be rebased here locally. Find out why origin refused the push (permissions, a hook, the network), then finish the restack and push."
+                }
+                // Never handed off; said in case a caller does.
+                wt_stack::StuckReason::OriginMoved => {
+                    "Someone else pushed to this branch. Merge their commits in before anything else."
+                }
+            };
+            format!(
+                "wt restacked this stack (idle restack) and stopped at this worktree: {}. {error}. {next}",
+                reason.found()
+            )
+        }
+    };
     format!(
-        "{prefix}restack\n\nwt's restack engine just bailed on this worktree: {detail}. The pre-rebase tip is backed up at {backup_ref}. Resolve the conflict and finish the restack."
+        "{prefix}restack\n\n{body} Never force-push over commits on origin that this checkout never had."
     )
 }
 
@@ -399,7 +775,9 @@ fn stack_service(context: &AppContext) -> StackService {
 
 #[cfg(test)]
 mod tests {
-    use super::{Handoff, classify_handoff, conflict_handoff_text, handoff_report, worker_command};
+    use super::{
+        Found, Handoff, classify_handoff, handoff_report, handoff_text, idle_reply, worker_command,
+    };
     use std::path::Path;
     use wt_harness::{CodexMessageOutcome, HarnessMessageOutcome};
 
@@ -432,7 +810,7 @@ mod tests {
 
     #[test]
     fn worker_receives_branch_as_one_literal_argument() {
-        let args = worker_command(Path::new("/opt/wt"), "topic/a; echo unsafe");
+        let args = worker_command(Path::new("/opt/wt"), "topic/a; echo unsafe", None);
         assert_eq!(
             args,
             vec![
@@ -446,11 +824,296 @@ mod tests {
 
     #[test]
     fn conflict_handoff_uses_the_selected_harness_skill_prefix_and_backup() {
-        let claude = conflict_handoff_text(wt_core::HarnessId::Claude, "conflict", "backup/x");
-        let codex = conflict_handoff_text(wt_core::HarnessId::Codex, "conflict", "backup/x");
+        let found = Found::Conflict {
+            detail: "conflict",
+            backup_ref: "backup/x",
+        };
+        let claude = handoff_text(wt_core::HarnessId::Claude, &found);
+        let codex = handoff_text(wt_core::HarnessId::Codex, &found);
         assert!(claude.starts_with("/restack\n"));
         assert!(codex.starts_with("$restack\n"));
         assert!(claude.contains("backup/x"));
         assert!(claude.contains("Resolve the conflict and finish the restack."));
+    }
+
+    /// An idle restack's worker carries the rows its confirmation showed,
+    /// at the heads it showed.
+    #[test]
+    fn an_idle_worker_carries_the_members_it_was_shown() {
+        let members = [member("root", "aaa"), member("child", "bbb")];
+        let args = worker_command(Path::new("/opt/wt"), "topic/root", Some(&members));
+        assert_eq!(&args[4..], ["--idle-members", "root=aaa,child=bbb"]);
+        assert_eq!(super::IdleMember::parse("child=bbb").unwrap(), members[1]);
+        assert!(super::IdleMember::parse("child").is_err());
+    }
+
+    fn member(slug: &str, head: &str) -> super::IdleMember {
+        super::IdleMember {
+            slug: slug.into(),
+            head: head.into(),
+        }
+    }
+
+    /// Each state the engine stops in, other than a conflict, says what it
+    /// found and what the agent should do next.
+    #[test]
+    fn a_stuck_handoff_says_exactly_what_was_found() {
+        use wt_stack::StuckReason as Reason;
+        for (reason, found, next) in [
+            (
+                Reason::Dirty,
+                "uncommitted or untracked changes",
+                "Commit the work",
+            ),
+            (
+                Reason::MidRebase,
+                "a rebase was left mid-way",
+                "Finish or abort that rebase",
+            ),
+            (
+                Reason::NoAnchor,
+                "could not find where the branch forks",
+                "may have no commits of its own",
+            ),
+            (
+                Reason::Push,
+                "could not be pushed",
+                "why origin refused the push",
+            ),
+        ] {
+            let text = handoff_text(
+                wt_core::HarnessId::Pi,
+                &Found::Stuck {
+                    reason,
+                    error: "the engine's own words",
+                },
+            );
+            assert!(text.starts_with("/skill:restack\n\n"), "{text}");
+            assert!(text.contains(found), "{reason:?}: {text}");
+            assert!(text.contains("the engine's own words"), "{text}");
+            assert!(text.contains(next), "{reason:?}: {text}");
+            assert!(text.contains("push"), "{text}");
+            assert!(
+                text.ends_with(
+                    "Never force-push over commits on origin that this checkout never had."
+                ),
+                "{text}"
+            );
+        }
+        // Someone else's commits on origin are reported, never handed off.
+        assert!(!Reason::OriginMoved.hand_off());
+        assert!(
+            [
+                Reason::Dirty,
+                Reason::MidRebase,
+                Reason::NoAnchor,
+                Reason::Push
+            ]
+            .iter()
+            .all(|reason| reason.hand_off())
+        );
+    }
+
+    #[test]
+    fn the_idle_restack_notice_counts_first() {
+        let skipped = (0..7)
+            .map(|index| format!("row{index}: an agent is working"))
+            .collect::<Vec<_>>();
+        let reply = idle_reply(&["a".into(), "b".into()], &skipped, &[]);
+        assert!(
+            reply
+                .message
+                .starts_with("Restacking 2 stacks (2 at a time"),
+            "{}",
+            reply.message
+        );
+        assert!(
+            reply
+                .message
+                .contains(". Skipped 7: row0: an agent is working")
+        );
+        assert!(reply.message.ends_with("; +2 more"), "{}", reply.message);
+        assert!(reply.notice && !reply.failed);
+        // Nothing could start: that is a failure, said with why.
+        let reply = idle_reply(&[], &skipped[..1], &[]);
+        assert!(reply.failed);
+        assert_eq!(reply.message, "Skipped 1: row0: an agent is working");
+        // A start that may have happened is never sent again.
+        let reply = idle_reply(&[], &[], &["c: lost reply".into()]);
+        assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::Uncertain));
+    }
+
+    /// The recheck under the stack's locks refuses a stack a shown row has
+    /// left, before it reads any agent, and nothing is restacked.
+    #[tokio::test]
+    async fn an_idle_restack_refuses_a_stack_a_shown_row_left() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let guard = super::idle_guard(
+            fixture.ctx.clone(),
+            vec![member("one", "x"), member("gone", "y")],
+        );
+        let refused = (guard.0)(vec!["one".into()]).await.err().unwrap();
+        assert_eq!(
+            refused,
+            "gone left the stack since it was shown; nothing was restacked"
+        );
+        fixture.close().await.unwrap();
+    }
+
+    /// The witness the host compares before it queues anything: a member
+    /// gone or at another head skips its stack, and the notice says so.
+    #[tokio::test]
+    async fn a_stack_that_changed_since_it_was_shown_is_skipped_not_started() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let unit = |key: &str, head: &str| wt_tui::RestackUnit {
+            members: vec![wt_tui::RestackMember {
+                key: key.into(),
+                branch: format!("feature/{key}"),
+                head: Some(head.into()),
+            }],
+        };
+        let reply = super::start_idle(
+            &fixture.ctx,
+            vec![unit("one", "not-its-head"), unit("missing", "x")],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(reply.failed, "{reply:?}");
+        assert_eq!(
+            reply.message,
+            "Skipped 2: one: one moved since it was shown; missing: missing is gone"
+        );
+        fixture.close().await.unwrap();
+    }
+
+    /// At most this many idle restacks run at once on a machine.
+    #[tokio::test]
+    async fn idle_restacks_share_a_bounded_set_of_machine_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let slots = wt_platform::lock::MachineSlots::open(
+            dir.path(),
+            "idle-restack",
+            super::IDLE_RESTACK_SLOTS,
+        )
+        .await
+        .unwrap();
+        let held = (0..super::IDLE_RESTACK_SLOTS.get())
+            .map(|_| slots.try_acquire().unwrap().unwrap())
+            .collect::<Vec<_>>();
+        assert!(slots.try_acquire().unwrap().is_none());
+        drop(held);
+        assert!(slots.try_acquire().unwrap().is_some());
+    }
+
+    /// The worker an `S` confirmation queues takes an idle-restack slot
+    /// before anything else, and installs the recheck: with a Claude Code
+    /// agent at work in the checkout it refuses, naming why, and the branch
+    /// keeps its head.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_idle_worker_waits_for_a_slot_and_refuses_under_a_working_agent() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-idle-worker-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let context = fixture.ctx.clone();
+        let head = || async {
+            context
+                .repository
+                .inventory(&context.cancellation)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|record| record.target.slug() == "one")
+                .and_then(|record| record.head_sha)
+                .unwrap()
+        };
+        let before = head().await;
+        let members = || Some(vec![member("one", &before)]);
+        // Every slot taken: the worker waits.
+        let slots = wt_platform::lock::MachineSlots::open(
+            &context.config.paths.lock_dir,
+            "idle-restack",
+            super::IDLE_RESTACK_SLOTS,
+        )
+        .await
+        .unwrap();
+        let held = (0..super::IDLE_RESTACK_SLOTS.get())
+            .map(|_| slots.try_acquire().unwrap().unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                super::run(&context, "feature/one", members()),
+            )
+            .await
+            .is_err(),
+            "the worker ran without a slot"
+        );
+        drop(held);
+        // A Claude Code session whose registry says it works.
+        let tmux = wt_tmux::TmuxClient::new(
+            context.processes.clone(),
+            wt_tmux::TmuxServer::named(context.config.tmux.socket.clone()),
+        );
+        let cancel = &context.cancellation;
+        tmux.create_session(
+            &wt_tmux::CreateSession {
+                name: "one".into(),
+                cwd: context.cwd.clone(),
+                command: vec![
+                    "bash".into(),
+                    "-c".into(),
+                    "exec -a claude sleep 300".into(),
+                ],
+                width: None,
+                height: None,
+            },
+            cancel,
+        )
+        .await
+        .unwrap();
+        let live = tmux
+            .list_sessions(cancel)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.name == "one")
+            .unwrap();
+        let pane = tmux.list_panes(&live.id, cancel).await.unwrap()[0]
+            .pid
+            .unwrap();
+        let cwd = std::fs::canonicalize(&context.cwd).unwrap();
+        let registry = context.home.join(".claude").join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::write(
+            registry.join(format!("{pane}.json")),
+            serde_json::json!({"pid": pane,
+                "sessionId": wt_harness::claude_session_id(&cwd, None), "cwd": cwd,
+                "name": "one", "status": "busy", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let outcome = super::run(&context, "feature/one", members()).await;
+        fixture.close().await.unwrap();
+        let outcome = outcome.unwrap();
+        assert_eq!(
+            outcome,
+            wt_stack::RestackOutcome::Refused {
+                error: "an agent is at work in one (one: working now); nothing was restacked"
+                    .into()
+            }
+        );
+        assert_eq!(head().await, before);
     }
 }

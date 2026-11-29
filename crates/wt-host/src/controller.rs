@@ -605,6 +605,10 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
             "prepare idle session close"
         }
         A::CloseIdleSessions { .. } => "close idle sessions",
+        A::PrepareRestackIdle { .. } | A::PrepareRestackIdleConfirm { .. } => {
+            "prepare idle restack"
+        }
+        A::RestackIdle { .. } => "restack idle stacks",
         A::GithubFailedChecks { .. } => "load failed checks",
         A::ResolveCreation { .. } => "resolve worktree creation",
         A::SetTitle { .. } => "save title",
@@ -730,6 +734,13 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
                 sessions => Some(format!("{} sessions", sessions.len())),
             };
         }
+        A::RestackIdle { units } => {
+            return match units.as_slice() {
+                [] => None,
+                [unit] => unit.root().map(|root| root.key.clone()),
+                units => Some(format!("{} stacks", units.len())),
+            };
+        }
         A::ReviewCheckout { branch, .. } | A::PrepareReviewCheckout { branch, .. } => {
             return Some(branch.clone());
         }
@@ -756,6 +767,8 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::PrepareDeleteSection { .. }
         | A::PrepareIdleSessions { .. }
         | A::PrepareCloseIdleSessions { .. }
+        | A::PrepareRestackIdle { .. }
+        | A::PrepareRestackIdleConfirm { .. }
         | A::Reorder { .. }
         | A::RenameSection { .. }
         | A::DeleteSection { .. }

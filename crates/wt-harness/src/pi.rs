@@ -187,6 +187,17 @@ impl PiHarness {
         .await?)
     }
 
+    /// The checkout's gate for a delivery, refused while a restack runs.
+    fn enter_checkout(&self, slug: &str) -> Result<crate::locks::CheckoutGate, PiError> {
+        crate::locks::CheckoutGate::enter(&self.paths.lock_dir, slug)?.ok_or_else(|| {
+            PiError::Operation(format!(
+                "{}: {}",
+                self.tmux_session_name(slug),
+                crate::locks::RESTACK_RUNNING
+            ))
+        })
+    }
+
     pub fn prepare_extension(&self) -> Result<(), PiError> {
         let path = self.paths.extension_path();
         fs::create_dir_all(path.parent().expect("extension parent"))?;
@@ -568,6 +579,7 @@ impl PiHarness {
         }
         let slug = request.slug.as_str();
         let cwd = request.worktree_path.as_path();
+        let _gate = self.enter_checkout(slug)?;
         let sending = self.send_lock(slug, cancel).await?;
         let cold_started = self.start(request, cancel).await?;
         let id = self.identity(slug, cancel).await?;
@@ -609,6 +621,7 @@ impl PiHarness {
         cwd: &Path,
         cancel: &CancellationToken,
     ) -> Result<(), PiError> {
+        let _gate = self.enter_checkout(slug)?;
         let sending = self.send_lock(slug, cancel).await?;
         let id = self.identity(slug, cancel).await?;
         self.compact_with_instructions(slug, cwd, &id, "", sending, cancel)

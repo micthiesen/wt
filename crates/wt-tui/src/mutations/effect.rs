@@ -159,6 +159,8 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareStopTerminal { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
+        | UiAction::PrepareRestackIdle { .. }
+        | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::DiscoverSessions { .. }
         | UiAction::ReadPullRequest { .. } => Effect::ReadOnly,
         // Credentials and any resumed action are handled by the interactive
@@ -401,24 +403,45 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
             unprojected(host, None, "stopping session", &[Domain::Sessions])
         }
         UiAction::CloseIdleSessions { sessions } => {
-            // Settle on a read of the host that owns them when one host
-            // does; a close spanning hosts settles on this one's.
-            let mut hosts = sessions.iter().map(|session| {
-                match session
-                    .selection
-                    .key
-                    .as_deref()
-                    .and_then(wt_core::parse_worktree_ledger_key)
-                {
-                    Some(wt_core::WorktreeRef::Remote { host, .. }) => Some(host),
-                    _ => host.clone(),
-                }
-            });
-            let owner = match hosts.next() {
-                Some(first) if hosts.all(|other| other == first) => first,
-                _ => host.clone(),
-            };
+            let owner = owning_host(
+                host,
+                sessions
+                    .iter()
+                    .map(|session| session.selection.key.as_deref()),
+            );
             unprojected(&owner, None, "closing idle sessions", &[Domain::Sessions])
         }
+        UiAction::RestackIdle { units } => {
+            let owner = owning_host(
+                host,
+                units
+                    .iter()
+                    .map(|unit| unit.root().map(|root| root.key.as_str())),
+            );
+            unprojected(
+                &owner,
+                None,
+                "restacking idle stacks",
+                &[Domain::Actions, Domain::Git],
+            )
+        }
+    }
+}
+
+/// The host a request over several rows settles on: the one that owns them
+/// all, or this one for rows on several hosts.
+fn owning_host<'a>(
+    host: &Option<String>,
+    keys: impl Iterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    let mut hosts = keys.map(
+        |key| match key.and_then(wt_core::parse_worktree_ledger_key) {
+            Some(wt_core::WorktreeRef::Remote { host, .. }) => Some(host),
+            _ => host.clone(),
+        },
+    );
+    match hosts.next() {
+        Some(first) if hosts.all(|other| other == first) => first,
+        _ => host.clone(),
     }
 }

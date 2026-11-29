@@ -131,6 +131,8 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         | A::PrepareStopTerminal { .. }
         | A::PrepareIdleSessions { .. }
         | A::PrepareCloseIdleSessions { .. }
+        | A::PrepareRestackIdle { .. }
+        | A::PrepareRestackIdleConfirm { .. }
         | A::GithubFailedChecks { .. } => unreachable!("menu declaration handles preparations"),
         A::Create { .. } | A::CreateResolved { .. } => Lane::Creation(host),
         A::Remove { key, .. } | A::DismissFailedRemoval { key, .. } => Lane::Removal(host, key),
@@ -165,7 +167,7 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         A::CleanupTargets { .. } => {
             unreachable!("cleanup lanes are resolved before host routing")
         }
-        A::CloseIdleSessions { .. } => {
+        A::CloseIdleSessions { .. } | A::RestackIdle { .. } => {
             unreachable!("idle-close lanes are resolved before host routing")
         }
     })
@@ -175,36 +177,59 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
 /// several hosts. The host owning them all takes it as a session stop with
 /// no single checkout; the controller only routes each host its share,
 /// which that host's worker schedules in this lane on its own side.
+///
+/// Restacking idle stacks is the same kind of confirmation. Its start only
+/// queues one durable restack per stack, so it owns the stacks' checkouts
+/// (as a restack does) only while it queues them.
 fn idle_close_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result<Option<Lane>> {
-    let sessions = match action {
+    let (keys, restack): (Vec<&str>, bool) = match action {
         wt_tui::UiAction::OnHost { host, action } => {
             if matches!(**action, wt_tui::UiAction::OnHost { .. }) {
                 anyhow::bail!("nested host routing is not allowed");
             }
             return idle_close_lane(action, host.as_deref());
         }
-        wt_tui::UiAction::CloseIdleSessions { sessions } => sessions,
+        wt_tui::UiAction::CloseIdleSessions { sessions } => (
+            sessions
+                .iter()
+                .filter_map(|session| session.selection.key.as_deref())
+                .collect(),
+            false,
+        ),
+        wt_tui::UiAction::RestackIdle { units } => (
+            units
+                .iter()
+                .flat_map(|unit| &unit.members)
+                .map(|member| member.key.as_str())
+                .collect(),
+            true,
+        ),
         _ => return Ok(None),
     };
     let mut hosts = BTreeSet::new();
-    for key in sessions
-        .iter()
-        .filter_map(|session| session.selection.key.as_deref())
-    {
-        hosts.insert(
-            match wt_core::parse_worktree_ledger_key(key)
-                .ok_or_else(|| anyhow::anyhow!("invalid worktree identity {key:?}"))?
-            {
-                wt_core::WorktreeRef::Local { .. } => explicit.map(str::to_owned),
-                wt_core::WorktreeRef::Remote { host, .. } => Some(host),
-            },
-        );
+    let mut slugs = BTreeSet::new();
+    for key in keys {
+        let (host, slug) = match wt_core::parse_worktree_ledger_key(key)
+            .ok_or_else(|| anyhow::anyhow!("invalid worktree identity {key:?}"))?
+        {
+            wt_core::WorktreeRef::Local { slug } => (explicit.map(str::to_owned), slug),
+            wt_core::WorktreeRef::Remote { host, slug } => (Some(host), slug),
+        };
+        hosts.insert(host);
+        slugs.insert(slug);
     }
-    let host = match hosts.len() {
-        1 => hosts.pop_first().flatten(),
-        _ => None,
+    let single = hosts.len() == 1;
+    let host = if single {
+        hosts.pop_first().flatten()
+    } else {
+        None
     };
-    Ok(Some(Lane::SessionControl(host, None)))
+    Ok(Some(match (restack, single) {
+        (false, _) => Lane::SessionControl(host, None),
+        (true, true) => Lane::Stack(host, slugs),
+        // Several hosts: each host's worker takes its own share's lane.
+        (true, false) => Lane::Stack(host, BTreeSet::new()),
+    }))
 }
 
 /// [`lane_for`], with the board the request was made against. A restack then
@@ -1129,6 +1154,46 @@ mod tests {
         assert!(!lanes_conflict(
             &Lane::SessionControl(None, None),
             &removal("one")
+        ));
+    }
+
+    #[test]
+    fn restacking_idle_stacks_owns_their_checkouts_on_their_host() {
+        let unit = |keys: &[&str]| wt_tui::RestackUnit {
+            members: keys
+                .iter()
+                .map(|key| wt_tui::RestackMember {
+                    key: (*key).into(),
+                    branch: format!("feature/{key}"),
+                    head: None,
+                })
+                .collect(),
+        };
+        let restack = |units| lane_for(&UiAction::RestackIdle { units }).unwrap();
+        assert_eq!(
+            restack(vec![unit(&["root", "child"]), unit(&["solo"])]),
+            Lane::Stack(
+                None,
+                ["child", "root", "solo"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect()
+            )
+        );
+        let remote = wt_core::remote_worktree_ledger_key("builder", "one");
+        assert_eq!(
+            restack(vec![unit(&[remote.as_str()])]),
+            Lane::Stack(Some("builder".into()), BTreeSet::from(["one".to_owned()]))
+        );
+        // Several hosts: each host's worker takes its own share's lane.
+        assert_eq!(
+            restack(vec![unit(&["solo"]), unit(&[remote.as_str()])]),
+            Lane::Stack(None, BTreeSet::new())
+        );
+        // A removal of a stack's checkout waits for its queueing.
+        assert!(lanes_conflict(
+            &restack(vec![unit(&["root", "child"])]),
+            &removal("child")
         ));
     }
 }

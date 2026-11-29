@@ -26,15 +26,38 @@ pub async fn execute(
     // owns through the normal path, which waits for a remote to connect.
     let command = match command {
         UiAction::CloseIdleSessions { sessions } => {
-            let mut groups = idle_session_groups(sessions);
+            let mut groups = host_groups(sessions, |session| session.selection.key.as_deref());
             if groups.len() > 1 {
-                return Ok(Box::pin(close_idle_on_hosts(
-                    context, fleet, groups, replies, shutdown, hold,
+                let commands = groups
+                    .into_iter()
+                    .map(|(host, sessions)| (host, UiAction::CloseIdleSessions { sessions }))
+                    .collect();
+                return Ok(Box::pin(run_on_hosts(
+                    context, fleet, commands, replies, shutdown, hold,
                 ))
                 .await);
             }
             UiAction::CloseIdleSessions {
                 sessions: groups
+                    .pop_first()
+                    .map(|(_, group)| group)
+                    .unwrap_or_default(),
+            }
+        }
+        UiAction::RestackIdle { units } => {
+            let mut groups = host_groups(units, |unit| unit.root().map(|root| root.key.as_str()));
+            if groups.len() > 1 {
+                let commands = groups
+                    .into_iter()
+                    .map(|(host, units)| (host, UiAction::RestackIdle { units }))
+                    .collect();
+                return Ok(Box::pin(run_on_hosts(
+                    context, fleet, commands, replies, shutdown, hold,
+                ))
+                .await);
+            }
+            UiAction::RestackIdle {
+                units: groups
                     .pop_first()
                     .map(|(_, group)| group)
                     .unwrap_or_default(),
@@ -594,40 +617,37 @@ async fn managed_sign_in(
     .await
 }
 
-/// Sessions an idle-close confirmation showed, by the host that owns them.
-fn idle_session_groups(
-    sessions: Vec<wt_tui::IdleSession>,
-) -> std::collections::BTreeMap<Option<String>, Vec<wt_tui::IdleSession>> {
+/// What a confirmation over rows of several hosts showed (idle sessions,
+/// idle stacks), by the host that owns each item's row.
+fn host_groups<T>(
+    items: Vec<T>,
+    key: impl Fn(&T) -> Option<&str>,
+) -> std::collections::BTreeMap<Option<String>, Vec<T>> {
     let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for session in sessions {
-        let host = match session
-            .selection
-            .key
-            .as_deref()
-            .and_then(wt_core::parse_worktree_ledger_key)
-        {
+    for item in items {
+        let host = match key(&item).and_then(wt_core::parse_worktree_ledger_key) {
             Some(wt_core::WorktreeRef::Remote { host, .. }) => Some(host),
             _ => None,
         };
-        groups.entry(host).or_default().push(session);
+        groups.entry(host).or_default().push(item);
     }
     groups
 }
 
-/// Close each host's share of an idle-close confirmation, one host at a
-/// time, and fold their answers into one notice. A lost reply from a host
-/// is reported as unknown and never resent.
-async fn close_idle_on_hosts(
+/// Run each host's share of a confirmation over several hosts, one host at
+/// a time (this machine first), and fold their answers into one notice. A
+/// lost reply from a host is reported as unknown and never resent.
+async fn run_on_hosts(
     context: &AppContext,
     fleet: &Fleet,
-    groups: std::collections::BTreeMap<Option<String>, Vec<wt_tui::IdleSession>>,
+    commands: Vec<(Option<String>, UiAction)>,
     replies: &crate::controller::RequestReplies,
     shutdown: &CancellationToken,
     hold: &wt_app_core::lanes::LaneHold,
 ) -> UiReply {
     let mut summary = crate::fleet_cleanup::CleanupSummary::default();
     let mut lines = Vec::new();
-    for (host, sessions) in groups {
+    for (host, command) in commands {
         let label = match &host {
             None => "This machine".to_owned(),
             Some(host) => fleet
@@ -639,7 +659,6 @@ async fn close_idle_on_hosts(
                     |remote| wt_core::sanitize_terminal_text(&remote.endpoint.label),
                 ),
         };
-        let command = UiAction::CloseIdleSessions { sessions };
         match Box::pin(execute(context, fleet, command, replies, shutdown, hold)).await {
             Ok(reply) => {
                 summary.record(&reply);
@@ -846,12 +865,15 @@ mod tests {
             seen: wt_tui::Seen(wt_tui::IdleKind::Finished),
         };
         let remote = |host: &str| wt_core::remote_worktree_ledger_key(host, "one");
-        let groups = idle_session_groups(vec![
-            idle("one".into()),
-            idle(remote("builder")),
-            idle("two".into()),
-            idle(remote("other")),
-        ]);
+        let groups = host_groups(
+            vec![
+                idle("one".into()),
+                idle(remote("builder")),
+                idle("two".into()),
+                idle(remote("other")),
+            ],
+            |session| session.selection.key.as_deref(),
+        );
         let keys = |host: Option<&str>| {
             groups[&host.map(str::to_owned)]
                 .iter()
@@ -863,6 +885,29 @@ mod tests {
         // Keys stay as the board named them, so each share routes as one.
         assert_eq!(keys(Some("builder")), [remote("builder")]);
         assert_eq!(keys(Some("other")), [remote("other")]);
+    }
+
+    /// An idle restack goes to the host that owns each stack's root.
+    #[test]
+    fn an_idle_restack_is_split_by_the_host_of_each_stacks_root() {
+        let unit = |root: String| wt_tui::RestackUnit {
+            members: vec![wt_tui::RestackMember {
+                key: root,
+                branch: "feature/x".into(),
+                head: None,
+            }],
+        };
+        let remote = wt_core::remote_worktree_ledger_key("builder", "one");
+        let groups = host_groups(
+            vec![unit("one".into()), unit(remote.clone()), unit("two".into())],
+            |unit| unit.root().map(|root| root.key.as_str()),
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[&None].len(), 2);
+        assert_eq!(
+            groups[&Some("builder".to_owned())][0].members[0].key,
+            remote
+        );
     }
 
     #[test]

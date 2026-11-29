@@ -137,25 +137,34 @@ restack and conflict glyphs with their counts, stale statuses, what landed
 rows owe). The conflict and restack counts, here and in the folded header,
 count the rows whose badges show those glyphs: a branch that will not rebase
 cleanly onto its base wears the conflict glyph, a rebase in progress the
-restack glyph. Then each row takes exactly one line: its marker, its title
-cut with an ellipsis, and in aligned columns its risk once ready and the
-badges the list gives it, each badge kind in a column of its own so one
-glyph reads down one column. The columns sit beside the longest title, but
-a title column takes at most 48 cells (less in a narrow pane), so one long
-title does not push every status away from the short ones. A row being removed is crossed out as in
-the list. Under the rows, a red `blocked on you` group gives each
-needs-human member's slug and note, and a yellow `blocked on` group each
-merge gate. With room to spare a note takes up to two lines; otherwise each
-takes one, and the row's own pane has the rest. When the pane is too short,
-rows past what fits fold into a `+N more` line. The blocker groups keep
-their notes as long as five rows still fit, first with a blank line between
-the groups and then with one blank above both. Below that they shrink to one
-count line (`‼ 1 blocked on you · ‼ 1 gated`), and with no room for that
-line the counts ride on the `+N more` line. A pane too short for five rows
-drops the facts lines, then its blank lines, then the state counts, before
-it shows no row: a section with rows always shows at least one, or its
-`+N more` line. The key hint sits on the pane's bottom edge and drops whole
-keys rather than cut one.
+restack glyph. The facts lead with what holds rows up: `N blocked on you`
+with the needs-human marker and `⊘ N gated` (rows waiting on a merge gate).
+Then each row takes exactly one line and nothing more: its marker, its title,
+and against the pane's right edge, as in the list, its risk once ready and the
+badges the list gives it, each badge kind in a column of its own so one glyph
+reads down one column. The title takes everything those columns leave and is
+cut with an ellipsis only when it does not fit. A narrow pane keeps at least
+8 cells of title: badge columns give way from the right, then the risk word. A row being removed is crossed
+out as in the list. When the pane is too short, rows past what fits fold into
+a `+N more` line. A pane too short for five rows drops the facts lines, then
+its blank lines, then the state counts, before it shows no row: a section
+with rows always shows at least one, or its `+N more` line. Without the facts
+line it still says what is blocked: the counts ride on the `+N more` line, or
+lead the key line when every row fits.
+
+`V` shows notes beneath the rows that have something to add, each at the
+pane's full width under the row's title and wrapped, never cut: `asks` with
+a needs-human row's ask, `gate` with what a gated row waits on, `failing`
+with the checks failing on its open PR, `removal failed` with why, and for a
+landed row each thing it still owes with where (`staging  Import preview
+renders`, `since 19:34  delete the flag`). A row with none of these adds no
+line; its own pane has the rest. While notes show, every row is drawn under
+the same head the pane keeps collapsed (a short pane keeps the notes in view
+rather than the facts), and the pane scrolls with `Ctrl+J`/`Ctrl+K` (with a scrollbar when it overflows).
+`V` again hides them, and they hide whenever the pane shows another row,
+header or review request, whether the cursor moved or a refresh moved it. With nothing to show, `V` says so and changes nothing. The key
+hint sits on the pane's bottom edge, says `V notes` or `V hide notes` when
+there are notes, and drops whole keys rather than cut one.
 
 #### The Landed block's pane
 
@@ -165,11 +174,11 @@ counts plus the rows on their way out (`● 3 due · ● 8 waiting · 4 done ·
 in the list, so with a production branch the counts wear the merge or
 production glyph in the phase's colour, as the rows below them do. Its rows
 sort most urgent first: what is due and a failed removal, then by what they
-wait for, then the rows that owe nothing, then removals in flight. Beside
-each title, in one column, is what the row waits for next, in the words its
+wait for, then the rows that owe nothing, then removals in flight. Against the
+pane's right edge, in one column, is what the row waits for next, in the words its
 row in the block uses (`due staging`, `production`, `Fri 09:00`, `other
 work`, `done`, `checking removal`). What a row owes is listed in its own
-pane, not here. There is no rollup of asserted states or risks, no attention
+pane, and beneath it here after `V`. There is no rollup of asserted states or risks, no attention
 count and no "blocked on" group: those describe rows before they merge. The
 keys add `c cleans up` while a row owes nothing.
 
@@ -539,8 +548,10 @@ since that watch may never fire, and green once everything it waited for held
 and wt is telling you. In the details pane each is
 one dim line after the owed list, its bell in the first column: `tells you when ○ merged`, `tells you at
 17:00 (in 2h10m) · time to cut the release · by manager`, with `delivering`
-or `held: automations paused` as above. The pane lists six and counts the
-rest as `+N more (wt watch)`.
+or `held: automations paused` as above. The pane lists six, each headline cut
+to its line, and counts the rest as `+N more · V shows all` (or says
+`V shows whole headlines` when only a headline is cut); `V` lists every
+one with its whole headline, and closes again when the cursor moves.
 
 `W` opens **Notify me when `<slug>` is…** from the board on screen: `r`
 ready, `c` checks green, `m` merged, `s` on staging, `p` in production.
@@ -663,6 +674,7 @@ same summary and timeline for a removed row that has recorded events.
 | `Tab` | Fold / unfold the section; unfolding lands on its first row and scrolls as many of its rows into view as fit under the cursor's three rows of context. Review requests fold too |
 | `Ctrl+D` / `Ctrl+U` | Next section / the first row of this section, then the previous section. Review requests count as a section |
 | `Ctrl+J` / `Ctrl+K` | Scroll details |
+| `V` | Show or hide long text in the details pane in full: on a section header, each row's ask, gate, failing checks, failed removal or what it owes, beneath the row; on a row, every notification with its whole headline. Closes when the cursor moves; with nothing to show it says so |
 | `Ctrl+E` / `Ctrl+Y` | Scroll output |
 | `r` / `Ctrl+R` | Refresh / ask for confirmation, then clear derived caches and refresh |
 | `?` | Open searchable help; its title shows the running wt version and, with `[github.events]`, the events daemon's (`stale build` when it runs another build, so its snapshot is unused) |
@@ -701,7 +713,7 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `Ctrl+N` | Create on a chosen host; toasts when `[remote]` is not configured. Managed hosts that owe a sign-in say so |
 | `o` | Open the selected worktree in the configured editor |
 | `d` | Remove the selected worktree after confirmation |
-| `c` | Open cleanup review from background results, including archived rows. A landed row that still owes something is kept; rows whose work is simply unfinished are left out |
+| `c` | Open cleanup review from background results, including archived rows. A landed row that still owes something is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
 | `a` | Archive / restore the selected row; restore returns it to Inbox. A locked row is refused |
 | `t` | Rename the worktree. A rename is final: no agent or tracker title replaces it, until `wt next` starts new work there |
 | `#` | Set or clear the worktree's issue identity |
@@ -716,6 +728,7 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `J` / `K` | Reorder the selected row, stack, or folded or empty section. The move shows at the keypress; the cursor follows the row across sections, including into an empty one on screen, never into a hidden group. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows in **Removing**, the archive and the Landed block do not reorder, and nothing moves into them. Under `[ui] sort = "status"` a row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
 | `b` | Record a fork base without rebasing: another worktree's branch (never the row or its descendants) or none; `b b` confirms |
 | `R` | Restack or rebase the selected branch |
+| `S` | Restack every stack no agent is working in, after confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `S S` takes the section and never widens to the board. See [stacked-prs.md](stacked-prs.md#restacking-idle-stacks) |
 | `H` | Open the selected row's history: a timeline of how it got here. `j`/`k`, arrows, page keys and `g`/`G` scroll; `H`, `Esc` or `q` closes |
 | `h` | Open removed-worktree history; `H` there opens the selected removed row's timeline |
 
@@ -760,15 +773,53 @@ removal.
 
 The `c` menu opens at once from the prepared background board. It does not wait
 for Git, GitHub, or SSH. It also requests the same background refresh as `r`.
-Candidates appear first under `Ready to remove` with green trash glyphs; kept
-worktrees and their reasons follow under `Keeping` with their own count. Long
-names and reasons wrap below their own column.
+Every worktree takes one line: its marker glyph, its title as the board shows
+it, and one reason, cut with `…` to the width. A summary line comes first
+(`6 to remove · 14 kept: 5 still owed, 2 with changes, 1 in progress`, or
+just `6 to remove · 14 kept` when that does not fit on a line), with a line
+per host the board could not read. Candidates follow under `Remove` with
+green trash glyphs, each with why removing it is safe (`PR #123 merged`,
+`landed on main`, `in production`, `finishes a failed removal`); they are
+never collapsed, because the confirmation shows everything it removes. Kept
+worktrees follow, grouped by the reason that holds them first, each group
+with its count: `Still owed` (what is due first), `Local changes`, `Another
+branch has a PR`, `Never landed · N · remove with d`, `Landing not proven`,
+`In progress` (an operation, an agent or a read under way, which clears on
+its own) and `Cannot be read` (the host, checkout or Git state, which needs
+fixing). A row whose checkout was on another branch with an open pull
+request (or one GitHub has not answered for) is kept rather than offered:
+removal refuses it, so confirming never sends a removal the host turns
+down. Unpushed commits are left to the host: the board counts commits ahead
+of the upstream, while removal forgives copies of pushed commits and the
+base's own, so a candidate with commits only here is refused when it is
+removed, and the board's count shows on kept rows as `N commits ahead of
+upstream`. The `d` menu leaves both to the host, which lists them as
+hazards. A group longer than six shows five rows and `+N more`.
 
-**Keeping lists only rows you could be surprised to see kept**: a row whose
+A kept row's reason is short phrases, most blocking first, joined by commas:
+`staging check due`, `production check after deploy`, `staging check at
+12:30`, `step waiting on other work`, `2 files changed + 1 untracked`,
+`rebase in progress`, `dropped (not on main)`, `PR #123 closed unmerged`,
+`landing not proven`, `restacking`, `Git state unknown`, `host
+unavailable`, `PR #45 open on other-branch`, `2 commits ahead of upstream`,
+then `removal failed: <first line>` when an earlier removal failed. A gate
+whose `--then` wake holds cleanup reads `wake waiting`. `wt clean` words
+owed items, unlanded rows and candidates with the same phrase rules; its
+other reasons keep removal's own words, in removal's order. Phrases that do
+not fit are counted, as in `staging check due … +2`. `V` shows every kept
+row with each reason in full beneath it, in the words below, leaving out a
+reason its phrase already says in full, and `V` again collapses them.
+Neither changes what `y` or `Enter` removes. The menu is sized to its
+content: the title column fits most titles and cuts the longest, and on a
+wide terminal the menu may pass the usual dialog width rather than cut
+reasons.
+
+**The menu keeps only rows you could be surprised to see kept**: a row whose
 own work landed, whose status is `dropped`, or whose PR merged or closed, and
-that something still holds. The reasons are `still owes: <first line> (<when>)` (with
-`(+N more)` when it owes more; a check, a pending wake or a due step, never
-a gate alone), `uncommitted changes`, `rebase or merge is in progress`,
+that something still holds. In full (`V`), an owed item reads `<first line>
+(<when>)`, one line per item (a check, a pending wake or a due step, never a
+gate alone; the `d` menu and removal say `still owes: <first line> (<when>)`,
+with `(+N more)` when it owes more), and the other reasons are `uncommitted changes`, `rebase or merge is in progress`,
 `operation in progress`, the unknowns (`checkout is unavailable`, `Git state
 is unavailable`, `checkout changes are still loading`, `host is
 unavailable`). A branch that will never land is still never removed by
@@ -780,7 +831,7 @@ prove reads `landing of its own work is not proven`. Work that is simply
 unfinished or not started (not landed, not dropped, no merged or closed PR,
 or a status of working or needs-human) is not cleanup's business and is left
 out of the menu entirely. `wt clean` lists the same rows for the same reasons. With no candidates the overlay
-stays open, starts with `Nothing is ready to clean.` and lists the kept rows,
+stays open, starts with `Nothing is ready to clean` and lists the kept rows,
 if any.
 
 While the menu is open the worktree list shows the same decision, so rows the

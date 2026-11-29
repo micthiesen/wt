@@ -51,7 +51,7 @@ pub use pi::{PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOut
 pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, HarnessTarget};
 pub use status::{DerivedState, derive_session_state, registry_status_to_state};
 pub use types::{
-    DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCloseOutcome,
-    LiveWitness, SessionSummary, SessionSummarySource, SpawnCommand,
+    DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCheck,
+    IdleCloseOutcome, LiveWitness, SessionSummary, SessionSummarySource, SpawnCommand,
 };
 pub use wt_core::HarnessId;

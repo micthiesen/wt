@@ -65,7 +65,9 @@ wt archive <slug> / wt restore <slug>  # file a row under Archived, or return it
   moves, run `wt restack`, never a plain `git rebase`: the parent's commits
   are in trunk under new SHAs. `wt base` reading trunk after a parent lands
   does not mean the commits were replayed. On a conflict, use the `/restack`
-  skill. Before discarding commits by hand, prove they landed
+  skill. The TUI's `S` restacks every stack no agent is working in and hands
+  one it cannot finish to its agent with `/restack` (never one whose origin
+  has someone else's commits). Before discarding commits by hand, prove they landed
   (`git cherry origin/<base>`; `+` lines need a subject match against the
   base's log).
 - **Merging.** Use `wt merge`, never `gh pr merge --auto`: only `wt merge`

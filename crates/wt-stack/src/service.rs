@@ -40,6 +40,28 @@ pub struct StackConfig {
 #[derive(Clone, Debug, Default)]
 pub struct RestackOptions {
     pub onto: Option<String>,
+    /// Checked under the stack's locks, after the chain is resolved and
+    /// before anything is fetched or rewritten.
+    pub guard: Option<RestackGuard>,
+}
+
+/// What a guard holds for the length of the restack.
+pub type GuardHolds = Vec<Box<dyn Send>>;
+
+/// The future a [`RestackGuard`] returns.
+pub type GuardCheck =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<GuardHolds, String>> + Send>>;
+
+/// A check a caller runs under the stack's locks: it receives the slugs of
+/// the locked chain and refuses the restack with a reason, or returns what
+/// it must keep held (other locks) until the restack ends.
+#[derive(Clone)]
+pub struct RestackGuard(pub std::sync::Arc<dyn Fn(Vec<String>) -> GuardCheck + Send + Sync>);
+
+impl std::fmt::Debug for RestackGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RestackGuard")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +78,56 @@ pub enum RestackOutcome {
     Refused {
         error: String,
     },
+    /// The engine stopped before it could finish, in a state a person or
+    /// the worktree's agent must settle: uncommitted changes, a rebase left
+    /// mid-way, no fork point it can find, or a push origin refused.
+    Stuck {
+        /// Where it stopped.
+        branch: String,
+        /// Other members found in the same state (uncommitted changes are
+        /// looked for in every member before anything is rewritten).
+        others: Vec<String>,
+        reason: StuckReason,
+        error: String,
+        /// Members replayed (rewritten) before the stop.
+        replayed: usize,
+    },
+}
+
+/// Why a restack stopped where it did (see [`RestackOutcome::Stuck`]). A
+/// refusal that protects another writer (a held lock, a changed stack, a
+/// stale fetch, landed work) is never one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StuckReason {
+    Dirty,
+    MidRebase,
+    NoAnchor,
+    /// Origin refused the push for a reason of its own (permissions, a
+    /// hook, the network); nothing on origin was someone else's.
+    Push,
+    /// Origin holds commits this checkout never had, or moved since the
+    /// fetch: someone else pushed. Nothing of theirs was overwritten.
+    OriginMoved,
+}
+
+impl StuckReason {
+    /// What was found, as a handoff note says it.
+    pub fn found(self) -> &'static str {
+        match self {
+            Self::Dirty => "it has uncommitted or untracked changes",
+            Self::MidRebase => "a rebase was left mid-way in it",
+            Self::NoAnchor => "wt could not find where the branch forks from its base",
+            Self::Push => "the branch could not be pushed",
+            Self::OriginMoved => "origin has commits on this branch that this checkout never had",
+        }
+    }
+
+    /// Whether the worktree's agent may be handed this to settle. Commits
+    /// someone else pushed are theirs to reconcile with, not an agent's to
+    /// push over, so that stop is only reported.
+    pub fn hand_off(self) -> bool {
+        self != Self::OriginMoved
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +241,7 @@ impl StackService {
         on_event: &mut (dyn FnMut(StackEvent) + Send),
     ) -> Result<RestackOutcome, StackError> {
         let stack_trunk = self.config.trunk_branch.clone();
+        let guard = options.guard.clone();
         let trunk = options.onto.unwrap_or_else(|| stack_trunk.clone());
         let Some(_) = self
             .resolve_chain(branch, &stack_trunk, cancellation)
@@ -189,6 +262,15 @@ impl StackService {
             .iter()
             .map(|step| step.slug.as_str())
             .collect::<BTreeSet<_>>();
+        let _holds = match &guard {
+            Some(guard) => {
+                match (guard.0)(locked_slugs.iter().map(|s| (*s).to_owned()).collect()).await {
+                    Ok(holds) => holds,
+                    Err(error) => return Ok(RestackOutcome::Refused { error }),
+                }
+            }
+            None => Vec::new(),
+        };
         match self
             .repository
             .fetch_origin(self.config.fetch_options.clone(), cancellation)
@@ -282,7 +364,19 @@ impl StackService {
                 });
             }
             if let Some(error) = result.error {
-                return Ok(RestackOutcome::Refused { error });
+                return Ok(match result.stuck {
+                    Some((mut branches, reason)) if !branches.is_empty() => {
+                        let branch = branches.remove(0);
+                        RestackOutcome::Stuck {
+                            branch,
+                            others: branches,
+                            reason,
+                            error,
+                            replayed: moved_count,
+                        }
+                    }
+                    _ => RestackOutcome::Refused { error },
+                });
             }
         }
         if replayed_roots.is_empty() {

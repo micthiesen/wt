@@ -20,6 +20,7 @@ pub(crate) mod idle;
 pub(crate) mod notify;
 pub(crate) mod palette;
 mod remove;
+mod restack_idle;
 mod section;
 mod status;
 
@@ -174,6 +175,12 @@ impl UiAction {
                 Menu::Local(idle::scope_menu(board, section.as_deref()))
             }
             A::PrepareCloseIdleSessions { scope } => Menu::Local(idle::confirm_menu(board, scope)),
+            A::PrepareRestackIdle { section } => {
+                Menu::Local(restack_idle::scope_menu(board, section.as_deref()))
+            }
+            A::PrepareRestackIdleConfirm { scope } => {
+                Menu::Local(restack_idle::confirm_menu(board, scope))
+            }
             A::CreateResolved { .. }
             | A::ManagedSignIn { .. }
             | A::HardRefresh
@@ -224,6 +231,7 @@ impl UiAction {
             | A::StopTerminal { .. }
             | A::StopSession { .. }
             | A::CloseIdleSessions { .. }
+            | A::RestackIdle { .. }
             | A::DiscoverSessions { .. }
             | A::ReadPullRequest { .. } => Menu::NotMenu,
         }

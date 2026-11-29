@@ -170,6 +170,74 @@ backups: `wt restack prune-backups --days <n>` removes recognized backups
 older than the cutoff; omitting `--days` removes all recognized restack
 backups. Unrecognized refs under `backup/` are kept.
 
+### Restacking idle stacks
+
+`S` in the TUI restacks every stack of a section (`s`) or of the whole
+board (`a`) that no agent is working in. The picker and its confirmation
+are built from the board; the confirmation lists each stack it restacks,
+each it skips and why, how many landed rows it leaves out, and any finished
+session a terminal is attached to.
+
+- **A stack is the unit.** A standalone row is a stack of one. Each stack
+  restacks once, from its first row, through the same validation and engine
+  as `R`, and only when no row of it has an agent at work: one working
+  member keeps the whole stack. It reads the evidence `C` reads, but only a
+  finished turn (or no session) lets a stack run. A session that works,
+  runs a command (`wt wait` included), asks a question or waits for an
+  approval (its turn is still open, and resumes against the rewritten tree
+  once answered), has a message queued or being delivered, is starting, or
+  whose state is not known blocks its stack. `C` closes an asking session
+  as idle; `S` does not restack under one. A terminal attached to a
+  finished session does not block; the confirmation names it. OpenCode
+  sessions always block (wt reads no live status for them).
+- **What is left alone.** Landed rows are never restacked (counted as "N
+  landed, skipped"; the engine also skips them inside a stack and `R`'s
+  validation refuses a landed root), but their agents are read like the
+  others', since the restack locks them too. Archived rows, rows being
+  created or removed, rows with a lock or an action running, rows whose head
+  or sessions are not loaded keep their stack.
+- **Nothing is judged up to date from the board.** A child whose parent
+  squash-merged shows no commits behind its old base yet still needs
+  replaying, so every eligible stack is restacked; the engine fetches first
+  and leaves a stack already on its base as it is.
+- **Rechecked before it runs.** The host compares each stack's rows and
+  heads with what the confirmation showed before it queues anything, then
+  the worker checks again under the stack's locks: every row shown is still
+  in the stack at the head shown, and no agent is at work in any locked
+  checkout (a row stacked on since is checked too). Before reading the
+  agents it takes each checkout's gate, which every wt delivery into that
+  checkout (a wake, a nudge, `wt send`, to any slot, a cold start included)
+  also takes; while a restack holds it, such a delivery fails with "a
+  restack is running in this worktree" and nothing is sent. That gate is
+  what keeps wt from starting a turn mid-restack. A start without a message
+  starts no turn, so start locks are only waited on during the check; a
+  person typing into a session directly is not stopped.
+- **Bounded.** Two idle restacks run at a time among every wt that shares a
+  lock directory (one installation on a machine); the rest wait on their
+  rows (`waiting for a restack slot`) showing the restack glyph. Rows on a
+  remote host restack on that host.
+- **When the engine cannot finish.** A conflict is handed to the agent as
+  `R` hands it. So are the other states an agent can settle: uncommitted
+  or untracked changes (every member with them is found at once, and each
+  one's agent is told), a rebase left mid-way, a branch whose fork point wt
+  cannot find (it may have no commits of its own), and a push origin
+  refused for a reason of its own (permissions, a hook, the network). The
+  agent is started or messaged with the restack skill and a note saying
+  exactly what was found, ending with "never force-push over commits on
+  origin that this checkout never had". A refusal that protects another
+  writer is never handed off: a held lock, an agent at work, a stack that
+  changed, landed work, and a push refused because origin holds commits
+  this checkout never had or moved since the fetch (someone else pushed).
+  Those are reported on the row. `R` and `wt restack` still report every
+  one of these states as a refusal. A stop after members were replayed, or
+  on a push, is recorded in the row's history.
+- **The notice** puts counts first: how many stacks are restacking, how many
+  were skipped and why. Each stack's result, and any handoff, is on its row
+  and in its action log.
+
+There is no CLI form: which stacks are idle is read from the board and its
+sessions, so a CLI would need a second way to tell.
+
 The `stack.parent_merged` automation trigger paired with `builtin:restack`
 makes the whole loop hands-off: when a parent merges under open members, wt
 cleans the landed worktrees and restacks the survivors (see

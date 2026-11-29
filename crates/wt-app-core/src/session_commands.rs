@@ -815,6 +815,39 @@ async fn close_idle_session_with(
         }
         return Err(error);
     }
+    let now = match agent_evidence(
+        context,
+        app,
+        &agent,
+        selection.harness,
+        live,
+        session_id,
+        &sessions,
+    )
+    .await?
+    {
+        Ok(now) => now,
+        Err(why) => return Ok(IdleClose::Kept(why)),
+    };
+    if now != seen {
+        return Ok(changed(now));
+    }
+    close_by_eof(context, app, &agent, selection, live, now).await
+}
+
+/// Whether a live Codex or Pi session has no turn in progress: a fresh read
+/// of the harness's own live status for `session_id` says idle, and nothing
+/// but its helpers runs in its pane. The caller holds its start and send
+/// locks.
+async fn agent_evidence(
+    context: &AppContext,
+    app: &AppHarness,
+    agent: &AgentTarget,
+    harness: HarnessId,
+    live: &wt_tmux::SessionInfo,
+    session_id: &str,
+    sessions: &[wt_tmux::SessionInfo],
+) -> Result<std::result::Result<wt_tui::IdleKind, String>> {
     let names = sessions
         .iter()
         .map(|slot| slot.name.clone())
@@ -822,7 +855,7 @@ async fn close_idle_session_with(
     let discovered = app
         .service
         .discover(
-            selection.harness,
+            harness,
             &DiscoveryRequest {
                 slug: agent.slug.clone(),
                 worktree_path: agent.cwd.clone(),
@@ -832,22 +865,164 @@ async fn close_idle_session_with(
             &context.cancellation,
         )
         .await
-        .with_context(|| format!("read the state of {name}"))?;
+        .with_context(|| format!("read the state of {}", live.name))?;
     let now = match idle_now(
         discovered
             .iter()
             .find(|session| session.session_id == session_id),
     ) {
         Ok(now) => now,
-        Err(why) => return Ok(IdleClose::Kept(why.into())),
+        Err(why) => return Ok(Err(why.into())),
     };
-    if now != seen {
-        return Ok(changed(now));
+    if let Some(why) = background_work(context, app, live, harness, &agent.cwd).await? {
+        return Ok(Err(why));
     }
-    if let Some(why) = background_work(context, app, live, selection.harness, &agent.cwd).await? {
-        return Ok(IdleClose::Kept(why));
+    Ok(Ok(now))
+}
+
+/// What a restack of a checkout holds while it runs: the checkout's gate,
+/// which keeps every wt delivery (a wake, a nudge, `wt send`, to any slot,
+/// a cold start included) from starting a turn there meanwhile, and the
+/// agent sessions a terminal is attached to (no agent at work, but someone
+/// may be looking).
+pub struct RestackHold {
+    pub guards: Vec<Box<dyn Send>>,
+    pub attached: Vec<String>,
+}
+
+/// For a restack: whether no agent is at work in the worktree with this
+/// slug, on the evidence closing an idle session needs, read for a
+/// restack: only a finished turn (or no session) lets it run
+/// (`wt_tui::IdleKind::lets_restack`). A session that works, runs a
+/// command, asks a question, waits for an approval, has a message queued
+/// or being delivered, is starting, or whose state is unknown is at work
+/// (`Err(why)`). The checkout's gate is taken first and held in the
+/// result, so every session read after it stays as read until the restack
+/// ends, except for what a person types into a pane.
+pub async fn hold_idle_agents(
+    context: &AppContext,
+    slug: &str,
+) -> Result<std::result::Result<RestackHold, String>> {
+    let app = AppHarness::new(context);
+    hold_idle_agents_with(context, &app, slug).await
+}
+
+async fn hold_idle_agents_with(
+    context: &AppContext,
+    app: &AppHarness,
+    slug: &str,
+) -> Result<std::result::Result<RestackHold, String>> {
+    let agent = resolve_target(context, Some(slug), SessionTarget::Harness).await?;
+    let lock_dir = context.config.paths.cache_root.join("locks");
+    let cancel = &context.cancellation;
+    // Waits out a delivery in flight; from here none can start.
+    let Some(gate) =
+        wt_harness::locks::CheckoutGate::close(&lock_dir, &agent.slug, IDLE_LOCK_WAIT, cancel)
+            .await?
+    else {
+        return Ok(Err(format!(
+            "{}: a message is being delivered to it",
+            agent.slug
+        )));
+    };
+    let mut hold = RestackHold {
+        guards: vec![Box::new(gate)],
+        attached: Vec::new(),
+    };
+    let open_turn = |slot: &str, kind: wt_tui::IdleKind| {
+        (!kind.lets_restack()).then(|| format!("{slot}: {}", kind.restack_refusal()))
+    };
+    // Claude Code: the primary slot always, and every named slot that runs
+    // now. A stopped one cannot start a turn: a start without a delivery
+    // asks nothing of it, and every delivery needs the gate.
+    let sessions = app.session_inventory(context).await?;
+    let named = sessions
+        .iter()
+        .filter_map(|slot| {
+            wt_harness::parse_claude_tmux_name(&slot.name, &agent.slug)
+                .flatten()
+                .filter(|name| name != wt_tui::IDLE_MANAGER_NAME)
+        })
+        .collect::<Vec<_>>();
+    for managed_name in std::iter::once(None).chain(named.into_iter().map(Some)) {
+        let target = wt_harness::ClaudeSessionTarget {
+            slug: agent.slug.clone(),
+            cwd: agent.cwd.clone(),
+            managed_name: managed_name.clone(),
+        };
+        let slot = wt_harness::claude_tmux_name(&agent.slug, managed_name.as_deref());
+        match app
+            .claude_sessions
+            .restack_check(&target, &context.processes, cancel)
+            .await
+            .context("check the Claude Code session")?
+        {
+            Ok(check) => {
+                let kind = if check.asking {
+                    wt_tui::IdleKind::Asking
+                } else {
+                    wt_tui::IdleKind::Finished
+                };
+                if let Some(why) = open_turn(&slot, kind) {
+                    return Ok(Err(why));
+                }
+                if check.attached {
+                    hold.attached.push(slot);
+                }
+            }
+            Err(why) => return Ok(Err(format!("{slot}: {why}"))),
+        }
     }
-    close_by_eof(context, app, &agent, selection, live, now).await
+    for harness in [HarnessId::Codex, HarnessId::Pi, HarnessId::Opencode] {
+        let name = slot_name(&agent.slug, None, harness);
+        if harness == HarnessId::Opencode {
+            if sessions.iter().any(|slot| slot.name == name) {
+                return Ok(Err(format!(
+                    "{name}: state unknown: OpenCode's live status is not read"
+                )));
+            }
+            continue;
+        }
+        let Some(_starting) = lock_within(
+            &lock_dir,
+            &wt_harness::locks::start_lock_key(&name),
+            IDLE_LOCK_WAIT,
+            cancel,
+        )
+        .await?
+        else {
+            return Ok(Err(format!("{name}: it is starting or stopping")));
+        };
+        let key = send_lock_key(harness, &name).expect("Codex and Pi have send locks");
+        let Some(_sending) =
+            FileLock::try_acquire(&lock_dir, &key, "restack an idle worktree").await?
+        else {
+            return Ok(Err(format!("{name}: a message is being delivered to it")));
+        };
+        // Listed under the slot's own locks: a start that finished since
+        // the first listing is seen.
+        let sessions = app.session_inventory(context).await?;
+        let Some(live) = sessions.iter().find(|slot| slot.name == name) else {
+            continue;
+        };
+        let Some(session_id) = live.harness_session_id.as_deref() else {
+            return Ok(Err(format!(
+                "{name}: state unknown: its conversation is not identified"
+            )));
+        };
+        match agent_evidence(context, app, &agent, harness, live, session_id, &sessions).await? {
+            Ok(kind) => {
+                if let Some(why) = open_turn(&name, kind) {
+                    return Ok(Err(why));
+                }
+            }
+            Err(why) => return Ok(Err(format!("{name}: {why}"))),
+        }
+        if live.attached_clients > 0 {
+            hold.attached.push(name.clone());
+        }
+    }
+    Ok(Ok(hold))
 }
 
 fn idle_label(kind: wt_tui::IdleKind) -> &'static str {
@@ -1856,6 +2031,168 @@ mod tests {
         assert!(!after.iter().any(|slot| slot.name == "one-pi"));
 
         let _ = app.tmux.kill_server(cancel).await;
+        fixture.close().await.unwrap();
+    }
+
+    /// A restack waits for no agent: with no session it holds the
+    /// checkout's gate (so no delivery starts one mid-restack); a Claude Code
+    /// session whose registry says it works, or that asks a question, blocks
+    /// it with why, and one whose turn is over does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restack_holds_idle_agents_and_is_refused_by_a_working_one() {
+        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-idle-restack-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let cancel = &fixture.ctx.cancellation;
+        let app = AppHarness::isolated(&fixture.ctx);
+        let _server = KillServer(fixture.ctx.config.tmux.socket.clone());
+        let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
+        let held = hold_idle_agents_with(&fixture.ctx, &app, "one")
+            .await
+            .unwrap()
+            .expect("no session is at work");
+        assert!(held.attached.is_empty());
+        // Every delivery into the checkout is refused for the restack, and
+        // another checkout's are not.
+        assert!(
+            wt_harness::locks::CheckoutGate::enter(&lock_dir, "one")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            wt_harness::locks::CheckoutGate::enter(&lock_dir, "two")
+                .unwrap()
+                .is_some()
+        );
+        drop(held);
+        // A Claude Code session whose registry entry says busy, then asking,
+        // then idle.
+        let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
+            .await
+            .unwrap();
+        let cwd = std::fs::canonicalize(&agent.cwd).unwrap();
+        app.tmux
+            .create_session(
+                &wt_tmux::CreateSession {
+                    name: "one".into(),
+                    cwd: fixture.ctx.cwd.clone(),
+                    command: vec![
+                        "bash".into(),
+                        "-c".into(),
+                        "exec -a claude sleep 300".into(),
+                    ],
+                    width: None,
+                    height: None,
+                },
+                cancel,
+            )
+            .await
+            .unwrap();
+        let live = app
+            .tmux
+            .list_sessions(cancel)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.name == "one")
+            .unwrap();
+        let pane = app.tmux.list_panes(&live.id, cancel).await.unwrap()[0]
+            .pid
+            .unwrap();
+        // The pane may run under wt's supervisor, and bash takes a moment to
+        // exec: the registry names the `claude` process itself.
+        let mut agent_pid = None;
+        for _ in 0..50 {
+            let processes =
+                wt_harness::process_tree::list_processes(&fixture.ctx.processes, cancel)
+                    .await
+                    .unwrap();
+            let mut under = vec![pane];
+            let mut at = 0;
+            while at < under.len() {
+                let parent = under[at];
+                under.extend(
+                    processes
+                        .iter()
+                        .filter(|row| row.ppid == parent && row.pid != parent)
+                        .map(|row| row.pid),
+                );
+                at += 1;
+            }
+            agent_pid = processes
+                .iter()
+                .find(|row| under.contains(&row.pid) && row.args.starts_with("claude"))
+                .map(|row| row.pid);
+            if agent_pid.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        let pane = agent_pid.expect("a claude process under the pane");
+        let registry = fixture.ctx.home.join(".claude").join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        let register = |status: &str| {
+            std::fs::write(
+                registry.join(format!("{pane}.json")),
+                serde_json::json!({"pid": pane,
+                    "sessionId": wt_harness::claude_session_id(&cwd, None), "cwd": cwd,
+                    "name": "one", "status": status, "startedAt": 1, "updatedAt": 2})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let check = || hold_idle_agents_with(&fixture.ctx, &app, "one");
+        register("busy");
+        assert_eq!(
+            check().await.unwrap().err().as_deref(),
+            Some("one: working now")
+        );
+        register("waiting");
+        assert_eq!(
+            check().await.unwrap().err().as_deref(),
+            Some(
+                "one: an agent is asking a question or waiting for an approval (its turn is still open)"
+            )
+        );
+        register("idle");
+        let held = check().await.unwrap().expect("a finished turn lets it run");
+        drop(held);
+        // A message being delivered blocks it too.
+        let sending = FileLock::try_acquire(
+            &lock_dir,
+            &wt_harness::locks::codex_send_lock_key("one-codex"),
+            "test sender",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        std::fs::remove_dir_all(&registry).unwrap();
+        app.tmux.kill_session("one", cancel).await.unwrap();
+        assert_eq!(
+            check().await.unwrap().err().as_deref(),
+            Some("one-codex: a message is being delivered to it")
+        );
+        drop(sending);
+        // So does a delivery holding the checkout's gate. A child another
+        // test forks can carry the last hold's descriptor until it execs.
+        let mut delivering = None;
+        for _ in 0..50 {
+            delivering = wt_harness::locks::CheckoutGate::enter(&lock_dir, "one").unwrap();
+            if delivering.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        let delivering = delivering.expect("the gate is free once the restack ends");
+        assert_eq!(
+            check().await.unwrap().err().as_deref(),
+            Some("one: a message is being delivered to it")
+        );
+        drop(delivering);
         fixture.close().await.unwrap();
     }
 

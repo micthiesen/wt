@@ -56,9 +56,21 @@ pub enum Idleness {
     Kept(Kept),
 }
 
-/// How the board shows one picker entry: `None` for one that is not a live
-/// worktree agent session this menu may close.
+/// How `C` sees one picker entry: `None` for one that is not a live
+/// worktree agent session this menu may close. A terminal attached to it
+/// keeps it whatever its state.
 pub fn idleness(entry: &SessionMenuEntry) -> Option<Idleness> {
+    let state = session_state(entry)?;
+    if entry.attached {
+        return Some(Idleness::Kept(Kept::Attached));
+    }
+    Some(state)
+}
+
+/// What a live worktree agent session is doing, attachment aside, on the
+/// board's evidence. `C` and `S` both read it; each decides what to do
+/// with an idle kind (`IdleKind::lets_restack`).
+pub(super) fn session_state(entry: &SessionMenuEntry) -> Option<Idleness> {
     let selection = &entry.selection;
     if !entry.is_live
         || selection.live_slot.is_none()
@@ -66,9 +78,6 @@ pub fn idleness(entry: &SessionMenuEntry) -> Option<Idleness> {
         || selection.managed_name.as_deref() == Some(MANAGER_NAME)
     {
         return None;
-    }
-    if entry.attached {
-        return Some(Idleness::Kept(Kept::Attached));
     }
     let state = entry.state.as_deref().map(str::to_ascii_lowercase);
     // A transcript can say a turn ended while the live process works on in
@@ -160,7 +169,10 @@ impl<'a> Survey<'a> {
 
 /// The rows a scope covers in board order, and how the scope reads in a
 /// sentence. `None` when the section is no longer on the board.
-fn scope_rows<'a>(board: &'a Board, scope: &IdleScope) -> Option<(String, Vec<&'a BoardRow>)> {
+pub(super) fn scope_rows<'a>(
+    board: &'a Board,
+    scope: &IdleScope,
+) -> Option<(String, Vec<&'a BoardRow>)> {
     match scope {
         IdleScope::Board => Some(("on the board".into(), board.rows.iter().collect())),
         IdleScope::Section { key } => {

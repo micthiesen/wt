@@ -36,6 +36,15 @@ pub struct LiveWitness {
     pub created_at: i64,
 }
 
+/// What a restack's check found in a slot with no turn at work: its turn
+/// is over, or it is asking a question or waiting for an approval (an open
+/// turn the caller decides about), and whether a terminal is attached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleCheck {
+    pub asking: bool,
+    pub attached: bool,
+}
+
 /// What closing one session shown as idle did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IdleCloseOutcome {

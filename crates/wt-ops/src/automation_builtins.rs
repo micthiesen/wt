@@ -224,7 +224,9 @@ async fn restack(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecu
         Ok(RestackOutcome::Conflict { branch, error, .. }) => Ok(BuiltinExecution::Failed {
             message: format!("restack conflict on {branch}: {error}"),
         }),
-        Ok(RestackOutcome::Refused { error }) => Ok(BuiltinExecution::Failed { message: error }),
+        Ok(RestackOutcome::Refused { error } | RestackOutcome::Stuck { error, .. }) => {
+            Ok(BuiltinExecution::Failed { message: error })
+        }
     }
 }
 

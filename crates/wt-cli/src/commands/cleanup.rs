@@ -5,7 +5,7 @@ use clap::Args;
 use wt_lifecycle::RemoveOptions;
 
 use wt_app_core::context::AppContext;
-use wt_core::cleanup_review::KeptRow;
+use wt_core::cleanup_review::{KeptRow, phrase};
 use wt_ops::{commands::resolve::run_git, lifecycle_ops};
 
 use super::{
@@ -56,12 +56,12 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         .database
         .call(|store| Ok(store.read_wt_state()?))
         .await?;
-    // A landed row that owes something is listed by where it stands now,
+    // A row that owes something is listed by what each item waits for,
     // which needs the stages its change has reached.
     let owing = plans
         .rows
         .iter()
-        .filter(|plan| plan.landed && plan.hazards.iter().any(|hazard| owes(hazard)))
+        .filter(|plan| plan.hazards.iter().any(|hazard| owes(hazard)))
         .map(|plan| plan.row.clone())
         .collect::<Vec<_>>();
     let landings = landing::read(ctx, &owing, &state, Want::ListsAndGit).await;
@@ -83,16 +83,19 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         let base = stored["baseBranch"]
             .as_str()
             .unwrap_or(&ctx.config.branch.base);
-        let standing = landings.get(slug).and_then(|landing| {
-            standing(&owed::derive(&state, slug, *landing, clock.now_ms), clock)
+        let owed = landings.get(slug).map_or_else(Vec::new, |landing| {
+            owed_phrases(&owed::derive(&state, slug, *landing, clock.now_ms), clock)
         });
-        match keeping(slug, kept, &plan.hazards, base, standing.as_ref()) {
+        let pr = pr_number(&plan.removed_snapshot.extra);
+        match keeping(slug, kept, &plan.hazards, base, pr, &owed) {
             Kept::Listed(line) => println!("{line}"),
             Kept::Unlisted => {}
             Kept::No => {
                 plan.destroy_stage =
                     !args.no_destroy_stage && (args.destroy_stage || plan.destroy_stage);
-                candidates.push(plan);
+                let merged = (kept.pr_state == Some("MERGED")).then_some(pr).flatten();
+                let safe = phrase::safe(merged, false, base);
+                candidates.push((plan, safe));
             }
         }
     }
@@ -101,13 +104,14 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         return Ok(0);
     }
     println!("Cleanup candidates:");
-    for plan in &candidates {
+    for (plan, safe) in &candidates {
         println!(
-            "  {}  merged  {}",
+            "  {}  {safe}  {}",
             plan.row.target.slug(),
             plan.row.target.branch
         );
     }
+    let candidates: Vec<_> = candidates.into_iter().map(|(plan, _)| plan).collect();
     if !args.yes {
         if !std::io::stdin().is_terminal() {
             eprintln!("Confirming clean requires a TTY. Pass -y.");
@@ -218,77 +222,71 @@ fn owes(hazard: &str) -> bool {
     hazard.starts_with(wt_core::OWED_HAZARD)
 }
 
-/// Where a landed row stands with what it owes.
-#[derive(Debug, PartialEq, Eq)]
-struct Standing {
-    /// What it waits for next, in the board's words for its Landed block.
-    waits_for: String,
-    /// What it owes, each item with when it is due as `wt owed` words it.
-    owes: String,
+/// The pull request number a plan's snapshot records.
+fn pr_number(extra: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
+    extra.get("prNumber").and_then(serde_json::Value::as_u64)
 }
 
-/// `None` when the landing could not be read or shows the row not landed:
-/// the removal hazard's own words then stand.
-fn standing(owed: &RowOwed, clock: wt_core::watch::LocalClock) -> Option<Standing> {
-    let phase = owed.phase.filter(|_| !owed.items.is_empty())?;
-    let items = owed
-        .items
+/// What each owed item waits for, in the words the board's `c` review
+/// gives it (`wt_core::cleanup_review::phrase`), most urgent first.
+fn owed_phrases(owed: &RowOwed, clock: wt_core::watch::LocalClock) -> Vec<String> {
+    owed.items
         .iter()
-        .map(|item| {
-            format!(
-                "{} ({})",
-                wt_core::sanitize_terminal_text(&item.headline()),
-                item.when_words(clock)
-            )
-        })
-        .collect::<Vec<_>>();
-    Some(Standing {
-        waits_for: wt_core::OwedBlock::row_waits_for(phase, &owed.items, clock),
-        owes: format!("{}: {}", wt_core::OWED_HAZARD, items.join("; ")),
-    })
+        .map(|item| phrase::owed_item(item, clock))
+        .collect()
 }
 
 /// The board's cleanup review lists the same rows for the same reasons
-/// (`wt_core::cleanup_review`). Nothing here loosens what is removed: a row
-/// is a candidate only when its work landed and no hazard holds it.
-/// `standing` only words a kept row's line.
+/// (`wt_core::cleanup_review`), in the same words. Nothing here loosens
+/// what is removed: a row is a candidate only when its work landed and no
+/// hazard holds it. `owed` only words a kept row's line: each owed item's
+/// phrase, which stands in for the removal hazard's `still owes` line.
 fn keeping(
     slug: &str,
     kept: KeptRow<'_>,
     hazards: &[String],
     base: &str,
-    standing: Option<&Standing>,
+    pr: Option<u64>,
+    owed: &[String],
 ) -> Kept {
+    let owes_line = hazards.iter().find(|hazard| owes(hazard));
+    // The owed hazard, as phrases when its items could be read.
+    let owed_words = |hazard: &String| {
+        if owed.is_empty() {
+            vec![hazard.clone()]
+        } else {
+            owed.to_vec()
+        }
+    };
     // Removing a row is refused while it owes something, so that is the
     // reason given: the advice to remove a branch that will never land must
     // work when followed.
-    let owed = hazards.iter().find(|hazard| owes(hazard));
-    let mut waits_for = None;
-    let reason = if let (false, Some(owed)) = (kept.landed, owed) {
-        owed.clone()
+    let phrases = if let (false, Some(owes_line)) = (kept.landed, owes_line) {
+        owed_words(owes_line)
     } else if !kept.landed {
-        kept.unlanded_reason(base, &format!("wt rm {slug}"))
+        let mut phrases = vec![phrase::unlanded(&kept, base, pr)];
+        if kept.dropped || kept.pr_state == Some("CLOSED") {
+            phrases.push(format!("remove with wt rm {slug}"));
+        }
+        phrases
     } else if hazards.is_empty() {
         return Kept::No;
     } else {
-        let standing = standing.filter(|_| owed.is_some());
-        waits_for = standing.map(|standing| standing.waits_for.as_str());
         hazards
             .iter()
-            .map(|hazard| match standing {
-                Some(standing) if owes(hazard) => standing.owes.as_str(),
-                _ => hazard.as_str(),
+            .flat_map(|hazard| {
+                if owes(hazard) {
+                    owed_words(hazard)
+                } else {
+                    vec![hazard.clone()]
+                }
             })
-            .collect::<Vec<_>>()
-            .join(", ")
+            .collect()
     };
     if !kept.surprising() {
         return Kept::Unlisted;
     }
-    Kept::Listed(match waits_for {
-        Some(waits_for) => format!("Keeping {slug} ({waits_for}): {reason}"),
-        None => format!("Keeping {slug}: {reason}"),
-    })
+    Kept::Listed(format!("Keeping {slug}: {}", phrases.join(", ")))
 }
 
 #[cfg(test)]
@@ -306,54 +304,83 @@ mod tests {
         let held = ["still owes: check: open /health (in staging)".to_owned()];
         // Unfinished or unstarted work is kept without a word, hazards or not.
         assert_eq!(
-            keeping("one", row(false, false, None), &[], "main", None),
+            keeping("one", row(false, false, None), &[], "main", None, &[]),
             Kept::Unlisted
         );
         assert_eq!(
-            keeping("one", row(false, false, Some("OPEN")), &held, "main", None),
+            keeping(
+                "one",
+                row(false, false, Some("OPEN")),
+                &held,
+                "main",
+                None,
+                &[]
+            ),
             Kept::Unlisted
         );
         // Landed: removed when nothing holds it, listed with why otherwise.
         assert_eq!(
-            keeping("one", row(true, false, None), &[], "main", None),
+            keeping("one", row(true, false, None), &[], "main", None, &[]),
             Kept::No
         );
         assert_eq!(
-            keeping("one", row(true, false, Some("MERGED")), &held, "main", None),
+            keeping(
+                "one",
+                row(true, false, Some("MERGED")),
+                &held,
+                "main",
+                None,
+                &[]
+            ),
             Kept::Listed("Keeping one: still owes: check: open /health (in staging)".into())
         );
         // A branch that will never land is never a candidate; the line says
-        // how to remove it on purpose.
+        // how to remove it on purpose, in the board's words.
         assert_eq!(
-            keeping("one", row(false, true, None), &[], "main", None),
-            Kept::Listed(
-                "Keeping one: dropped, but its commits are not on main: remove it with wt rm one"
-                    .into()
-            )
+            keeping("one", row(false, true, None), &[], "main", None, &[]),
+            Kept::Listed("Keeping one: dropped (not on main), remove with wt rm one".into())
         );
         assert_eq!(
-            keeping("one", row(false, false, Some("CLOSED")), &[], "develop", None),
-            Kept::Listed(
-                "Keeping one: its PR was closed unmerged, and its commits are not on develop: remove it with wt rm one"
-                    .into()
-            )
+            keeping(
+                "one",
+                row(false, false, Some("CLOSED")),
+                &[],
+                "develop",
+                Some(9),
+                &[]
+            ),
+            Kept::Listed("Keeping one: PR #9 closed unmerged, remove with wt rm one".into())
         );
         // While it still owes something `wt rm` would be refused: that is
         // what holds it, and what the line says.
         assert_eq!(
-            keeping("one", row(false, true, None), &held, "main", None),
-            Kept::Listed("Keeping one: still owes: check: open /health (in staging)".into())
+            keeping(
+                "one",
+                row(false, true, None),
+                &held,
+                "main",
+                None,
+                &["staging check after deploy".into()]
+            ),
+            Kept::Listed("Keeping one: staging check after deploy".into())
         );
         // Commits made since a merged pull request may still land.
         assert_eq!(
-            keeping("one", row(false, false, Some("MERGED")), &[], "main", None),
-            Kept::Listed("Keeping one: landing of its own work is not proven".into())
+            keeping(
+                "one",
+                row(false, false, Some("MERGED")),
+                &[],
+                "main",
+                Some(9),
+                &[]
+            ),
+            Kept::Listed("Keeping one: landing not proven".into())
         );
     }
 
     #[test]
-    fn a_landed_row_that_owes_is_listed_by_what_it_waits_for() {
-        use super::{super::landing::RowLanding, super::owed::derive, Standing, standing};
+    fn a_row_that_owes_is_listed_by_what_each_item_waits_for() {
+        use super::{super::landing::RowLanding, super::owed::derive, owed_phrases};
         use wt_core::{Landing, VerifyStage, WorkState, WorkStatusRecord};
 
         let mut work = WorkStatusRecord::new(WorkState::Ready, "2026-11-24T12:00:00Z");
@@ -364,45 +391,40 @@ mod tests {
             now_ms: 1_795_608_000_000,
             utc_offset_minutes: 0,
         };
-        let standing_at = |landing| standing(&derive(&state, "one", landing, clock.now_ms), clock);
+        let phrases_at =
+            |landing| owed_phrases(&derive(&state, "one", landing, clock.now_ms), clock);
         let landed = KeptRow {
             landed: true,
             dropped: false,
             pr_state: Some("MERGED"),
         };
-        // The removal hazard words a check by its stage alone.
         let held = [
             "uncommitted changes".to_owned(),
             "still owes: check: open /health (in staging); check: read the logs (in production)"
                 .to_owned(),
+            "2 unpushed commits".to_owned(),
         ];
 
-        let on_staging = standing_at(RowLanding::known(Landing::new(true, false, true))).unwrap();
+        let on_staging = phrases_at(RowLanding::known(Landing::new(true, false, true)));
         assert_eq!(
             on_staging,
-            Standing {
-                waits_for: "due staging".into(),
-                owes: "still owes: check: open /health (due in staging); check: read the logs (in production)".into(),
-            }
+            ["staging check due", "production check after deploy"]
         );
+        // The board's `c` review words the same row the same way.
         assert_eq!(
-            keeping("one", landed, &held, "main", Some(&on_staging)),
+            keeping("one", landed, &held, "main", Some(4), &on_staging),
             Kept::Listed(
-                "Keeping one (due staging): uncommitted changes, still owes: check: open /health (due in staging); check: read the logs (in production)"
+                "Keeping one: uncommitted changes, staging check due, production check after deploy, 2 unpushed commits"
                     .into()
             )
         );
-        // A landing that could not be read, or shows no landing, says
-        // nothing of where the row stands: the hazard's words are kept.
-        assert_eq!(standing_at(RowLanding::unknown(Landing::NONE)), None);
-        assert_eq!(standing_at(RowLanding::known(Landing::NONE)), None);
+        // Without its items the removal hazard's own words stand.
         assert_eq!(
-            keeping("one", landed, &held[1..], "main", None),
+            keeping("one", landed, &held[1..2], "main", None, &[]),
             Kept::Listed(format!("Keeping one: {}", held[1]))
         );
-        // Held by something else alone, the row is not said to wait.
         assert_eq!(
-            keeping("one", landed, &held[..1], "main", Some(&on_staging)),
+            keeping("one", landed, &held[..1], "main", None, &on_staging),
             Kept::Listed("Keeping one: uncommitted changes".into())
         );
     }

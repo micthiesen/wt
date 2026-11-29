@@ -47,6 +47,7 @@ impl Model {
         let requested_selection = self.pending_selection.is_some();
         let defaulted = self.selection_defaulted && !requested_selection;
         let previous_key = self.selected_row().map(|row| row.key.clone());
+        let previous_target = self.details_target();
         let previous_review = self
             .selected_review()
             .map(|row| (row.host.clone(), row.url.clone()));
@@ -195,6 +196,11 @@ impl Model {
         }
         if self.selected_row().map(|row| row.key.as_str()) != previous_key.as_deref() {
             self.details_scroll = 0;
+        }
+        // `V` belongs to what the details pane showed: a row, a header or a
+        // review request. A refresh that lands elsewhere closes it.
+        if self.details_target() != previous_target {
+            self.details_expanded = false;
         }
         if !requested_selection {
             if let Some((host, url)) = previous_review {
@@ -400,8 +406,21 @@ impl Model {
         }
         self.selected = selected;
         self.details_scroll = 0;
+        self.details_expanded = false;
         self.list_reveal = false;
         InputResult::Draw
+    }
+
+    /// What the details pane shows: a row's key, a header's section key,
+    /// or a review request's URL.
+    pub(super) fn details_target(&self) -> (Option<String>, Option<String>, Option<String>) {
+        let row = self.selected_row().map(|row| row.key.clone());
+        let header = row
+            .is_none()
+            .then(|| self.selected_section().map(|section| section.key.clone()))
+            .flatten();
+        let review = self.selected_review().map(|review| review.url.clone());
+        (row, header, review)
     }
 
     /// Move the cursor one stop and stop at the edges. Following the cursor
@@ -456,5 +475,59 @@ impl Model {
             Some(position) => self.select(position),
             None => InputResult::Unchanged,
         }
+    }
+}
+
+#[cfg(test)]
+mod details_target_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{Board, BoardRow, BoardSection};
+
+    /// A refresh that moves the cursor from one header to another closes
+    /// `V`: it belonged to what the pane showed.
+    #[test]
+    fn a_refresh_onto_another_header_closes_v() {
+        let row = |key: &str| BoardRow {
+            key: key.into(),
+            slug: key.into(),
+            title: key.into(),
+            ..Default::default()
+        };
+        let section = |key: &str, rows: Vec<usize>| BoardSection {
+            key: key.into(),
+            title: key.into(),
+            folded: true,
+            rows,
+        };
+        let board = |sections: Vec<BoardSection>| {
+            Arc::new(Board {
+                rows: vec![row("a"), row("b")],
+                sections,
+                ..Default::default()
+            })
+        };
+        let mut model = Model::default();
+        model.present(board(vec![
+            section("One", vec![0]),
+            section("Two", vec![1]),
+        ]));
+        model.selected = Some(0);
+        assert_eq!(
+            model.selected_section().map(|s| s.key.as_str()),
+            Some("One")
+        );
+        model.details_expanded = true;
+        model.present(board(vec![section("Two", vec![1])]));
+        assert_eq!(
+            model.selected_section().map(|s| s.key.as_str()),
+            Some("Two")
+        );
+        assert!(!model.details_expanded);
+        // Staying on the same header keeps it open.
+        model.details_expanded = true;
+        model.present(board(vec![section("Two", vec![1])]));
+        assert!(model.details_expanded);
     }
 }

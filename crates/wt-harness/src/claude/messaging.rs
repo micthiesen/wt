@@ -114,6 +114,14 @@ impl ClaudeMessenger {
             });
         }
         let tmux_name = self.sessions.tmux_name(target);
+        let Some(_gate) =
+            crate::locks::CheckoutGate::enter(&self.sessions.paths().lock_dir, &target.slug)?
+        else {
+            return Ok(ClaudeMessageOutcome::Failed {
+                reason: format!("{tmux_name}: {}", crate::locks::RESTACK_RUNNING),
+                maybe_submitted: false,
+            });
+        };
         // Nothing is typed or submitted before the session is up, so an
         // error until then is a send that provably did not happen. Callers
         // treat an `Err` as possibly submitted and never retry it.

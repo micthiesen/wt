@@ -296,6 +296,7 @@ pub(super) fn section_rows() -> Vec<BoardRow> {
         None,
     );
     review.pr = pr(3806, CheckState::Fail);
+    review.pr.as_mut().unwrap().failed_checks = vec!["lint".into(), "e2e (safari)".into()];
     review.sessions = session("working");
     let mut working = with(
         "working",
@@ -376,7 +377,6 @@ pub(super) fn header_pane(
     header_pane_with(key, title, rows, width, height, false)
 }
 
-/// [`header_pane`] with `[branch] production` configured or not.
 pub(super) fn header_pane_with(
     key: &str,
     title: &str,
@@ -384,6 +384,20 @@ pub(super) fn header_pane_with(
     width: u16,
     height: u16,
     production: bool,
+) -> Vec<String> {
+    header_pane_full(key, title, rows, width, height, production, false)
+}
+
+/// [`header_pane`] with `[branch] production` configured or not, and
+/// with `V` pressed or not.
+pub(super) fn header_pane_full(
+    key: &str,
+    title: &str,
+    rows: Vec<BoardRow>,
+    width: u16,
+    height: u16,
+    production: bool,
+    expanded: bool,
 ) -> Vec<String> {
     let count = rows.len();
     let mut board = Board {
@@ -416,6 +430,7 @@ pub(super) fn header_pane_with(
     };
     model.rebuild_items();
     model.selected = Some(0);
+    model.details_expanded = expanded;
     assert!(
         model.selected_row().is_none(),
         "the folded header is selected"
@@ -471,6 +486,32 @@ fn print_header_renders() {
             println!();
         }
     }
+    for (width, height) in [(44u16, 16u16), (64, 24), (94, 40)] {
+        for expanded in [false, true] {
+            let label = if expanded { "expanded" } else { "collapsed" };
+            type Rows = fn() -> Vec<BoardRow>;
+            let kinds: [(&str, &str, Rows); 3] = [
+                ("Gated", "Gated", gated_rows),
+                ("To Merge", "To Merge", section_rows),
+                (crate::LANDED_SECTION, crate::LANDED_TITLE, landed_rows),
+            ];
+            for (key, title, rows) in kinds {
+                let name = if key == crate::LANDED_SECTION {
+                    "Landed"
+                } else {
+                    title
+                };
+                println!(
+                    "=== {name} {label} {width}x{height} (content {} cols)",
+                    width - 4
+                );
+                for line in header_pane_full(key, title, rows(), width, height, false, expanded) {
+                    println!("{line}");
+                }
+                println!();
+            }
+        }
+    }
     for (width, height) in [(64u16, 24u16), (94, 40)] {
         println!(
             "=== Landed production {width}x{height} (content {} cols)",
@@ -519,7 +560,7 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
         40,
     ));
     for row in landed_rows() {
-        // Long titles are cut at the title column, half the pane.
+        // Titles take what the status column leaves.
         let title: String = row.title.chars().take(40).collect();
         let line = find_line(&lines, &title);
         assert_eq!(lines.iter().filter(|line| line.contains(&title)).count(), 1);
@@ -548,8 +589,10 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
     let at_due = column("Import preview", "due staging");
     assert_eq!(column("Renewal reminders", "Fri 09:00"), at_due);
     assert_eq!(column("Drop the legacy", "removing"), at_due);
-    // Beside the titles, not across the pane.
-    assert!(at_due <= 3 + TITLE_COLUMN_MAX + 2, "{at_due}");
+    // Flush against the pane's right edge, as in the list.
+    let widest = column("Dedupe calendar invites", "checking removal");
+    assert_eq!(widest, at_due);
+    assert_eq!(at_due + "checking removal".len(), 90, "{at_due}");
     // One summary line, counting the rows on their way out as well.
     assert_eq!(
         lines[1].replace('\u{a0}', " "),
@@ -576,7 +619,7 @@ fn a_short_pane_folds_the_rows_it_cannot_show_and_keeps_its_keys() {
     // 7 rows, +11 more, a blank, the keys on the bottom edge.
     assert_eq!(lines.len(), 14, "{}", lines.join("\n"));
     assert_eq!(lines[11], "+11 more");
-    assert_eq!(lines[13], "TAB expand · y yank · c cleans up");
+    assert_eq!(lines[13], "TAB expand · V notes · c cleans up");
     find_line(&lines, "due production");
     assert!(!lines.join("\n").contains("Docs typo"));
     // Too narrow for one line, the counts keep their words over two.
@@ -636,50 +679,21 @@ fn a_row_being_removed_is_crossed_out_as_in_the_list() {
 }
 
 #[test]
-fn blockers_take_one_line_each_and_give_way_to_rows() {
+fn collapsed_the_pane_is_one_line_per_row_and_counts_what_blocks() {
     let lines = inner(&header_pane("To Merge", "To Merge", section_rows(), 94, 40));
-    let you = lines
-        .iter()
-        .position(|line| line.contains("blocked on you"))
-        .unwrap();
-    // With room to spare, the ask (without its label) over two lines under
-    // its own start, cut with an ellipsis.
+    let text = lines.join("\n").replace('\u{a0}', " ");
+    // No block of notes under the rows, and no slug column.
     assert!(
-        lines[you + 1].starts_with("   asking  Which column should win"),
-        "{}",
-        lines[you + 1]
+        !text.contains("blocked on\n") && !text.contains("asking"),
+        "{text}"
     );
+    assert!(!text.contains("Which column"), "{text}");
+    // The facts count what blocks, and the key line offers the notes.
     assert!(
-        lines[you + 2].starts_with("           with the existing member"),
-        "{}",
-        lines[you + 2]
+        text.contains("1 blocked on you") && text.contains("1 gated"),
+        "{text}"
     );
-    assert!(
-        lines[you + 2].ends_with(crate::render::text::ELLIPSIS),
-        "{}",
-        lines[you + 2]
-    );
-    assert_eq!(lines[you + 3], "");
-    // With less, one line each, beside rows folded to keep them.
-    let mid = inner(&header_pane("To Merge", "To Merge", section_rows(), 64, 24));
-    let you = mid
-        .iter()
-        .position(|line| line.contains("blocked on you"))
-        .unwrap();
-    assert!(
-        mid[you + 1].ends_with(crate::render::text::ELLIPSIS),
-        "{}",
-        mid[you + 1]
-    );
-    assert_eq!(mid[you + 2], "");
-    assert!(
-        mid.iter()
-            .any(|line| line.starts_with('+') && line.ends_with(" more")),
-        "{}",
-        mid.join("\n")
-    );
-    // Each row once; the states on one line that never starts with a
-    // separator.
+    assert!(lines.last().unwrap().contains("V notes"), "{text}");
     for row in section_rows() {
         let title: String = row.title.chars().take(40).collect();
         assert_eq!(
@@ -692,51 +706,226 @@ fn blockers_take_one_line_each_and_give_way_to_rows() {
     for line in &lines {
         assert!(!line.trim_start().starts_with('·'), "{line}");
     }
-    // Short of room, the first five rows outrank the notes and the facts,
-    // and what is blocked is still counted.
-    let short = inner(&header_pane("To Merge", "To Merge", section_rows(), 44, 16));
-    find_line(&short, "+7 more");
-    let more = find_line(&short, "blocked on you").replace('\u{a0}', " ");
-    assert!(
-        more.contains("1 blocked on you") && more.contains("1 gated"),
-        "{more}"
-    );
-    // With room for a line of its own but not the notes, a count line.
-    let archived = inner(&header_pane(
-        ARCHIVED_SECTION,
-        "Archived",
-        archived_rows(),
-        44,
-        16,
-    ));
-    let count = find_line(&archived, "blocked on you").replace('\u{a0}', " ");
-    assert!(
-        count.starts_with(glyphs::CONFLICT) && count.contains("1 gated"),
-        "{count}"
-    );
-    // Keys are dropped whole, never cut.
-    assert_eq!(short.last().unwrap(), "TAB expand · y yank · L rename");
+}
+
+/// The user's kind of section: rows gated on long free-form notes.
+pub(super) fn gated_rows() -> Vec<BoardRow> {
+    let gate = |slug: &str, title: &str, note: &str| {
+        let mut row = base(slug, title);
+        let mut presented = work(WorkState::Ready, Some(LONG_NOTE));
+        presented.blocked = true;
+        let record = presented.record.as_mut().unwrap();
+        record.risk = Some(WorkRisk::Medium);
+        record.blocked_on = Some(note.into());
+        row.work = Some(presented);
+        row.pr = pr(4702, CheckState::Pass);
+        row
+    };
+    vec![
+        gate(
+            "coz-4702-r2-retained-bucket-cleanup",
+            "Delete the retained R2 bucket copies",
+            "COZ-4702 in prod, r2-only set in prod, 14-day source retention elapsed; recheck all four buckets are empty before deleting the source copies",
+        ),
+        gate(
+            "coz-4703-drop-legacy-uploads",
+            "Drop the legacy upload table",
+            "COZ-4702 merged and deployed, and two weeks of zero reads on legacy_uploads in the prod query log",
+        ),
+        gate(
+            "coz-4710-mobile-floor",
+            "Raise the mobile force-update floor to 2.14",
+            "mobile 2.14 shipped to both stores and old builds drained below one percent of sessions",
+        ),
+        gate(
+            "coz-4711-remove-flag",
+            "Remove the r2_only feature flag",
+            "every brand on r2-only for 14 days with no fallbacks logged; then delete the flag and its admin toggle",
+        ),
+    ]
+}
+
+/// The pane as drawn after `V`.
+fn expanded_pane(
+    key: &str,
+    title: &str,
+    rows: Vec<BoardRow>,
+    width: u16,
+    height: u16,
+) -> Vec<String> {
+    header_pane_full(key, title, rows, width, height, false, true)
 }
 
 #[test]
-fn blockers_outrank_rows_past_the_fifth_and_fold_to_a_count() {
-    // Two-line notes (8 lines, never at a row's cost), one-line notes (6)
-    // and the count line (2).
-    let options = [(8, false), (6, true), (2, true)];
-    assert_eq!(fold_rows(4, &options, 20), (Some(0), 4));
-    assert_eq!(fold_rows(4, &options, 10), (Some(1), 4));
-    // Rows shrink to five and a +N line beside the one-line notes.
-    assert_eq!(fold_rows(12, &options, 12), (Some(1), 5));
-    // Not even five fit beside them: the count line takes their place.
-    assert_eq!(fold_rows(12, &options, 10), (Some(2), 7));
-    assert_eq!(fold_rows(4, &options, 7), (Some(2), 4));
-    // The first five rows outrank even the count.
-    assert_eq!(fold_rows(12, &options, 5), (None, 4));
-    // A pane with no room still shows a row and lets the rest scroll.
-    assert_eq!(fold_rows(12, &options, 0), (None, 1));
+fn v_shows_each_rows_note_beneath_it_at_full_width() {
+    let lines = inner(&expanded_pane("Gated", "Gated", gated_rows(), 64, 40));
+    let text = lines.join("\n").replace('\u{a0}', " ");
+    // Beneath each title, under it, the whole gate wrapped, no slug.
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Delete the retained R2"))
+        .unwrap();
+    assert!(
+        lines[at + 1].starts_with("   gate  COZ-4702 in prod"),
+        "{text}"
+    );
+    // Wrapped at the pane's full width, under the title.
+    assert!(
+        lines[at + 2].starts_with("   ") && !lines[at + 2].starts_with("    "),
+        "{text}"
+    );
+    let joined: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        joined.contains("recheck all four buckets are empty before deleting the source copies"),
+        "{text}"
+    );
+    assert!(!text.contains("coz-4702-r2-retained"), "{text}");
+    assert!(!text.contains(crate::render::text::ELLIPSIS), "{text}");
+    for line in &lines {
+        assert!(line.width() <= 60, "{line}");
+    }
+    assert!(lines.last().unwrap().contains("V hide notes"), "{text}");
+    // A row with nothing to add adds nothing: one line each in Archived's
+    // ready rows, the ask beneath the needs-human row.
+    let mixed = inner(&expanded_pane(
+        "To Merge",
+        "To Merge",
+        section_rows(),
+        94,
+        60,
+    ));
+    let calendar = mixed
+        .iter()
+        .position(|line| line.contains("Calendar sync"))
+        .unwrap();
+    assert!(
+        mixed[calendar + 1].contains("Retry failed card"),
+        "{}",
+        mixed.join("\n")
+    );
+    let asking = mixed
+        .iter()
+        .position(|line| line.contains("Import members"))
+        .unwrap();
+    assert!(
+        mixed[asking + 1]
+            .replace('\u{a0}', " ")
+            .starts_with("   asks  Which column"),
+        "{}",
+        mixed.join("\n")
+    );
+    let failing = mixed
+        .iter()
+        .position(|line| line.contains("Back off on GitHub"))
+        .unwrap();
+    assert!(
+        mixed[failing + 1]
+            .replace('\u{a0}', " ")
+            .starts_with("   failing  lint"),
+        "{}",
+        mixed.join("\n")
+    );
+}
+
+#[test]
+fn expanded_notes_scroll_when_taller_than_the_pane() {
+    let pane = expanded_pane("Gated", "Gated", gated_rows(), 44, 16);
+    // The scrollbar's thumb is drawn on the right border.
+    assert!(
+        pane.iter().any(|line| line.ends_with('┃')),
+        "{}",
+        pane.join("\n")
+    );
+    // The keys stay on the bottom row.
+    let lines = inner(&pane);
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("TAB expand · V hide notes"),
+        "{}",
+        lines.join("\n")
+    );
+    // Landed rows say what they owe and where.
+    let landed = inner(&expanded_pane(
+        crate::LANDED_SECTION,
+        crate::LANDED_TITLE,
+        landed_rows(),
+        94,
+        80,
+    ))
+    .join("\n")
+    .replace('\u{a0}', " ");
+    assert!(
+        landed.contains("   staging  Import preview renders"),
+        "{landed}"
+    );
+    assert!(
+        landed.contains("   removal failed  unpushed commits"),
+        "{landed}"
+    );
+}
+
+#[test]
+fn v_toggles_per_cursor_stop_and_says_when_there_is_nothing() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let rows = gated_rows();
+    let count = rows.len();
+    let mut model = Model {
+        board: Arc::new(Board {
+            sections: vec![
+                BoardSection {
+                    key: "Gated".into(),
+                    title: "Gated".into(),
+                    folded: true,
+                    rows: (0..count).collect(),
+                },
+                BoardSection {
+                    key: "Quiet".into(),
+                    title: "Quiet".into(),
+                    folded: true,
+                    rows: vec![count],
+                },
+            ],
+            rows: rows
+                .into_iter()
+                .chain([base("quiet", "Nothing to add")])
+                .collect(),
+            ..Default::default()
+        }),
+        ..Model::default()
+    };
+    model.rebuild_items();
+    model.selected = Some(0);
+    // `V` answers for the pane as last drawn.
+    let draw = |model: &mut Model| {
+        let mut terminal = Terminal::new(TestBackend::new(64, 24)).unwrap();
+        terminal
+            .draw(|frame| render(frame, model, frame.area()))
+            .unwrap();
+    };
+    draw(&mut model);
+    let press = |model: &mut Model, code| model.input(KeyEvent::from(code), 20);
     assert_eq!(
-        fold_rows(0, &[(0, false), (0, true), (0, true)], 0),
-        (Some(0), 0)
+        press(&mut model, KeyCode::Char('V')),
+        crate::model::InputResult::Draw
+    );
+    assert!(model.details_expanded);
+    assert_eq!(
+        press(&mut model, KeyCode::Char('V')),
+        crate::model::InputResult::Draw
+    );
+    assert!(!model.details_expanded);
+    press(&mut model, KeyCode::Char('V'));
+    // Another stop closes it again, as the earlier `V` did.
+    press(&mut model, KeyCode::Char('j'));
+    draw(&mut model);
+    assert!(!model.details_expanded);
+    press(&mut model, KeyCode::Char('V'));
+    assert!(!model.details_expanded);
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("nothing more to show here")
     );
 }
 
@@ -886,10 +1075,11 @@ fn each_badge_kind_has_its_own_column() {
     );
 }
 
-/// A long title is cut at the title column so statuses sit beside the
-/// short ones too.
+/// The status columns sit flush against the pane's right edge, each badge
+/// kind in its own column, and the title takes all the room left: cut only
+/// when it truly does not fit.
 #[test]
-fn one_long_title_does_not_push_every_status_away() {
+fn status_columns_sit_flush_right_and_titles_take_the_rest() {
     let lines = inner(&header_pane(
         "To Merge",
         "To Merge",
@@ -897,10 +1087,15 @@ fn one_long_title_does_not_push_every_status_away() {
         200,
         50,
     ));
-    let line = find_line(&lines, "Calendar sync");
-    let risk = line[..line.find("low").unwrap()].width();
-    assert!(risk <= 3 + TITLE_COLUMN_MAX + 2, "{risk}");
-    assert!(find_line(&lines, "Make the folded section").contains(crate::render::text::ELLIPSIS));
+    let long = "Make the folded section header pane list one line per worktree with aligned columns, glyphs, and a short summary at the top";
+    let line = find_line(&lines, long);
+    let end = |line: &str| line.width();
+    // The check glyph's column is the last one; its slot leaves one cell.
+    assert_eq!(end(line), 196 - 1, "{line}");
+    assert_eq!(end(find_line(&lines, "Calendar sync")), 196 - 1);
+    let narrow = inner(&header_pane("To Merge", "To Merge", section_rows(), 64, 24));
+    assert!(find_line(&narrow, "Calendar sync for shared calendars").width() == 60 - 1);
+    assert!(find_line(&narrow, "Make the folded").contains(crate::render::text::ELLIPSIS));
 }
 
 /// However short the pane, a section with rows shows one of them or its
@@ -989,4 +1184,215 @@ fn landed_counts_wear_the_markers_of_their_rows() {
         // Owing nothing is green in both vocabularies.
         assert_eq!(row("old-banner").1, Some(theme::OK));
     }
+}
+
+/// Expanded, the pane still draws at any size and its work stays linear.
+#[test]
+fn expanded_panes_draw_at_tiny_sizes_and_stay_cheap() {
+    for width in 0..=14u16 {
+        for height in 0..=7u16 {
+            let lines = expanded_pane("Gated", "Gated", gated_rows(), width, height);
+            assert_eq!(lines.len(), usize::from(height));
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+        }
+    }
+    let many = |count: usize| {
+        let rows: Vec<BoardRow> = gated_rows().into_iter().cycle().take(count).collect();
+        let mut model = Model {
+            board: Arc::new(Board {
+                sections: vec![BoardSection {
+                    key: "Gated".into(),
+                    title: "Gated".into(),
+                    folded: true,
+                    rows: (0..count).collect(),
+                }],
+                rows,
+                ..Default::default()
+            }),
+            ..Model::default()
+        };
+        model.details_expanded = true;
+        model
+    };
+    let time = |model: &Model| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                for _ in 0..5 {
+                    std::hint::black_box(section_lines(&model.board.sections[0], model, 60, 40));
+                }
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (small, large) = (many(500), many(4000));
+    // Every row and its note: the pane scrolls rather than folds.
+    let lines = section_lines(&small.board.sections[0], &small, 60, 40);
+    assert!(lines.len() > 500 * 2, "{}", lines.len());
+    let (small, large) = (time(&small), time(&large));
+    assert!(
+        large < small * 30,
+        "500 rows {small:?}, 4000 rows {large:?}"
+    );
+}
+
+fn notifying_row() -> BoardRow {
+    let mut row = base("notify", "Ship the weekly digest");
+    row.watches = (0..8)
+        .map(|index| WatchView {
+            id: format!("tell{index}"),
+            by: "human".into(),
+            actions: vec![WatchActionKind::Notify],
+            headline: Some(format!(
+                "check {index}: the digest went out to every brand on the staging list and the unsubscribe link still resolves after the template change"
+            )),
+            conditions: vec![WatchConditionView {
+                key: "merged".into(),
+                text: "merged".into(),
+                state: WatchTruth::NotYet,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .collect();
+    row
+}
+
+/// `V` on a row lists every notification with its whole headline; closed,
+/// six are listed, each cut to its line, and the rest are counted.
+#[test]
+fn v_lists_every_notification_in_full() {
+    let row = notifying_row();
+    let text = |lines: Vec<Line<'static>>| plain_text(&lines);
+    let closed = text(notify_lines_with(&row, &Times::new(), 60, false));
+    assert_eq!(closed.lines().count(), 7, "{closed}");
+    assert!(closed.ends_with("  +2 more · V shows all"), "{closed}");
+    assert!(!closed.contains("template change"), "{closed}");
+    let open = text(notify_lines_with(&row, &Times::new(), 60, true));
+    assert!(!open.contains("more"), "{open}");
+    assert_eq!(open.matches("template").count(), 8, "{open}");
+    assert!(open.lines().all(|line| line.width() <= 60), "{open}");
+}
+
+#[test]
+#[ignore = "prints renders for review"]
+fn print_notification_renders() {
+    for all in [false, true] {
+        println!(
+            "=== Row notifications {} 60 cols",
+            if all { "expanded" } else { "collapsed" }
+        );
+        for line in notify_lines_with(&notifying_row(), &Times::new(), 60, all) {
+            println!("{line}");
+        }
+        println!();
+    }
+}
+
+/// However short the pane, it says what is blocked on you: on the facts
+/// line, on the +N more line once the facts go, or ahead of the keys when
+/// every row still fits.
+#[test]
+fn a_short_pane_still_says_what_is_blocked() {
+    for (rows, wanted) in [
+        (section_rows as fn() -> Vec<BoardRow>, "1 blocked on you"),
+        (gated_rows, "4 gated"),
+    ] {
+        for height in 5..=16u16 {
+            let lines = inner(&header_pane("S", "S", rows(), 64, height));
+            let text = lines.join("\n").replace('\u{a0}', " ");
+            assert!(text.contains(wanted), "{height}:\n{text}");
+        }
+    }
+    let short = inner(&header_pane("To Merge", "To Merge", section_rows(), 44, 16));
+    let more = find_line(&short, "+").replace('\u{a0}', " ");
+    let you = format!("{} 1 blocked on you", glyphs::DOT);
+    assert!(more.contains(&you) && more.contains("1 gated"), "{more}");
+}
+
+/// Expanded in a short pane, the notes come first: the head is what that
+/// pane keeps collapsed, not every facts line.
+#[test]
+fn v_in_a_short_pane_puts_the_notes_in_view() {
+    let lines = inner(&expanded_pane(
+        "To Merge",
+        "To Merge",
+        section_rows(),
+        44,
+        16,
+    ));
+    let first = lines
+        .iter()
+        .position(|line| line.contains("gate  ") || line.contains("asks"))
+        .unwrap();
+    assert!(first < 14, "{}", lines.join("\n"));
+    assert!(
+        !lines.iter().any(|line| line.starts_with("risk ")),
+        "{}",
+        lines.join("\n")
+    );
+    assert!(
+        lines.last().unwrap().contains("V hide notes"),
+        "{}",
+        lines.join("\n")
+    );
+}
+
+/// A narrow pane keeps a title to read: badge columns give way first.
+#[test]
+fn a_narrow_pane_keeps_a_title_before_its_badges() {
+    for width in 20..=40u16 {
+        let lines = inner(&header_pane(
+            "To Merge",
+            "To Merge",
+            section_rows(),
+            width,
+            40,
+        ));
+        // The title's first cells survive however many badges the row has.
+        let line = find_line(&lines, "Calen");
+        assert!(line.width() <= usize::from(width) - 4, "{width}: {line}");
+    }
+}
+
+/// `V` on a row does something visible or says there is nothing more:
+/// a short notification has nothing cut; a long one at a narrow width is
+/// cut, says so, and `V` shows it whole.
+#[test]
+fn v_on_a_row_only_when_something_is_cut() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let pane = |row: BoardRow, width: u16| {
+        let mut model = Model {
+            board: Arc::new(Board {
+                rows: vec![row],
+                ..Default::default()
+            }),
+            ..Model::default()
+        };
+        model.rebuild_items();
+        model.selected = Some(0);
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut model, frame.area()))
+            .unwrap();
+        model
+    };
+    let mut short = notifying_row();
+    short.watches.truncate(1);
+    short.watches[0].headline = Some("ping".into());
+    let mut model = pane(short, 100);
+    model.input(KeyEvent::from(KeyCode::Char('V')), 20);
+    assert!(!model.details_expanded);
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("nothing more to show here")
+    );
+    let mut long = notifying_row();
+    long.watches.truncate(2);
+    let lines = plain_text(&notify_lines_with(&long, &Times::new(), 60, false));
+    assert!(lines.ends_with("V shows whole headlines"), "{lines}");
+    let mut model = pane(long, 64);
+    model.input(KeyEvent::from(KeyCode::Char('V')), 20);
+    assert!(model.details_expanded);
 }

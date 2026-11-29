@@ -28,11 +28,13 @@ use crate::{
     BoardRow, BusyView, CheckState, ConfirmAction, DisplayPolicy, GitPresentation, Interaction,
     LandingKind, Model, PickerAction, PrPresentation, ReviewBotView, ReviewState, SessionMode,
     WorkPresentation, badges,
-    cleanup::{self, CleanupMark},
+    cleanup::{self, CleanupReview},
     glyphs,
     model::{ConfirmPrompt, PickerPrompt, ReviewerPrompt},
     theme,
 };
+
+mod clean;
 
 /// Widest a modal frame grows (border included). Past this a dialog reads
 /// as disconnected fragments rather than one centered surface.
@@ -60,14 +62,23 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     }
     let primary = model.primary_harness().to_owned();
     let log_close_key = model.log_close_key;
+    let cleanup_review = model.cleanup_review.as_ref();
     match &mut model.interaction {
         Interaction::Reviewers(picker) => reviewers(frame, area, picker),
         Interaction::Log {
             title,
             lines,
             scroll,
-        } => log(frame, area, title, lines, scroll, log_close_key),
-        Interaction::Confirm(confirm) => confirmation(frame, area, confirm),
+        } => log(
+            frame,
+            area,
+            title,
+            lines,
+            scroll,
+            log_close_key,
+            cleanup_review,
+        ),
+        Interaction::Confirm(confirm) => confirmation(frame, area, confirm, cleanup_review),
         Interaction::Automations { scroll } => automations(frame, area, &model.board, scroll),
         Interaction::Timeline(view) => super::timeline::modal(frame, area, &model.board, view),
         Interaction::Loading(loading) => self::loading(frame, area, loading),
@@ -893,6 +904,7 @@ fn confirm_verb(action: &ConfirmAction) -> &'static str {
         ConfirmAction::CleanupTargets { .. } => "clean",
         ConfirmAction::ManagedSignIn { .. } => "sign in",
         ConfirmAction::CloseIdleSessions { .. } => "close",
+        ConfirmAction::RestackIdle { .. } => "restack",
         #[allow(unreachable_patterns)]
         _ => "confirm",
     }
@@ -948,9 +960,6 @@ fn confirm_line_kind(line: &str) -> (Option<(&'static str, Color)>, Style) {
 /// Wrapped confirmation body: one entry of styled visual rows per logical
 /// line. The first line names the subject, so it is bright.
 fn confirm_rows(confirm: &ConfirmPrompt, width: usize) -> Vec<Vec<Line<'static>>> {
-    if matches!(confirm.action, ConfirmAction::CleanupTargets { .. }) {
-        return cleanup_rows(&confirm.lines, width);
-    }
     confirm
         .lines
         .iter()
@@ -980,100 +989,33 @@ fn confirm_rows(confirm: &ConfirmPrompt, width: usize) -> Vec<Vec<Line<'static>>
         .collect()
 }
 
-/// Keep the decision and its reason together, with continuation lines below
-/// the subject rather than spilling back into the glyph/decision columns.
-fn cleanup_rows(lines: &[String], width: usize) -> Vec<Vec<Line<'static>>> {
-    lines
-        .iter()
-        .map(|line| {
-            let (host, body) = if line.starts_with("Keep ") || line.starts_with("Remove ") {
-                (None, line.as_str())
-            } else {
-                line.split_once(": Keep ")
-                    .or_else(|| line.split_once(": Remove "))
-                    .map(|(host, _)| (host, &line[host.len() + 2..]))
-                    .or_else(|| line.split_once(": "))
-                    .map_or((None, line.as_str()), |(host, body)| (Some(host), body))
-            };
-            let decision = body
-                .strip_prefix("Keep ")
-                .map(|text| (false, text))
-                .or_else(|| body.strip_prefix("Remove ").map(|text| (true, text)));
-            if let Some((remove, subject)) = decision {
-                let (name, reason) = if remove {
-                    (subject, None)
-                } else {
-                    subject
-                        .split_once(": ")
-                        .map_or((subject, None), |(name, reason)| (name, Some(reason)))
-                };
-                let label = host.map_or_else(|| name.to_owned(), |host| format!("{name} · {host}"));
-                let mark = reason.map_or(CleanupMark::Remove, CleanupMark::from_reason);
-                let color = mark.color();
-                let glyph = if remove { glyphs::TRASH } else { glyphs::SLASH };
-                let mut rows: Vec<_> = wrap(&label, width.saturating_sub(4).max(1))
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, text)| {
-                        Line::from(vec![
-                            Span::styled(
-                                if index == 0 {
-                                    format!("{glyph}  ")
-                                } else {
-                                    "   ".into()
-                                },
-                                theme::fg(color),
-                            ),
-                            Span::styled(
-                                text,
-                                if remove {
-                                    theme::bold(theme::FG_BRIGHT)
-                                } else {
-                                    theme::dim()
-                                },
-                            ),
-                        ])
-                    })
-                    .collect();
-                if let Some(reason) = reason {
-                    rows.extend(
-                        wrap(reason, width.saturating_sub(6).max(1))
-                            .into_iter()
-                            .map(|text| {
-                                Line::from(vec![
-                                    Span::raw("     "),
-                                    Span::styled(text, theme::fg(color)),
-                                ])
-                            }),
-                    );
-                }
-                rows
-            } else {
-                let style = if line.starts_with("Ready to remove") {
-                    theme::bold(theme::OK)
-                } else if line.starts_with("Keeping") {
-                    theme::bold(theme::FG_MID)
-                } else if line.contains("unavailable:") {
-                    theme::fg(theme::WARN)
-                } else {
-                    theme::dim()
-                };
-                wrap(line, width.saturating_sub(1).max(1))
-                    .into_iter()
-                    .map(|text| Line::styled(text, style))
-                    .collect()
-            }
-        })
-        .collect()
-}
-
-fn confirmation(frame: &mut Frame<'_>, area: Rect, confirm: &mut ConfirmPrompt) {
+fn confirmation(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    confirm: &mut ConfirmPrompt,
+    cleanup_review: Option<&CleanupReview>,
+) {
     let cancel = confirm
         .cancel_key
         .filter(|key| !matches!(key, 'n' | 'q'))
         .map_or("n / esc / q".to_owned(), |key| {
             format!("n / {key} / esc / q")
         });
+    if let ConfirmAction::CleanupTargets { targets } = &confirm.action
+        && let Some(review) = cleanup_review.filter(|review| review.belongs_to(Some(targets)))
+    {
+        let hints = vec![hint("y / ⏎", "clean"), hint(cancel, "cancel")];
+        clean::draw(
+            frame,
+            area,
+            &confirm.title,
+            hints,
+            theme::WARN,
+            review,
+            &mut confirm.selected,
+        );
+        return;
+    }
     let mut hints = if matches!(confirm.action, ConfirmAction::CopyDetails { .. }) {
         vec![hint("⏎ / esc", "Dismiss"), hint("c", "Copy details")]
     } else if confirm.action == ConfirmAction::Finished {
@@ -1218,9 +1160,16 @@ fn log(
     lines: &[String],
     scroll: &mut usize,
     close_key: Option<char>,
+    cleanup_review: Option<&CleanupReview>,
 ) {
-    if title == cleanup::LOG_TITLE {
-        cleanup_log(frame, area, title, lines, scroll);
+    if title == cleanup::LOG_TITLE
+        && let Some(review) = cleanup_review.filter(|review| review.belongs_to(None))
+    {
+        let hints = vec![
+            hint("g/G", "top / bottom"),
+            hint(close_keys(close_key), "close"),
+        ];
+        clean::draw(frame, area, title, hints, theme::ACCENT, review, scroll);
         return;
     }
     let modal = Modal::new(
@@ -1453,45 +1402,6 @@ fn automations(frame: &mut Frame<'_>, area: Rect, board: &crate::Board, scroll: 
     let total = automation_line_count(board);
     frame.render_widget(Paragraph::new(rendered), body);
     scrollbar(frame, outer, modal.border, total, *scroll, visible);
-}
-
-fn cleanup_log(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    lines: &[String],
-    scroll: &mut usize,
-) {
-    let modal = Modal::new(
-        title,
-        vec![
-            hint("j/k", "scroll"),
-            hint("g/G", "top / bottom"),
-            hint("c / esc / q", "close"),
-        ],
-    );
-    let width = modal.place(area, 76, 1, false).width.saturating_sub(4) as usize;
-    let total: usize = cleanup_rows(lines, width).iter().map(Vec::len).sum();
-    let outer = modal.place(area, 76, total, false);
-    let body = modal.draw(frame, area, outer);
-    let rows = cleanup_rows(lines, body.width as usize);
-    *scroll = (*scroll).min(max_entry_offset(&rows, body.height as usize));
-    let skipped: usize = rows[..*scroll].iter().map(Vec::len).sum();
-    let rendered: Vec<_> = rows
-        .into_iter()
-        .skip(*scroll)
-        .flatten()
-        .take(body.height as usize)
-        .collect();
-    frame.render_widget(Paragraph::new(rendered), body);
-    scrollbar(
-        frame,
-        outer,
-        modal.border,
-        total,
-        skipped,
-        body.height as usize,
-    );
 }
 
 fn log_style(line: &str) -> Style {
@@ -3073,66 +2983,6 @@ mod tests {
             buffer[(x, y)].fg,
             theme::FG_BRIGHT,
             "subject line is bright"
-        );
-    }
-
-    #[test]
-    fn cleanup_log_keeps_colored_reasons_visible_and_indented() {
-        let mut model = Model {
-            interaction: Interaction::Log {
-                title: "Clean worktrees".into(),
-                lines: vec![
-                    "Nothing is ready to clean.".into(),
-                    String::new(),
-                    "Keeping · 1".into(),
-                    "MaxBook: Keep auth-proxy: still owes: check: open /health and confirm the worker"
-                        .into(),
-                ],
-                scroll: 0,
-            },
-            ..Model::default()
-        };
-        let buffer = draw(&mut model, 44, 24);
-        let screen = rows(&buffer).join("\n");
-        let (x, y) = find(&buffer, "auth-proxy · MaxBook").expect(&screen);
-        assert_eq!(buffer[(x, y)].fg, theme::FG_DIM);
-        let (reason_x, reason_y) = find(&buffer, "still owes").expect(&screen);
-        find(&buffer, "worker").expect(&screen);
-        assert_ne!(buffer[(reason_x, reason_y + 1)].symbol(), " ");
-        assert_eq!(buffer[(reason_x - 1, reason_y + 1)].symbol(), " ");
-        assert!(reason_x > x);
-        assert_eq!(buffer[(reason_x, reason_y)].fg, theme::WARN);
-        assert!(screen.contains("c / esc / q close"));
-    }
-
-    #[test]
-    fn cleanup_candidates_are_bright_and_kept_rows_recede() {
-        let lines = vec![
-            "Ready to remove · 1".into(),
-            "Remove done".into(),
-            "Keeping · 1".into(),
-            "Keep dirty: uncommitted changes".into(),
-        ];
-        let rendered = cleanup_rows(&lines, 50);
-        assert_eq!(rendered[0][0].style.fg, Some(theme::OK));
-        assert_eq!(rendered[1][0].spans[0].style.fg, Some(theme::OK));
-        assert_eq!(rendered[1][0].spans[1].style.fg, Some(theme::FG_BRIGHT));
-        assert_eq!(rendered[3][0].spans[1].style.fg, Some(theme::FG_DIM));
-        assert_eq!(rendered[3][0].spans[0].style.fg, Some(theme::WARN));
-        assert_eq!(rendered[3][1].spans[1].style.fg, Some(theme::WARN));
-    }
-
-    #[test]
-    fn cleanup_host_colons_do_not_hide_the_keep_decision() {
-        let rows = cleanup_rows(
-            &["MaxBook: work: Keep smoke: landing of its own work is not proven".into()],
-            80,
-        );
-        assert_eq!(rows[0][0].spans[0].style.fg, Some(theme::FG_DIM));
-        assert_eq!(rows[0][0].spans[1].content, "smoke · MaxBook: work");
-        assert_eq!(
-            rows[0][1].spans[1].content,
-            "landing of its own work is not proven"
         );
     }
 
