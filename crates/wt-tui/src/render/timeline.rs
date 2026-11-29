@@ -518,9 +518,17 @@ fn show_event(
             body = Some(text.clone());
             "note".to_owned()
         }
-        Kind::Restack { ok, onto } => {
+        Kind::Restack { ok, onto, stopped } => {
             meta.extend(onto.as_ref().map(|onto| format!("onto {onto}")));
-            if *ok { "restacked" } else { "restack failed" }.to_owned()
+            match (ok, stopped) {
+                (true, _) => "restacked".to_owned(),
+                (false, Some(stopped)) => {
+                    body = Some(stopped.clone());
+                    "restack stopped".to_owned()
+                }
+                // Recorded before stops carried their reason: a conflict.
+                (false, None) => "restack stopped on a conflict".to_owned(),
+            }
         }
         Kind::Removed { landed } => {
             meta.push(

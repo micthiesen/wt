@@ -171,49 +171,49 @@ async fn enqueue(
 }
 
 /// Record a finished restack in a worktree's history: a replay on the branch
-/// it was asked for, or the stop on the branch that conflicted. A refusal and
-/// a stack that was already up to date moved nothing and are not events.
-/// Every caller of `StackService::restack` reports here.
+/// it was asked for, or the stop on each branch it stopped at, with what it
+/// found there. A refusal and a stack that was already up to date moved
+/// nothing and are not events here; the idle worker records its own.
+/// Every caller of `StackService::restack` reports here or through it.
 pub async fn record_outcome(
     context: &AppContext,
     requested: &str,
     onto: Option<&str>,
     outcome: &RestackOutcome,
 ) {
-    let (branch, ok) = match outcome {
-        RestackOutcome::Complete { replayed, .. } if *replayed > 0 => (requested, true),
-        RestackOutcome::Conflict { branch, .. } => (branch.as_str(), false),
-        // A push stop comes after its own branch was rewritten locally.
+    match outcome {
+        RestackOutcome::Complete { replayed, .. } if *replayed > 0 => {
+            record(context, requested, onto, None).await;
+        }
+        RestackOutcome::Conflict { branch, .. } => {
+            record(context, branch, onto, Some("a conflict".into())).await;
+        }
         RestackOutcome::Stuck {
             branch,
+            others,
             reason,
-            replayed,
             ..
-        } if *replayed > 0
-            || matches!(
-                reason,
-                wt_stack::StuckReason::Push | wt_stack::StuckReason::OriginMoved
-            ) =>
-        {
-            (branch.as_str(), false)
+        } => {
+            for branch in std::iter::once(branch).chain(others) {
+                record(context, branch, onto, Some(reason.found().into())).await;
+            }
         }
-        _ => return,
-    };
-    let Ok(rows) = context.repository.inventory(&context.cancellation).await else {
-        return;
-    };
-    let Some(row) = rows.iter().find(|row| {
-        !row.is_main
-            && row.target.branch == branch
-            && matches!(row.target.location(), wt_core::WorktreeLocation::Local)
-    }) else {
+        _ => {}
+    }
+}
+
+/// Record one restack event on the local worktree on `branch`: done when
+/// `stopped` is `None`, else stopped there for that reason.
+async fn record(context: &AppContext, branch: &str, onto: Option<&str>, stopped: Option<String>) {
+    let Some((slug, _)) = local_row(context, branch).await else {
         return;
     };
     let event = wt_core::WorktreeEventKind::Restack {
-        ok,
+        ok: stopped.is_none(),
         onto: onto.map(str::to_owned),
+        stopped,
     };
-    wt_app_core::worktree_history::record(context, row.target.slug(), event).await;
+    wt_app_core::worktree_history::record(context, &slug, event).await;
 }
 
 /// One row an idle restack's confirmation showed, at the head it showed.
@@ -242,6 +242,9 @@ impl IdleMember {
 
 /// Entry used by the hidden durable worker command. This deliberately handles
 /// handoff in the worker process rather than the transient TUI controller.
+/// It records each stop on the rows it stopped at, and reports how the run
+/// ended (`wt_actions::report_outcome`) so the row and the attention feed
+/// say what stopped it and what became of it.
 pub async fn worker(
     context: &AppContext,
     branch: &str,
@@ -249,61 +252,211 @@ pub async fn worker(
 ) -> Result<i32> {
     let idle = idle_members.is_some();
     let outcome = run(context, branch, idle_members).await?;
-    match outcome {
+    match &outcome {
         RestackOutcome::Complete { replayed, total } => {
+            record_outcome(context, branch, None, &outcome).await;
             println!("restacked {branch} ({replayed}/{total} worktrees)");
             Ok(0)
         }
         RestackOutcome::Conflict {
-            branch,
+            branch: stopped,
             backup_ref,
             error,
         } => {
             eprintln!("restack conflict: {error}");
-            eprintln!("failing branch: {branch}");
+            eprintln!("failing branch: {stopped}");
             eprintln!("backup branch: {backup_ref}");
             let found = Found::Conflict {
-                detail: &error,
-                backup_ref: &backup_ref,
+                detail: error,
+                backup_ref,
             };
-            let handoff = handoff(context, &branch, &found).await;
-            eprintln!("{}", handoff_report(&handoff));
+            let (note, handoffs) = hand_off(context, stopped, "a conflict", &found).await;
+            report(
+                CONFLICT_LABEL,
+                format!("{stopped}: a conflict; {note}"),
+                handoffs.into_iter().collect(),
+            );
             Ok(CONFLICT_EXIT)
         }
         // `R` reports these as it always has. An idle restack hands the
         // ones an agent can settle to the agent of each worktree found in
         // that state, which is what the person chose it for.
         RestackOutcome::Stuck {
-            branch,
+            branch: stopped,
             others,
             reason,
             error,
             ..
         } if idle && reason.hand_off() => {
             eprintln!("restack stopped: {error}");
-            for branch in std::iter::once(&branch).chain(&others) {
-                eprintln!("stopped at branch: {branch}");
-                let handoff = handoff(
-                    context,
-                    branch,
-                    &Found::Stuck {
-                        reason,
-                        error: &error,
-                    },
-                )
-                .await;
-                eprintln!("{branch}: {}", handoff_report(&handoff));
+            let mut notes = Vec::new();
+            let mut handoffs = Vec::new();
+            for stopped in std::iter::once(stopped).chain(others) {
+                eprintln!("stopped at branch: {stopped}");
+                let found = Found::Stuck {
+                    reason: *reason,
+                    error,
+                };
+                let (note, handed) = hand_off(context, stopped, reason.found(), &found).await;
+                notes.push(format!("{stopped}: {note}"));
+                handoffs.extend(handed);
             }
+            report(
+                reason.label(),
+                format!("{}; {}", reason.found(), notes.join("; ")),
+                handoffs,
+            );
             Ok(CONFLICT_EXIT)
         }
-        RestackOutcome::Refused { error } | RestackOutcome::Stuck { error, .. } => {
+        RestackOutcome::Stuck {
+            branch: stopped,
+            others,
+            reason,
+            error,
+            ..
+        } => {
             eprintln!("restack refused: {error}");
+            for stopped in std::iter::once(stopped).chain(others) {
+                record(
+                    context,
+                    stopped,
+                    None,
+                    Some(format!("{}; kept, not handed off", reason.found())),
+                )
+                .await;
+            }
+            report(reason.label(), error.clone(), Vec::new());
+            Ok(1)
+        }
+        RestackOutcome::Refused { error } => {
+            eprintln!("restack refused: {error}");
+            if idle {
+                record(context, branch, None, Some(format!("kept: {error}"))).await;
+                report("kept", error.clone(), Vec::new());
+            }
             Ok(1)
         }
     }
 }
 
-/// The restack itself, recorded in the history. An idle restack (`S`) first
+/// Say how the run ended, for its row and the attention feed.
+fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>) {
+    wt_actions::report_outcome(&wt_actions::ActionOutcome {
+        label: label.to_owned(),
+        detail: Some(detail),
+        data: (!handoffs.is_empty())
+            .then(|| serde_json::to_value(&handoffs).ok())
+            .flatten(),
+    });
+}
+
+/// Hand a stop at `branch` to that worktree's agent, unless the same stop
+/// at the same head is already with it unanswered, and record it on that
+/// row. Returns what became of it, and the handoff when one was delivered
+/// or is still owed an answer.
+async fn hand_off(
+    context: &AppContext,
+    branch: &str,
+    found_text: &str,
+    found: &Found<'_>,
+) -> (String, Option<wt_tui::RestackHandoff>) {
+    let row = local_row(context, branch).await;
+    let previous = match &row {
+        Some((slug, Some(head))) => unanswered_handoff(context, slug, head, found_text).await,
+        _ => None,
+    };
+    let (note, handed) = match previous {
+        Some(previous) => {
+            eprintln!("{branch}: already handed to its agent; not sent again");
+            ("already handed to its agent".to_owned(), Some(previous))
+        }
+        None => {
+            let handoff = handoff(context, branch, found).await;
+            eprintln!("{}", handoff_report(&handoff));
+            let handed = match (&handoff, &row) {
+                (Ok(Handoff::Delivered), Some((slug, Some(head)))) => {
+                    Some(wt_tui::RestackHandoff {
+                        slug: slug.clone(),
+                        head: head.clone(),
+                        reason: found_text.to_owned(),
+                        at_ms: now_ms(),
+                    })
+                }
+                _ => None,
+            };
+            let note = match &handoff {
+                Ok(Handoff::Delivered) => "handed to its agent".to_owned(),
+                Ok(Handoff::Unconfirmed) => "may have reached its agent".to_owned(),
+                Err(error) => format!("could not hand it to its agent ({error:#})"),
+            };
+            (note, handed)
+        }
+    };
+    record(context, branch, None, Some(format!("{found_text}; {note}"))).await;
+    (note, handed)
+}
+
+/// The slug and head of the local worktree on `branch`.
+async fn local_row(context: &AppContext, branch: &str) -> Option<(String, Option<String>)> {
+    let rows = context
+        .repository
+        .inventory(&context.cancellation)
+        .await
+        .ok()?;
+    rows.into_iter()
+        .find(|row| {
+            !row.is_main
+                && row.target.branch == branch
+                && matches!(row.target.location(), wt_core::WorktreeLocation::Local)
+        })
+        .map(|row| (row.target.slug().to_owned(), row.head_sha))
+}
+
+/// The latest handoff an earlier restack made to `slug` for the same stop
+/// at the same head, when no session of that worktree was active since it
+/// was delivered. Anything unreadable is no evidence: the note is sent.
+async fn unanswered_handoff(
+    context: &AppContext,
+    slug: &str,
+    head: &str,
+    reason: &str,
+) -> Option<wt_tui::RestackHandoff> {
+    let runs = wt_app_core::actions::service(context)
+        .ok()?
+        .list_runs(200)
+        .await
+        .ok()?;
+    let previous = runs
+        .iter()
+        .filter(|run| {
+            run.meta.action_id == ACTION_ID
+                && run.meta.status != wt_actions::ActionRunStatus::Running
+        })
+        .filter_map(|run| run.meta.extra.get("outcomeData"))
+        .filter_map(|data| serde_json::from_value::<Vec<wt_tui::RestackHandoff>>(data.clone()).ok())
+        .flatten()
+        .filter(|handoff| handoff.slug == slug && handoff.head == head && handoff.reason == reason)
+        .max_by_key(|handoff| handoff.at_ms)?;
+    match wt_app_core::harness::last_activity_ms(context, slug).await {
+        Ok(active) => active
+            .is_none_or(|active| active <= previous.at_ms)
+            .then_some(previous),
+        Err(_) => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// How a conflict stop reads on its row.
+const CONFLICT_LABEL: &str = "stopped on a conflict";
+
+/// The restack itself. An idle restack (`S`) first
 /// waits for one of a few slots, so a whole board queued at once restacks a
 /// few stacks at a time, and rechecks its witness under the stack's locks.
 /// The slot is released before any handoff.
@@ -325,11 +478,9 @@ async fn run(
         guard: idle_members.map(|members| idle_guard(context.clone(), members)),
         ..RestackOptions::default()
     };
-    let outcome = service
+    Ok(service
         .restack(branch, options, &context.cancellation, &mut event)
-        .await?;
-    record_outcome(context, branch, None, &outcome).await;
-    Ok(outcome)
+        .await?)
 }
 
 /// How many idle restacks run at once among every wt sharing this lock
@@ -356,11 +507,12 @@ async fn idle_slot(context: &AppContext) -> Result<wt_platform::lock::MachineSlo
 }
 
 /// The recheck an idle restack makes under its stack's locks: every row
-/// its confirmation showed is still in the stack at the head it showed, and
-/// no agent is at work in any locked checkout (a row stacked since, or a
-/// landed one the chain still holds, is checked too). Each checkout's gate
-/// is held until the restack ends, so no wt delivery starts a turn in a
-/// checkout being rewritten.
+/// its confirmation showed is still in the stack, no agent is at work and
+/// no action runs in any locked checkout (a row stacked since, or a landed
+/// one the chain still holds, is checked too), and every row shown is still
+/// at the head it showed. Each checkout's gate is taken first and held until
+/// the restack ends, so no wt delivery or action start reaches a checkout
+/// being rewritten, and nothing read after it can change but by hand.
 fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::RestackGuard {
     wt_stack::RestackGuard(std::sync::Arc::new(move |locked: Vec<String>| {
         let context = context.clone();
@@ -371,25 +523,6 @@ fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::Restac
                     "{} left the stack since it was shown; nothing was restacked",
                     gone.slug
                 ));
-            }
-            let inventory = context
-                .repository
-                .inventory(&context.cancellation)
-                .await
-                .map_err(|error| {
-                    format!("could not read the worktrees ({error:#}); nothing was restacked")
-                })?;
-            for member in &members {
-                let head = inventory
-                    .iter()
-                    .find(|record| !record.is_main && record.target.slug() == member.slug)
-                    .and_then(|record| record.head_sha.as_deref());
-                if head != Some(member.head.as_str()) {
-                    return Err(format!(
-                        "{} moved since it was shown; nothing was restacked",
-                        member.slug
-                    ));
-                }
             }
             let mut holds: wt_stack::GuardHolds = Vec::new();
             for slug in &locked {
@@ -414,6 +547,45 @@ fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::Restac
                     }
                 }
             }
+            // The root's action is this restack itself.
+            let root = members.first().map(|member| member.slug.as_str());
+            let actions = wt_app_core::actions::service(&context).map_err(|error| {
+                format!("could not read action runs ({error:#}); nothing was restacked")
+            })?;
+            for slug in locked.iter().filter(|slug| Some(slug.as_str()) != root) {
+                match actions.has_live_run(slug, &context.cancellation).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        return Err(format!(
+                            "an action is running in {slug}; nothing was restacked"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "could not tell whether an action runs in {slug} ({error}); nothing was restacked"
+                        ));
+                    }
+                }
+            }
+            let inventory = context
+                .repository
+                .inventory(&context.cancellation)
+                .await
+                .map_err(|error| {
+                    format!("could not read the worktrees ({error:#}); nothing was restacked")
+                })?;
+            for member in &members {
+                let head = inventory
+                    .iter()
+                    .find(|record| !record.is_main && record.target.slug() == member.slug)
+                    .and_then(|record| record.head_sha.as_deref());
+                if head != Some(member.head.as_str()) {
+                    return Err(format!(
+                        "{} moved since it was shown; nothing was restacked",
+                        member.slug
+                    ));
+                }
+            }
             Ok(holds)
         })
     }))
@@ -436,6 +608,19 @@ pub async fn start_idle(
         let Some(root) = unit.root() else {
             continue;
         };
+        // A stop its agent has not answered would only stop again.
+        if let Some(board) = board
+            && let Some(handoff) = unit.members.iter().find_map(|member| {
+                let row = board.rows.iter().find(|row| row.key == member.key)?;
+                wt_tui::RestackHandoff::unanswered(board, row)
+            })
+        {
+            skipped.push(format!(
+                "{}: {} already handed to its agent ({})",
+                root.key, handoff.slug, handoff.reason
+            ));
+            continue;
+        }
         let mut changed = None;
         let mut members = Vec::new();
         for member in &unit.members {
@@ -728,11 +913,11 @@ fn handoff_text(harness: wt_core::HarnessId, found: &Found<'_>) -> String {
                     "Nothing was rewritten. Work out which base this branch belongs on (it may have no commits of its own), then finish the restack and push."
                 }
                 wt_stack::StuckReason::Push => {
-                    "The stack may already be rebased here locally. Find out why origin refused the push (permissions, a hook, the network), then finish the restack and push."
+                    "The stack may already be rebased here locally, and origin still holds what this checkout last fetched. Find out why the push was refused (permissions, a hook, a branch rule) and fix what it reports, then run wt restack again to push. Do not bypass a hook (--no-verify) or change branch protection to get it through; if a hook or rule refuses on purpose and you cannot fix what it reports, stop and report."
                 }
                 // Never handed off; said in case a caller does.
                 wt_stack::StuckReason::OriginMoved => {
-                    "Someone else pushed to this branch. Merge their commits in before anything else."
+                    "Origin could not be shown to hold only this checkout's work. Find out what it holds, and merge in anything that is not yours, before anything else."
                 }
             };
             format!(
@@ -878,7 +1063,7 @@ mod tests {
             (
                 Reason::Push,
                 "could not be pushed",
-                "why origin refused the push",
+                "Do not bypass a hook (--no-verify)",
             ),
         ] {
             let text = handoff_text(
@@ -1115,5 +1300,66 @@ mod tests {
             }
         );
         assert_eq!(head().await, before);
+    }
+
+    /// A headless action running in another checkout of the stack refuses
+    /// the restack under its locks; the root's own action is the restack.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_action_running_in_a_member_refuses_the_restack() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-idle-action-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let context = fixture.ctx.clone();
+        let heads = context
+            .repository
+            .inventory(&context.cancellation)
+            .await
+            .unwrap();
+        let head = |slug: &str| {
+            heads
+                .iter()
+                .find(|record| record.target.slug() == slug)
+                .and_then(|record| record.head_sha.clone())
+                .unwrap()
+        };
+        let guard = super::idle_guard(context.clone(), vec![member("one", &head("one"))]);
+        let locked = || vec!["one".to_owned(), "two".to_owned()];
+        let worker = |slug: &str| {
+            let key = wt_actions::worker_lock_key(&context.config.paths.log_dir, slug);
+            let dir = context.config.paths.lock_dir.clone();
+            async move {
+                wt_platform::lock::FileLock::try_acquire(&dir, &key, "test action worker")
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        // The root's own run does not count.
+        let own = worker("one").await;
+        assert!((guard.0)(locked()).await.is_ok());
+        let other = worker("two").await;
+        assert_eq!(
+            (guard.0)(locked()).await.err().unwrap(),
+            "an action is running in two; nothing was restacked"
+        );
+        // The heads are compared last: with a moved head and a running
+        // action, the action is what refuses.
+        let moved = super::idle_guard(context.clone(), vec![member("one", "not-its-head")]);
+        assert_eq!(
+            (moved.0)(locked()).await.err().unwrap(),
+            "an action is running in two; nothing was restacked"
+        );
+        drop((own, other));
+        assert_eq!(
+            (moved.0)(locked()).await.err().unwrap(),
+            "one moved since it was shown; nothing was restacked"
+        );
+        fixture.close().await.unwrap();
     }
 }

@@ -113,6 +113,11 @@ pub enum WorktreeEventKind {
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         onto: Option<String>,
+        /// What stopped it, when it did not finish: what was found there and
+        /// what became of it ("uncommitted or untracked changes; handed to
+        /// its agent"). Absent on a conflict recorded before v0.1.83.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped: Option<String>,
     },
     Removed {
         /// Whether the branch had landed when it was removed.

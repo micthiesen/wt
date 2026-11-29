@@ -203,15 +203,32 @@ session a terminal is attached to.
 - **Rechecked before it runs.** The host compares each stack's rows and
   heads with what the confirmation showed before it queues anything, then
   the worker checks again under the stack's locks: every row shown is still
-  in the stack at the head shown, and no agent is at work in any locked
-  checkout (a row stacked on since is checked too). Before reading the
-  agents it takes each checkout's gate, which every wt delivery into that
+  in the stack, no agent is at work in any locked checkout (a row stacked on
+  since is checked too), and, last, every row is still at the head shown.
+  Before reading the agents it takes each checkout's gate, which every wt delivery into that
   checkout (a wake, a nudge, `wt send`, to any slot, a cold start included)
-  also takes; while a restack holds it, such a delivery fails with "a
-  restack is running in this worktree" and nothing is sent. That gate is
-  what keeps wt from starting a turn mid-restack. A start without a message
-  starts no turn, so start locks are only waited on during the check; a
-  person typing into a session directly is not stopped.
+  also takes, and so does starting an action (a headless automation run
+  included) in that worktree. While a restack holds it, such a delivery or
+  start is refused with "a restack is running in this worktree" and nothing
+  is sent or started: a wake, an automation's prompt or action, or a due
+  check's prompt is deferred and tried again on the automations' backoff
+  (30 s, then 5 min) and stays owed; `wt send` and a key in the TUI report
+  the refusal. The worker also refuses a stack while an action runs in any
+  of its other checkouts. That gate is what keeps wt from starting a turn or
+  an action mid-restack. A start without a message starts no turn, so start
+  locks are only waited on during the check; a person typing into a session
+  directly is not stopped.
+- **What it pushes.** The same as `R`: a member whose branch is on origin
+  is rebased and pushed with a lease on the tip fetched there, so commits
+  that exist only in the checkout are published with it; a branch that was
+  never pushed is rebased in its checkout only, and no remote branch is
+  created. Each stack's confirmation line says "(will push)" or "(never
+  pushed: rebased here only)".
+- **Origin is checked before anything moves.** After its fetch the engine
+  compares each member with origin's branch: when origin holds commits the
+  checkout never had (someone else pushed), the stack is kept before any
+  rebase, so no local branch is left diverged, and it is reported, never
+  handed off.
 - **Bounded.** Two idle restacks run at a time among every wt that shares a
   lock directory (one installation on a machine); the rest wait on their
   rows (`waiting for a restack slot`) showing the restack glyph. Rows on a
@@ -221,16 +238,29 @@ session a terminal is attached to.
   or untracked changes (every member with them is found at once, and each
   one's agent is told), a rebase left mid-way, a branch whose fork point wt
   cannot find (it may have no commits of its own), and a push origin
-  refused for a reason of its own (permissions, a hook, the network). The
+  refused while origin's branch provably still holds what this checkout
+  last fetched (wt asks origin after the refusal; git's wording is never
+  relied on). The
   agent is started or messaged with the restack skill and a note saying
   exactly what was found, ending with "never force-push over commits on
   origin that this checkout never had". A refusal that protects another
   writer is never handed off: a held lock, an agent at work, a stack that
-  changed, landed work, and a push refused because origin holds commits
-  this checkout never had or moved since the fetch (someone else pushed).
+  changed, landed work, and a push refused when origin holds commits this
+  checkout never had, moved since the fetch, or could not be asked (any
+  refusal wt cannot prove harmless is read this way).
   Those are reported on the row. `R` and `wt restack` still report every
   one of these states as a refusal. A stop after members were replayed, or
   on a push, is recorded in the row's history.
+- **Every stop says what it was.** The root row's action reads by what
+  stopped it ("stopped on uncommitted changes", "stopped on a conflict",
+  "kept: origin has work this checkout lacks", "kept"), with the reason on
+  the row and in the attention line, and each row it stopped at records it
+  in its history (`H`, `wt history`): "restack stopped: it has uncommitted
+  or untracked changes; handed to its agent".
+- **A handoff is sent once.** While a row's agent has not answered a
+  handoff (the row is at the head it was handed at and none of its sessions
+  was active since), `S` keeps its stack ("already handed to its agent"),
+  and a restack that stops there again does not send the same note again.
 - **The notice** puts counts first: how many stacks are restacking, how many
   were skipped and why. Each stack's result, and any handoff, is on its row
   and in its action log.

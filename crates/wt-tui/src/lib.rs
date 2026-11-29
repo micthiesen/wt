@@ -24,10 +24,10 @@ pub use actions::{
     ActionController, ActionSurface, CleanupTarget, ConfirmAction, CreatePlacement, CreatePlan,
     CreationPlacementAccepted, CreationPrepared, CreationTitle, FailedRemovalSeen, IdleKind,
     IdleScope, IdleSession, LiveSessionIdentity, NotifyChange, PickerAction, PickerOption, PrPin,
-    RemovalRevision, RemovalSeen, ReplyOutcome, RestackMember, RestackUnit, ReviewerOption, Seen,
-    SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim, TerminalHandoff,
-    TextAction, UiAction, UiActions, UiModal, UiReply, UiRequest, UrlKind, ViewState,
-    action_channel,
+    RemovalRevision, RemovalSeen, ReplyOutcome, RestackHandoff, RestackMember, RestackUnit,
+    ReviewerOption, Seen, SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim,
+    TerminalHandoff, TextAction, UiAction, UiActions, UiModal, UiReply, UiRequest, UrlKind,
+    ViewState, action_channel,
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;

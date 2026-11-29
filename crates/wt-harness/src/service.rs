@@ -462,4 +462,76 @@ mod tests {
         assert!(error.contains("did not fall back"), "{error}");
         assert!(!started.exists());
     }
+
+    /// While a restack holds a checkout's gate, every harness refuses a
+    /// delivery into it before anything is typed or started, in a form that
+    /// says nothing was sent. (`AppHarness::deliver` checks the gate first
+    /// and marks the refusal `NotSent` for every harness alike.)
+    #[tokio::test]
+    async fn every_harness_refuses_a_delivery_while_a_restack_holds_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let cache = dir.path().join("cache");
+        let runner = ProcessRunner::default();
+        let tmux = TmuxClient::new(
+            runner.clone(),
+            wt_tmux::TmuxServer::new(wt_tmux::TmuxSocket::Path(dir.path().join("tmux.sock"))),
+        );
+        let service = HarnessService::new(
+            ClaudePaths::new(&home, &cache),
+            CodexPaths::new(&home, &cache),
+            OpenCodePaths::new(&home, &cache),
+            PiPaths::new(&home, &cache),
+            runner,
+            tmux,
+        );
+        let cancel = CancellationToken::new();
+        let _restack = crate::locks::CheckoutGate::close(
+            &cache.join("locks"),
+            "one",
+            std::time::Duration::ZERO,
+            &cancel,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for id in [
+            HarnessId::Claude,
+            HarnessId::Codex,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+        ] {
+            let sent = service
+                .send(
+                    &HarnessTarget {
+                        id,
+                        slug: "one".into(),
+                        cwd: dir.path().to_owned(),
+                        managed_name: None,
+                        sender: None,
+                        text: "hello".into(),
+                        steer: false,
+                    },
+                    &cancel,
+                )
+                .await;
+            let reason = match sent {
+                Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
+                    reason,
+                    maybe_submitted: false,
+                }))
+                | Ok(HarnessMessageOutcome::Codex(CodexMessageOutcome::Failed { reason })) => {
+                    reason
+                }
+                Err(error @ (HarnessServiceError::Pi(_) | HarnessServiceError::OpenCode(_))) => {
+                    error.to_string()
+                }
+                other => panic!("{id:?}: {other:?}"),
+            };
+            assert!(
+                reason.contains(crate::locks::RESTACK_RUNNING),
+                "{id:?}: {reason}"
+            );
+        }
+    }
 }

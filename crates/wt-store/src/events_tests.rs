@@ -818,6 +818,7 @@ fn stored_text_and_check_names_are_bounded() {
             &WorktreeEventKind::Restack {
                 ok: true,
                 onto: Some(long.clone()),
+                stopped: Some(long.clone()),
             },
         )
         .unwrap();

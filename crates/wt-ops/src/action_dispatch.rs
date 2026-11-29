@@ -164,18 +164,7 @@ pub async fn dispatch_automation(
                     .insert("WT_REPO_CONFIG".into(), path.to_string_lossy().into_owned());
             }
             match wt_app_core::actions::service(context) {
-                Ok(service) => match service.start(request, &context.cancellation).await {
-                    Ok(_) => AutomationOutcome::Delivered {
-                        slot: DeliverySlot::Headless,
-                    },
-                    Err(wt_actions::ActionServiceError::StartAmbiguous { .. }) => {
-                        AutomationOutcome::Ambiguous {
-                            reason: "headless action start acknowledgement was lost".into(),
-                            slot: DeliverySlot::Headless,
-                        }
-                    }
-                    Err(_) => AutomationOutcome::NotStarted,
-                },
+                Ok(service) => tracked_outcome(service.start(request, &context.cancellation).await),
                 Err(_) => AutomationOutcome::NotStarted,
             }
         }
@@ -219,6 +208,33 @@ pub async fn dispatch_automation(
                 slot,
             )
         }
+    }
+}
+
+/// How starting an automation's tracked (headless or shell) action ended,
+/// for the engine.
+fn tracked_outcome<T>(
+    started: Result<T, wt_actions::ActionServiceError>,
+) -> wt_app_core::automation_engine::AutomationOutcome {
+    use wt_app_core::automation_engine::{AutomationOutcome, DeliverySlot};
+    match started {
+        Ok(_) => AutomationOutcome::Delivered {
+            slot: DeliverySlot::Headless,
+        },
+        Err(wt_actions::ActionServiceError::StartAmbiguous { .. }) => {
+            AutomationOutcome::Ambiguous {
+                reason: "headless action start acknowledgement was lost".into(),
+                slot: DeliverySlot::Headless,
+            }
+        }
+        // Nothing started; it tries again once the restack ends.
+        Err(error @ wt_actions::ActionServiceError::RestackRunning(_)) => {
+            AutomationOutcome::Deferred {
+                reason: error.to_string(),
+                frozen: Default::default(),
+            }
+        }
+        Err(_) => AutomationOutcome::NotStarted,
     }
 }
 
@@ -1242,6 +1258,27 @@ mod tests {
         );
     }
 
+    /// An automation's action refused by a running restack is deferred, so
+    /// it starts once the restack ends; other refusals keep their meaning.
+    #[test]
+    fn an_action_start_refused_by_a_restack_is_deferred() {
+        use wt_app_core::automation_engine::AutomationOutcome;
+        assert_eq!(
+            tracked_outcome::<()>(Err(wt_actions::ActionServiceError::RestackRunning(
+                "one".into()
+            ))),
+            AutomationOutcome::Deferred {
+                reason: "one: a restack is running in this worktree; the action was not started"
+                    .into(),
+                frozen: Default::default(),
+            }
+        );
+        assert_eq!(
+            tracked_outcome::<()>(Err(wt_actions::ActionServiceError::EmptyCommand)),
+            AutomationOutcome::NotStarted
+        );
+    }
+
     #[test]
     fn prompt_delivery_reports_ambiguity_without_retrying() {
         let result = report_delivery(
@@ -1369,6 +1406,68 @@ mod tests {
                 );
             }
             _ => panic!("a wake to a waiting manager was not deferred"),
+        }
+    }
+
+    /// A wake or an automation prompt that comes due while a restack holds
+    /// the worktree's checkout is deferred with nothing sent, whatever the
+    /// harness (Pi here, whose refusals are plain errors underneath), so the
+    /// wake stays owed and the automation's attempt is not spent.
+    #[tokio::test]
+    async fn a_wake_or_automation_during_a_restack_is_deferred_not_spent() {
+        use wt_app_core::automation_engine::{AutomationOutcome, DeliverySlot};
+        let mut fixture = CommandFixture::new().await.unwrap();
+        {
+            let config = std::sync::Arc::make_mut(&mut fixture.ctx.config);
+            config.tmux.socket = format!(
+                "wt-restack-wake-{}",
+                fixture._root.path().file_name().unwrap().to_string_lossy()
+            );
+            config.harness.primary = HarnessId::Pi;
+        }
+        let restack = wt_harness::locks::CheckoutGate::close(
+            &fixture.ctx.config.paths.cache_root.join("locks"),
+            "one",
+            std::time::Duration::ZERO,
+            &fixture.ctx.cancellation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let wake = wake_session(&fixture.ctx, "one", "the check is due").await;
+        let record = fixture
+            .ctx
+            .repository
+            .inventory(&fixture.ctx.cancellation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.target.slug() == "one")
+            .unwrap();
+        let automation = prompt_outcome(
+            deliver_prompt(
+                &fixture.ctx,
+                "one".into(),
+                PathBuf::from(&record.target.path),
+                Some(record.target.branch.clone()),
+                None,
+                "an automation's prompt",
+                true,
+                false,
+            )
+            .await,
+            DeliverySlot::Session,
+        );
+        drop(restack);
+        fixture.close().await.unwrap();
+        for outcome in [wake, automation] {
+            match outcome {
+                AutomationOutcome::Deferred { reason, .. } => assert!(
+                    reason.contains(wt_harness::locks::RESTACK_RUNNING),
+                    "{reason}"
+                ),
+                other => panic!("not deferred: {other:?}"),
+            }
         }
     }
 

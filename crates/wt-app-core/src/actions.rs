@@ -17,5 +17,6 @@ pub fn service(context: &AppContext) -> Result<ActionService> {
         ),
     })
     .with_command_prefix(crate::workload::prefix(context))
-    .with_history_path(context.config.paths.cache_root.join("action-history.json")))
+    .with_history_path(context.config.paths.cache_root.join("action-history.json"))
+    .with_checkout_gates(context.config.paths.cache_root.join("locks")))
 }

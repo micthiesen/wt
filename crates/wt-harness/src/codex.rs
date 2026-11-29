@@ -863,6 +863,17 @@ fn enrich_native_status(
                 let rollout = session.extras.derived_state;
                 session.extras.queued = native.queued;
                 let (state, waiting_for) = match &native.status {
+                    // The daemon's Idle while the rollout shows a prompt open
+                    // (a TUI on its own embedded app-server paused on an
+                    // approval or question) is that prompt.
+                    CodexThreadStatus::Idle if rollout == Some(DerivedState::Asking) => (
+                        DerivedState::Asking,
+                        session
+                            .extras
+                            .waiting_for
+                            .clone()
+                            .or_else(|| Some("approval or question prompt".to_owned())),
+                    ),
                     CodexThreadStatus::NotLoaded | CodexThreadStatus::Idle => {
                         (DerivedState::Waiting, None)
                     }
@@ -897,10 +908,15 @@ fn enrich_native_status(
                 // display, but says nothing of the live TUI's turn. A TUI
                 // that runs its own embedded app-server can be mid-turn
                 // while the shared daemon holds the same thread Idle, so an
-                // Idle thread is evidence only when its rollout agrees.
+                // Idle thread is evidence only when its rollout agrees: the
+                // turn ended, or a prompt is open. A rollout that says a turn
+                // runs, cannot tell, or could not be read is no evidence.
                 session.extras.live_status = match native.status {
                     CodexThreadStatus::Active(_) => true,
-                    CodexThreadStatus::Idle => rollout != Some(DerivedState::Working),
+                    CodexThreadStatus::Idle => matches!(
+                        rollout,
+                        Some(DerivedState::Waiting | DerivedState::Idle | DerivedState::Asking)
+                    ),
                     _ => false,
                 };
             }
@@ -932,7 +948,8 @@ mod tests {
         let unloaded = read(CodexThreadStatus::NotLoaded);
         assert_eq!(unloaded.derived_state, Some(DerivedState::Waiting));
         assert!(!unloaded.live_status);
-        assert!(read(CodexThreadStatus::Idle).live_status);
+        // Idle with no rollout read: no evidence of the live TUI's turn.
+        assert!(!read(CodexThreadStatus::Idle).live_status);
         // Idle on the shared daemon while the rollout shows a turn under way
         // (a TUI on its own embedded app-server): no evidence.
         let embedded = enrich_native_status(
@@ -952,6 +969,35 @@ mod tests {
             )]),
         );
         assert!(!embedded[0].extras.live_status);
+        // The same while the rollout shows an approval open: asking, never
+        // finished; and a rollout that cannot tell is no evidence.
+        let idle_with = |rollout| {
+            enrich_native_status(
+                vec![HarnessSession {
+                    extras: HarnessExtras {
+                        derived_state: Some(rollout),
+                        ..HarnessExtras::default()
+                    },
+                    ..session()
+                }],
+                HashMap::from([(
+                    "thread".to_owned(),
+                    NativeSnapshot {
+                        status: CodexThreadStatus::Idle,
+                        queued: 0,
+                    },
+                )]),
+            )
+            .remove(0)
+            .extras
+        };
+        let paused = idle_with(DerivedState::Asking);
+        assert_eq!(paused.derived_state, Some(DerivedState::Asking));
+        assert!(paused.live_status);
+        let ended = idle_with(DerivedState::Waiting);
+        assert_eq!(ended.derived_state, Some(DerivedState::Waiting));
+        assert!(ended.live_status);
+        assert!(!idle_with(DerivedState::Unknown).live_status);
         assert!(read(CodexThreadStatus::Active(Vec::new())).live_status);
         assert!(!read(CodexThreadStatus::SystemError).live_status);
         // Without a snapshot the rollout is all there is.

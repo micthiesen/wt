@@ -22,13 +22,15 @@ and keeps its old tip as `backup/restack-*`. Your job is that conflict; when
 The TUI's `S` (restack every idle stack) also hands you a stack it stopped
 on for another reason, and its note says which: uncommitted or untracked
 changes, a rebase left mid-way, no fork point found (the branch may have no
-commits of its own), or a push origin refused (permissions, a hook, the
-network). Clean that up (commit what belongs on the branch, finish or abort
-the rebase, settle the base, or fix what blocked the push), then run
-`wt restack` and make sure every member is pushed. Never force-push over
-commits on origin that this checkout never had: if `git push` or
-`wt restack` says origin has such commits, merge them in or stop and
-report.
+commits of its own), or a push refused while origin still held what wt
+fetched (permissions, a hook, a branch rule). Clean that up (commit what
+belongs on the branch, finish or abort the rebase, settle the base, or fix
+what the refusal reports), then run `wt restack` and make sure every member
+is pushed. Never bypass a hook (`--no-verify`) or change branch protection
+to get a push through; if a hook or rule refuses on purpose and you cannot
+fix what it reports, stop and report. Never force-push over commits on
+origin that this checkout never had: if `git push` or `wt restack` says
+origin has such commits, merge them in or stop and report.
 
 ## Before running
 
@@ -51,7 +53,11 @@ skip to the report. Otherwise, in the failing branch's worktree:
    Use the backup ref for the intended content, and keep both sides' intent;
    never resolve blindly to make it pass.
 3. Run the project's typecheck before continuing; don't skip it.
-4. `git push --force-with-lease`.
+4. Push with the lease pinned to origin's tip as you found it, before any
+   fetch of yours: `git push --force-with-lease=<branch>:<that sha>`, never a
+   bare `--force-with-lease` after a fetch (it would overwrite whatever the
+   fetch just brought in). Or skip the push and let step 5's `wt restack`
+   push with its own lease.
 5. Re-run `wt restack` to replay the descendants; repeat until clean. No
    record edit is needed: replay cuts at the later of the stored anchor and
    the live merge-base, so your hand rebase is safe.

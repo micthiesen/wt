@@ -129,6 +129,46 @@ pub(crate) async fn replay_chain(
         });
     }
 
+    // Origin may hold work a checkout never had (someone else pushed). The
+    // push would refuse it later, after the branch was rewritten here, so
+    // the stack is refused now, before any member moves.
+    for step in &chain.steps {
+        let cwd = Path::new(&step.worktree_path);
+        let remote = git_sha(
+            context.runner,
+            cwd,
+            &format!("origin/{}", step.branch),
+            cancellation,
+        )
+        .await?;
+        let local = git_sha(context.runner, cwd, &step.branch, cancellation).await?;
+        let (Some(remote), Some(local)) = (remote, local) else {
+            continue;
+        };
+        if remote != local
+            && !local_branch_had(
+                context.runner,
+                cwd,
+                &step.branch,
+                &local,
+                &remote,
+                cancellation,
+            )
+            .await?
+        {
+            return Ok(ReplayChainResult {
+                total: chain.steps.len(),
+                replayed: 0,
+                conflict: None,
+                error: Some(format!(
+                    "origin/{0} has commits {0} in this checkout never had; nothing was rewritten. Merge them in before restacking",
+                    step.branch
+                )),
+                stuck: Some((vec![step.branch.clone()], crate::StuckReason::OriginMoved)),
+            });
+        }
+    }
+
     let path_by_branch = chain
         .steps
         .iter()
@@ -460,10 +500,12 @@ struct PushRefusal {
 }
 
 impl PushRefusal {
-    fn other(error: String) -> Self {
+    /// A push whose outcome git could not report: nothing proves origin
+    /// still holds only this checkout's work, so it is read protectively.
+    fn unknown(error: String) -> Self {
         Self {
             error,
-            foreign: false,
+            foreign: true,
         }
     }
 }
@@ -757,16 +799,16 @@ async fn force_with_lease(
 ) -> Result<(), PushRefusal> {
     if !local_branch_had(runner, cwd, branch, local_tip, remote_tip, cancellation)
         .await
-        .map_err(|error| PushRefusal::other(error.to_string()))?
+        .map_err(|error| PushRefusal::unknown(error.to_string()))?
     {
         return Err(PushRefusal {
             error: format!(
-                "push {branch}: origin/{branch} has commits the local branch never had; pull them or reset origin/{branch} first"
+                "push {branch}: origin/{branch} has commits the local branch never had; merge them in first (nothing of theirs was overwritten)"
             ),
             foreign: true,
         });
     }
-    let out = run_git(
+    let out = run_git_plain(
         runner,
         cwd,
         [
@@ -778,16 +820,15 @@ async fn force_with_lease(
         cancellation,
     )
     .await
-    .map_err(|e| PushRefusal::other(e.to_string()))?;
+    .map_err(|e| PushRefusal::unknown(e.to_string()))?;
     if out.status.success() {
         on_event(StackEvent::Log(format!("pushed {branch}")));
         Ok(())
     } else {
         let stderr = out.stderr_text();
+        let origin = origin_tip(runner, cwd, branch, cancellation).await;
         Err(PushRefusal {
-            // The lease is read straight after the fetch, so a rejected
-            // lease means someone pushed since.
-            foreign: lease_rejected(&stderr),
+            foreign: pushed_by_another(&stderr, origin.as_deref(), remote_tip),
             error: format!(
                 "push {branch}: {}",
                 process_message(&wt_platform::process::ProcessError::Exit {
@@ -801,13 +842,41 @@ async fn force_with_lease(
     }
 }
 
-/// Whether git's refusal of a push is the lease: origin's branch was not at
-/// the value the push expected. Git says "stale info" for a remote that
-/// moved; a local (file) remote says the old value was wrong.
-fn lease_rejected(stderr: &str) -> bool {
-    ["stale info", "incorrect old value provided", "but expected"]
-        .iter()
-        .any(|marker| stderr.contains(marker))
+/// Whether a refused push must be read as protecting someone else's work.
+/// Only origin's own answer clears it: the branch there is provably still at
+/// the lease value (`origin`, read after the refusal), and git did not name
+/// the lease. A tip that differs or could not be read is another writer's,
+/// whatever git said; the wording (read untranslated) only adds to that.
+fn pushed_by_another(stderr: &str, origin: Option<&str>, lease: &str) -> bool {
+    origin != Some(lease)
+        || ["stale info", "incorrect old value provided", "but expected"]
+            .iter()
+            .any(|marker| stderr.contains(marker))
+}
+
+/// Origin's tip of `branch` now, or `None` when it cannot be read or the
+/// branch is gone there.
+async fn origin_tip(
+    runner: &ProcessRunner,
+    cwd: &Path,
+    branch: &str,
+    cancellation: &CancellationToken,
+) -> Option<String> {
+    let out = run_git_plain(
+        runner,
+        cwd,
+        ["ls-remote", "origin", &format!("refs/heads/{branch}")],
+        cancellation,
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    out.stdout_text().lines().find_map(|line| {
+        let (sha, name) = line.split_once('\t')?;
+        (name.trim() == format!("refs/heads/{branch}")).then(|| sha.trim().to_owned())
+    })
 }
 
 /// Whether `remote_tip` is work the local branch already holds or once held.
@@ -1110,4 +1179,28 @@ fn looks_like_lock_error(message: &str) -> bool {
 
 fn short(sha: &str) -> &str {
     sha.get(..9).unwrap_or(sha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pushed_by_another;
+
+    /// Only origin's answer that the branch is still at the lease makes a
+    /// refused push a plain one, whatever language git spoke.
+    #[test]
+    fn a_refused_push_is_someone_elses_unless_origin_still_holds_the_lease() {
+        let german = "! [abgelehnt]        child -> child (veraltete Information)";
+        assert!(pushed_by_another(german, Some("other"), "lease"));
+        assert!(pushed_by_another(german, None, "lease"));
+        assert!(!pushed_by_another(
+            "remote: Zugriff verweigert",
+            Some("lease"),
+            "lease"
+        ));
+        assert!(pushed_by_another(
+            "! [rejected] (stale info)",
+            Some("lease"),
+            "lease"
+        ));
+    }
 }

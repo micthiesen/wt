@@ -6,8 +6,8 @@ pub use config::{
     prepare_action, prepare_action_with_vars,
 };
 pub use service::{
-    ActionDone, ActionRequest, ActionService, ActionServiceConfig, ActionServiceError, ActionStart,
-    worker_lock_key,
+    ActionDone, ActionOutcome, ActionRequest, ActionService, ActionServiceConfig,
+    ActionServiceError, ActionStart, OUTCOME_ENV, report_outcome, worker_lock_key,
 };
 pub use types::{
     ActionArgHistory, ActionMeta, ActionOutputLine, ActionRun, ActionRunKind, ActionRunStatus,

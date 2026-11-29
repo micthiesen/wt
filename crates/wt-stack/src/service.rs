@@ -105,8 +105,10 @@ pub enum StuckReason {
     /// Origin refused the push for a reason of its own (permissions, a
     /// hook, the network); nothing on origin was someone else's.
     Push,
-    /// Origin holds commits this checkout never had, or moved since the
-    /// fetch: someone else pushed. Nothing of theirs was overwritten.
+    /// Origin could not be shown to hold only this checkout's work: it has
+    /// commits this checkout never had, it moved since the fetch, it could
+    /// not be asked, or git could not report how the push ended. Nothing
+    /// there was overwritten by this restack.
     OriginMoved,
 }
 
@@ -118,7 +120,20 @@ impl StuckReason {
             Self::MidRebase => "a rebase was left mid-way in it",
             Self::NoAnchor => "wt could not find where the branch forks from its base",
             Self::Push => "the branch could not be pushed",
-            Self::OriginMoved => "origin has commits on this branch that this checkout never had",
+            Self::OriginMoved => {
+                "origin could not be shown to hold only this checkout's work on this branch"
+            }
+        }
+    }
+
+    /// How the stop reads on its row and in the attention feed.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dirty => "stopped on uncommitted changes",
+            Self::MidRebase => "stopped on a rebase left mid-way",
+            Self::NoAnchor => "stopped: no fork point found",
+            Self::Push => "stopped on a refused push",
+            Self::OriginMoved => "kept: origin has work this checkout lacks",
         }
     }
 

@@ -868,8 +868,8 @@ impl Model {
                 })
             }
             KeyCode::Char('S') if !control => {
-                // Which stacks may restack rests on session states and on
-                // how far each branch is behind its base.
+                // Which stacks may restack rests on session states, and the
+                // confirmation carries each row's head as the witness.
                 self.reread.domain(wt_core::Domain::Sessions, None);
                 self.reread.domain(wt_core::Domain::Git, None);
                 InputResult::Action(UiAction::PrepareRestackIdle {

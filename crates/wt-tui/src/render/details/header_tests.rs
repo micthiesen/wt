@@ -1396,3 +1396,75 @@ fn v_on_a_row_only_when_something_is_cut() {
     model.input(KeyEvent::from(KeyCode::Char('V')), 20);
     assert!(model.details_expanded);
 }
+
+/// `V` shows what a landed row owes in full, not the host's one-line
+/// headline.
+#[test]
+fn v_shows_an_owed_check_in_full() {
+    let what = "sign in with Google on staging, revoke the grant, confirm the reconnect prompt appears and the calendar resyncs within a minute";
+    let mut check = owed(
+        OwedKind::Check,
+        OwedState::Due,
+        Some(VerifyStage::Staging),
+        "sign in with Google on staging, revoke the grant, confirm the reconnect prompt …",
+    );
+    check.what = what.into();
+    let row = landed_row(
+        "land-staging",
+        "Reconnect Google",
+        OwedBlock::Due,
+        vec![check],
+    );
+    let lines = inner(&expanded_pane(
+        crate::LANDED_SECTION,
+        crate::LANDED_TITLE,
+        vec![row],
+        100,
+        30,
+    ));
+    let text = lines.join(" ").replace('\u{a0}', " ");
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(joined.contains(what), "{}", lines.join("\n"));
+    assert!(
+        !text.contains(crate::render::text::ELLIPSIS),
+        "{}",
+        lines.join("\n")
+    );
+}
+
+/// With `V` open in a pane too short for every note, the key line still
+/// counts what is blocked on you, and still offers `V`.
+#[test]
+fn v_in_a_short_pane_keeps_the_blocked_count() {
+    for height in [17u16, 20, 24] {
+        let lines = inner(&expanded_pane(
+            "To Merge",
+            "To Merge",
+            section_rows(),
+            100,
+            height,
+        ));
+        let keys = lines.last().unwrap().replace('\u{a0}', " ");
+        assert!(
+            keys.starts_with("TAB expand · V hide notes"),
+            "{height}: {keys}"
+        );
+        assert!(
+            keys.contains("1 blocked on you") && keys.contains("1 gated"),
+            "{height}: {keys}"
+        );
+    }
+    // Everything on screen: the facts and notes say it, the keys do not.
+    let tall = inner(&expanded_pane(
+        "To Merge",
+        "To Merge",
+        section_rows(),
+        100,
+        80,
+    ));
+    assert!(
+        !tall.last().unwrap().contains("blocked"),
+        "{}",
+        tall.join("\n")
+    );
+}

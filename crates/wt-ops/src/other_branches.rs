@@ -567,9 +567,11 @@ pub async fn notify_off_branch(ctx: &AppContext, row: &WorktreeRecord, slug_stat
     if let Err(error) = app.send(route, &text, Some("wt"), ctx).await {
         tracing::warn!(%slug, %error, "could not tell a session it left its worktree's branch");
         // The claim is the only thing that stops a retry, so a notice that
-        // was never delivered gives it back, a few times at most.
+        // was never delivered gives it back, a few times at most. A send
+        // refused before delivery (a restack holds the checkout) costs no
+        // try.
         let key = (slug, current.to_owned());
-        if note_failed_send(&key) {
+        if error.is::<wt_app_core::harness::NotSent>() || note_failed_send(&key) {
             let released = ctx
                 .database
                 .call(move |store| Ok(store.release_off_branch_notice(&key.0, &key.1)?))

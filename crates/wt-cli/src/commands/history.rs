@@ -235,15 +235,15 @@ fn describe(event: &WorktreeEventKind) -> Option<String> {
             };
             format!("message from {from}{delivery}: {text}")
         }
-        WorktreeEventKind::Restack { ok, onto } => {
+        WorktreeEventKind::Restack { ok, onto, stopped } => {
             let onto = onto
                 .as_ref()
                 .map(|onto| format!(" onto {onto}"))
                 .unwrap_or_default();
-            if *ok {
-                format!("restacked{onto}")
-            } else {
-                format!("restack{onto} stopped on a conflict")
+            match (ok, stopped) {
+                (true, _) => format!("restacked{onto}"),
+                (false, Some(stopped)) => format!("restack{onto} stopped: {stopped}"),
+                (false, None) => format!("restack{onto} stopped on a conflict"),
             }
         }
         WorktreeEventKind::Watch {

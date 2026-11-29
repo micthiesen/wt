@@ -2165,24 +2165,49 @@ fn section_lines(
     }
     let notes = members.iter().any(|row| !row_notes(row, times).is_empty());
     let keys = section_keys(section, &members, landed, notes.then_some(expanded));
-    // Every row fits but the facts did not: the counts lead the key line,
-    // which drops whole keys to make room. Expanded, the notes say it.
-    let lead: Spans = match blocked.filter(|_| !expanded) {
-        Some(items) => items
-            .into_iter()
-            .flat_map(|item| {
-                let mut item = item;
-                item.push(Span::styled(" · ", theme::dim()));
-                item
-            })
-            .collect(),
-        None => Vec::new(),
-    };
-    let mut spans = lead.clone();
-    spans.extend(key_line(&keys, width.saturating_sub(spans_width(&lead))).spans);
-    let keys = fit_line(spans, width);
-    lines.push(keys);
+    // The counts of what is blocked go on the key line, which is always on
+    // screen, when no other line on screen says them: every row fits but the
+    // facts did not, or the notes scroll past the pane's height.
+    let overflows = expanded && lines.len() + 1 + usize::from(height > 3) > height;
+    let counts = if expanded {
+        overflows.then(|| blocked_items(&members))
+    } else {
+        blocked
+    }
+    .unwrap_or_default();
+    lines.push(key_line_with(&keys, counts, width));
     lines
+}
+
+/// The key line with `counts` after its first two keys (`TAB` and `V`),
+/// dropping whole items from the end to fit.
+fn key_line_with(keys: &[&str], counts: Vec<Spans>, width: usize) -> Line<'static> {
+    if counts.is_empty() {
+        return key_line(keys, width);
+    }
+    let key = |text: &str| vec![Span::styled(text.to_owned(), theme::dim())];
+    let lead = keys.len().min(2);
+    let items: Vec<Spans> = keys[..lead]
+        .iter()
+        .map(|text| key(text))
+        .chain(counts)
+        .chain(keys[lead..].iter().map(|text| key(text)))
+        .collect();
+    let mut spans: Spans = Vec::new();
+    for item in items {
+        let separator = usize::from(!spans.is_empty()) * 3;
+        if spans_width(&spans) + separator + spans_width(&item) > width {
+            break;
+        }
+        if separator > 0 {
+            spans.push(Span::styled(" · ", theme::dim()));
+        }
+        spans.extend(item);
+    }
+    if spans.is_empty() {
+        return key_line(keys, width);
+    }
+    Line::from(spans)
 }
 
 /// `N blocked on you` with the needs-human marker and `⊘ N gated` with the
@@ -2353,7 +2378,13 @@ pub(crate) fn row_notes(row: &BoardRow, times: &Times) -> Vec<RowNote> {
     if row.owed_phase.is_some() {
         for item in &row.owes {
             let (_, color) = owed_mark(item);
-            note(&owed_label(item, times), color, &item.headline);
+            // The whole text: a headline is cut to one line by the host.
+            let text = if item.what.trim().is_empty() {
+                &item.headline
+            } else {
+                &item.what
+            };
+            note(&owed_label(item, times), color, text);
         }
     }
     notes

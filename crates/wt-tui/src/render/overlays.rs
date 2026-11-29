@@ -625,9 +625,16 @@ fn picker(
                     }
                 }
                 if let Some(detail) = option.detail.as_deref() {
-                    // Right-align the detail; the label gives way first.
+                    // Right-align the detail; the label gives way first. The
+                    // detail keeps half the row, and whatever a short label
+                    // leaves beyond that.
                     let used = 2 + spans.iter().map(|span| span.content.width()).sum::<usize>();
-                    let detail = truncate_end(detail, width.saturating_sub(used + 4) / 2);
+                    let label_full = label.iter().map(|span| span.content.width()).sum::<usize>();
+                    let detail = truncate_end(
+                        detail,
+                        (width.saturating_sub(used + 4) / 2)
+                            .max(width.saturating_sub(used + label_full + 3)),
+                    );
                     let room = width.saturating_sub(used + detail.width() + 2);
                     label = fit_spans(label, room, Style::new());
                     let label_width = label.iter().map(|span| span.content.width()).sum::<usize>();
@@ -3101,6 +3108,34 @@ mod tests {
         assert!(text.contains("2 Landed"), "{text}");
         assert!(text.contains("n + new section"), "{text}");
         assert!(text.contains("letter / 1-9 quick pick"), "{text}");
+    }
+
+    /// A short label leaves its room to the detail: the `S` picker's
+    /// counts are shown whole.
+    #[test]
+    fn a_picker_detail_takes_what_a_short_label_leaves() {
+        let detail = "12 to restack · 3 skipped · 7 landed";
+        let mut model = Model {
+            interaction: Interaction::Picker(PickerPrompt {
+                action: PickerAction::RestackIdle,
+                title: "Restack stacks no agent is working in".into(),
+                options: vec![PickerOption {
+                    value: Some("board".into()),
+                    label: "on the board".into(),
+                    chord: Some('a'),
+                    note: None,
+                    verify_after_merge: None,
+                    verify_in: None,
+                    detail: Some(detail.into()),
+                }],
+                selected: 0,
+            }),
+            ..Model::default()
+        };
+        for (width, height) in [(200, 50), (100, 30)] {
+            let text = rows(&draw(&mut model, width, height)).join("\n");
+            assert!(text.contains(detail), "{width}x{height}: {text}");
+        }
     }
 
     #[test]

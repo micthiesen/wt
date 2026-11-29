@@ -163,3 +163,26 @@ fn a_summary_that_does_not_fit_leaves_the_counts_to_the_headings() {
     let text = screen(small, 200, 50, &[]);
     row_of(&text, "1 to remove · 1 kept: 1 with changes");
 }
+
+#[test]
+fn v_shows_a_long_owed_note_whole_wrapped_at_the_dialog_width() {
+    let note = "sign in with Google on staging, revoke the grant, confirm the reconnect prompt appears and the calendar resyncs within a minute";
+    let mut row = landed("land-staging", "Reconnect Google after a revoke");
+    row.owes = vec![check(
+        OwedState::Due,
+        VerifyStage::Staging,
+        crate::OwedBlock::Due,
+        note,
+    )];
+    let mut board = board();
+    board.rows = vec![row, landed("done", "Done")];
+    board.host_errors.clear();
+    for (width, height) in [(200, 50), (100, 30), (60, 30)] {
+        let text = screen(board.clone(), width, height, &['V']);
+        // The note wraps at the dialog's width, every word of it shown.
+        for word in note.split_whitespace().chain(["11:36)"]) {
+            assert!(text.contains(word), "{width}x{height}: {word}\n{text}");
+        }
+        assert!(!text.contains(" …"), "{width}x{height}:\n{text}");
+    }
+}

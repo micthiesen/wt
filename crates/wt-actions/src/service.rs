@@ -102,6 +102,9 @@ pub enum ActionServiceError {
     EmptyCommand,
     #[error("action session {0:?} is already running")]
     AlreadyRunning(String),
+    /// Nothing was started; the action can start once the restack ends.
+    #[error("{0}: a restack is running in this worktree; the action was not started")]
+    RestackRunning(String),
     #[error("action run {0:?} has already started or completed")]
     AlreadyFinished(String),
     #[error("action start for run {run_id:?} in tmux session {session:?} is ambiguous: {reason}")]
@@ -122,6 +125,9 @@ pub struct ActionService {
     history_path: Option<PathBuf>,
     command_prefix: Vec<String>,
     opencode_service: Option<wt_harness::OpenCodeService>,
+    /// Where the checkout gates live (`wt_harness::locks::CheckoutGate`):
+    /// an action started in a worktree a restack holds is refused.
+    gate_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,7 +169,45 @@ impl ActionService {
             history_path: None,
             command_prefix: Vec::new(),
             opencode_service: wt_harness::OpenCodeService::from_environment().ok(),
+            gate_dir: None,
         }
+    }
+
+    /// Refuse starting an action in a local worktree while a restack holds
+    /// its checkout gate in `dir`.
+    pub fn with_checkout_gates(mut self, dir: PathBuf) -> Self {
+        self.gate_dir = Some(dir);
+        self
+    }
+
+    /// Whether an action runs in the worktree `slug` now: its worker holds
+    /// the worktree's worker lock, or its tmux session exists.
+    pub async fn has_live_run(
+        &self,
+        slug: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, ActionServiceError> {
+        if FileLock::try_acquire(
+            &self.config.lock_dir,
+            &worker_lock_key(&self.config.log_dir, slug),
+            "check for a live action",
+        )
+        .await?
+        .is_none()
+        {
+            return Ok(true);
+        }
+        let identity = scoped_identity(&self.config.log_dir, slug);
+        Ok(self
+            .config
+            .tmux
+            .session_exists(&action_session_name(&identity), cancellation)
+            .await?
+            || self
+                .config
+                .tmux
+                .session_exists(&format!("{slug}-action"), cancellation)
+                .await?)
     }
 
     /// Limit only the job command. The durable worker remains outside it.
@@ -231,6 +275,16 @@ impl ActionService {
             cancellation,
         )
         .await?;
+        // Held until the run's session exists, so a restack that takes the
+        // gate after this sees the run.
+        let _gate = match (&self.gate_dir, &request.worktree_ref) {
+            (Some(dir), Some(WorktreeRef::Local { slug })) => Some(
+                wt_harness::locks::CheckoutGate::enter(dir, slug)
+                    .map_err(|source| io_error("check the checkout's restack gate", dir, source))?
+                    .ok_or_else(|| ActionServiceError::RestackRunning(slug.clone()))?,
+            ),
+            _ => None,
+        };
         let session = action_session_name(&identity);
         if self
             .config
@@ -542,6 +596,10 @@ impl ActionService {
             .iter()
             .map(|(name, value)| (OsString::from(name), Some(OsString::from(value))))
             .collect();
+        command.env.push((
+            OsString::from(OUTCOME_ENV),
+            Some(run_dir.join(OUTCOME_FILE).into_os_string()),
+        ));
         command.timeout = Duration::from_secs(24 * 60 * 60);
         command.output_limit = ACTION_CAPTURE_LIMIT;
         let sender_for_observer = sender.clone();
@@ -674,6 +732,15 @@ impl ActionService {
         }
         if let Some(error) = error {
             meta.extra.insert("error".into(), error.into());
+        }
+        if let Some(outcome) = read_outcome(&run_dir).await {
+            meta.extra.insert("label".into(), outcome.label.into());
+            if let Some(detail) = outcome.detail {
+                meta.extra.insert("error".into(), detail.into());
+            }
+            if let Some(data) = outcome.data {
+                meta.extra.insert("outcomeData".into(), data);
+            }
         }
         write_json_atomic(&run_dir.join("done.json"), &done).await?;
         write_json_atomic(&run_dir.join("meta.json"), &meta).await?;
@@ -1400,6 +1467,57 @@ fn validate_run_id(run_id: &str) -> Result<(), ActionServiceError> {
     Ok(())
 }
 
+/// Names the file a job may write to say how it ended, in words the row
+/// and the attention feed show instead of the bare status.
+pub const OUTCOME_ENV: &str = "WT_ACTION_OUTCOME";
+const OUTCOME_FILE: &str = "outcome.json";
+
+/// How a job says it ended: a short label ("kept", "handed to its agent")
+/// and one line of detail.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionOutcome {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the job's own readers need from it later, kept as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+}
+
+/// Bounded, so a job cannot fill a row with its outcome.
+const OUTCOME_LIMIT: usize = 400;
+
+async fn read_outcome(run_dir: &Path) -> Option<ActionOutcome> {
+    let bytes = fs::read(run_dir.join(OUTCOME_FILE)).await.ok()?;
+    let outcome: ActionOutcome = serde_json::from_slice(&bytes).ok()?;
+    let bound = |text: String| {
+        let line = text.lines().next().unwrap_or_default().to_owned();
+        match line.char_indices().nth(OUTCOME_LIMIT) {
+            Some((at, _)) => format!("{}…", &line[..at]),
+            None => line,
+        }
+    };
+    let label = bound(outcome.label);
+    (!label.is_empty()).then(|| ActionOutcome {
+        label,
+        detail: outcome
+            .detail
+            .map(bound)
+            .filter(|detail| !detail.is_empty()),
+        data: outcome.data,
+    })
+}
+
+/// Write the outcome the running action's job reports, when it runs under
+/// an action worker; elsewhere nothing is written.
+pub fn report_outcome(outcome: &ActionOutcome) {
+    if let Some(path) = std::env::var_os(OUTCOME_ENV)
+        && let Ok(text) = serde_json::to_vec(outcome)
+    {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 fn action_session_name(key: &str) -> String {
     format!("wt-action-{:016x}", stable_hash(key))
 }
@@ -1592,6 +1710,73 @@ mod tests {
             ),
             StartErrorDisposition::Ambiguous
         );
+    }
+
+    /// An action started in a worktree a restack holds is refused before
+    /// anything runs; once the restack ends it starts. A held worker lock
+    /// is a live run.
+    #[tokio::test]
+    async fn an_action_waits_out_a_restack_and_a_held_worker_is_a_live_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let gates = temp.path().join("gates");
+        let service = service(temp.path()).with_checkout_gates(gates.clone());
+        let cancel = CancellationToken::new();
+        let restack = wt_harness::locks::CheckoutGate::close(
+            &gates,
+            "feature-1",
+            std::time::Duration::ZERO,
+            &cancel,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut gated = request(temp.path(), &["true"]);
+        gated.worktree_ref = Some(WorktreeRef::Local {
+            slug: "feature-1".into(),
+        });
+        assert!(matches!(
+            service.start(gated, &cancel).await,
+            Err(ActionServiceError::RestackRunning(slug)) if slug == "feature-1"
+        ));
+        assert!(
+            fs::read_dir(temp.path().join("actions")).await.is_err(),
+            "a refused start left a run behind"
+        );
+        drop(restack);
+        assert!(!service.has_live_run("feature-1", &cancel).await.unwrap());
+        let worker = FileLock::try_acquire(
+            &temp.path().join("locks"),
+            &worker_lock_key(temp.path(), "feature-1"),
+            "test worker",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(service.has_live_run("feature-1", &cancel).await.unwrap());
+        drop(worker);
+    }
+
+    /// A job's reported outcome becomes the run's label, its detail and its
+    /// data, so the row says what stopped it instead of "failed".
+    #[tokio::test]
+    async fn a_job_reports_how_it_ended() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = format!(
+            "printf '%s' '{}' > \"$WT_ACTION_OUTCOME\"; exit 1",
+            r#"{"label":"kept","detail":"an agent is at work in one\nsecond line","data":[1]}"#
+        );
+        let job = prepared_job(temp.path(), request(temp.path(), &["sh", "-c", &script])).await;
+        let done = service(temp.path())
+            .run_worker(&job, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(done.status, ActionRunStatus::Failed);
+        let meta: ActionMeta = read_json(&job.parent().unwrap().join("meta.json"))
+            .await
+            .unwrap();
+        assert_eq!(meta.extra["label"], "kept");
+        assert_eq!(meta.extra["error"], "an agent is at work in one");
+        assert_eq!(meta.extra["outcomeData"], serde_json::json!([1]));
     }
 
     fn request(cwd: &Path, command: &[&str]) -> ActionRequest {

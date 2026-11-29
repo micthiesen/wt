@@ -530,8 +530,9 @@ impl Hold<'_> {
             Self::GitUnavailable => GIT_UNAVAILABLE.into(),
             Self::Unlanded { reason, .. } => reason.clone(),
             Self::WorkInProgress { .. } => WORK_IN_PROGRESS.into(),
-            // The phrase already says it is owed; the detail says what.
-            Self::Owes(item) => owed_words(item),
+            // The phrase already says it is owed; the detail says what, in
+            // full (the headline stops at 80 characters).
+            Self::Owes(item) => owed_in_full(item),
             Self::Rebasing { .. } => REBASING.into(),
             Self::ChangesLoading => CHANGES_LOADING.into(),
             Self::Changes { .. } => UNCOMMITTED.into(),
@@ -681,6 +682,27 @@ fn owed_words(item: &OwedView) -> String {
         item.headline.clone()
     } else {
         format!("{} ({})", item.headline, item.when)
+    }
+}
+
+/// The item's whole text on one line, which the review wraps, with when
+/// it is due: what `V` shows, where a headline would be cut.
+fn owed_in_full(item: &OwedView) -> String {
+    let text = item
+        .what
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let what = match item.kind {
+        wt_core::OwedKind::Check => format!("check: {text}"),
+        wt_core::OwedKind::Gate | wt_core::OwedKind::Step => text,
+    };
+    if item.when.trim().is_empty() {
+        what
+    } else {
+        format!("{what} ({})", item.when)
     }
 }
 

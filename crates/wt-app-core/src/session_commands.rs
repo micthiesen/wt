@@ -915,13 +915,14 @@ async fn hold_idle_agents_with(
     let agent = resolve_target(context, Some(slug), SessionTarget::Harness).await?;
     let lock_dir = context.config.paths.cache_root.join("locks");
     let cancel = &context.cancellation;
-    // Waits out a delivery in flight; from here none can start.
+    // Waits out a delivery or action start in flight; from here none can
+    // begin.
     let Some(gate) =
         wt_harness::locks::CheckoutGate::close(&lock_dir, &agent.slug, IDLE_LOCK_WAIT, cancel)
             .await?
     else {
         return Ok(Err(format!(
-            "{}: a message is being delivered to it",
+            "{}: a delivery or action start is in progress",
             agent.slug
         )));
     };
@@ -1023,6 +1024,49 @@ async fn hold_idle_agents_with(
         }
     }
     Ok(Ok(hold))
+}
+
+/// When an agent session of the worktree with this slug was last active,
+/// across every harness, on the sessions' own records; `None` when it has
+/// none.
+pub async fn last_activity_ms(context: &AppContext, slug: &str) -> Result<Option<i64>> {
+    let app = AppHarness::new(context);
+    let agent = resolve_target(context, Some(slug), SessionTarget::Harness).await?;
+    let names = app
+        .session_inventory(context)
+        .await?
+        .into_iter()
+        .map(|slot| slot.name)
+        .collect::<Vec<_>>();
+    let mut latest = None;
+    for harness in [
+        HarnessId::Claude,
+        HarnessId::Codex,
+        HarnessId::Pi,
+        HarnessId::Opencode,
+    ] {
+        let found = app
+            .service
+            .discover(
+                harness,
+                &DiscoveryRequest {
+                    slug: agent.slug.clone(),
+                    worktree_path: agent.cwd.clone(),
+                    live_session_id: None,
+                },
+                &names,
+                &context.cancellation,
+            )
+            .await
+            .with_context(|| format!("read {slug}'s {harness:?} sessions"))?;
+        latest = latest.max(
+            found
+                .iter()
+                .filter_map(|session| session.last_active_ms)
+                .max(),
+        );
+    }
+    Ok(latest)
 }
 
 fn idle_label(kind: wt_tui::IdleKind) -> &'static str {
@@ -2190,7 +2234,7 @@ mod tests {
         let delivering = delivering.expect("the gate is free once the restack ends");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
-            Some("one: a message is being delivered to it")
+            Some("one: a delivery or action start is in progress")
         );
         drop(delivering);
         fixture.close().await.unwrap();

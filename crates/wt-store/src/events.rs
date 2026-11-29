@@ -95,7 +95,14 @@ pub fn bound_worktree_event(event: &mut WorktreeEventKind) {
             some(from);
             line(text);
         }
-        WorktreeEventKind::Restack { onto, ok: _ } => some(onto),
+        WorktreeEventKind::Restack {
+            onto,
+            stopped,
+            ok: _,
+        } => {
+            some(onto);
+            some(stopped);
+        }
         WorktreeEventKind::Watch {
             what,
             by,

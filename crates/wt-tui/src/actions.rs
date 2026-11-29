@@ -631,6 +631,41 @@ pub struct RestackMember {
     pub head: Option<String>,
 }
 
+/// A stop an idle restack handed to the agent of the row it stopped at:
+/// which row, at which head, why, and when the note was delivered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestackHandoff {
+    pub slug: String,
+    pub head: String,
+    /// What was found there, as the note said it.
+    pub reason: String,
+    pub at_ms: i64,
+}
+
+impl RestackHandoff {
+    /// The handoff to `row` that is still unanswered on this board: the
+    /// row is at the head it was handed at and none of its agent sessions
+    /// was active since. Its stack would stop at the same place again, so
+    /// it is not restacked, and the note is not sent again.
+    pub fn unanswered<'a>(board: &'a crate::Board, row: &crate::BoardRow) -> Option<&'a Self> {
+        let head = row.git.head_sha.as_deref()?;
+        let active = board
+            .session_menus
+            .get(&row.key)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.last_active_ms)
+            .max();
+        board
+            .rows
+            .iter()
+            .flat_map(|root| &root.restack_handoffs)
+            .filter(|handoff| handoff.slug == row.slug && handoff.head == head)
+            .max_by_key(|handoff| handoff.at_ms)
+            .filter(|handoff| active.is_none_or(|active| active <= handoff.at_ms))
+    }
+}
+
 /// Where `C` closes idle agent sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleScope {

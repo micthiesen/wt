@@ -29,7 +29,7 @@ use crate::context::AppContext;
 mod session_commands;
 pub use session_commands::{
     IdleClose, RestackHold, SessionEnd, close_idle_session, forget_claude_session,
-    hold_idle_agents, idle_kind, prepare_session, stop_managed_session,
+    hold_idle_agents, idle_kind, last_activity_ms, prepare_session, stop_managed_session,
 };
 pub use session_commands::{picker_entries, picker_slug, visible_harnesses};
 use session_commands::{session_name, slot_name};
@@ -983,6 +983,26 @@ impl AppHarness {
                 "could not inspect wt's tmux session registry; no harness was selected or started",
             )
         })?;
+        // One check for every harness, held across the send: a restack of
+        // this checkout refuses the delivery as provably unsent, so a wake,
+        // an automation or a due check defers and tries again later.
+        let _gate = if route.target.remote {
+            None
+        } else {
+            let gate = wt_harness::locks::CheckoutGate::enter(
+                &self.cache_root.join("locks"),
+                &route.target.slug,
+            )
+            .context("check the checkout's restack gate")
+            .map_err(|error| error.context(NotSent))?;
+            Some(gate.ok_or_else(|| {
+                anyhow::Error::new(NotSent).context(format!(
+                    "{}: {}",
+                    route.target.slug,
+                    wt_harness::locks::RESTACK_RUNNING
+                ))
+            })?)
+        };
         self.prepare_start(id, &route.target.slug, &route.target.cwd, context)
             .await
             .map_err(|error| error.context(NotSent))?;
@@ -2462,6 +2482,50 @@ mod tests {
             })
             .collect();
         assert_eq!(delivered, expected);
+        fixture.close().await.unwrap();
+    }
+
+    /// A delivery into a checkout a restack holds is refused for every
+    /// harness before any adapter is asked, marked `NotSent`, so its caller
+    /// defers and retries instead of treating it as possibly delivered.
+    #[tokio::test]
+    async fn a_delivery_during_a_restack_is_not_sent_for_every_harness() {
+        let fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        let app = AppHarness::new(&fixture.ctx);
+        let restack = wt_harness::locks::CheckoutGate::close(
+            &fixture.ctx.config.paths.cache_root.join("locks"),
+            "one",
+            std::time::Duration::ZERO,
+            &fixture.ctx.cancellation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for id in [
+            HarnessId::Claude,
+            HarnessId::Codex,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+        ] {
+            let route = AgentRoute {
+                target: special_target("one", fixture.ctx.cwd.clone(), None),
+                choice: HarnessChoice {
+                    selected: Some(id),
+                    source: SelectionSource::Primary,
+                    live: None,
+                },
+            };
+            let error = app
+                .send_unrecorded(&route, "hello", &fixture.ctx)
+                .await
+                .expect_err("refused during the restack");
+            assert!(error.is::<NotSent>(), "{id:?}: {error:#}");
+            assert!(
+                format!("{error:#}").contains(wt_harness::locks::RESTACK_RUNNING),
+                "{id:?}: {error:#}"
+            );
+        }
+        drop(restack);
         fixture.close().await.unwrap();
     }
 

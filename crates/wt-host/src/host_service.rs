@@ -1100,15 +1100,28 @@ mod tests {
             )
             .unwrap();
         }
+        let edited = std::time::Instant::now();
+        // The unselected row as it stood in the very snapshot that first
+        // showed the selected one: a later look could meet its own reread.
+        let mut other_then = None;
         tokio::time::timeout(
             crate::host_service::tests::SELECTED_BOUND,
-            updates.wait_for(|snapshot| added(snapshot, "one") == Some(4)),
+            updates.wait_for(|snapshot| {
+                let shown = added(snapshot, "one") == Some(4);
+                if shown {
+                    other_then = added(snapshot, "two");
+                }
+                shown
+            }),
         )
         .await
         .expect("the selected row's line counts did not follow the second edit")
         .unwrap();
-        // The unselected row waits for the shared minute.
-        assert_eq!(added(&host.sources.board.snapshot(), "two"), Some(2));
+        // The unselected row waits for the shared minute. On a machine slow
+        // enough to take much of that minute here, its turn may have come.
+        if edited.elapsed() < std::time::Duration::from_secs(20) {
+            assert_eq!(other_then, Some(2));
+        }
         scope
             .shutdown(std::time::Duration::from_secs(5))
             .await

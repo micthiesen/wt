@@ -1353,6 +1353,10 @@ pub struct BoardRow {
     /// What the row's palette entries depend on, as its host resolves them.
     #[serde(default)]
     pub action_facts: crate::ActionFacts,
+    /// The handoffs this row's latest restack made to agents of its stack,
+    /// read from that run's reported outcome.
+    #[serde(default)]
+    pub restack_handoffs: Vec<crate::RestackHandoff>,
     /// A stage is deployed or a dev server is running for this row.
     #[serde(default)]
     pub environment_live: bool,

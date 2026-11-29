@@ -866,6 +866,59 @@ async fn stale_force_with_lease_keeps_replay_backup_and_refuses_to_overwrite_rem
     stale_lease_fixture(false).await
 }
 
+/// A push a pre-push hook refuses, in words wt does not know: when origin
+/// still holds the lease it is a plain refusal the agent may settle; when
+/// someone pushed meanwhile, or origin cannot be read, it is protective.
+#[tokio::test]
+async fn a_refused_push_is_judged_by_origins_tip_not_by_git_wording() -> Result<()> {
+    for (case, script) in [
+        ("plain", String::new()),
+        (
+            "moved",
+            "subprocess.run([\"git\", \"--git-dir\", REMOTE, \"update-ref\", \"refs/heads/child\", MAIN, OLD], check=True)\n".to_owned(),
+        ),
+        ("unreadable", "os.rename(REMOTE, REMOTE + \".gone\")\n".to_owned()),
+    ] {
+        let fixture = Fixture::squash_parent()?;
+        let old_child = output(&fixture.child, ["rev-parse", "HEAD"])?;
+        let main_tip = output(&fixture.main, ["rev-parse", "main"])?;
+        let remote = fixture.root.path().join("origin.git");
+        let hooks = fixture.root.path().join("refusing-hooks");
+        fs::create_dir_all(&hooks)?;
+        let hook = hooks.join("pre-push");
+        fs::write(
+            &hook,
+            format!(
+                "#!/usr/bin/env python3\nimport os, subprocess, sys\nREMOTE = {remote:?}\nMAIN = {main_tip:?}\nOLD = {old_child:?}\n{script}print(\"Zugriff verweigert\", file=sys.stderr)\nsys.exit(1)\n"
+            ),
+        )?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        git(
+            &fixture.child,
+            ["config", "core.hooksPath", hooks.to_str().unwrap()],
+        )?;
+        let result = fixture
+            .service
+            .restack(
+                "child",
+                RestackOptions::default(),
+                &CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await?;
+        let expected = if case == "plain" {
+            StuckReason::Push
+        } else {
+            StuckReason::OriginMoved
+        };
+        assert!(
+            matches!(&result, RestackOutcome::Stuck { reason, branch, .. } if *reason == expected && branch == "child"),
+            "{case}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn concurrent_fetch_cannot_expand_the_force_push_lease() -> Result<()> {
     stale_lease_fixture(true).await
@@ -1097,6 +1150,7 @@ fn remote_child_tip(fixture: &Fixture) -> Result<String> {
 async fn replay_refuses_to_overwrite_commits_that_exist_only_on_origin() -> Result<()> {
     let fixture = Fixture::squash_parent()?;
     let remote_only = push_remote_only_commit(&fixture)?;
+    let local_tip = output(&fixture.child, ["rev-parse", "HEAD"])?;
     let result = fixture
         .service
         .restack(
@@ -1111,6 +1165,13 @@ async fn replay_refuses_to_overwrite_commits_that_exist_only_on_origin() -> Resu
         "a remote-only commit must refuse the push, got {result:?}"
     );
     assert_eq!(remote_child_tip(&fixture)?, remote_only);
+    // Refused before the rebase: the checkout's branch is where it was, so
+    // it does not diverge from origin.
+    assert_eq!(output(&fixture.child, ["rev-parse", "HEAD"])?, local_tip);
+    assert!(
+        matches!(&result, RestackOutcome::Stuck { replayed: 0, .. }),
+        "{result:?}"
+    );
     Ok(())
 }
 

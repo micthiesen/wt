@@ -334,13 +334,14 @@ impl<'a> Scope<'a> {
             .map(String::as_str)
     }
 
-    /// The tracked run active in the surface's action slot.
+    /// The tracked run active in the surface's own action slot. The
+    /// manager's and a slot's palettes carry the selected row only as
+    /// context: a run on that row is not theirs to stop.
     pub(crate) fn active_run(&self, surface: &ActionSurface) -> Option<&'a ActiveRunView> {
-        match (surface, self.row) {
-            (_, Some(row)) => row.action_facts.active_run.as_ref(),
-            (ActionSurface::Manager { .. }, None) => self.state.runs.get("manager"),
-            (ActionSurface::Slot { target }, None) => self.state.runs.get(slot_name(*target)),
-            (ActionSurface::Row { .. }, None) => None,
+        match surface {
+            ActionSurface::Row { .. } => self.row?.action_facts.active_run.as_ref(),
+            ActionSurface::Manager { .. } => self.state.runs.get("manager"),
+            ActionSurface::Slot { target } => self.state.runs.get(slot_name(*target)),
         }
     }
 
@@ -381,16 +382,17 @@ pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
     let blocked = scope.slot_blocked(surface);
     let slug = match (surface, scope.row) {
         (ActionSurface::Slot { target }, _) => slot_name(*target),
-        (_, Some(row)) => row.slug.as_str(),
-        (_, None) => "manager",
+        (ActionSurface::Row { .. }, Some(row)) => row.slug.as_str(),
+        _ => "manager",
     };
     if blocked.is_none()
         && let Some(run) = scope.active_run(surface)
     {
         // A row routes by its key, which its host reads as this action slot.
-        let action_key = scope
-            .row
-            .map_or_else(|| run.action_key.clone(), |row| row.key.clone());
+        let action_key = match (surface, scope.row) {
+            (ActionSurface::Row { .. }, Some(row)) => row.key.clone(),
+            _ => run.action_key.clone(),
+        };
         return Menu::Local(LocalMenu::modal(UiModal::Confirm {
             action: ConfirmAction::KillAction {
                 action_key,
@@ -1026,28 +1028,32 @@ pub(crate) mod tests {
             .actions
             .runs
             .insert("main".into(), run("main", "run-3"));
-        for surface in [
-            row_surface(),
-            ActionSurface::Manager {
+        // The manager's palette opened on that row is the manager's: its
+        // actions, not a stop of the row's run.
+        let Menu::Local(LocalMenu::Modal { modal, .. }) = menu(
+            &board,
+            &ActionSurface::Manager {
                 key: Some("one".into()),
             },
-        ] {
-            assert_eq!(
-                menu(&board, &surface),
-                Menu::Local(LocalMenu::modal(UiModal::Confirm {
-                    action: ConfirmAction::KillAction {
-                        action_key: "one".into(),
-                        run_id: "run-9".into(),
-                    },
-                    title: "Stop Lint?".into(),
-                    lines: vec![
-                        "Lint is active on one.".into(),
-                        "Stopping it terminates its worker and descendants. Partial changes remain in the worktree.".into(),
-                    ],
-                    cancel_key: Some('!'),
-                }))
-            );
-        }
+        ) else {
+            panic!("expected the manager palette")
+        };
+        assert!(matches!(*modal, UiModal::Picker { .. }), "{modal:?}");
+        assert_eq!(
+            menu(&board, &row_surface()),
+            Menu::Local(LocalMenu::modal(UiModal::Confirm {
+                action: ConfirmAction::KillAction {
+                    action_key: "one".into(),
+                    run_id: "run-9".into(),
+                },
+                title: "Stop Lint?".into(),
+                lines: vec![
+                    "Lint is active on one.".into(),
+                    "Stopping it terminates its worker and descendants. Partial changes remain in the worktree.".into(),
+                ],
+                cancel_key: Some('!'),
+            }))
+        );
         let Menu::Local(LocalMenu::Modal { modal, .. }) = menu(
             &board,
             &ActionSurface::Slot {

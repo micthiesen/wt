@@ -71,6 +71,13 @@ fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> O
     {
         return Some(why);
     }
+    // Its stack would stop at the same place again.
+    if let Some(handoff) = crate::RestackHandoff::unanswered(board, row) {
+        return Some(format!(
+            "{name} was already handed to its agent ({}) and has not answered",
+            handoff.reason
+        ));
+    }
     let Some(entries) = board.session_menus.get(&row.key) else {
         return Some(
             match host_unknown(board, row, "sessions", Some(wt_core::Domain::Sessions)) {
@@ -268,6 +275,27 @@ fn unit_name(unit: &Unit<'_>) -> String {
     }
 }
 
+/// Whether a stack's restack pushes, as the engine decides: a member whose
+/// branch is on origin is pushed with a lease on the tip fetched there
+/// (its local-only commits included), one never pushed is rebased here
+/// only and no remote branch is created.
+fn push_note(unit: &Unit<'_>) -> String {
+    let pushed = unit
+        .rows
+        .iter()
+        .filter(|row| row.git.upstream.is_some())
+        .map(|row| row.slug.as_str())
+        .collect::<Vec<_>>();
+    match pushed.len() {
+        0 => " (never pushed: rebased here only)".into(),
+        n if n == unit.rows.len() => " (will push)".into(),
+        _ => format!(
+            " (will push {}; the rest are rebased here only)",
+            pushed.join(", ")
+        ),
+    }
+}
+
 /// The confirmation for one scope: each stack it restacks, each it skips
 /// with why, and what it leaves out.
 pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
@@ -311,7 +339,7 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
         "A stack the engine cannot finish (a conflict, uncommitted changes, a rebase left mid-way, a refused push) goes to its agent with what it found; commits on origin that this checkout never had are only reported.".into(),
     ];
     for unit in &restack {
-        lines.push(format!("Restack {}", unit_name(unit)));
+        lines.push(format!("Restack {}{}", unit_name(unit), push_note(unit)));
     }
     for (unit, why) in &skipped {
         lines.push(format!("Keep {}: {why}", unit_name(unit)));
@@ -373,6 +401,7 @@ mod tests {
             stack_parent: parent.map(str::to_owned),
             git: GitPresentation {
                 head_sha: Some(format!("{key}-head")),
+                upstream: Some(format!("origin/feature/{key}")),
                 base_behind: Some(2),
                 ..Default::default()
             },
@@ -492,8 +521,14 @@ mod tests {
                 head: Some("solo-head".into()),
             }
         );
-        assert!(lines.contains(&"Restack solo".to_owned()), "{lines:?}");
-        assert!(lines.contains(&"Restack quiet".to_owned()), "{lines:?}");
+        assert!(
+            lines.contains(&"Restack solo (will push)".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"Restack quiet (will push)".to_owned()),
+            "{lines:?}"
+        );
         assert!(
             lines.contains(&"Keep root (+1 stacked: child): child: an agent is working".to_owned()),
             "{lines:?}"
@@ -677,5 +712,56 @@ mod tests {
             assert!(action.is_board_menu(), "{action:?}");
             assert!(matches!(action.menu(&Board::default()), Menu::Local(_)));
         }
+    }
+
+    /// The confirmation says which stacks push: a branch on origin is pushed
+    /// with a lease, one never pushed is rebased here only.
+    #[test]
+    fn the_confirmation_says_where_it_will_push() {
+        let mut board = board();
+        board.rows[3].git.upstream = None;
+        let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(
+            lines.contains(&"Restack quiet (never pushed: rebased here only)".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"Restack solo (will push)".to_owned()),
+            "{lines:?}"
+        );
+    }
+
+    /// A row its agent was handed a stop and has not answered (same head,
+    /// no turn since) keeps its stack; a turn since, or a new head, does
+    /// not.
+    #[test]
+    fn an_unanswered_handoff_keeps_its_stack() {
+        let mut board = board();
+        board.rows[3].restack_handoffs = vec![crate::RestackHandoff {
+            slug: "solo".into(),
+            head: "solo-head".into(),
+            reason: "it has uncommitted or untracked changes".into(),
+            at_ms: 100,
+        }];
+        let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(units.iter().all(|unit| unit.members[0].key != "solo"));
+        assert!(
+            lines.contains(
+                &"Keep solo: solo was already handed to its agent (it has uncommitted or untracked changes) and has not answered"
+                    .to_owned()
+            ),
+            "{lines:?}"
+        );
+        let mut answered = session("solo", "Waiting", true);
+        answered.last_active_ms = Some(200);
+        board.session_menus.insert("solo".into(), vec![answered]);
+        let (_, _, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(units.iter().any(|unit| unit.members[0].key == "solo"));
+        board
+            .session_menus
+            .insert("solo".into(), vec![session("solo", "Waiting", true)]);
+        board.rows[2].git.head_sha = Some("moved".into());
+        let (_, _, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(units.iter().any(|unit| unit.members[0].key == "solo"));
     }
 }

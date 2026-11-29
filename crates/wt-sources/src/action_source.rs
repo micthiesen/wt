@@ -75,6 +75,28 @@ fn restack_conflict(meta: &wt_actions::ActionMeta) -> bool {
         && meta.exit_code == Some(wt_ops::restack_action::CONFLICT_EXIT)
 }
 
+/// How an ended run reads: the outcome its job reported ("kept", "handed
+/// to its agent"), else its status.
+fn ended_label(meta: &wt_actions::ActionMeta) -> String {
+    if let Some(label) = meta
+        .extra
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .filter(|label| !label.is_empty())
+    {
+        return wt_core::sanitize_terminal_text(label);
+    }
+    match meta.status {
+        ActionRunStatus::Succeeded => "succeeded",
+        ActionRunStatus::Failed if restack_conflict(meta) => CONFLICT_LABEL,
+        ActionRunStatus::Failed => "failed",
+        ActionRunStatus::Killed => "killed",
+        ActionRunStatus::Running => "running",
+        ActionRunStatus::Ambiguous => "start uncertain",
+    }
+    .to_owned()
+}
+
 /// The oldest GitHub read an action that needs a pull request may rely on.
 /// The host holds its GitHub writes to the same bound, so a palette built
 /// from the board offers what a commit will accept.
@@ -927,11 +949,8 @@ impl Tracker {
                     && !meta.auto_fire_keys.is_empty()
                     && self.retrying.contains(&meta.action_id);
                 let label = match meta.status {
-                    ActionRunStatus::Succeeded => "succeeded",
-                    ActionRunStatus::Failed if restack_conflict(meta) => CONFLICT_LABEL,
-                    ActionRunStatus::Failed => "failed",
-                    ActionRunStatus::Killed => "killed",
-                    ActionRunStatus::Running | ActionRunStatus::Ambiguous => "uncertain",
+                    ActionRunStatus::Running | ActionRunStatus::Ambiguous => "uncertain".to_owned(),
+                    _ => ended_label(meta),
                 };
                 let detail = meta
                     .extra
@@ -1144,15 +1163,21 @@ fn compose(
             && logs
                 .data()
                 .is_some_and(|logs| logs.install_waiting.contains(&row.key));
+        // The latest restack this row ran as a stack's root, whatever ran
+        // after it: its handoffs say which agents still owe an answer.
+        row.restack_handoffs = history
+            .into_iter()
+            .flat_map(|history| history.runs.iter())
+            .filter(|run| {
+                row_key(&run.meta) == row.key
+                    && run.meta.action_id == wt_ops::restack_action::ACTION_ID
+                    && run.meta.status != ActionRunStatus::Running
+            })
+            .find_map(|run| run.meta.extra.get("outcomeData"))
+            .and_then(|data| serde_json::from_value(data.clone()).ok())
+            .unwrap_or_default();
         if let Some(run) = latest {
-            let label = match run.meta.status {
-                ActionRunStatus::Running => "running",
-                ActionRunStatus::Ambiguous => "start uncertain",
-                ActionRunStatus::Succeeded => "succeeded",
-                ActionRunStatus::Failed if restack_conflict(&run.meta) => CONFLICT_LABEL,
-                ActionRunStatus::Failed => "failed",
-                ActionRunStatus::Killed => "killed",
-            };
+            let label = ended_label(&run.meta);
             row.details.push(format!(
                 "Action: {} ({label})",
                 wt_core::sanitize_terminal_text(&run.meta.action_name)
@@ -1209,6 +1234,10 @@ fn compose(
         !line.text.starts_with("Action succeeded:")
             && !line.text.starts_with("Action failed:")
             && !line.text.starts_with(&format!("Action {CONFLICT_LABEL}:"))
+            // How a restack worker reports its stops ("stopped on
+            // uncommitted changes", "kept").
+            && !line.text.starts_with("Action stopped")
+            && !line.text.starts_with("Action kept")
             && !line.text.starts_with("Action killed:")
             && !line.text.starts_with("Action uncertain:")
     });
@@ -1641,6 +1670,30 @@ mod tests {
                 "Action stopped on a conflict: row / Restack stack",
                 "Action failed: row / Restack stack"
             ]
+        );
+    }
+
+    /// A restack that says how it stopped reads that way, with its detail,
+    /// rather than as a failed action.
+    #[test]
+    fn a_restack_stop_reads_as_what_stopped_it() {
+        let mut stopped = run("new", "failed", 110);
+        stopped.meta.action_id = wt_ops::restack_action::ACTION_ID.into();
+        stopped.meta.action_name = "Restack stack".into();
+        stopped.meta.exit_code = Some(wt_ops::restack_action::CONFLICT_EXIT);
+        stopped
+            .meta
+            .extra
+            .insert("label".into(), "stopped on uncommitted changes".into());
+        stopped.meta.extra.insert(
+            "error".into(),
+            "it has uncommitted or untracked changes; d2: handed to its agent".into(),
+        );
+        let mut tracker = Tracker::new(100);
+        tracker.observe(&[stopped], tokio::time::Instant::now());
+        assert_eq!(
+            tracker.attention[0].text,
+            "Action stopped on uncommitted changes: row / Restack stack: it has uncommitted or untracked changes; d2: handed to its agent"
         );
     }
 

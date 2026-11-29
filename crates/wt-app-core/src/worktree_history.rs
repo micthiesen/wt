@@ -78,7 +78,14 @@ pub fn sanitize(event: &mut WorktreeEventKind) {
             clean_some(from);
             clean(text);
         }
-        WorktreeEventKind::Restack { onto, ok: _ } => clean_some(onto),
+        WorktreeEventKind::Restack {
+            onto,
+            stopped,
+            ok: _,
+        } => {
+            clean_some(onto);
+            clean_some(stopped);
+        }
         WorktreeEventKind::Watch {
             what,
             by,
