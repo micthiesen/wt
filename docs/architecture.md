@@ -339,7 +339,11 @@ from the shell keeps the selected named conversation. A same-session key ends
 the attachment and returns to the board.
 Interactive tmux panes retain nonzero command exits so startup failures remain
 inspectable. Enter retries only a dead pane and clears its stale harness identity;
-successful exits close normally. A pane-owned supervisor resets retention before
+successful exits close normally. A Claude slot is the exception on entry: F12,
+`start` and an automation's send respawn its dead agent pane in place (never
+the session, so other windows keep running), discarding the kept screen; Claude's
+stderr is in `<cache>/sessions/<slot>.err`. The pane's command resumes the
+slot's conversation when its transcript exists, on every retry as on entry. A pane-owned supervisor resets retention before
 each foreground command, records its exit status, and enables pane-local retention
 only for failures. This avoids older tmux/libutempter exit-status races; background
 action and development-server sessions do not use the supervisor.

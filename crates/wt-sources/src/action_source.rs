@@ -88,6 +88,7 @@ fn ended_label(meta: &wt_actions::ActionMeta) -> String {
     }
     match meta.status {
         ActionRunStatus::Succeeded => "succeeded",
+        ActionRunStatus::Skipped => "skipped",
         ActionRunStatus::Failed if restack_conflict(meta) => CONFLICT_LABEL,
         ActionRunStatus::Failed => "failed",
         ActionRunStatus::Killed => "killed",
@@ -1238,6 +1239,7 @@ fn compose(
             // uncommitted changes", "kept").
             && !line.text.starts_with("Action stopped")
             && !line.text.starts_with("Action kept")
+            && !line.text.starts_with("Action refused")
             && !line.text.starts_with("Action killed:")
             && !line.text.starts_with("Action uncertain:")
     });

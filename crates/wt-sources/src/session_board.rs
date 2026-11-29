@@ -256,6 +256,8 @@ fn compose(
                 wt_core::HarnessId::Opencode => wt_tui::with_input_word(session_state, state),
                 _ => session_state,
             }),
+            slot_retained: inventory_data
+                .is_some_and(|all| all.retained.contains_key(&session.tmux_session_name)),
         };
         if let Some(row) = board.rows.iter_mut().find(|row| row.slug == entry.key.slug) {
             if live {
@@ -1054,6 +1056,24 @@ mod tests {
         };
         assert!(terminal.retained);
         assert_eq!((terminal.id.as_str(), terminal.created_at), ("$3", 7));
+        // An agent slot tmux keeps with a dead pane: the row's session is no
+        // longer live, and says its slot is retained, so the list still
+        // draws it.
+        let mut killed = inventory.data().unwrap().as_ref().clone();
+        let agent = killed.all.remove("one-codex").unwrap();
+        killed.retained.insert("one-codex".into(), agent);
+        let result = compose(
+            &mut FailureClock::default(),
+            source.clone(),
+            SourceSnapshot::test_live(Some(killed), SourceState::Ready, Domain::Sessions),
+            discoveries.clone(),
+            SourceSnapshot::default(),
+            &[],
+        );
+        let board = result.data().unwrap();
+        let row = board.rows.iter().find(|row| row.key == "one").unwrap();
+        assert!(!row.sessions[0].live);
+        assert!(row.sessions[0].slot_retained);
         let result = compose(
             &mut FailureClock::default(),
             source.clone(),

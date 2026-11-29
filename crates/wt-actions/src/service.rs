@@ -733,7 +733,13 @@ impl ActionService {
         if let Some(error) = error {
             meta.extra.insert("error".into(), error.into());
         }
-        if let Some(outcome) = read_outcome(&run_dir).await {
+        let outcome = read_outcome(&run_dir).await;
+        if status == ActionRunStatus::Succeeded && outcome.as_ref().is_some_and(|o| o.skipped) {
+            status = ActionRunStatus::Skipped;
+        }
+        let done = ActionDone { status, ..done };
+        meta.status = status;
+        if let Some(outcome) = outcome {
             meta.extra.insert("label".into(), outcome.label.into());
             if let Some(detail) = outcome.detail {
                 meta.extra.insert("error".into(), detail.into());
@@ -1482,6 +1488,10 @@ pub struct ActionOutcome {
     /// What the job's own readers need from it later, kept as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// The job did nothing on purpose; a run that exits 0 with it is
+    /// recorded as `Skipped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
 }
 
 /// Bounded, so a job cannot fill a row with its outcome.
@@ -1505,6 +1515,7 @@ async fn read_outcome(run_dir: &Path) -> Option<ActionOutcome> {
             .map(bound)
             .filter(|detail| !detail.is_empty()),
         data: outcome.data,
+        skipped: outcome.skipped,
     })
 }
 
@@ -1777,6 +1788,30 @@ mod tests {
         assert_eq!(meta.extra["label"], "kept");
         assert_eq!(meta.extra["error"], "an agent is at work in one");
         assert_eq!(meta.extra["outcomeData"], serde_json::json!([1]));
+    }
+
+    /// A job that exits 0 having done nothing on purpose (it reported
+    /// `skipped`) is recorded as skipped, not succeeded; a failing one that
+    /// says so is still failed.
+    #[tokio::test]
+    async fn a_job_that_did_nothing_on_purpose_is_skipped() {
+        for (exit, status) in [(0, ActionRunStatus::Skipped), (1, ActionRunStatus::Failed)] {
+            let temp = tempfile::tempdir().unwrap();
+            let script = format!(
+                "printf '%s' '{}' > \"$WT_ACTION_OUTCOME\"; exit {exit}",
+                r#"{"label":"kept","detail":"an agent is at work in one","skipped":true}"#
+            );
+            let job = prepared_job(temp.path(), request(temp.path(), &["sh", "-c", &script])).await;
+            let done = service(temp.path())
+                .run_worker(&job, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(done.status, status);
+            let meta: ActionMeta = read_json(&job.parent().unwrap().join("meta.json"))
+                .await
+                .unwrap();
+            assert_eq!(meta.status, status);
+        }
     }
 
     fn request(cwd: &Path, command: &[&str]) -> ActionRequest {

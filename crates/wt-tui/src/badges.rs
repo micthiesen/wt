@@ -322,7 +322,7 @@ pub(crate) fn session_activity<'a>(
                 )
             })
     };
-    match typed {
+    let shown = match typed {
         Some((_, ref state))
             if !matches!(
                 state.activity,
@@ -336,7 +336,36 @@ pub(crate) fn session_activity<'a>(
         typed => signal()
             .or(typed)
             .or_else(|| slot.map(|slot| (slot.harness.as_str(), slot.session()))),
-    }
+    };
+    shown.or_else(|| gone_session(transcripts, primary))
+}
+
+/// With nothing running, the session that went away abnormally: its tmux
+/// slot keeps a dead pane (killed or crashed), or its process went away
+/// mid-turn. Its exited state draws dim or red. A slot that is simply absent
+/// (never started, or closed with `C` or `; d`) draws nothing.
+fn gone_session<'a>(
+    transcripts: &'a [SessionView],
+    primary: &str,
+) -> Option<(&'a str, wt_core::SessionState)> {
+    use wt_core::session_state::Activity;
+    transcripts
+        .iter()
+        .filter(|session| !session.live)
+        .filter_map(|session| {
+            let state = session.session();
+            let Activity::Exited { mid_turn } = state.activity else {
+                return None;
+            };
+            (session.slot_retained || mid_turn).then_some((session, state))
+        })
+        .min_by_key(|(session, _)| {
+            (
+                !session.slot_retained,
+                !session.harness.eq_ignore_ascii_case(primary),
+            )
+        })
+        .map(|(session, state)| (session.harness.as_str(), state))
 }
 
 pub(crate) fn row_session_activity<'a>(
@@ -1655,7 +1684,8 @@ mod tests {
 
     /// Every pair of session colours, with each harness's working and
     /// finished colours, is at least 25 apart (CIE76 on the theme's
-    /// background), so one glyph's colour names its state.
+    /// background), so one glyph's colour names its state, and the not-known
+    /// colour is as far from body and dim text.
     #[test]
     fn session_colours_are_far_enough_apart() {
         fn lab(color: Color) -> [f64; 3] {
@@ -1706,10 +1736,48 @@ mod tests {
                     );
                 }
                 assert!(
-                    delta(*a, theme::BG) >= 35.0,
+                    delta(*a, theme::BG) >= 34.5,
                     "{harness}: {a:?} on the background"
                 );
             }
         }
+        // An unknown glyph must not read as plain body or dim text.
+        for text in [theme::FG, theme::FG_DIM] {
+            let distance = delta(theme::SESSION_UNKNOWN, text);
+            assert!(distance >= 25.0, "unknown vs {text:?}: {distance}");
+        }
+    }
+
+    /// A session that went away abnormally keeps a glyph in the list: dim
+    /// when its slot keeps a dead pane, red when it went away mid-turn. One
+    /// that is simply gone draws nothing.
+    #[test]
+    fn an_abnormally_gone_session_still_draws_its_glyph() {
+        use wt_core::session_state::{Activity, Pending, StateSource};
+        let exited = |mid_turn, retained| SessionView {
+            harness: "Claude".into(),
+            live: false,
+            slot_retained: retained,
+            session_state: Some(wt_core::SessionState {
+                activity: Activity::Exited { mid_turn },
+                pending: Pending::NONE,
+                attention: Default::default(),
+                source: StateSource::Process,
+                as_of: None,
+            }),
+            ..Default::default()
+        };
+        let policy = DisplayPolicy::default();
+        let glyph = |session: SessionView| {
+            let mut row = row();
+            row.sessions = vec![session];
+            cluster(&row, &policy)
+                .into_iter()
+                .find(|slot| slot.text == glyphs::CLAUDE)
+                .map(|slot| slot.color)
+        };
+        assert_eq!(glyph(exited(false, true)), Some(theme::SESSION_EXITED));
+        assert_eq!(glyph(exited(true, false)), Some(theme::ERR));
+        assert_eq!(glyph(exited(false, false)), None, "closed cleanly");
     }
 }

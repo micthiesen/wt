@@ -308,11 +308,13 @@ impl ClaudeSessionManager {
         )
         .await?;
         let name = self.tmux_name(target);
+        let mut dead = None;
         if self.tmux.session_exists(&name, cancel).await? {
             self.refuse_foreign_slot("attach", target, cancel).await?;
-            // A slot whose process died (`kill -9`, a crash) holds only its
-            // dead pane: start a fresh session instead of opening it.
-            if !self.clear_dead_slot(target, &name, cancel).await? {
+            // A slot whose Claude died (`kill -9`, a crash) is started again,
+            // not opened on its crash screen.
+            dead = self.dead_agent_pane(target, &name, cancel).await?;
+            if dead.is_none() {
                 return Ok(false);
             }
         }
@@ -334,14 +336,22 @@ impl ClaudeSessionManager {
             tokio::select! { biased; _ = cancel.cancelled() => return Err(operation("start", "cancelled while the previous Claude process exits")), _ = tokio::time::sleep(START_POLL) => {} }
         }
         self.reap_handoffs();
+        self.settle_inspector(&name).await;
         self.prepare_inspector(&name)?;
         let handoff = self.select_account(target, &name, cancel).await?;
-        let created = match self.create(target, &name, handoff.as_ref(), cancel).await {
-            Ok(()) => true,
-            Err(error) => {
-                self.after_failed_create(target, &name, error, cancel)
-                    .await?
+        let created = match &dead {
+            Some(pane) => {
+                self.respawn(target, &name, pane, handoff.as_ref(), cancel)
+                    .await?;
+                true
             }
+            None => match self.create(target, &name, handoff.as_ref(), cancel).await {
+                Ok(()) => true,
+                Err(error) => {
+                    self.after_failed_create(target, &name, error, cancel)
+                        .await?
+                }
+            },
         };
         // Only a pane this call created reads the handoff; otherwise it is
         // removed here with the handle.
@@ -536,7 +546,9 @@ impl ClaudeSessionManager {
         else {
             return kept("a message is being delivered");
         };
-        let sessions = self.tmux.list_sessions(cancel).await?;
+        // A slot whose every pane is dead runs nothing: gone, as the board
+        // and `wt fleet` read it.
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
         let Some(live) = sessions.iter().find(|session| session.name == name) else {
             return Ok(Outcome::Gone);
         };
@@ -713,7 +725,9 @@ impl ClaudeSessionManager {
             return Ok(Err("its session is starting or stopping".to_owned()));
         };
         let name = self.tmux_name(target);
-        let sessions = self.tmux.list_sessions(cancel).await?;
+        // A slot whose every pane is dead (a killed Claude) runs nothing:
+        // no live session, as the board and `wt fleet` read it.
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
         Ok(Ok(
             match sessions.iter().find(|session| session.name == name) {
                 None => crate::IdleCheck::default(),
@@ -754,10 +768,14 @@ impl ClaudeSessionManager {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("sock") {
+            let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
-            }
-            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
+            };
+            // A socket, and the pid file its pane's guard keeps beside it.
+            let Some(name) = file
+                .strip_suffix(".sock")
+                .or_else(|| file.strip_suffix(".sock.pid"))
+            else {
                 continue;
             };
             if !live.contains(name) && fs::remove_file(&path).is_ok() {
@@ -810,9 +828,15 @@ impl ClaudeSessionManager {
         self.reap_handoffs();
         // Query the explicit tmux server before touching the socket path.
         // Errors propagate, preventing a duplicate cold start on uncertainty.
-        let existed = self.tmux.session_exists(&name, cancel).await?
-            && !self.clear_dead_slot(target, &name, cancel).await?;
+        let present = self.tmux.session_exists(&name, cancel).await?;
+        let dead = if present {
+            self.dead_agent_pane(target, &name, cancel).await?
+        } else {
+            None
+        };
+        let existed = present && dead.is_none();
         if !existed {
+            self.settle_inspector(&name).await;
             self.prepare_inspector(&name)?;
         }
         // A token handoff lives until Claude registers or the start fails.
@@ -823,6 +847,10 @@ impl ClaudeSessionManager {
         };
         let started = if existed {
             true
+        } else if let Some(pane) = &dead {
+            self.respawn(target, &name, pane, handoff.as_ref(), cancel)
+                .await?;
+            false
         } else {
             match self.create(target, &name, handoff.as_ref(), cancel).await {
                 Ok(()) => false,
@@ -855,6 +883,7 @@ impl ClaudeSessionManager {
             // enough for a person to attach.
             self.refuse_attended(&name, cancel).await?;
             self.tmux.kill_session(&name, cancel).await?;
+            self.settle_inspector(&name).await;
             self.prepare_inspector(&name)?;
             self.create(target, &name, handoff.as_ref(), cancel).await?;
             if let Some(session) = self.wait_for_registry(target, cancel).await? {
@@ -879,28 +908,44 @@ impl ClaudeSessionManager {
         ))
     }
 
-    /// Remove the slot's tmux session when it is this slot's own and its
-    /// every pane is dead: its process is gone and only `remain-on-exit`
-    /// keeps the pane. Returns whether it was removed. A live pane, a
-    /// session recorded as another slot's, or one a person is attached to
-    /// is left alone.
-    async fn clear_dead_slot(
+    /// The slot's agent pane (`slots::agent_pane`, across every window)
+    /// when its Claude is gone (`kill -9`, a crash) and only
+    /// `remain-on-exit` keeps it, in a session stamped as this slot's own.
+    /// It is started again in place (`respawn`): a window a person opened
+    /// in the slot, and anyone attached, keep what they have.
+    async fn dead_agent_pane(
         &self,
         target: &ClaudeSessionTarget,
         name: &str,
         cancel: &CancellationToken,
-    ) -> Result<bool, ClaudeSessionManagerError> {
+    ) -> Result<Option<String>, ClaudeSessionManagerError> {
         let panes = self.tmux.list_panes(name, cancel).await?;
-        if panes.is_empty() || panes.iter().any(|pane| !pane.dead) {
-            return Ok(false);
+        let Some(pane) = crate::slots::agent_pane(&panes).filter(|pane| pane.dead) else {
+            return Ok(None);
+        };
+        if self.slot_is_own(target, cancel).await? != Some(true) {
+            return Ok(None);
         }
-        if self.slot_is_own(target, cancel).await? != Some(true)
-            || self.attended(name, cancel).await?
-        {
-            return Ok(false);
+        Ok(Some(pane.id.clone()))
+    }
+
+    /// Wait, at most `INSPECTOR_OWNER_EXIT`, for the process recorded as the
+    /// owner of the slot's Inspector socket to exit, so a socket a dying
+    /// Claude still holds is judged once it is gone.
+    async fn settle_inspector(&self, tmux_name: &str) {
+        let socket = inspector_socket_path(&self.paths.cache_dir, tmux_name);
+        let mut pid_file = socket.into_os_string();
+        pid_file.push(".pid");
+        let Some(pid) = fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        else {
+            return;
+        };
+        let end = tokio::time::Instant::now() + INSPECTOR_OWNER_EXIT;
+        while super::registry::pid_alive(pid) && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.tmux.kill_session(name, cancel).await?;
-        Ok(true)
     }
 
     async fn refuse_attended(
@@ -986,6 +1031,45 @@ impl ClaudeSessionManager {
         handoff: Option<&TokenHandoff>,
         cancel: &CancellationToken,
     ) -> Result<(), ClaudeSessionManagerError> {
+        let create = self.launch(target, tmux_name, handoff)?;
+        let slot = claude_session_id(&create.cwd, target.managed_name.as_deref());
+        let mut options = vec![(CLAUDE_SLOT_OPTION, slot.as_str())];
+        if handoff.is_some() {
+            // Recorded for the restart notice only; Claude has its token.
+            options.push((LAUNCH_AUTH_OPTION, LAUNCH_AUTH_TOKEN_COMMAND));
+        }
+        self.tmux
+            .create_session_with_options(&create, &options, cancel)
+            .await?;
+        Ok(())
+    }
+
+    /// Start Claude again in the slot's dead agent pane (`pane_id`), with a
+    /// launch built now, as `create` would. The session, its stamp and any
+    /// window a person opened in it stay.
+    async fn respawn(
+        &self,
+        target: &ClaudeSessionTarget,
+        tmux_name: &str,
+        pane_id: &str,
+        handoff: Option<&TokenHandoff>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ClaudeSessionManagerError> {
+        let launch = self.launch(target, tmux_name, handoff)?;
+        self.tmux
+            .respawn_dead_pane(pane_id, &launch.cwd, &launch.command, cancel)
+            .await?;
+        Ok(())
+    }
+
+    /// The slot's pane command: the Inspector guard, the environment, the
+    /// stderr capture and `claude` with wt's settings and launch arguments.
+    fn launch(
+        &self,
+        target: &ClaudeSessionTarget,
+        tmux_name: &str,
+        handoff: Option<&TokenHandoff>,
+    ) -> Result<CreateSession, ClaudeSessionManagerError> {
         let spawn = self
             .harness
             .build_spawn_command(&crate::HarnessSpawnRequest {
@@ -1022,13 +1106,24 @@ impl ClaudeSessionManager {
         // The pane runs this again on every retry (tmux `respawn-pane`), with
         // no wt process to prepare it: it removes the Inspector socket a dead
         // predecessor left, judged by the pid it recorded, and records its
-        // own. A socket whose recorded owner still runs is left alone.
+        // own. A socket whose recorded owner still runs is left alone. A
+        // conversation the first run created is resumed, not started again.
+        let conversation = self
+            .paths
+            .config_dir
+            .join("projects")
+            .join(super::identity::project_slug(&canonical(&target.cwd)))
+            .join(format!(
+                "{}.jsonl",
+                claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref())
+            ));
         let mut command = vec![
             "/bin/sh".to_owned(),
             "-c".to_owned(),
             INSPECTOR_GUARD.to_owned(),
             "sh".to_owned(),
             socket.to_string_lossy().into_owned(),
+            conversation.to_string_lossy().into_owned(),
             "env".to_owned(),
         ];
         for var in [
@@ -1107,23 +1202,13 @@ impl ClaudeSessionManager {
         {
             command.extend(extra.args.iter().cloned());
         }
-        let create = CreateSession {
+        Ok(CreateSession {
             name: tmux_name.into(),
             cwd: canonical(&target.cwd),
             command,
             width: Some(200),
             height: Some(50),
-        };
-        let slot = claude_session_id(&create.cwd, target.managed_name.as_deref());
-        let mut options = vec![(CLAUDE_SLOT_OPTION, slot.as_str())];
-        if handoff.is_some() {
-            // Recorded for the restart notice only; Claude has its token.
-            options.push((LAUNCH_AUTH_OPTION, LAUNCH_AUTH_TOKEN_COMMAND));
-        }
-        self.tmux
-            .create_session_with_options(&create, &options, cancel)
-            .await?;
-        Ok(())
+        })
     }
 
     /// The hook settings file for this manager's sessions, when there is a
@@ -1230,8 +1315,16 @@ fn operation(operation: &'static str, detail: impl Into<String>) -> ClaudeSessio
 }
 /// The pane's guard for its Inspector socket (`$1`): remove one whose
 /// recorded owner (`$1.pid`) is gone, record this pane's pid (kept through
-/// the `exec`s that follow), and run the rest of the command.
-const INSPECTOR_GUARD: &str = r#"s=$1; shift; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; exec "$@""#;
+/// the `exec`s that follow), and run the rest of the command. When the
+/// conversation's transcript (`$2`) exists, `--session-id` becomes
+/// `--resume`: Claude Code refuses to start a conversation id it already
+/// has ("Session ID ... is already in use"), which a retry after a crash
+/// mid-conversation would otherwise hit.
+/// How long a relaunch waits for the previous owner of a slot's Inspector
+/// socket to exit.
+const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
+
+const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
 
 /// Claude Code sources `CLAUDE_ENV_FILE` before each Bash command. Running
 /// sessions read it while another session starts, so it is replaced whole.
@@ -2362,6 +2455,272 @@ exec /bin/sleep 30
         assert!(
             fs::symlink_metadata(&socket).is_err(),
             "the stale socket was kept"
+        );
+    }
+
+    /// A manager on a private tmux server that keeps a failed pane as wt's
+    /// terminals do, with a fake `claude` that records its arguments in
+    /// `$HOME/claude-args`, registers itself idle and stays up.
+    #[cfg(unix)]
+    fn crash_fixture(tmp: &Path) -> (ClaudeSessionManager, TmuxClient, ClaudePaths, PathBuf) {
+        let paths = ClaudePaths::new(tmp.join("home"), tmp.join("cache"));
+        fs::create_dir_all(&paths.home).unwrap();
+        let bin = tmp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("claude"),
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/claude-args"
+id=; prev=; for a do case "$prev" in --session-id|--resume) id=$a ;; esac; prev=$a; done
+now=$(( $(date +%s) * 1000 ))
+mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","startedAt":%s,"updatedAt":%s,"statusUpdatedAt":%s}' $$ "$id" "$PWD" $now $now $now > "$HOME/.claude/sessions/$$.json"
+exec /bin/sleep 30
+"#,
+        );
+        let tmux = TmuxClient::new(
+            ProcessRunner::new(NonZeroUsize::new(4).unwrap()),
+            TmuxServer::at(tmp.join("tmux.sock"))
+                .with_cwd(tmp)
+                .with_config_file("/dev/null"),
+        )
+        .with_failure_retention();
+        let manager = ClaudeSessionManager::new(ClaudeHarness::new(paths.clone()), tmux.clone())
+            .with_start_timeout(Duration::from_millis(500))
+            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
+        (manager, tmux, paths, tmp.join("tmux.sock"))
+    }
+
+    #[cfg(unix)]
+    async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+        for _ in 0..100 {
+            if done().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[cfg(unix)]
+    fn launches(paths: &ClaudePaths) -> Vec<String> {
+        fs::read_to_string(paths.home.join("claude-args"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The fake Claude in the slot's agent pane: the pane's supervisor's
+    /// child.
+    #[cfg(unix)]
+    async fn agent_pid(tmux: &TmuxClient, name: &str) -> u32 {
+        let panes = tmux
+            .list_panes(name, &CancellationToken::new())
+            .await
+            .unwrap();
+        let pane = crate::slots::agent_pane(&panes).unwrap().pid.unwrap();
+        let children = std::process::Command::new("pgrep")
+            .args(["-P", &pane.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&children.stdout)
+            .split_whitespace()
+            .next()
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or(pane)
+    }
+
+    #[cfg(unix)]
+    async fn agent_dead(tmux: &TmuxClient, name: &str) -> bool {
+        let panes = tmux
+            .list_panes(name, &CancellationToken::new())
+            .await
+            .unwrap();
+        crate::slots::agent_pane(&panes).is_some_and(|pane| pane.dead)
+    }
+
+    /// Claude killed in its slot (exit 137), before any prompt (the
+    /// conversation does not exist yet) and mid-turn (it does). The dead
+    /// slot is not live for the host's `S` recheck; the pane's own Enter
+    /// retry and F12 (`ensure_slot`) both start Claude again in one step, past
+    /// the socket the dead one left, on `--session-id` while the conversation
+    /// does not exist and on `--resume` once it does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_claude_comes_back_in_one_step() {
+        for prompted in [false, true] {
+            let tmp = tempdir().unwrap();
+            let (manager, tmux, paths, socket_path) = crash_fixture(tmp.path());
+            let cwd = fs::canonicalize(tmp.path()).unwrap();
+            let cancel = CancellationToken::new();
+            let own = claude_session_id(&cwd, None);
+            let target = ClaudeSessionTarget {
+                slug: "repo".into(),
+                cwd: cwd.clone(),
+                managed_name: None,
+            };
+            assert!(manager.ensure_slot(&target, &cancel).await.unwrap());
+            until("the first launch", async || launches(&paths).len() == 1).await;
+            assert!(launches(&paths)[0].contains(&format!("--session-id {own}")));
+            if prompted {
+                let transcript = paths
+                    .config_dir
+                    .join("projects")
+                    .join(super::super::identity::project_slug(&cwd))
+                    .join(format!("{own}.jsonl"));
+                fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+                fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+            }
+            let expected = if prompted {
+                format!("--resume {own}")
+            } else {
+                format!("--session-id {own}")
+            };
+            let inspector = inspector_socket_path(&paths.cache_dir, "repo");
+            let kill = async || {
+                // The killed process leaves its Inspector socket behind.
+                let _ = fs::remove_file(&inspector);
+                drop(std::os::unix::net::UnixListener::bind(&inspector).unwrap());
+                let pid = agent_pid(&tmux, "repo").await;
+                std::process::Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status()
+                    .unwrap();
+                until("the agent pane to die", async || {
+                    agent_dead(&tmux, "repo").await
+                })
+                .await;
+            };
+            kill().await;
+            // Not live for the host's recheck, as for the board and fleet.
+            let running = crate::slots::list_running_sessions(&tmux, &cancel)
+                .await
+                .unwrap();
+            assert!(running.iter().all(|session| session.name != "repo"));
+            let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+            assert!(
+                manager
+                    .restack_check(&target, &runner, &cancel)
+                    .await
+                    .unwrap()
+                    .is_ok(),
+                "a dead slot kept the stack"
+            );
+            // Enter on the crash screen: tmux runs the pane's command again.
+            let pane = crate::slots::agent_pane(&tmux.list_panes("repo", &cancel).await.unwrap())
+                .unwrap()
+                .id
+                .clone();
+            tmux_output(&socket_path, &["respawn-pane", "-t", &pane]);
+            until("the Enter retry", async || launches(&paths).len() == 2).await;
+            assert!(
+                launches(&paths)[1].contains(&expected),
+                "prompted {prompted}: {:?}",
+                launches(&paths)
+            );
+            until("the stale socket to go", async || {
+                fs::symlink_metadata(&inspector).is_err()
+            })
+            .await;
+            assert!(!agent_dead(&tmux, "repo").await);
+            // F12 on the dead slot starts Claude again.
+            kill().await;
+            assert!(manager.ensure_slot(&target, &cancel).await.unwrap());
+            until("the F12 relaunch", async || launches(&paths).len() == 3).await;
+            assert!(
+                launches(&paths)[2].contains(&expected),
+                "prompted {prompted}: {:?}",
+                launches(&paths)
+            );
+            until("the agent to run", async || {
+                !agent_dead(&tmux, "repo").await
+            })
+            .await;
+            let _ = tmux.kill_server(&cancel).await;
+        }
+    }
+
+    /// A window a person opened in the Claude slot is part of the slot:
+    /// what runs there keeps the session from `C`, and a relaunch after
+    /// Claude died starts only the agent pane again, leaving it running.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_window_a_person_opened_is_kept_and_survives_a_relaunch() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = crash_fixture(tmp.path());
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let target = ClaudeSessionTarget {
+            slug: "repo".into(),
+            cwd: cwd.clone(),
+            managed_name: None,
+        };
+        assert!(manager.ensure_slot(&target, &cancel).await.unwrap());
+        until("the launch", async || {
+            manager.find(&target).unwrap().is_some()
+        })
+        .await;
+        tmux.create_window(
+            &wt_tmux::CreateWindow {
+                session: "repo".into(),
+                name: None,
+                cwd: Some(cwd.clone()),
+                command: vec!["/bin/sleep".into(), "31".into()],
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let panes = tmux.list_panes("repo", &cancel).await.unwrap();
+        assert_eq!(panes.len(), 2, "both windows' panes are the slot's");
+        let other = panes
+            .iter()
+            .find(|pane| Some(*pane) != crate::slots::agent_pane(&panes))
+            .unwrap()
+            .clone();
+        let live = tmux
+            .list_sessions(&cancel)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.name == "repo")
+            .unwrap();
+        let witness = crate::LiveWitness {
+            tmux_id: live.id.clone(),
+            created_at: live.created_at,
+        };
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let closed = manager
+            .close_if_idle(&target, &witness, &runner, &cancel)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&closed, crate::IdleCloseOutcome::Kept(why) if why.contains("sleep 31")),
+            "{closed:?}"
+        );
+        let pid = agent_pid(&tmux, "repo").await;
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .unwrap();
+        until("the agent pane to die", async || {
+            agent_dead(&tmux, "repo").await
+        })
+        .await;
+        assert!(manager.ensure_slot(&target, &cancel).await.unwrap());
+        until("the relaunch", async || launches(&paths).len() == 2).await;
+        until("the agent to run", async || {
+            !agent_dead(&tmux, "repo").await
+        })
+        .await;
+        let after = tmux.list_panes("repo", &cancel).await.unwrap();
+        let _ = tmux.kill_server(&cancel).await;
+        assert!(
+            after
+                .iter()
+                .any(|pane| pane.id == other.id && pane.pid == other.pid && !pane.dead),
+            "the person's window was replaced: {after:?}"
         );
     }
 

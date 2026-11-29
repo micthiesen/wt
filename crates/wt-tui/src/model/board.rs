@@ -333,6 +333,10 @@ pub struct SessionView {
     /// The typed state, when the host sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_state: Option<wt_core::SessionState>,
+    /// Its tmux slot still exists with the pane's process gone (tmux keeps
+    /// the dead pane): it was killed or crashed, not closed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot_retained: bool,
 }
 
 impl SessionView {

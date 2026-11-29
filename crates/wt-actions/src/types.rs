@@ -18,6 +18,9 @@ pub enum ActionRunKind {
 pub enum ActionRunStatus {
     Running,
     Succeeded,
+    /// Ended having done nothing on purpose (an `S` restack kept because an
+    /// agent is at work): not a failure, and not a change either.
+    Skipped,
     Failed,
     Killed,
     Ambiguous,

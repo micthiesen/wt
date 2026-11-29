@@ -141,11 +141,14 @@ pub fn proc_start_mismatch(entry: &RegistrySession) -> bool {
             if difference.abs() <= 2 {
                 return false;
             }
-            // Off by a whole number of quarter hours: the same instant
-            // written in another time zone (a Claude Code build that wrote
-            // local time), not another process.
+            // Off by a whole number of quarter hours, within the span of
+            // time zones (UTC-12 to UTC+14): the same instant written in
+            // another zone (a Claude Code build that wrote local time), not
+            // another process.
             let off_quarter = difference.rem_euclid(QUARTER_HOUR);
-            if off_quarter <= 2 || off_quarter >= QUARTER_HOUR - 2 {
+            if difference.abs() <= ZONE_SPAN + 2
+                && (off_quarter <= 2 || off_quarter >= QUARTER_HOUR - 2)
+            {
                 static TOLD: std::sync::Once = std::sync::Once::new();
                 TOLD.call_once(|| {
                     tracing::warn!(
@@ -164,6 +167,7 @@ pub fn proc_start_mismatch(entry: &RegistrySession) -> bool {
 }
 
 const QUARTER_HOUR: i64 = 15 * 60;
+const ZONE_SPAN: i64 = 14 * 3600;
 
 /// Claude Code's `procStart`: `ps -o lstart` text in UTC,
 /// `Thu Nov 26 16:05:05 2026`, as epoch seconds. The day may also come
@@ -387,6 +391,7 @@ mod tests {
             assert!(!entry(&shifted(-7 * 3600)), "seven hours off");
             assert!(!entry(&shifted(5 * 3600 + 1800 + 1)), "a half-hour zone");
             assert!(entry(&shifted(-7 * 3600 + 400)), "not a zone");
+            assert!(entry(&shifted(3 * 24 * 3600)), "days apart, not a zone");
         }
         let started = process_start_epoch(std::process::id()).unwrap();
         // This process's own start, written the way Claude Code writes it.

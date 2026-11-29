@@ -212,6 +212,25 @@ pub async fn prepare_session(
         .prepared)
 }
 
+/// Whether `tmux_name` is a Claude slot whose agent pane
+/// (`wt_harness::slots::agent_pane`) is dead. Unknown reads as not dead:
+/// the slot is then opened as it is.
+async fn claude_agent_dead(
+    context: &AppContext,
+    app: &AppHarness,
+    harness: HarnessId,
+    tmux_name: &str,
+) -> bool {
+    harness == HarnessId::Claude
+        && app
+            .tmux
+            .list_panes(tmux_name, &context.cancellation)
+            .await
+            .ok()
+            .and_then(|panes| wt_harness::slots::agent_pane(&panes).map(|pane| pane.dead))
+            .unwrap_or(false)
+}
+
 /// [`prepare_session`] for a target the caller resolved. `live` is a tmux
 /// listing the caller already took for this request; without one, the
 /// listing is read here.
@@ -262,7 +281,9 @@ pub(super) async fn prepare_selected(
         .as_deref()
         .or(expected_claude_id.as_deref());
     let tmux_name = session_name(&agent, selection.harness);
-    if selection.live_slot.is_some() {
+    if selection.live_slot.is_some()
+        && !claude_agent_dead(context, app, selection.harness, &tmux_name).await
+    {
         if selection.mode != SessionMode::Resume {
             bail!("new session selection must not include a live slot");
         }
@@ -335,7 +356,12 @@ pub(super) async fn prepare_selected(
             )));
         }
     }
-    if let Some(live_session) = live.iter().find(|session| session.name == tmux_name) {
+    // A Claude slot whose agent pane is dead (killed, crashed) while a
+    // window a person opened in it still runs is started again through
+    // `ensure_started`, not opened on its crash screen.
+    let agent_dead = claude_agent_dead(context, app, selection.harness, &tmux_name).await;
+    if !agent_dead && let Some(live_session) = live.iter().find(|session| session.name == tmux_name)
+    {
         let attached = Attached {
             prepared: app.attach_command(&tmux_name, &agent.cwd),
             slot: Some(live_session.id.clone()),

@@ -251,7 +251,11 @@ pub async fn worker(
     idle_members: Option<Vec<IdleMember>>,
 ) -> Result<i32> {
     let idle = idle_members.is_some();
-    let outcome = run(context, branch, idle_members).await?;
+    let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let outcome = run(context, branch, idle_members, kept.clone()).await?;
+    // Only the recheck of the stack's sessions and actions keeps a stack
+    // on purpose; every other refusal is a failure the row must show.
+    let kept = kept.load(std::sync::atomic::Ordering::SeqCst);
     match &outcome {
         RestackOutcome::Complete { replayed, total } => {
             record_outcome(context, branch, None, &outcome).await;
@@ -275,6 +279,7 @@ pub async fn worker(
                 CONFLICT_LABEL,
                 format!("{stopped}: a conflict; {note}"),
                 handoffs.into_iter().collect(),
+                false,
             );
             Ok(CONFLICT_EXIT)
         }
@@ -305,6 +310,7 @@ pub async fn worker(
                 reason.label(),
                 format!("{}; {}", reason.found(), notes.join("; ")),
                 handoffs,
+                false,
             );
             Ok(CONFLICT_EXIT)
         }
@@ -325,35 +331,36 @@ pub async fn worker(
                 )
                 .await;
             }
-            report(reason.label(), error.clone(), Vec::new());
-            Ok(kept_exit(idle))
+            report(reason.label(), error.clone(), Vec::new(), false);
+            Ok(1)
         }
         RestackOutcome::Refused { error } => {
             eprintln!("restack refused: {error}");
-            if idle {
+            if idle && kept {
                 record(context, branch, None, Some(format!("kept: {error}"))).await;
-                report("kept", error.clone(), Vec::new());
+                report("kept", error.clone(), Vec::new(), true);
+                return Ok(0);
             }
-            Ok(kept_exit(idle))
+            if idle {
+                record(context, branch, None, Some(format!("refused: {error}"))).await;
+                report("refused", error.clone(), Vec::new(), false);
+            }
+            Ok(1)
         }
     }
 }
 
-/// The exit code of a run that moved nothing and handed nothing off. `S`
-/// keeping a stack because a session there is busy is the answer the
-/// person asked for, not a failed action; `R` was asked to move it.
-fn kept_exit(idle: bool) -> i32 {
-    i32::from(!idle)
-}
-
-/// Say how the run ended, for its row and the attention feed.
-fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>) {
+/// Say how the run ended, for its row and the attention feed. `skipped`:
+/// it did nothing on purpose (`S` keeping a stack whose agent is at work),
+/// recorded as a skipped run rather than a success or a failure.
+fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>, skipped: bool) {
     wt_actions::report_outcome(&wt_actions::ActionOutcome {
         label: label.to_owned(),
         detail: Some(detail),
         data: (!handoffs.is_empty())
             .then(|| serde_json::to_value(&handoffs).ok())
             .flatten(),
+        skipped,
     });
 }
 
@@ -471,6 +478,7 @@ async fn run(
     context: &AppContext,
     branch: &str,
     idle_members: Option<Vec<IdleMember>>,
+    kept: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<RestackOutcome> {
     let service = stack_service(context);
     let mut event = |event| match event {
@@ -482,7 +490,7 @@ async fn run(
         None => None,
     };
     let options = RestackOptions {
-        guard: idle_members.map(|members| idle_guard(context.clone(), members)),
+        guard: idle_members.map(|members| idle_guard_with(context.clone(), members, kept)),
         ..RestackOptions::default()
     };
     Ok(service
@@ -520,10 +528,23 @@ async fn idle_slot(context: &AppContext) -> Result<wt_platform::lock::MachineSlo
 /// at the head it showed. Each checkout's gate is taken first and held until
 /// the restack ends, so no wt delivery or action start reaches a checkout
 /// being rewritten, and nothing read after it can change but by hand.
+#[cfg(test)]
 fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::RestackGuard {
+    idle_guard_with(context, members, std::sync::Arc::default())
+}
+
+/// [`idle_guard`], setting `kept` when it refuses because an agent is at
+/// work or an action runs in a member: the stack is kept on purpose.
+fn idle_guard_with(
+    context: AppContext,
+    members: Vec<IdleMember>,
+    kept: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> wt_stack::RestackGuard {
     wt_stack::RestackGuard(std::sync::Arc::new(move |locked: Vec<String>| {
         let context = context.clone();
         let members = members.clone();
+        let kept = kept.clone();
+        let keep = move || kept.store(true, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             if let Some(gone) = members.iter().find(|member| !locked.contains(&member.slug)) {
                 return Err(format!(
@@ -543,6 +564,7 @@ fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::Restac
                         holds.extend(hold.guards);
                     }
                     Ok(Err(why)) => {
+                        keep();
                         return Err(format!(
                             "an agent is at work in {slug} ({why}); nothing was restacked"
                         ));
@@ -563,6 +585,7 @@ fn idle_guard(context: AppContext, members: Vec<IdleMember>) -> wt_stack::Restac
                 match actions.has_live_run(slug, &context.cancellation).await {
                     Ok(false) => {}
                     Ok(true) => {
+                        keep();
                         return Err(format!(
                             "an action is running in {slug}; nothing was restacked"
                         ));
@@ -1246,7 +1269,7 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(500),
-                super::run(&context, "feature/one", members()),
+                super::run(&context, "feature/one", members(), Default::default()),
             )
             .await
             .is_err(),
@@ -1296,7 +1319,8 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let outcome = super::run(&context, "feature/one", members()).await;
+        let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let outcome = super::run(&context, "feature/one", members(), kept.clone()).await;
         fixture.close().await.unwrap();
         let outcome = outcome.unwrap();
         assert_eq!(
@@ -1305,6 +1329,8 @@ mod tests {
                 error: "an agent is at work in one (one: working); nothing was restacked".into()
             }
         );
+        // Kept on purpose: the worker records it as skipped, not failed.
+        assert!(kept.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(head().await, before);
     }
 
@@ -1356,16 +1382,24 @@ mod tests {
         );
         // The heads are compared last: with a moved head and a running
         // action, the action is what refuses.
-        let moved = super::idle_guard(context.clone(), vec![member("one", "not-its-head")]);
+        let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let moved = super::idle_guard_with(
+            context.clone(),
+            vec![member("one", "not-its-head")],
+            kept.clone(),
+        );
         assert_eq!(
             (moved.0)(locked()).await.err().unwrap(),
             "an action is running in two; nothing was restacked"
         );
+        assert!(kept.swap(false, std::sync::atomic::Ordering::SeqCst));
         drop((own, other));
         assert_eq!(
             (moved.0)(locked()).await.err().unwrap(),
             "one moved since it was shown; nothing was restacked"
         );
+        // A stale confirmation is a failure the row shows, not a kept stack.
+        assert!(!kept.load(std::sync::atomic::Ordering::SeqCst));
         fixture.close().await.unwrap();
     }
 }

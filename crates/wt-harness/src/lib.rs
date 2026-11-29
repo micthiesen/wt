@@ -15,6 +15,7 @@ mod pi;
 pub mod process_tree;
 mod service;
 mod shims;
+pub mod slots;
 mod status;
 mod types;
 

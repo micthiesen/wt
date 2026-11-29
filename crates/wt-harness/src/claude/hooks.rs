@@ -467,6 +467,17 @@ fn safe_id(id: &str) -> Option<&str> {
 }
 
 /// The snapshot of conversation `session_id` in `dir`, if one was recorded.
+/// The snapshot of the conversation process `pid` last ended for
+/// `/clear` or `/resume`, as its `pid-<pid>.json` link names it.
+pub fn ended_by_pid(dir: &Path, pid: u32) -> Option<HookSnapshot> {
+    let bytes = fs::read(dir.join(format!("pid-{pid}.json"))).ok()?;
+    let link = serde_json::from_slice::<EndedLink>(&bytes).ok()?;
+    if !matches!(link.reason.as_str(), "clear" | "resume") {
+        return None;
+    }
+    read_snapshot(dir, &link.session_id).filter(|snapshot| snapshot.pid == pid)
+}
+
 pub fn read_snapshot(dir: &Path, session_id: &str) -> Option<HookSnapshot> {
     let id = safe_id(session_id)?;
     let bytes = fs::read(dir.join(format!("{id}.json"))).ok()?;

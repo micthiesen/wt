@@ -351,9 +351,11 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
         lines.push(format!("Restack {}{}", unit_name(unit), push_note(unit)));
     }
     for (unit, why) in &skipped {
-        // A lone member's reason starts with its own name.
+        // The root's reason starts with the name the line already begins with.
         let name = unit_name(unit);
-        let why = why.strip_prefix(&format!("{name}: ")).unwrap_or(why);
+        let why = why
+            .strip_prefix(&format!("{}: ", unit.rows[0].slug))
+            .unwrap_or(why);
         lines.push(format!("Keep {name}: {why}"));
     }
     if landed > 0 {
@@ -508,6 +510,20 @@ mod tests {
             panic!("expected an idle-restack confirmation")
         };
         (title, lines, units)
+    }
+
+    /// A stack its root keeps names the root once, at the start of the line.
+    #[test]
+    fn a_stack_its_root_keeps_names_the_root_once() {
+        let mut board = board();
+        board
+            .session_menus
+            .insert("root".into(), vec![session("root", "Working", true)]);
+        let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert!(
+            lines.contains(&"Keep root (+1 stacked: child): an agent is working".to_owned()),
+            "{lines:?}"
+        );
     }
 
     #[test]

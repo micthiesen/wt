@@ -599,6 +599,7 @@ impl TmuxClient {
                 [
                     "-u",
                     "list-panes",
+                    "-s",
                     "-t",
                     target.as_str(),
                     "-F",
@@ -649,83 +650,89 @@ impl TmuxClient {
             args.extend(["-y".into(), height.to_string().into()]);
         }
         if !session.command.is_empty() {
-            let workload_command = self
-                .command_prefix
-                .iter()
-                .chain(&session.command)
-                .cloned()
-                .collect::<Vec<_>>();
-            let session_command = if self.retain_failure {
-                // Decide retention before the pane process exits instead of
-                // relying on tmux's `failed` status reaper. Linux tmux with
-                // libutempter can lose SIGCHLD and retain successful commands
-                // forever (upstream tmux/tmux#4559). Reset on every retry.
-                let supervisor = r#"tmux set-option -p -t "$TMUX_PANE" remain-on-exit off || exit
+            args.push(self.pane_command(&session.command).into());
+        }
+        args
+    }
+
+    /// The shell text a pane runs for `command`: the client's prefix, the
+    /// failure supervisor and the session environment, quoted, the same for
+    /// a new session and a respawned pane.
+    fn pane_command(&self, command: &[String]) -> String {
+        let workload_command = self
+            .command_prefix
+            .iter()
+            .chain(command)
+            .cloned()
+            .collect::<Vec<_>>();
+        let session_command = if self.retain_failure {
+            // Decide retention before the pane process exits instead of
+            // relying on tmux's `failed` status reaper. Linux tmux with
+            // libutempter can lose SIGCHLD and retain successful commands
+            // forever (upstream tmux/tmux#4559). Reset on every retry.
+            let supervisor = r#"tmux set-option -p -t "$TMUX_PANE" remain-on-exit off || exit
 tmux set-option -p -t "$TMUX_PANE" @wt-terminal-supervisor "$$" || exit
 tmux set-option -pu -t "$TMUX_PANE" @wt-terminal-exit-status
 trap ':' INT QUIT
 "$@"
 wt_terminal_status=$?
 if [ "$wt_terminal_status" -ne 0 ]; then
-    tmux set-option -p -t "$TMUX_PANE" @wt-terminal-exit-status "$wt_terminal_status"
-    tmux set-option -p -t "$TMUX_PANE" remain-on-exit on
+tmux set-option -p -t "$TMUX_PANE" @wt-terminal-exit-status "$wt_terminal_status"
+tmux set-option -p -t "$TMUX_PANE" remain-on-exit on
 fi
 exit "$wt_terminal_status""#;
-                [
-                    "/bin/sh".to_owned(),
-                    "-c".to_owned(),
-                    supervisor.to_owned(),
-                    "sh".to_owned(),
-                ]
-                .into_iter()
-                .chain(workload_command.iter().cloned())
-                .collect::<Vec<_>>()
-            } else {
-                workload_command
-            };
-            // `new-session -e` records the session environment, but tmux runs
-            // explicit commands through the user's configured shell first.
-            // Shell startup files can rewrite PATH, so install the same values
-            // once more at the actual command boundary.
-            let command = if self.session_environment.is_empty() {
-                session_command.clone()
-            } else {
-                // A session source file holds secrets. Sourcing it inside
-                // the pane keeps their values out of every process's argv.
-                let source = self
-                    .session_environment
-                    .iter()
-                    .any(|(key, _)| key == SESSION_SOURCE)
-                    .then(|| {
-                        [
-                            "/bin/sh".to_owned(),
-                            "-c".to_owned(),
-                            format!(
-                                "if [ -r \"${SESSION_SOURCE}\" ]; then . \"${SESSION_SOURCE}\"; fi; exec \"$@\""
-                            ),
-                            "sh".to_owned(),
-                        ]
-                    })
-                    .into_iter()
-                    .flatten();
-                std::iter::once("/usr/bin/env".to_owned())
-                    .chain(
-                        self.session_environment
-                            .iter()
-                            .map(|(key, value)| format!("{key}={value}")),
-                    )
-                    .chain(source)
-                    .chain(session_command)
-                    .collect()
-            };
-            let command = command
+            [
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                supervisor.to_owned(),
+                "sh".to_owned(),
+            ]
+            .into_iter()
+            .chain(workload_command.iter().cloned())
+            .collect::<Vec<_>>()
+        } else {
+            workload_command
+        };
+        // `new-session -e` records the session environment, but tmux runs
+        // explicit commands through the user's configured shell first.
+        // Shell startup files can rewrite PATH, so install the same values
+        // once more at the actual command boundary.
+        let command = if self.session_environment.is_empty() {
+            session_command.clone()
+        } else {
+            // A session source file holds secrets. Sourcing it inside
+            // the pane keeps their values out of every process's argv.
+            let source = self
+                .session_environment
                 .iter()
-                .map(|arg| shell_quote(arg))
-                .collect::<Vec<_>>()
-                .join(" ");
-            args.push(command.into());
-        }
-        args
+                .any(|(key, _)| key == SESSION_SOURCE)
+                .then(|| {
+                    [
+                        "/bin/sh".to_owned(),
+                        "-c".to_owned(),
+                        format!(
+                            "if [ -r \"${SESSION_SOURCE}\" ]; then . \"${SESSION_SOURCE}\"; fi; exec \"$@\""
+                        ),
+                        "sh".to_owned(),
+                    ]
+                })
+                .into_iter()
+                .flatten();
+            std::iter::once("/usr/bin/env".to_owned())
+                .chain(
+                    self.session_environment
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}")),
+                )
+                .chain(source)
+                .chain(session_command)
+                .collect()
+        };
+        command
+            .iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     pub async fn create_session(
@@ -774,6 +781,37 @@ exit "$wt_terminal_status""#;
             )
             .await?;
         checked("new-session", result).map(|_| ())
+    }
+
+    /// Run `command` again in the dead pane `pane_id`, wrapped as a new
+    /// session's command is. tmux refuses a pane that still runs something
+    /// (no `-k`), so nothing live is ever replaced. Streamed through
+    /// source-file for the same frame bound as `create_session_with_options`.
+    pub async fn respawn_dead_pane(
+        &self,
+        pane_id: &str,
+        cwd: &Path,
+        command: &[String],
+        cancellation: &CancellationToken,
+    ) -> Result<(), TmuxError> {
+        let args: Vec<OsString> = vec![
+            "respawn-pane".into(),
+            "-t".into(),
+            pane_id.into(),
+            "-c".into(),
+            cwd.as_os_str().to_owned(),
+            self.pane_command(command).into(),
+        ];
+        let result = self
+            .run_os(
+                "respawn-pane",
+                ["source-file", "-"].map(OsString::from),
+                Some(tmux_command_source(&args)),
+                None,
+                cancellation,
+            )
+            .await?;
+        checked("respawn-pane", result).map(|_| ())
     }
 
     /// Attach to `session`, tagging it with the caller's `shortcut` kind so

@@ -18,7 +18,7 @@ fn colour_name(color: ratatui::style::Color) -> &'static str {
         (theme::SESSION_PENDING, "teal"),
         (theme::CLAUDE, "orange"),
         (theme::SESSION_ERRORED, "yellow"),
-        (theme::SESSION_UNKNOWN, "near-white (not known yet)"),
+        (theme::SESSION_UNKNOWN, "mauve-grey (not known yet)"),
         (theme::ERR, "red"),
         (theme::SESSION_EXITED, "dim"),
     ] {
@@ -271,6 +271,52 @@ fn print_session_renders() {
                 );
             }
         }
+    }
+    println!();
+    println!("=== list glyph for each row (the badge cluster)");
+    let gone = |key: &str, mid_turn: bool, retained: bool| BoardRow {
+        key: key.into(),
+        slug: key.into(),
+        sessions: vec![SessionView {
+            harness: "Claude".into(),
+            name: key.into(),
+            live: false,
+            slot_retained: retained,
+            session_state: Some(wt_core::SessionState {
+                activity: wt_core::session_state::Activity::Exited { mid_turn },
+                pending: wt_core::session_state::Pending::NONE,
+                attention: Default::default(),
+                source: wt_core::session_state::StateSource::Process,
+                as_of: None,
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let rows = board
+        .rows
+        .iter()
+        .cloned()
+        .chain([
+            gone("killed", false, true),
+            gone("crashed", true, false),
+            gone("closed", false, false),
+        ])
+        .collect::<Vec<_>>();
+    for row in &rows {
+        let colour = crate::badges::cluster(row, &board.display)
+            .iter()
+            .find(|slot| {
+                slot.span(2)
+                    .content
+                    .contains(crate::badges::harness_glyph("Claude"))
+            })
+            .map(|slot| colour_name(slot.span(2).style.fg.unwrap()));
+        println!(
+            "{:<10} list: {}",
+            row.key,
+            colour.map_or("no glyph".to_owned(), |colour| format!("[{colour}]"))
+        );
     }
     println!();
     println!("=== picker (;) for each row");

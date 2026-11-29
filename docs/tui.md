@@ -903,13 +903,18 @@ compaction; purple when it needs you, at a question, an approval or a plan;
 teal when its turn is over but it will wake by itself, with background work
 running or a wake or loop scheduled; the harness's brand colour (Claude Code
 orange) when it finished with nothing pending and it is your turn; yellow when
-its last turn stopped on an error or a rate limit; a near-white when wt cannot
-say yet (it is starting, its state is not known, or its turn is over but it
+its last turn stopped on an error or a rate limit; a muted mauve-grey when wt
+cannot say yet (it is starting, its state is not known, or its turn is over but it
 may still have background work or a wake wt cannot see, such as a session
 launched without wt's hooks); red when its process went away mid-turn and dim
-when it is not running. The session hues are tuned so that every two of them,
-with each harness's own pair, differ by at least 25 (CIE76 on the theme's
-background), so one glyph's colour names its state. The help overlay (`?`)
+when it is not running. A session that went away abnormally keeps its glyph in
+the list: dim when tmux still holds its slot with a dead pane (it was killed
+or crashed), red when it went away mid-turn; a slot that is simply gone (never
+started, or closed with `C` or `; d`) draws nothing. The session hues are
+tuned so that every two of them, with each harness's own pair, differ by at
+least 25 (CIE76 on the theme's background), and the not-known mauve-grey is as
+far from body and dim text, so one glyph's colour names its state and an
+unknown one does not read as plain text. The help overlay (`?`)
 shows the same legend. The details pane says
 the specifics in words: `running Bash`, `compacting`, `waiting on an
 approval: Write`, `finished · 1 background command · scheduled wake, next in
@@ -928,7 +933,8 @@ Landed block. Idle means the session finished its turn and nothing will start
 another by itself (no background command or subagent still running, no
 scheduled wake or loop), as the live process itself reports it now. A session
 at a question, approval or plan prompt is mid-turn, so it is kept as `waiting
-on a question or approval`, and one whose last turn stopped on an error or a
+on a question`, `waiting on an approval`, `waiting on a plan approval` or
+`waiting on a prompt`, and one whose last turn stopped on an error or a
 rate limit is kept as `stopped on an error`. `S` uses the same evidence with
 one difference: a turn that stopped on an error that ends it for good (an
 authentication or billing failure, a model that was not found), with
@@ -944,8 +950,12 @@ transcript:
 - **Claude Code**: the running process's registry entry, for the
   conversation the slot was launched on, says `idle` (finished); `waiting`
   (a question or approval) is kept. After `/clear` or `/resume` the
-  process holds another conversation, which `;` would not resume, so the
-  session is kept.
+  process's current conversation decides, read the same way on the board
+  and by the host: with wt's hooks it is kept as `background work not known
+  yet` until its first turn stops, and without them it stays kept (crons
+  from before the switch may survive it). While Claude Code switches
+  conversations it stamps its registry `busy` with no prompt; that reads as
+  starting, never as working.
 - **Codex**: the shared app-server has the thread loaded and reports it
   idle (active on an approval or a question is kept). A thread it has not
   loaded is kept, and so is an idle one whose rollout still shows a turn
@@ -960,7 +970,8 @@ transcript:
 A session whose turn is over but whose pane still runs a command is kept
 too, as `running <command>` (`running wt wait green --timeout 9m`): a
 `wt wait` an agent started as a background command is how it waits to be
-woken, and closing the session would kill it. The host finds the agent in
+woken, and closing the session would kill it. Every window of the slot
+counts: a command in a window you opened there keeps the session too. The host finds the agent in
 its pane: Claude Code by the pid its registry entry names, Codex and Pi by
 their program (`codex`, `pi`, or the script a `node` launcher runs). When
 the pane or the agent is not found, the session is kept as `state unknown`.
@@ -1057,6 +1068,13 @@ primary harness. It retains the exact session, including a named Claude session.
 If several harnesses are live, F12 prefers the primary harness among them.
 Use `;` to choose another session. If no session is live, F12 uses the primary
 harness. A configured `harness.wt_session` still selects the `wt` special slot.
+A Claude slot whose process died (killed, crashed) is started again by F12 in
+one press, in its own pane: a window you opened in the slot keeps running,
+and the conversation is resumed when it exists (`--resume`), started when it
+does not (`--session-id`). The dead pane's error output is not kept on screen;
+it is in `<cache>/sessions/<slot>.err`. `Enter` on a dead pane's crash screen
+retries the same way. A slot whose every pane is dead is not live for the
+board, `C`, `S`, `wt fleet` or `wt agent ls`.
 
 While session entry waits for a host, `Esc` cancels that connection attempt.
 Navigation or another session request also cancels the wait. A cancelled remote

@@ -33,6 +33,35 @@ fn status_time(entry: &RegistrySession) -> Option<i64> {
         .filter(|at| *at > 0)
 }
 
+/// Whether a `busy` registry entry is Claude Code switching conversations
+/// (`/clear`, `/resume`) rather than working: it stamps `busy` as the
+/// switch begins, ends the old conversation, renames the entry and stamps
+/// `idle`, all with no prompt. The ended conversation's snapshot
+/// (`current` while the entry still names it, else `ended`, the one the
+/// process's pid link names) shows that end at or after the `busy` stamp.
+pub fn switching_conversation(
+    entry: &RegistrySession,
+    current: Option<&HookSnapshot>,
+    ended: Option<&HookSnapshot>,
+) -> bool {
+    let Some(busy_at) = status_time(entry) else {
+        return false;
+    };
+    let ended_since = |snapshot: &HookSnapshot| {
+        snapshot.pid == entry.pid && snapshot.ended.is_some() && snapshot.at >= busy_at
+    };
+    let current = current.filter(|snapshot| snapshot.pid == entry.pid);
+    // No prompt in the new conversation since the stamp.
+    let unprompted =
+        current.is_none_or(|current| current.turn_since.is_none_or(|since| since < busy_at));
+    entry.status == RegistryStatus::Busy
+        && (current.is_some_and(ended_since)
+            || (unprompted
+                && ended.is_some_and(|ended| {
+                    ended.session_id != entry.session_id && ended_since(ended)
+                })))
+}
+
 fn error_kind(error: &str) -> ErrorKind {
     match error {
         "rate_limit" | "rate_limit_error" => ErrorKind::RateLimit,

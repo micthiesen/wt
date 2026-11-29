@@ -118,7 +118,17 @@ impl ClaudeHarness {
         let session_id = claude_session_id(&request.worktree_path, request.managed_name.as_deref());
         let transcript = session_jsonl_path(&self.paths.home, &request.worktree_path, &session_id);
         let mut args = vec!["--name".to_owned(), display_name];
-        if transcript.is_file() {
+        // A conversation Claude Code already has is resumed: it refuses
+        // `--session-id` for one ("Session ID ... is already in use").
+        if transcript.is_file()
+            || super::identity::locate_transcript(
+                &self.paths.config_dir,
+                &request.worktree_path,
+                &session_id,
+            )
+            .path()
+            .is_some()
+        {
             args.extend(["--resume".to_owned(), session_id]);
         } else {
             args.extend(["--session-id".to_owned(), session_id]);
@@ -190,7 +200,6 @@ impl ClaudeHarness {
                 ))
             })
             .collect();
-        let hook_dir = super::hooks::hook_state_dir(&self.paths.cache_dir);
         let ids: Vec<_> = unique
             .iter()
             .map(|name| claude_session_id(&request.worktree_path, name.as_deref()))
@@ -235,7 +244,6 @@ impl ClaudeHarness {
                         self.slot_state(
                             request,
                             live,
-                            &hook_dir,
                             entry.is_live,
                             tails.get(&entry.name),
                             &entry.name,
@@ -288,7 +296,6 @@ impl ClaudeHarness {
         &self,
         request: &DiscoveryRequest,
         live: Option<&super::RegistrySession>,
-        _hook_dir: &Path,
         tmux_live: bool,
         slot_tail: Option<&super::SessionTail>,
         name: &Option<String>,
@@ -297,10 +304,15 @@ impl ClaudeHarness {
             &super::lifecycle::canonical(&request.worktree_path),
             name.as_deref(),
         );
+        let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
         match live {
-            Some(entry) => self.live_read(entry, &launched, tmux_live).state,
+            Some(entry) => {
+                let slot_path =
+                    session_jsonl_path(&self.paths.home, &request.worktree_path, &slot_id);
+                let read = slot_tail.map(|tail| (slot_path.as_path(), tail));
+                live_read_with(&self.paths, entry, &launched, tmux_live, read).state
+            }
             None => {
-                let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
                 let tail = slot_tail.cloned().unwrap_or_else(|| {
                     read_session_tail(
                         &session_jsonl_path(&self.paths.home, &request.worktree_path, &slot_id),
@@ -371,20 +383,31 @@ pub(super) fn live_read(
     launched: &str,
     tmux_live: bool,
 ) -> LiveRead {
-    let hooks = super::hooks::read_snapshot(
-        &super::hooks::hook_state_dir(&paths.cache_dir),
-        &entry.session_id,
-    );
+    live_read_with(paths, entry, launched, tmux_live, None)
+}
+
+/// [`live_read`], reusing `read`, a tail the caller already read from
+/// that path, when the live conversation's transcript is that file.
+fn live_read_with(
+    paths: &ClaudePaths,
+    entry: &super::RegistrySession,
+    launched: &str,
+    tmux_live: bool,
+    read: Option<(&Path, &super::SessionTail)>,
+) -> LiveRead {
+    let hook_dir = super::hooks::hook_state_dir(&paths.cache_dir);
+    let hooks = super::hooks::read_snapshot(&hook_dir, &entry.session_id);
     let hooked = super::state::has_hooks(Some(entry), hooks.as_ref());
     let transcript = super::identity::locate_transcript(
         &paths.config_dir,
         Path::new(&entry.cwd),
         &entry.session_id,
     );
-    let mut tail = transcript.path().map_or_else(
-        || super::SessionTail::empty(None),
-        |path| read_session_tail(path, None),
-    );
+    let mut tail = match (transcript.path(), read) {
+        (Some(path), Some((read_path, tail))) if path == read_path => tail.clone(),
+        (Some(path), _) => read_session_tail(path, None),
+        (None, _) => super::SessionTail::empty(None),
+    };
     if !hooked && entry.status == super::RegistryStatus::Idle {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -398,8 +421,23 @@ pub(super) fn live_read(
             now,
         ));
     }
+    let mut state = super::state::classify(Some(entry), hooks.as_ref(), tmux_live, &tail);
+    if entry.status == super::RegistryStatus::Busy
+        && super::state::switching_conversation(
+            entry,
+            hooks.as_ref(),
+            super::hooks::ended_by_pid(&hook_dir, entry.pid).as_ref(),
+        )
+    {
+        // Between conversations: no turn runs, and the new one's pending
+        // work is not known until its first stop.
+        state.activity = wt_core::session_state::Activity::Starting;
+        state.pending = wt_core::session_state::Pending::Unknown {
+            why: wt_core::session_state::PendingUnknown::NotObserved,
+        };
+    }
     LiveRead {
-        state: super::state::classify(Some(entry), hooks.as_ref(), tmux_live, &tail),
+        state,
         hooked,
         transcript,
     }
@@ -410,6 +448,75 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// `/clear` stamps the registry `busy` with no prompt, ends the old
+    /// conversation, renames the entry and stamps `idle`. Read anywhere in
+    /// that switch, the session is between conversations, never working; a
+    /// prompt's own `busy` still reads as working.
+    #[test]
+    fn a_clear_never_reads_as_a_turn() {
+        use wt_core::session_state::Activity;
+        let tmp = tempdir().unwrap();
+        let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
+        let pid = std::process::id();
+        let busy_at = 1_795_927_034_733_i64;
+        let record = |event: serde_json::Value, at: i64| {
+            super::super::hooks::record(&dir, event.to_string().as_bytes(), pid, at).unwrap();
+        };
+        let read_at = |session: &str, busy_at: i64| {
+            fs::create_dir_all(paths.sessions_dir()).unwrap();
+            fs::write(
+                paths.sessions_dir().join(format!("{pid}.json")),
+                serde_json::json!({"pid": pid, "sessionId": session, "cwd": tmp.path(),
+                    "status": "busy", "startedAt": 1, "updatedAt": busy_at,
+                    "statusUpdatedAt": busy_at})
+                .to_string(),
+            )
+            .unwrap();
+            let entry = read_registry(&paths.sessions_dir()).pop().unwrap();
+            live_read(&paths, &entry, "old", true).state.activity
+        };
+        let read = |session: &str| read_at(session, busy_at);
+        record(
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "old", "source": "startup"}),
+            busy_at - 10_000,
+        );
+        // A prompt: `busy` is a turn.
+        record(
+            serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "old"}),
+            busy_at,
+        );
+        assert!(matches!(read("old"), Activity::Working { .. }));
+        record(
+            serde_json::json!({"hook_event_name": "Stop", "session_id": "old",
+                "background_tasks": [], "session_crons": []}),
+            busy_at + 1,
+        );
+        // `/clear`: the old conversation ends after the `busy` stamp.
+        record(
+            serde_json::json!({"hook_event_name": "SessionEnd", "session_id": "old", "reason": "clear"}),
+            busy_at + 44,
+        );
+        assert_eq!(read("old"), Activity::Starting);
+        // Renamed before the new conversation's first hook.
+        assert_eq!(read("new"), Activity::Starting);
+        // The new conversation started: still no turn.
+        record(
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "new", "source": "clear"}),
+            busy_at + 110,
+        );
+        assert_eq!(read("new"), Activity::Starting);
+        // The new conversation's first prompt is a turn.
+        record(
+            serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "new"}),
+            busy_at + 5_000,
+        );
+        assert!(matches!(
+            read_at("new", busy_at + 5_000),
+            Activity::Working { .. }
+        ));
+    }
 
     #[test]
     fn spawn_uses_stable_name_and_switches_to_resume_when_transcript_exists() {

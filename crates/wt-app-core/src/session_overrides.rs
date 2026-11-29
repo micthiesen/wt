@@ -8,35 +8,7 @@
 use wt_core::SessionState;
 use wt_core::session_state::{Activity, Pending, PendingUnknown, StateSource, UnknownWhy};
 
-/// The tmux sessions that still run a process. A session whose every pane
-/// is dead (kept by `remain-on-exit` after its command exited, a killed
-/// agent) runs nothing: it is not live for any reader. A session with no
-/// pane listed is kept, since nothing proves it dead.
-pub fn running_sessions(
-    sessions: Vec<wt_tmux::SessionInfo>,
-    panes: &[wt_tmux::PaneInfo],
-) -> Vec<wt_tmux::SessionInfo> {
-    sessions
-        .into_iter()
-        .filter(|session| {
-            let mut own = panes
-                .iter()
-                .filter(|pane| pane.session_name == session.name)
-                .peekable();
-            own.peek().is_none() || own.any(|pane| !pane.dead)
-        })
-        .collect()
-}
-
-/// [`running_sessions`] of a tmux server, read now.
-pub async fn list_running_sessions(
-    tmux: &wt_tmux::TmuxClient,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<Vec<wt_tmux::SessionInfo>, wt_tmux::TmuxError> {
-    let sessions = tmux.list_sessions(cancel).await?;
-    let panes = tmux.list_all_panes(cancel).await?;
-    Ok(running_sessions(sessions, &panes))
-}
+pub use wt_harness::slots::{list_running_sessions, running_sessions};
 
 /// What the caller knows about one discovered session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
