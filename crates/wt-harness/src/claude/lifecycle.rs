@@ -494,12 +494,10 @@ impl ClaudeSessionManager {
     /// Close the slot's live session only on current evidence that it has
     /// no turn in progress: the live process's own registry entry, for the
     /// conversation the slot was launched on, says `idle` (finished its
-    /// turn) or `waiting` (a question or approval). A missing or ambiguous
-    /// entry, or one for another conversation after `/clear` or `/resume`
-    /// (which `;` would not resume), keeps the session.
-    ///
-    /// `seen_asking` is the kind the board showed; a session found in the
-    /// other kind is kept, since that is not what the person agreed to.
+    /// turn). One at a question or approval prompt (`waiting`) is mid-turn
+    /// and kept. A missing or ambiguous entry, or one for another
+    /// conversation after `/clear` or `/resume` (which `;` would not
+    /// resume), keeps the session.
     ///
     /// Holds the session lock that start and stop take for the whole check
     /// and kill, and keeps the session while a sender holds its send lock,
@@ -509,7 +507,6 @@ impl ClaudeSessionManager {
         &self,
         target: &ClaudeSessionTarget,
         witness: &crate::LiveWitness,
-        seen_asking: bool,
         runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
     ) -> Result<crate::IdleCloseOutcome, ClaudeSessionManagerError> {
@@ -550,13 +547,8 @@ impl ClaudeSessionManager {
             Ok(asking) => asking,
             Err(why) => return Ok(Outcome::Kept(why)),
         };
-        // The board showed it in one kind and the person agreed to that.
-        if asking != seen_asking {
-            return kept(if asking {
-                "it was finished, it is asking now"
-            } else {
-                "it was asking, it is finished now"
-            });
+        if asking {
+            return kept("waiting on a question or approval");
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
             Outcome::Closed { asking }

@@ -6,7 +6,7 @@
 //! an agent at work. It reads the evidence `C` reads, for a restack: only a
 //! session whose turn is over (or no session) lets its stack run. One that
 //! works, runs a command, asks a question, waits for an approval or whose
-//! state is not known blocks it (`IdleKind::lets_restack`). A terminal
+//! state is not known blocks it (`IdleKind::is_idle`). A terminal
 //! attached to a finished session does not block, and is named. Landed
 //! rows are never restacked, though their agents are checked like the
 //! rest's, since the restack locks them too; archived rows are left alone.
@@ -89,14 +89,14 @@ fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> O
     for entry in entries {
         let kept = match session_state(entry) {
             None => continue,
-            Some(Idleness::Idle(kind)) if kind.lets_restack() => {
+            Some(Idleness::Idle(kind)) if kind.is_idle() => {
                 if entry.attached {
                     attached.push(format!("{name} · {}", entry.display_name));
                 }
                 continue;
             }
             Some(Idleness::Idle(kind)) => {
-                return Some(format!("{name}: {}", kind.restack_refusal()));
+                return Some(format!("{name}: an agent is {}", kind.kept_reason()));
             }
             Some(Idleness::Kept(kept)) => kept,
         };
@@ -105,6 +105,7 @@ fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> O
             match kept {
                 Kept::Working => "working",
                 Kept::RunningCommand => "running a command",
+                Kept::Asking => crate::IdleKind::Asking.kept_reason(),
                 Kept::Attached | Kept::Unknown => "in an unknown state",
             }
         ));
@@ -595,22 +596,21 @@ mod tests {
     }
 
     /// An agent paused on a question or an approval is mid-turn: its stack
-    /// is kept, though `C` would close the same session as idle.
+    /// is kept, and `C` keeps the same session.
     #[test]
     fn an_asking_agent_keeps_its_stack() {
         let mut board = board();
         let asking = session("solo", "Asking", true);
         assert_eq!(
             super::super::idle::idleness(&asking),
-            Some(Idleness::Idle(crate::IdleKind::Asking))
+            Some(Idleness::Kept(Kept::Asking))
         );
         board.session_menus.insert("solo".into(), vec![asking]);
         let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
         assert!(units.iter().all(|unit| unit.members[0].key != "solo"));
         assert!(
             lines.contains(
-                &"Keep solo: solo: an agent is asking a question or waiting for an approval (its turn is still open)"
-                    .to_owned()
+                &"Keep solo: solo: an agent is waiting on a question or approval".to_owned()
             ),
             "{lines:?}"
         );

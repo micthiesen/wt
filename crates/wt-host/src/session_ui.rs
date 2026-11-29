@@ -143,31 +143,18 @@ struct IdleReport {
 }
 
 impl IdleReport {
-    /// One notice: what closed, by kind, then each session left running
-    /// and why, then each failure. Partly done is still accepted.
+    /// One notice: what closed, then each session left running and why,
+    /// then each failure. Partly done is still accepted. Only a finished
+    /// turn closes, so closed sessions are not told apart by kind.
     fn reply(self) -> UiReply {
-        let finished = self
-            .closed
-            .iter()
-            .filter(|kind| **kind == wt_tui::IdleKind::Finished)
-            .count();
-        let asking = self.closed.len() - finished;
         // One sentence per outcome, each leading with its count, so a
         // narrow footer cuts names before counts.
         let mut sentences = Vec::new();
         if !self.closed.is_empty() {
-            let mut kinds = Vec::new();
-            if finished > 0 {
-                kinds.push(format!("{finished} finished"));
-            }
-            if asking > 0 {
-                kinds.push(format!("{asking} asking"));
-            }
             sentences.push(format!(
-                "Closed {} idle session{} ({})",
+                "Closed {} idle session{}",
                 self.closed.len(),
                 if self.closed.len() == 1 { "" } else { "s" },
-                kinds.join(", ")
             ));
         }
         if self.gone > 0 {
@@ -239,9 +226,9 @@ mod tests {
     use wt_tui::IdleKind;
 
     #[test]
-    fn the_notice_says_what_closed_by_kind_and_why_the_rest_stayed() {
+    fn the_notice_says_what_closed_and_why_the_rest_stayed() {
         let report = IdleReport {
-            closed: vec![IdleKind::Finished, IdleKind::Asking, IdleKind::Finished],
+            closed: vec![IdleKind::Finished, IdleKind::Finished, IdleKind::Finished],
             gone: 1,
             kept: vec!["two · Codex: working now".into()],
             failed: vec![],
@@ -249,7 +236,7 @@ mod tests {
         let reply = report.reply();
         assert_eq!(
             reply.message,
-            "Closed 3 idle sessions (2 finished, 1 asking). 1 had already ended. Kept 1: two · Codex: working now"
+            "Closed 3 idle sessions. 1 had already ended. Kept 1: two · Codex: working now"
         );
         assert!(!reply.failed && reply.notice && reply.outcome.is_none());
         // Nothing closed: nothing to confirm, but what stayed is said.

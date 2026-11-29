@@ -1,11 +1,11 @@
 //! `C`: close the idle agent sessions of a section or of the whole board,
 //! built from the session lists the board already holds.
 //!
-//! Idle means no turn is in progress, on the live process's own current
-//! status: the session finished its turn, or it shows a question or an
-//! approval and waits for an answer. A session that is working, or runs a
-//! foreground command such as `wt wait` (Claude Code reports that as its
-//! `shell` status), is kept, and so is one a terminal is attached to and
+//! Idle means the session finished its turn, on the live process's own
+//! current status (`IdleKind::is_idle`, the rule `S` shares). A session at
+//! a question or approval prompt is mid-turn and kept, and so is one that
+//! is working or runs a foreground command such as `wt wait` (Claude Code
+//! reports that as its `shell` status), one a terminal is attached to, and
 //! one whose state rests on a transcript alone or is not known. Only the agent
 //! sessions of worktree rows are listed: the manager and the other slot
 //! sessions, shells, diff viewers and dev servers are never closed here.
@@ -26,6 +26,8 @@ pub const MANAGER_NAME: &str = "manager";
 pub enum Kept {
     Working,
     RunningCommand,
+    /// At a question or approval prompt: its turn is still open.
+    Asking,
     Attached,
     Unknown,
 }
@@ -35,6 +37,7 @@ impl Kept {
         match self {
             Self::Working => "working",
             Self::RunningCommand => "running a command",
+            Self::Asking => IdleKind::Asking.kept_reason(),
             Self::Attached => "a terminal is attached",
             Self::Unknown => "state unknown",
         }
@@ -58,18 +61,21 @@ pub enum Idleness {
 
 /// How `C` sees one picker entry: `None` for one that is not a live
 /// worktree agent session this menu may close. A terminal attached to it
-/// keeps it whatever its state.
+/// keeps it whatever its state, and so does a turn that is not over.
 pub fn idleness(entry: &SessionMenuEntry) -> Option<Idleness> {
     let state = session_state(entry)?;
     if entry.attached {
         return Some(Idleness::Kept(Kept::Attached));
     }
-    Some(state)
+    Some(match state {
+        Idleness::Idle(kind) if !kind.is_idle() => Idleness::Kept(Kept::Asking),
+        state => state,
+    })
 }
 
 /// What a live worktree agent session is doing, attachment aside, on the
 /// board's evidence. `C` and `S` both read it; each decides what to do
-/// with an idle kind (`IdleKind::lets_restack`).
+/// with an idle kind (`IdleKind::is_idle`).
 pub(super) fn session_state(entry: &SessionMenuEntry) -> Option<Idleness> {
     let selection = &entry.selection;
     if !entry.is_live
@@ -124,13 +130,6 @@ impl<'a> Survey<'a> {
             }
         }
         survey
-    }
-
-    fn idle(&self, kind: IdleKind) -> usize {
-        self.close
-            .iter()
-            .filter(|(_, _, idle)| *idle == kind)
-            .count()
     }
 
     /// `3 idle · 2 kept`, for a picker row.
@@ -263,27 +262,16 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
             entry.display_name
         )
     };
-    let (finished, asking) = (
-        survey.idle(IdleKind::Finished),
-        survey.idle(IdleKind::Asking),
-    );
-    let mut kinds = Vec::new();
-    if finished > 0 {
-        kinds.push(format!("{finished} finished their turn"));
-    }
-    if asking > 0 {
-        kinds.push(format!("{asking} waiting on a question or approval"));
-    }
+    let finished = survey.close.len();
     let mut lines = vec![
-        kinds.join(", "),
+        format!(
+            "{finished} finished {} turn",
+            if finished == 1 { "its" } else { "their" }
+        ),
         "Each closes as ; d does; its conversation stays and ; resumes it.".to_owned(),
     ];
-    for (row, entry, kind) in &survey.close {
-        let state = match kind {
-            IdleKind::Finished => "finished",
-            IdleKind::Asking => "asking",
-        };
-        lines.push(format!("Close {} · {state}", session_name(row, entry)));
+    for (row, entry, _) in &survey.close {
+        lines.push(format!("Close {} · finished", session_name(row, entry)));
     }
     if !survey.kept.is_empty() {
         lines.push(format!("Keeping {}", survey.kept_counts()));
@@ -448,10 +436,8 @@ mod tests {
             state(Some("Idle")),
             Some(Idleness::Idle(IdleKind::Finished))
         );
-        assert_eq!(
-            state(Some("Asking")),
-            Some(Idleness::Idle(IdleKind::Asking))
-        );
+        // At a question or approval prompt the turn is still open.
+        assert_eq!(state(Some("Asking")), Some(Idleness::Kept(Kept::Asking)));
         assert_eq!(state(Some("Working")), Some(Idleness::Kept(Kept::Working)));
         // Claude Code's `shell` status: a foreground command like `wt wait`.
         assert_eq!(
@@ -495,15 +481,15 @@ mod tests {
     #[test]
     fn a_sections_confirmation_counts_each_kind_and_names_what_it_keeps() {
         let (title, lines, sessions) = confirm(confirm_menu(&board(), &landed()));
-        assert_eq!(title, "Close 2 idle agent sessions in Landed?");
+        assert_eq!(title, "Close 1 idle agent session in Landed?");
         assert_eq!(
             lines,
             [
-                "1 finished their turn, 1 waiting on a question or approval",
+                "1 finished its turn",
                 "Each closes as ; d does; its conversation stays and ; resumes it.",
                 "Close landed · Claude Code / review · finished",
-                "Close landed · Codex / primary · asking",
-                "Keeping 1 running a command, 1 attached",
+                "Keeping 1 running a command, 1 waiting on a question or approval, 1 attached",
+                "Keep landed · Codex / primary: waiting on a question or approval",
                 "Keep shipped · Claude Code / wait: running a command",
                 "Keep shipped · Pi / primary: a terminal is attached",
                 "Shells, diff viewers, dev servers, the manager and slot sessions stay.",
@@ -512,29 +498,23 @@ mod tests {
         // Each commit names the session as the board listed it.
         assert_eq!(
             sessions,
-            vec![
-                IdleSession {
-                    selection: board().session_menus["landed"][0].selection.clone(),
-                    seen: Seen(IdleKind::Finished),
-                },
-                IdleSession {
-                    selection: board().session_menus["landed"][1].selection.clone(),
-                    seen: Seen(IdleKind::Asking),
-                },
-            ]
+            vec![IdleSession {
+                selection: board().session_menus["landed"][0].selection.clone(),
+                seen: Seen(IdleKind::Finished),
+            },]
         );
     }
 
     #[test]
     fn the_whole_board_covers_every_rows_sessions() {
         let (title, _, sessions) = confirm(confirm_menu(&board(), &IdleScope::Board));
-        assert_eq!(title, "Close 3 idle agent sessions on the board?");
+        assert_eq!(title, "Close 2 idle agent sessions on the board?");
         assert_eq!(
             sessions
                 .iter()
                 .map(|session| session.selection.session_id.as_deref().unwrap())
                 .collect::<Vec<_>>(),
-            ["landed-review", "landed-primary", "busy-done"]
+            ["landed-review", "busy-done"]
         );
     }
 
@@ -543,7 +523,7 @@ mod tests {
         let mut board = board();
         board.session_menus.remove("shipped");
         let (_, lines, sessions) = confirm(confirm_menu(&board, &landed()));
-        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions.len(), 1);
         assert!(lines.contains(&"Sessions not loaded yet, left out: shipped".to_owned()));
         // Nothing read: the board cannot answer yet.
         board.session_menus.clear();
@@ -594,12 +574,12 @@ mod tests {
                 (
                     landed().value(),
                     "in Landed".to_owned(),
-                    "2 idle · 2 kept".to_owned()
+                    "1 idle · 3 kept".to_owned()
                 ),
                 (
                     "board".to_owned(),
                     "on the board".to_owned(),
-                    "3 idle · 3 kept".to_owned()
+                    "2 idle · 4 kept".to_owned()
                 ),
             ]
         );

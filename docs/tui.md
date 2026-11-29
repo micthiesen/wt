@@ -894,18 +894,19 @@ armed or the unconfirmed attempt expires.
 #### Closing idle sessions
 
 `C` closes agent sessions that only hold resources, typically on the
-Landed block. Idle means no turn is in progress, as the live process itself
-reports it now: the session finished its turn, or it shows a question or an
-approval and waits for an answer. Evidence comes only from the harness's
-own live status, never from a transcript:
+Landed block. Idle means the session finished its turn, as the live process
+itself reports it now; `S` uses the same rule. A session at a question or
+approval prompt is mid-turn, so it is kept as `waiting on a question or
+approval`. Evidence comes only from the harness's own live status, never
+from a transcript:
 
 - **Claude Code**: the running process's registry entry, for the
-  conversation the slot was launched on, says `idle` (finished) or
-  `waiting` (a question or approval). After `/clear` or `/resume` the
+  conversation the slot was launched on, says `idle` (finished); `waiting`
+  (a question or approval) is kept. After `/clear` or `/resume` the
   process holds another conversation, which `;` would not resume, so the
   session is kept.
 - **Codex**: the shared app-server has the thread loaded and reports it
-  idle, or active only on an approval or a question. A thread it has not
+  idle (active on an approval or a question is kept). A thread it has not
   loaded is kept, and so is an idle one whose rollout still shows a turn
   under way: a TUI running its own embedded app-server can be mid-turn
   while the shared daemon holds the thread idle. One known limit remains:
@@ -954,7 +955,7 @@ session whose turn ended waiting for one reads as idle, and `C` closes it;
 keep such a session out of the scope, or let it finish first.
 
 Everything else is kept and listed as kept with why: a session that is
-working, one running a foreground command (`wt wait` and the like: Claude
+working, one waiting on a question or approval, one running a foreground command (`wt wait` and the like: Claude
 Code's `shell` status), one with a message queued (Codex, Pi), one a terminal is
 attached to, one still starting, and one whose state is unknown (no live
 status, or any ambiguity). Only worktree rows' agent sessions are listed;
@@ -970,15 +971,14 @@ host's recheck keeps it and says so in the notice. `C C` takes the highlighted c
 the cursor at first; when the cursor has no section (a review request, a
 board without sections) only the whole board is offered, and `C C` says so
 instead of widening to it: press `a` for the board. The
-confirmation says how many finished their turn and how many wait on a
-question or approval, lists each session it closes, and lists each live
+confirmation says how many finished their turn, lists each session it closes, and lists each live
 agent session it keeps with why. Rows whose sessions a host has not listed
 yet are named and left out.
 
 Each session closes as `; d` does, and its conversation stays, so `;`
 resumes it later. The commit names every session by its tmux id and
-creation time and by the kind it was shown in, and the host that owns it
-checks again just before closing it:
+creation time, and the host that owns it checks again just before closing
+it (a session now at a question or approval prompt is kept):
 
 - **Claude Code**: under the slot's session lock, which its start and stop
   take, and only when no message is being delivered (the send lock that
@@ -997,8 +997,8 @@ checks again just before closing it:
 A session replaced since, attached since, found in another kind than shown,
 busy, or without live status is left running, and the notice says which and
 why: one sentence per outcome, each leading with its count, naming the
-first five sessions and counting the rest (`Closed 3 idle sessions
-(2 finished, 1 asking). Kept 7: a: why; b: why; +5 more`). Sessions on remote
+first five sessions and counting the rest (`Closed 3 idle sessions.
+Kept 7: a: why; b: why; +5 more`). Sessions on remote
 rows are closed by their own host.
 
 F12 opens the existing live agent session even after Shift+Tab changes the

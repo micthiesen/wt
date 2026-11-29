@@ -186,8 +186,8 @@ session a terminal is attached to.
   runs a command (`wt wait` included), asks a question or waits for an
   approval (its turn is still open, and resumes against the rewritten tree
   once answered), has a message queued or being delivered, is starting, or
-  whose state is not known blocks its stack. `C` closes an asking session
-  as idle; `S` does not restack under one. A terminal attached to a
+  whose state is not known blocks its stack; `C` keeps the same sessions
+  (one rule, `IdleKind::is_idle`). A terminal attached to a
   finished session does not block; the confirmation names it. OpenCode
   sessions always block (wt reads no live status for them).
 - **What is left alone.** Landed rows are never restacked (counted as "N

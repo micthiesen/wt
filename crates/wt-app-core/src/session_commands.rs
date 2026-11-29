@@ -732,6 +732,10 @@ async fn close_idle_session_with(
     if selection.managed_name.as_deref() == Some(wt_tui::IDLE_MANAGER_NAME) {
         bail!("the manager session is never closed as idle");
     }
+    // Only a finished turn is closable, whatever the confirmation carried.
+    if !seen.is_idle() {
+        return Ok(IdleClose::Kept(seen.kept_reason().into()));
+    }
     let (Some(witness), Some(session_id)) = (&selection.live_slot, selection.session_id.as_deref())
     else {
         bail!("an idle close names the live session and conversation it showed");
@@ -762,7 +766,6 @@ async fn close_idle_session_with(
                     tmux_id: witness.id.clone(),
                     created_at: witness.created_at,
                 },
-                seen == wt_tui::IdleKind::Asking,
                 &context.processes,
                 &context.cancellation,
             )
@@ -829,6 +832,9 @@ async fn close_idle_session_with(
         Ok(now) => now,
         Err(why) => return Ok(IdleClose::Kept(why)),
     };
+    if !now.is_idle() {
+        return Ok(IdleClose::Kept(now.kept_reason().into()));
+    }
     if now != seen {
         return Ok(changed(now));
     }
@@ -893,7 +899,7 @@ pub struct RestackHold {
 /// For a restack: whether no agent is at work in the worktree with this
 /// slug, on the evidence closing an idle session needs, read for a
 /// restack: only a finished turn (or no session) lets it run
-/// (`wt_tui::IdleKind::lets_restack`). A session that works, runs a
+/// (`wt_tui::IdleKind::is_idle`). A session that works, runs a
 /// command, asks a question, waits for an approval, has a message queued
 /// or being delivered, is starting, or whose state is unknown is at work
 /// (`Err(why)`). The checkout's gate is taken first and held in the
@@ -931,7 +937,7 @@ async fn hold_idle_agents_with(
         attached: Vec::new(),
     };
     let open_turn = |slot: &str, kind: wt_tui::IdleKind| {
-        (!kind.lets_restack()).then(|| format!("{slot}: {}", kind.restack_refusal()))
+        (!kind.is_idle()).then(|| format!("{slot}: an agent is {}", kind.kept_reason()))
     };
     // Claude Code: the primary slot always, and every named slot that runs
     // now. A stopped one cannot start a turn: a start without a delivery
@@ -1684,11 +1690,18 @@ mod tests {
             kept("it is starting or stopping")
         );
         drop(starting);
-        // Shown as asking, found finished: not what the person agreed to.
+        // Only a finished turn closes: a question or approval prompt is an
+        // open turn, found now or carried by the confirmation.
         assert_eq!(
             close(&shown, Asking).await,
-            kept("it was asking, it is finished now")
+            kept("waiting on a question or approval")
         );
+        register(&launched, "waiting");
+        assert_eq!(
+            close(&shown, Finished).await,
+            kept("waiting on a question or approval")
+        );
+        register(&launched, "idle");
         // Someone has a terminal on it, idle or not.
         let mut client = std::process::Command::new("tmux")
             .args(["-L", &fixture.ctx.config.tmux.socket])
@@ -2198,9 +2211,7 @@ mod tests {
         register("waiting");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
-            Some(
-                "one: an agent is asking a question or waiting for an approval (its turn is still open)"
-            )
+            Some("one: an agent is waiting on a question or approval")
         );
         register("idle");
         let held = check().await.unwrap().expect("a finished turn lets it run");

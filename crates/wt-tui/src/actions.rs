@@ -704,20 +704,16 @@ pub enum IdleKind {
 }
 
 impl IdleKind {
-    /// Whether a restack (`S`) may rewrite the checkout under a session
-    /// idle in this way. Closing (`C`) takes both kinds: the person agreed
-    /// to drop the question. A restack needs the turn to be over, because
-    /// an asking agent's turn is still open and resumes, once answered,
-    /// against a tree it never read. The board's `S` menu and the host's
-    /// recheck both decide here.
-    pub fn lets_restack(self) -> bool {
+    /// Whether a session idle in this way is truly idle: its turn is over.
+    /// One rule for `C` (close) and `S` (restack): a session at a question
+    /// or approval prompt is mid-turn, resumes once answered, and is kept.
+    pub fn is_idle(self) -> bool {
         self == Self::Finished
     }
 
-    /// Why a restack keeps a stack whose session is idle in a way that
-    /// does not let it run.
-    pub fn restack_refusal(self) -> &'static str {
-        "an agent is asking a question or waiting for an approval (its turn is still open)"
+    /// Why a session idle in a way that is not truly idle is kept.
+    pub fn kept_reason(self) -> &'static str {
+        "waiting on a question or approval"
     }
 }
 
