@@ -380,7 +380,7 @@ pub async fn prepare(
                 true
             }
         };
-        let session_busy = session_busy(input.discoveries, input.inventory, &slug);
+        let session_holds = session_holds(input.discoveries, input.inventory, &slug);
         let action_running = action_running(input.inventory, &slug);
         watch_rows.insert(
             slug.clone(),
@@ -429,7 +429,9 @@ pub async fn prepare(
             wt_app_core::automation_engine::WorktreeQuiescence {
                 locked,
                 action_running,
-                session_busy,
+                session_busy: session_holds.quiet.is_some(),
+                session_hold: session_holds.quiet,
+                input_hold: session_holds.input,
                 last_edit_at_ms,
             },
         );
@@ -781,7 +783,10 @@ pub fn refresh_sessions(
 ) {
     for row in &facts.rows {
         let quiescence = facts.quiescence.entry(row.slug.clone()).or_default();
-        quiescence.session_busy = session_busy(discoveries, inventory, &row.slug);
+        let holds = session_holds(discoveries, inventory, &row.slug);
+        quiescence.session_busy = holds.quiet.is_some();
+        quiescence.session_hold = holds.quiet;
+        quiescence.input_hold = holds.input;
         quiescence.action_running = action_running(inventory, &row.slug);
     }
     let active_slugs = facts
@@ -793,13 +798,14 @@ pub fn refresh_sessions(
     facts.activity.headless_running = headless_running(inventory, &active_slugs);
 }
 
-/// One rule for every harness (`SessionState::busy`): a live session that
-/// is working, at a prompt, starting, of unknown state, read only from a
-/// transcript or a saved snapshot, or with background or scheduled work (or
-/// none known) is busy. Its turn over on its own live status with nothing
-/// pending, or its process gone, is quiet.
+/// One rule for every harness (`SessionState::automation_hold`): a live
+/// session that works, waits on a person, starts, has background or
+/// scheduled work or a queued message, or whose state is unknown holds the
+/// automations that need it quiet. A finished turn is quiet, on the best
+/// reading its harness has.
 fn session_working(discovered: &crate::session_source::DiscoveredSession) -> bool {
-    discovered.session.is_live && wt_harness::session_state_of(&discovered.session.extras).busy()
+    discovered.session.is_live
+        && !wt_harness::session_state_of(&discovered.session.extras).quiet_for_automations()
 }
 
 /// Unknown session state keeps every delivery slot occupied.
@@ -1078,15 +1084,32 @@ fn row_requirements(
     )
 }
 
+/// What a slug's live sessions hold: the automations that need them quiet
+/// (`SessionState::automation_hold`) and the ones that only type into them
+/// (`SessionState::input_hold`), with the first holding session's reason.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SessionHolds {
+    quiet: Option<wt_core::session_state::AutomationHold>,
+    input: Option<wt_core::session_state::AutomationHold>,
+}
+
 /// Quiescence requires confirmed discoveries and inventory (judge E1):
-/// restored or not-yet-fetched session state makes the slug busy.
-fn session_busy(
+/// restored or not-yet-fetched session state, or a live slot no discovery
+/// has read, holds both kinds as unknown.
+fn session_holds(
     discoveries: Option<&Confirmed<SessionDiscoveries>>,
     inventory: Option<&Confirmed<SessionInventory>>,
     slug: &str,
-) -> bool {
+) -> SessionHolds {
+    let unknown = Some(wt_core::session_state::AutomationHold {
+        reason: wt_core::session_state::KeptReason::Unknown,
+        unresolved: true,
+    });
     let (Some(discoveries), Some(inventory)) = (discoveries, inventory) else {
-        return true;
+        return SessionHolds {
+            quiet: unknown,
+            input: unknown,
+        };
     };
     let has_live = {
         inventory.kinds.claude.iter().any(|slot| slot.slug == slug)
@@ -1095,18 +1118,27 @@ fn session_busy(
             || inventory.kinds.pi.contains(slug)
     };
     if !has_live {
-        return false;
+        return SessionHolds::default();
     }
     let mut observed = false;
-    let mut busy = false;
+    let mut holds = SessionHolds::default();
     for discovered in discoveries
         .iter()
         .filter(|item| item.key.slug == slug && item.session.is_live)
     {
         observed = true;
-        busy |= session_working(discovered);
+        let state = wt_harness::session_state_of(&discovered.session.extras);
+        holds.quiet = holds.quiet.or(state.automation_hold());
+        holds.input = holds.input.or(state.input_hold());
     }
-    busy || !observed
+    if observed {
+        holds
+    } else {
+        SessionHolds {
+            quiet: unknown,
+            input: unknown,
+        }
+    }
 }
 
 fn primary_skill_prefix(ctx: &AppContext) -> String {
@@ -2157,8 +2189,16 @@ mod tests {
                 Pending::NONE,
                 live,
             ),
-            // A transcript says the turn is over; only the live status may.
-            state(Activity::Finished, Pending::NONE, StateSource::Transcript),
+            // A transcript showing a turn at work holds as the live status does.
+            state(
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                Pending::NONE,
+                StateSource::Transcript,
+            ),
+            // A snapshot restored at launch is not this process's reading.
+            state(Activity::Finished, Pending::NONE, StateSource::Restored),
             state(
                 Activity::Finished,
                 Pending::Known(PendingWork {
@@ -2180,9 +2220,13 @@ mod tests {
             ),
             state(
                 Activity::Finished,
-                Pending::Unknown {
-                    why: PendingUnknown::NoHooks,
-                },
+                Pending::Known(PendingWork {
+                    wakes: vec![Wake {
+                        next_at: None,
+                        recurring: true,
+                    }],
+                    ..PendingWork::NONE
+                }),
                 live,
             ),
         ] {
@@ -2201,6 +2245,24 @@ mod tests {
                 Activity::Exited { mid_turn: false },
                 Pending::NONE,
                 StateSource::Process,
+            ),
+            // The best reading these harnesses ever have: a Codex thread
+            // only its rollout describes, an OpenCode session from its
+            // database, a Claude Code session launched without wt's hooks.
+            state(Activity::Finished, Pending::NONE, StateSource::Transcript),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::Unsupported,
+                },
+                StateSource::Transcript,
+            ),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::NoHooks,
+                },
+                live,
             ),
         ] {
             assert!(!busy(released.clone()), "{released:?} held an automation");

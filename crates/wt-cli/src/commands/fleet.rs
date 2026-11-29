@@ -348,6 +348,20 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
                 .collect::<std::collections::HashMap<_, _>>()
         })
         .unwrap_or_default();
+    let session_names = live_sessions.as_ref();
+    // The live Claude primaries' typed states, from the same classifier the
+    // board and the automations read. Each is a discovery of its own
+    // checkout, so they run side by side.
+    let mut session_states = primary_session_states(
+        &claude_paths,
+        rows.iter()
+            .map(|row| row.worktree.target.slug().to_owned())
+            .zip(rows.iter().map(|row| row.worktree.target.path.clone()))
+            .filter(|(slug, _)| session_names.is_some_and(|names| has_live_primary(names, slug)))
+            .collect(),
+        session_names,
+    )
+    .await;
     let mut reports = Vec::new();
     let watches = wt_store::stored_watches(&state);
     let clock = super::watch::clock();
@@ -379,12 +393,6 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
         let pr = prs
             .as_ref()
             .and_then(|prs| prs.get(&row.worktree.target.branch));
-        let session_names = live_sessions.as_ref();
-        let live_claude = session_names.is_some_and(|sessions| {
-            sessions
-                .iter()
-                .any(|name| name == &slug || name.starts_with(&format!("{slug}~")))
-        });
         let alive = session_names.map(|sessions| {
             sessions.iter().any(|name| {
                 name == &slug
@@ -403,20 +411,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
                         || entry.name.is_none())
             })
             .max_by_key(|entry| entry.updated_at);
-        // The live Claude primary's typed state, from the same classifier
-        // the board and the automations read: `busy` is its predicate.
-        let session_state = if live_claude {
-            primary_session_state(
-                &claude_paths,
-                &slug,
-                &row.worktree.target.path,
-                session_names,
-            )
-            .await
-        } else {
-            None
-        };
-        let (busy, state_word, pending) = session_fields(session_state.as_ref());
+        let (busy, state_word, pending) = session_fields(session_states.remove(&slug).as_ref());
         let last_activity = claude_activity.and_then(|entry| format_timestamp_ms(entry.updated_at));
         let removal =
             wt_ops::commands::_destroy::removal_display(ctx, &state, &row.worktree.target).await;
@@ -789,33 +784,49 @@ fn session_fields(state: Option<&wt_core::SessionState>) -> (Option<bool>, Value
     (Some(state.busy()), word, pending)
 }
 
-/// The typed state of a worktree's live Claude primary (the tmux session
-/// named for the slug), as Claude discovery classifies it. `None` when
-/// discovery fails or finds no live primary.
-async fn primary_session_state(
+fn has_live_primary(live: &std::collections::HashSet<String>, slug: &str) -> bool {
+    live.iter()
+        .any(|name| name == slug || name.starts_with(&format!("{slug}~")))
+}
+
+/// How many Claude discoveries `wt fleet` runs at once.
+const FLEET_DISCOVERY_WORKERS: usize = 8;
+
+/// The typed state of each worktree's live Claude primary (the tmux session
+/// named for the slug), as Claude discovery classifies it, by slug. A row
+/// whose discovery fails or finds no live primary is absent.
+async fn primary_session_states(
     paths: &ClaudePaths,
-    slug: &str,
-    worktree_path: &str,
+    rows: Vec<(String, String)>,
     live: Option<&std::collections::HashSet<String>>,
-) -> Option<wt_core::SessionState> {
-    let live: Vec<String> = live?.iter().cloned().collect();
-    let harness = wt_harness::ClaudeHarness::new(paths.clone());
-    let request = wt_harness::DiscoveryRequest {
-        slug: slug.to_owned(),
-        worktree_path: worktree_path.into(),
-        live_session_id: None,
+) -> std::collections::HashMap<String, wt_core::SessionState> {
+    use futures_util::StreamExt;
+    let Some(live) = live else {
+        return Default::default();
     };
-    let slug = slug.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let sessions = harness.discover(&request, &live).ok()?;
-        sessions
-            .into_iter()
-            .find(|session| session.tmux_session_name == slug && live.contains(&slug))
-            .map(|session| wt_harness::session_state_of(&session.extras))
-    })
-    .await
-    .ok()
-    .flatten()
+    let live = std::sync::Arc::new(live.iter().cloned().collect::<Vec<_>>());
+    futures_util::stream::iter(rows)
+        .map(|(slug, worktree_path)| {
+            let harness = wt_harness::ClaudeHarness::new(paths.clone());
+            let live = live.clone();
+            tokio::task::spawn_blocking(move || {
+                let request = wt_harness::DiscoveryRequest {
+                    slug: slug.clone(),
+                    worktree_path: worktree_path.into(),
+                    live_session_id: None,
+                };
+                let sessions = harness.discover(&request, &live).ok()?;
+                let state = sessions
+                    .into_iter()
+                    .find(|session| session.tmux_session_name == slug && live.contains(&slug))
+                    .map(|session| wt_harness::session_state_of(&session.extras))?;
+                Some((slug, state))
+            })
+        })
+        .buffer_unordered(FLEET_DISCOVERY_WORKERS)
+        .filter_map(|joined| std::future::ready(joined.ok().flatten()))
+        .collect()
+        .await
 }
 
 fn read_claude_registry(directory: &Path) -> Vec<ClaudeActivity> {
@@ -859,6 +870,65 @@ fn process_is_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long the session column takes on 40 rows whose idle, hookless
+    /// primaries each have a 1 MB transcript to scan, one row at a time and
+    /// all at once. A measurement, not a check: run with
+    /// `--ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "measurement"]
+    async fn fleet_session_states_on_forty_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let paths = ClaudePaths::new(home.clone(), dir.path().join("cache"));
+        std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let line = serde_json::json!({
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "x".repeat(400)}]},
+        })
+        .to_string();
+        let transcript = format!("{line}\n").repeat(1_000_000 / line.len());
+        let mut rows = Vec::new();
+        for n in 0..40 {
+            let slug = format!("row-{n}");
+            let path = dir.path().join("w").join(&slug);
+            std::fs::create_dir_all(&path).unwrap();
+            let id = wt_harness::claude_session_id(&path, None);
+            let jsonl = wt_harness::session_jsonl_path(&home, &path, &id);
+            std::fs::create_dir_all(jsonl.parent().unwrap()).unwrap();
+            std::fs::write(&jsonl, &transcript).unwrap();
+            std::fs::write(
+                paths.sessions_dir().join(format!("{}.json", 100_000 + n)),
+                serde_json::json!({
+                    "pid": std::process::id(), "sessionId": id, "cwd": path,
+                    "status": "idle", "updatedAt": 1,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            rows.push((slug, path.to_string_lossy().into_owned()));
+        }
+        let live = rows
+            .iter()
+            .map(|(slug, _)| slug.clone())
+            .collect::<std::collections::HashSet<_>>();
+        // Concurrent first: the first read of each transcript is the cold one.
+        let started = std::time::Instant::now();
+        let together = primary_session_states(&paths, rows.clone(), Some(&live)).await;
+        let concurrent = started.elapsed();
+        let started = std::time::Instant::now();
+        let mut one_by_one = 0;
+        for row in &rows {
+            one_by_one += primary_session_states(&paths, vec![row.clone()], Some(&live))
+                .await
+                .len();
+        }
+        let sequential = started.elapsed();
+        assert_eq!((one_by_one, together.len()), (40, 40));
+        println!(
+            "40 rows: {FLEET_DISCOVERY_WORKERS} at once {concurrent:?}, then one at a time {sequential:?}"
+        );
+    }
 
     #[test]
     fn a_rows_session_says_busy_state_and_pending_from_the_typed_state() {

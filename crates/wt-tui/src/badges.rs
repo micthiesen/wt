@@ -293,9 +293,10 @@ pub(crate) fn active_session<'a>(
         })
 }
 
-/// Display activity is independent of transcript attribution. Prefer the
-/// primary physical slot, then enrich its unknown activity only with a proven
-/// live transcript from the same harness.
+/// The state a row's agent shows: the typed state of its live session (the
+/// primary harness first), and only when that is unknown the physical
+/// slot's own terminal signal, which the board has when it cannot tie the
+/// pane to a conversation yet (a Codex pane before its thread is known).
 pub(crate) fn session_activity<'a>(
     physical: &'a [crate::LiveSlotView],
     transcripts: &'a [SessionView],
@@ -311,15 +312,31 @@ pub(crate) fn session_activity<'a>(
             slot.is_none_or(|slot| slot.harness.eq_ignore_ascii_case(&session.harness))
         })
         .min_by_key(|session| !session.harness.eq_ignore_ascii_case(primary));
-    // A physical slot reports a word from its terminal; it shows activity,
-    // never decides.
-    let slot_state = |slot: &crate::LiveSlotView| {
-        crate::session_state::legacy(Some(&slot.state), false, true, 0)
+    let typed = transcript.map(|session| (session.harness.as_str(), session.session()));
+    let signal = || {
+        slot.map(|slot| (slot.harness.as_str(), slot.session()))
+            .filter(|(_, state)| {
+                !matches!(
+                    state.activity,
+                    wt_core::session_state::Activity::Unknown { .. }
+                )
+            })
     };
-    slot.filter(|slot| slot.state != "unknown")
-        .map(|slot| (slot.harness.as_str(), slot_state(slot)))
-        .or_else(|| transcript.map(|session| (session.harness.as_str(), session.session())))
-        .or_else(|| slot.map(|slot| (slot.harness.as_str(), slot_state(slot))))
+    match typed {
+        Some((_, ref state))
+            if !matches!(
+                state.activity,
+                wt_core::session_state::Activity::Unknown { .. }
+            ) =>
+        {
+            typed
+        }
+        // Not proven to be this pane's conversation: the pane's own signal,
+        // when it has one, says more.
+        typed => signal()
+            .or(typed)
+            .or_else(|| slot.map(|slot| (slot.harness.as_str(), slot.session()))),
+    }
 }
 
 pub(crate) fn row_session_activity<'a>(
@@ -347,14 +364,22 @@ pub(crate) fn harness_color(harness: &str) -> Color {
     }
 }
 
-/// The colour of a session's list state, one hue each, the same for every
+/// The colour of a session's state, one hue each, the same for every
 /// harness except the two brand states: a finished turn ("your turn")
 /// wears the harness's brand colour, working its complement. Cyan works,
 /// purple needs you, teal will wake by itself, yellow stopped on an error,
-/// light grey is starting, steel is unknown, red or dim is not running.
+/// steel-white is not known yet (starting, unknown, or a finished turn that
+/// may still have work pending), red or dim is not running.
 pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Color {
-    use wt_core::session_state::PaletteKey;
+    use wt_core::session_state::{Activity, PaletteKey, Pending};
     let harness = harness.to_ascii_lowercase();
+    // A finished turn is your turn only when nothing is pending; one that
+    // may still wake by itself is not known, whatever the words say.
+    if matches!(state.activity, Activity::Finished)
+        && matches!(state.pending, Pending::Unknown { .. })
+    {
+        return theme::SESSION_UNKNOWN;
+    }
     match state.list_state().palette() {
         PaletteKey::Active => match harness.as_str() {
             "codex" => theme::CODEX_ALT,
@@ -363,13 +388,13 @@ pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Col
             _ => theme::ACCENT,
         },
         PaletteKey::Brand => harness_color(&harness),
-        PaletteKey::Info => theme::INFO,
-        PaletteKey::Teal => theme::TEAL,
-        PaletteKey::Warn => theme::WARN,
-        PaletteKey::FgMid => theme::FG_MID,
-        PaletteKey::AccentAlt => theme::ACCENT_ALT,
+        PaletteKey::Info => theme::SESSION_NEEDS,
+        PaletteKey::Teal => theme::SESSION_PENDING,
+        PaletteKey::Warn => theme::SESSION_ERRORED,
+        // Starting and unknown both mean wt cannot say yet; the words do.
+        PaletteKey::FgMid | PaletteKey::AccentAlt => theme::SESSION_UNKNOWN,
         PaletteKey::Err => theme::ERR,
-        PaletteKey::FgDim => theme::FG_DIM,
+        PaletteKey::FgDim => theme::SESSION_EXITED,
     }
 }
 
@@ -520,15 +545,11 @@ pub(crate) fn rebase_badge(
         .as_ref()
         .is_some_and(|files| !files.is_empty())
     {
-        // An agent at work on it (or with background work, or at a prompt
-        // mid-turn) is resolving it.
-        if session_state.is_some_and(|state| {
-            use wt_core::session_state::ListState;
-            matches!(
-                state.list_state(),
-                ListState::Working | ListState::Pending | ListState::AwaitingUser
-            )
-        }) {
+        // Only an agent at work on it now is resolving it: one whose turn is
+        // over, even with a background `wt wait` running, is not.
+        if session_state
+            .is_some_and(|state| state.list_state() == wt_core::session_state::ListState::Working)
+        {
             return Some(badge(glyphs::RESTACK, theme::WARN));
         }
         return Some(badge(glyphs::CONFLICT, theme::ERR));
@@ -1393,14 +1414,13 @@ mod tests {
             Some(badge(glyphs::CONFLICT, theme::ERR))
         );
         let state = |word| crate::session_state::legacy(Some(word), true, true, 0);
-        for engaged in ["working", "polling", "asking"] {
-            assert_eq!(
-                rebase_badge(&conflicted, Some(&state(engaged))),
-                Some(badge(glyphs::RESTACK, theme::WARN)),
-                "{engaged}"
-            );
-        }
-        for quiet in ["waiting", "idle"] {
+        assert_eq!(
+            rebase_badge(&conflicted, Some(&state("working"))),
+            Some(badge(glyphs::RESTACK, theme::WARN))
+        );
+        // A turn that is over, with a background `wt wait` or at a prompt, is
+        // not resolving it.
+        for quiet in ["waiting", "idle", "polling", "asking"] {
             assert_eq!(
                 rebase_badge(&conflicted, Some(&state(quiet))),
                 Some(badge(glyphs::CONFLICT, theme::ERR)),
@@ -1590,13 +1610,12 @@ mod tests {
                 let expected = match state.list_state() {
                     ListState::Working => active,
                     ListState::Finished => brand,
-                    ListState::AwaitingUser => theme::INFO,
-                    ListState::Pending => theme::TEAL,
-                    ListState::Errored => theme::WARN,
-                    ListState::Starting => theme::FG_MID,
-                    ListState::Unknown => theme::ACCENT_ALT,
+                    ListState::AwaitingUser => theme::SESSION_NEEDS,
+                    ListState::Pending => theme::SESSION_PENDING,
+                    ListState::Errored => theme::SESSION_ERRORED,
+                    ListState::Starting | ListState::Unknown => theme::SESSION_UNKNOWN,
                     ListState::Exited { mid_turn: true } => theme::ERR,
-                    ListState::Exited { mid_turn: false } => theme::FG_DIM,
+                    ListState::Exited { mid_turn: false } => theme::SESSION_EXITED,
                 };
                 assert_eq!(
                     session_color(harness, &state),
@@ -1607,6 +1626,90 @@ mod tests {
         }
         // Claude Code's `shell` is background work after the turn: teal, the
         // colour of what will wake by itself.
-        assert_eq!(session_state_color("Claude", "polling"), theme::TEAL);
+        assert_eq!(
+            session_state_color("Claude", "polling"),
+            theme::SESSION_PENDING
+        );
+        // Starting reads as not known yet, as unknown does.
+        let starting = |activity| wt_core::SessionState {
+            activity,
+            ..crate::session_state::legacy(Some("waiting"), true, true, 0)
+        };
+        assert_eq!(
+            session_color(
+                "Claude",
+                &starting(wt_core::session_state::Activity::Starting)
+            ),
+            theme::SESSION_UNKNOWN
+        );
+        // A finished turn that may still have work pending is not "your
+        // turn": it is not known.
+        let hookless = wt_core::SessionState {
+            pending: wt_core::session_state::Pending::Unknown {
+                why: wt_core::session_state::PendingUnknown::NoHooks,
+            },
+            ..crate::session_state::legacy(Some("waiting"), true, true, 0)
+        };
+        assert_eq!(session_color("Claude", &hookless), theme::SESSION_UNKNOWN);
+    }
+
+    /// Every pair of session colours, with each harness's working and
+    /// finished colours, is at least 25 apart (CIE76 on the theme's
+    /// background), so one glyph's colour names its state.
+    #[test]
+    fn session_colours_are_far_enough_apart() {
+        fn lab(color: Color) -> [f64; 3] {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("{color:?}")
+            };
+            let lin = |c: u8| {
+                let c = f64::from(c) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, b) = (lin(r), lin(g), lin(b));
+            let x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
+            let y = r * 0.2126 + g * 0.7152 + b * 0.0722;
+            let z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+            let f = |v: f64| {
+                if v > 0.008856 {
+                    v.cbrt()
+                } else {
+                    7.787 * v + 16.0 / 116.0
+                }
+            };
+            [
+                116.0 * f(y) - 16.0,
+                500.0 * (f(x) - f(y)),
+                200.0 * (f(y) - f(z)),
+            ]
+        }
+        let delta = |a: Color, b: Color| {
+            let (a, b) = (lab(a), lab(b));
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+        for harness in ["Claude", "Codex", "Pi", "OpenCode"] {
+            let mut colours: Vec<Color> = crate::session_state::legend()
+                .iter()
+                .map(|(state, _)| session_color(harness, state))
+                .collect();
+            colours.dedup();
+            for (index, a) in colours.iter().enumerate() {
+                for b in &colours[index + 1..] {
+                    assert!(
+                        delta(*a, *b) >= 25.0,
+                        "{harness}: {a:?} {b:?} {}",
+                        delta(*a, *b)
+                    );
+                }
+                assert!(
+                    delta(*a, theme::BG) >= 35.0,
+                    "{harness}: {a:?} on the background"
+                );
+            }
+        }
     }
 }

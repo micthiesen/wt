@@ -1568,6 +1568,13 @@ mod tests {
                 !slot.closable() && !slot.restackable() && slot.busy(),
                 "{id}"
             );
+            // OpenCode can never give better evidence, so an automation
+            // takes the database's reading of a finished turn.
+            assert_eq!(
+                slot.quiet_for_automations(),
+                matches!(id, "ses_done" | "ses_failed"),
+                "{id}"
+            );
         }
         // Not the slot's: over once its turn is, and not known while a
         // shared server may still run it.

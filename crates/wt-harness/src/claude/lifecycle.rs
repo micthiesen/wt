@@ -608,22 +608,30 @@ impl ClaudeSessionManager {
             &entry.session_id,
         );
         let hooked = super::state::has_hooks(Some(&entry), hooks.as_ref());
-        let transcript =
-            super::identity::session_jsonl_path(&self.paths.home, &target.cwd, &entry.session_id);
+        // Claude Code's own cwd and conversation name the transcript; wt's
+        // view of the checkout path may differ (a symlink, `/private`).
         let scan = !hooked && entry.status == RegistryStatus::Idle;
-        let (state, entry) = tokio::task::spawn_blocking(move || {
-            let mut tail = super::transcript::read_session_tail(&transcript, None);
+        let config_dir = self.paths.config_dir.clone();
+        let (state, entry, transcript) = tokio::task::spawn_blocking(move || {
+            let transcript = super::identity::locate_transcript(
+                &config_dir,
+                Path::new(&entry.cwd),
+                &entry.session_id,
+            );
+            let mut tail = transcript.as_deref().map_or_else(
+                || super::transcript::SessionTail::empty(None),
+                |path| super::transcript::read_session_tail(path, None),
+            );
             if scan {
-                tail.scheduling = Some(super::transcript::scan_scheduling(&transcript));
+                tail.scheduling = Some(super::state::hookless_scheduling(
+                    &entry,
+                    transcript.as_deref(),
+                ));
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| {
-                    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-                });
             (
-                super::state::classify(Some(&entry), hooks.as_ref(), true, &tail, now),
+                super::state::classify(Some(&entry), hooks.as_ref(), true, &tail),
                 entry,
+                transcript,
             )
         })
         .await
@@ -661,12 +669,17 @@ impl ClaudeSessionManager {
         // runs say so above, and so do wt's hooks. Without hooks, an older
         // build's in-process agent shows only in its transcript.
         if !hooked {
-            let project = self
-                .paths
-                .config_dir
-                .join("projects")
-                .join(super::identity::project_slug(&canonical(&target.cwd)));
-            let conversation = launched.clone();
+            // Under the project directory that holds the live transcript.
+            let Some(project) = transcript
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_owned)
+            else {
+                return Ok(Err(
+                    "state unknown: its conversation's files were not found".to_owned(),
+                ));
+            };
+            let conversation = entry.session_id.clone();
             let agent_running = tokio::task::spawn_blocking(move || {
                 background_agent_running(&project, &conversation)
             })

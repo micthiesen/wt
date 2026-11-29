@@ -137,7 +137,9 @@ restack and conflict glyphs with their counts, stale statuses, what landed
 rows owe). The conflict and restack counts, here and in the folded header,
 count the rows whose badges show those glyphs: a branch that will not rebase
 cleanly onto its base wears the conflict glyph, a rebase in progress the
-restack glyph. The facts lead with what holds rows up: `N blocked on you`
+restack glyph, and so does a conflicting branch whose agent is working now
+(one whose turn is over, even with a background `wt wait` running, is not
+resolving it). The facts lead with what holds rows up: `N blocked on you`
 with the needs-human marker and `⊘ N gated` (rows waiting on a merge gate).
 Then each row takes exactly one line and nothing more: its marker, its title,
 and against the pane's right edge, as in the list, its risk once ready and the
@@ -900,14 +902,20 @@ OpenCode green) while it works, on a turn, a command, a subagent or a
 compaction; purple when it needs you, at a question, an approval or a plan;
 teal when its turn is over but it will wake by itself, with background work
 running or a wake or loop scheduled; the harness's brand colour (Claude Code
-orange) when it finished and it is your turn; yellow when its last turn stopped
-on an error or a rate limit; light grey while it starts; steel when its state
-is not known; red when its process went away mid-turn and dim when it is not
-running. The help overlay (`?`) shows the same legend. The details pane says
+orange) when it finished with nothing pending and it is your turn; yellow when
+its last turn stopped on an error or a rate limit; a near-white when wt cannot
+say yet (it is starting, its state is not known, or its turn is over but it
+may still have background work or a wake wt cannot see, such as a session
+launched without wt's hooks); red when its process went away mid-turn and dim
+when it is not running. The session hues are tuned so that every two of them,
+with each harness's own pair, differ by at least 25 (CIE76 on the theme's
+background), so one glyph's colour names its state. The help overlay (`?`)
+shows the same legend. The details pane says
 the specifics in words: `running Bash`, `compacting`, `waiting on an
 approval: Write`, `finished · 1 background command · scheduled wake, next in
-12m`, `stopped: rate limit · resumes in 40m`, `state unknown: launched
-without wt's hooks`, and how old a reading is when it rests on a transcript
+12m`, `stopped: rate limit · resumes in 40m`, `starting`, `state unknown:
+launched without wt's hooks`, `finished · may have a scheduled wake (launched
+without wt's hooks)`, and how old a reading is when it rests on a transcript
 or a saved snapshot (`· as of 5m ago`). The session picker (`;`) names each
 session's state in the same words, and a section header's notes (`V`) give a
 row's agent the line `agent` when it waits on you, stopped on an error, or has
@@ -918,10 +926,15 @@ background or scheduled work.
 `C` closes agent sessions that only hold resources, typically on the
 Landed block. Idle means the session finished its turn and nothing will start
 another by itself (no background command or subagent still running, no
-scheduled wake or loop), as the live process itself reports it now; `S` uses
-the same rule. A session at a question, approval or plan prompt is mid-turn,
-so it is kept as `waiting on a question or approval`, and one whose last turn
-stopped on an error or a rate limit is kept as `stopped on an error`.
+scheduled wake or loop), as the live process itself reports it now. A session
+at a question, approval or plan prompt is mid-turn, so it is kept as `waiting
+on a question or approval`, and one whose last turn stopped on an error or a
+rate limit is kept as `stopped on an error`. `S` uses the same evidence with
+one difference: a turn that stopped on an error, with nothing pending or
+queued, counts as over and lets its stack restack, while `C` keeps that
+session so its error can be read (and a rate-limited one that will continue
+by itself carries a resume time, which keeps it from both). An attached
+terminal keeps a session from `C` but does not block `S`.
 Evidence comes only from the harness's own live status, never from a
 transcript:
 

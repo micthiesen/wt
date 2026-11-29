@@ -198,6 +198,10 @@ pub enum PendingUnknown {
     NotRead,
     /// The harness reports no background or scheduled work.
     Unsupported,
+    /// The turn stopped on an error that may be retried by itself (a rate
+    /// limit that auto-continues when it resets), and nothing proves it
+    /// will not.
+    AutoResume,
 }
 
 /// What a person has put in front of the session. Never part of
@@ -269,6 +273,18 @@ pub enum KeptReason {
     Exited,
 }
 
+/// Why an automation waits for a session (`SessionState::automation_hold`,
+/// `SessionState::input_hold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutomationHold {
+    pub reason: KeptReason,
+    /// Nothing wt can see will end it: an unknown state, a session that
+    /// does not finish starting, a loop, a queue that does not drain. Such
+    /// a hold is told once after an hour; a turn, a prompt (which the row
+    /// already shows) or background tasks that end are not.
+    pub unresolved: bool,
+}
+
 impl KeptReason {
     pub fn text(self) -> &'static str {
         match self {
@@ -281,6 +297,9 @@ impl KeptReason {
             Self::Scheduled => "has a scheduled wake",
             Self::PendingUnknown(PendingUnknown::NoHooks) => {
                 "may have a scheduled wake; launched without wt's hooks"
+            }
+            Self::PendingUnknown(PendingUnknown::AutoResume) => {
+                "may continue by itself after a rate limit"
             }
             Self::PendingUnknown(_) => "background work not known yet",
             Self::Queued => "has a queued message",
@@ -388,6 +407,69 @@ impl SessionState {
         self.restack_blocks().is_some()
     }
 
+    /// Why an automation that touches the worktree or needs the agent
+    /// quiet (a rule action, a restack, a cleanup) waits for this session,
+    /// or `None` when it may run. Strict on positive evidence of work: a
+    /// turn in progress, a prompt waiting on a person, a session still
+    /// starting, background tasks or a scheduled wake, a queued message,
+    /// and an unknown state all hold. Unlike `busy` it accepts the
+    /// harness's best reading where live status cannot be had (a finished
+    /// turn read from a Codex rollout or the OpenCode database, a finished
+    /// Claude turn whose pending work is not known): those were quiet for
+    /// automations before the typed state, and holding on them would hold
+    /// forever on evidence that never improves. `C` and `S` stay strict.
+    pub fn automation_hold(&self) -> Option<AutomationHold> {
+        let hold = |reason, unresolved| Some(AutomationHold { reason, unresolved });
+        match &self.activity {
+            Activity::Exited { .. } => None,
+            Activity::Working { .. } => hold(KeptReason::Working, false),
+            Activity::AwaitingUser { .. } => hold(KeptReason::AwaitingUser, false),
+            Activity::Starting => hold(KeptReason::Starting, true),
+            Activity::Unknown { .. } => hold(KeptReason::Unknown, true),
+            // A saved snapshot from before this process says nothing now.
+            Activity::Finished | Activity::Errored { .. }
+                if self.source == StateSource::Restored =>
+            {
+                hold(KeptReason::Unknown, true)
+            }
+            Activity::Finished | Activity::Errored { .. } => match &self.pending {
+                Pending::Known(work) if work.running() > 0 => hold(KeptReason::Background, false),
+                // A one-off wake fires and ends; a loop may never.
+                Pending::Known(work) if work.scheduled() => hold(
+                    KeptReason::Scheduled,
+                    work.wakes.iter().any(|wake| wake.recurring),
+                ),
+                _ if self.attention.queued > 0 => hold(KeptReason::Queued, true),
+                _ => None,
+            },
+        }
+    }
+
+    /// No automation that needs the agent quiet waits for it.
+    pub fn quiet_for_automations(&self) -> bool {
+        self.automation_hold().is_none()
+    }
+
+    /// Why an automation that only types into the session (a wake, a due
+    /// check's wake, a prompt a rule sends) waits for it, or `None` when
+    /// it may be typed now. The harness queues typed input during a turn,
+    /// with background work running and with a loop or wake scheduled, so
+    /// none of those hold. A prompt waiting on a person would take the text
+    /// as its answer, a starting session may be at a trust dialog, and an
+    /// unknown state could be either. A reading from a transcript or a
+    /// rollout is taken as it is, for the reason `automation_hold` gives;
+    /// a process that is gone is left to the delivery path.
+    pub fn input_hold(&self) -> Option<AutomationHold> {
+        let hold = |reason, unresolved| Some(AutomationHold { reason, unresolved });
+        match &self.activity {
+            Activity::AwaitingUser { .. } => hold(KeptReason::AwaitingUser, false),
+            Activity::Starting => hold(KeptReason::Starting, true),
+            Activity::Unknown { .. } => hold(KeptReason::Unknown, true),
+            _ if self.source == StateSource::Restored => hold(KeptReason::Unknown, true),
+            _ => None,
+        }
+    }
+
     /// The state the session list shows, one hue each.
     pub fn list_state(&self) -> ListState {
         match &self.activity {
@@ -472,6 +554,183 @@ impl ListState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automations_hold_on_work_and_take_the_best_reading_a_harness_has() {
+        let state = |activity, pending, source| SessionState {
+            activity,
+            pending,
+            attention: Attention::default(),
+            source,
+            as_of: None,
+        };
+        let wake = |recurring| PendingWork {
+            wakes: vec![Wake {
+                next_at: None,
+                recurring,
+            }],
+            ..PendingWork::NONE
+        };
+        let held = |state: &SessionState| {
+            state
+                .automation_hold()
+                .map(|hold| (hold.reason, hold.unresolved))
+        };
+        let typed = |state: &SessionState| {
+            state
+                .input_hold()
+                .map(|hold| (hold.reason, hold.unresolved))
+        };
+        // Codex rollout-only and OpenCode: a finished turn from the file is
+        // quiet for automations, though S and busy() stay strict.
+        for quiet in [
+            state(Activity::Finished, Pending::NONE, StateSource::Transcript),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::Unsupported,
+                },
+                StateSource::Transcript,
+            ),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::NoHooks,
+                },
+                StateSource::Live,
+            ),
+            state(
+                Activity::Errored {
+                    error: ErrorKind::Server,
+                },
+                Pending::NONE,
+                StateSource::Live,
+            ),
+            state(
+                Activity::Exited { mid_turn: false },
+                Pending::NONE,
+                StateSource::Process,
+            ),
+        ] {
+            assert_eq!(held(&quiet), None, "{quiet:?}");
+            assert!(quiet.quiet_for_automations());
+        }
+        assert!(state(Activity::Finished, Pending::NONE, StateSource::Transcript).busy());
+        for (busy, reason) in [
+            (
+                state(
+                    Activity::Working {
+                        work: WorkKind::Turn,
+                    },
+                    Pending::NONE,
+                    StateSource::Live,
+                ),
+                (KeptReason::Working, false),
+            ),
+            (
+                state(
+                    Activity::AwaitingUser { ask: AskKind::Plan },
+                    Pending::NONE,
+                    StateSource::Live,
+                ),
+                (KeptReason::AwaitingUser, false),
+            ),
+            (
+                state(Activity::Starting, Pending::NONE, StateSource::Process),
+                (KeptReason::Starting, true),
+            ),
+            (
+                state(
+                    Activity::Unknown {
+                        why: UnknownWhy::Unproven,
+                    },
+                    Pending::NONE,
+                    StateSource::Live,
+                ),
+                (KeptReason::Unknown, true),
+            ),
+            (
+                state(
+                    Activity::Finished,
+                    Pending::Known(PendingWork {
+                        shells: 1,
+                        ..PendingWork::NONE
+                    }),
+                    StateSource::Live,
+                ),
+                (KeptReason::Background, false),
+            ),
+            (
+                state(
+                    Activity::Finished,
+                    Pending::Known(wake(false)),
+                    StateSource::Live,
+                ),
+                (KeptReason::Scheduled, false),
+            ),
+            (
+                state(
+                    Activity::Finished,
+                    Pending::Known(wake(true)),
+                    StateSource::Live,
+                ),
+                (KeptReason::Scheduled, true),
+            ),
+            (
+                state(Activity::Finished, Pending::NONE, StateSource::Restored),
+                (KeptReason::Unknown, true),
+            ),
+        ] {
+            assert_eq!(held(&busy), Some(reason), "{busy:?}");
+        }
+        // Typing into it: a loop, a wake, background work and a turn all
+        // take queued input; only a person's prompt, a start and an unknown
+        // state hold.
+        for takes in [
+            state(
+                Activity::Finished,
+                Pending::Known(wake(true)),
+                StateSource::Live,
+            ),
+            state(
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                Pending::NONE,
+                StateSource::Live,
+            ),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::NoHooks,
+                },
+                StateSource::Live,
+            ),
+            state(Activity::Finished, Pending::NONE, StateSource::Transcript),
+        ] {
+            assert_eq!(typed(&takes), None, "{takes:?}");
+        }
+        assert_eq!(
+            typed(&state(
+                Activity::AwaitingUser {
+                    ask: AskKind::Question
+                },
+                Pending::NONE,
+                StateSource::Live
+            )),
+            Some((KeptReason::AwaitingUser, false))
+        );
+        assert_eq!(
+            typed(&state(
+                Activity::Unknown {
+                    why: UnknownWhy::NotRead
+                },
+                Pending::NONE,
+                StateSource::Live
+            )),
+            Some((KeptReason::Unknown, true))
+        );
+    }
 
     fn activities() -> Vec<Activity> {
         let mut all = vec![

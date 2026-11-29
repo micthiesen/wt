@@ -10,9 +10,11 @@ use wt_core::session_state::{
 
 /// A state from the legacy words an older host sends (`working`,
 /// `asking`, `polling`, `waiting`, `idle`, `abandoned`, `unknown`),
-/// read as `wt_harness::DerivedState::to_session_state` does. `live_status`
-/// is whether the word came from the live process's own status; `live`
-/// whether the process runs at all.
+/// read as `wt_harness::DerivedState::to_session_state` and
+/// `session_state_of` do (keep the two in step). `live_status` is whether
+/// the word came from the live process's own status; `live` whether the
+/// process runs at all, which only a view knows: without it there is
+/// nothing to read but that it is gone.
 pub fn legacy(state: Option<&str>, live_status: bool, live: bool, queued: u32) -> SessionState {
     let word = state.map(str::to_ascii_lowercase);
     let source = if live_status {
@@ -20,19 +22,22 @@ pub fn legacy(state: Option<&str>, live_status: bool, live: bool, queued: u32) -
     } else {
         StateSource::Transcript
     };
+    let unread = Pending::Unknown {
+        why: PendingUnknown::NotRead,
+    };
     let (activity, pending, source) = match word.as_deref() {
         Some("working") => (
             Activity::Working {
                 work: WorkKind::Turn,
             },
-            Pending::NONE,
+            unread,
             source,
         ),
         Some("asking") => (
             Activity::AwaitingUser {
                 ask: AskKind::Dialog,
             },
-            Pending::NONE,
+            unread,
             source,
         ),
         // Claude Code's `shell`: the turn is over and a background shell
@@ -46,13 +51,7 @@ pub fn legacy(state: Option<&str>, live_status: bool, live: bool, queued: u32) -
             source,
         ),
         Some("waiting") if live_status => (Activity::Finished, Pending::NONE, source),
-        Some("waiting") => (
-            Activity::Finished,
-            Pending::Unknown {
-                why: PendingUnknown::NotRead,
-            },
-            source,
-        ),
+        Some("waiting") => (Activity::Finished, unread, source),
         Some("idle") => (
             Activity::Exited { mid_turn: false },
             Pending::NONE,
@@ -63,18 +62,24 @@ pub fn legacy(state: Option<&str>, live_status: bool, live: bool, queued: u32) -
             Pending::NONE,
             StateSource::Process,
         ),
+        // The view says the process is gone; no word says how it ended.
         _ if !live => (
             Activity::Exited { mid_turn: false },
             Pending::NONE,
             StateSource::Process,
         ),
-        _ => (
+        Some(_) => (
             Activity::Unknown {
                 why: UnknownWhy::Unproven,
             },
-            Pending::Unknown {
-                why: PendingUnknown::NotRead,
+            unread,
+            source,
+        ),
+        None => (
+            Activity::Unknown {
+                why: UnknownWhy::NotRead,
             },
+            unread,
             StateSource::Restored,
         ),
     };
@@ -141,7 +146,6 @@ pub fn legend() -> Vec<(SessionState, &'static str)> {
             ),
             "stopped: an error or rate limit",
         ),
-        (live(Activity::Starting, Pending::NONE), "starting"),
         (
             live(
                 Activity::Unknown {
@@ -149,7 +153,7 @@ pub fn legend() -> Vec<(SessionState, &'static str)> {
                 },
                 Pending::NONE,
             ),
-            "state unknown",
+            "not known yet: starting, unknown, or may have work pending",
         ),
         (
             live(Activity::Exited { mid_turn: true }, Pending::NONE),
@@ -160,6 +164,40 @@ pub fn legend() -> Vec<(SessionState, &'static str)> {
             "not running",
         ),
     ]
+}
+
+/// An OpenCode session's typed state with what the board read of its
+/// input prompt (`asking`: a prompt waits on you; `unknown`: the prompt
+/// was not read), so the typed state says what the slot word says.
+pub fn with_input_word(mut state: SessionState, word: &str) -> SessionState {
+    match word {
+        "asking" => {
+            state.activity = Activity::AwaitingUser {
+                ask: AskKind::Dialog,
+            };
+        }
+        "unknown" => {
+            state.activity = Activity::Unknown {
+                why: UnknownWhy::NotRead,
+            };
+            state.pending = Pending::Unknown {
+                why: PendingUnknown::NotRead,
+            };
+        }
+        _ => {}
+    }
+    state
+}
+
+/// Why a finished turn may still have work that starts another.
+pub fn pending_unknown_words(why: PendingUnknown) -> &'static str {
+    match why {
+        PendingUnknown::NoHooks => "may have a scheduled wake (launched without wt's hooks)",
+        PendingUnknown::NotObserved => "background work not seen since it began",
+        PendingUnknown::NotRead => "background work not read yet",
+        PendingUnknown::Unsupported => "background work not reported",
+        PendingUnknown::AutoResume => "may continue by itself after a rate limit",
+    }
 }
 
 fn plural(count: u32, one: &str, many: &str) -> String {
@@ -275,10 +313,7 @@ pub fn words(state: &SessionState, now_ms: Option<i64>) -> String {
                 format!("finished · {}", pending_words(work, now_ms))
             }
             Pending::Known(_) => "finished".to_owned(),
-            Pending::Unknown {
-                why: PendingUnknown::NoHooks,
-            } => "finished · may have a scheduled wake; launched without wt's hooks".to_owned(),
-            Pending::Unknown { .. } => "finished".to_owned(),
+            Pending::Unknown { why } => format!("finished · {}", pending_unknown_words(*why)),
         },
         Activity::Errored { error } => {
             let mut text = format!("stopped: {}", error_words(*error));
@@ -402,7 +437,7 @@ mod tests {
                         why: PendingUnknown::NoHooks,
                     },
                 ),
-                "finished · may have a scheduled wake; launched without wt's hooks",
+                "finished · may have a scheduled wake (launched without wt's hooks)",
             ),
             (
                 state(
@@ -445,6 +480,20 @@ mod tests {
         read.as_of = Some(NOW - 5 * 60_000);
         assert_eq!(words(&read, Some(NOW)), "finished · as of 5m ago");
         assert_eq!(words(&read, None), "finished");
+    }
+
+    #[test]
+    fn an_opencode_prompt_read_by_the_board_is_awaiting_the_user() {
+        let working = legacy(Some("working"), true, true, 0);
+        assert_eq!(
+            with_input_word(working.clone(), "asking").list_state(),
+            wt_core::session_state::ListState::AwaitingUser
+        );
+        assert_eq!(
+            with_input_word(working.clone(), "unknown").list_state(),
+            wt_core::session_state::ListState::Unknown
+        );
+        assert_eq!(with_input_word(working.clone(), "working"), working);
     }
 
     #[test]

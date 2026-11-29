@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use std::path::PathBuf;
 
-use wt_core::{HarnessId, SessionState, sanitize_terminal_text};
+use wt_core::{HarnessId, sanitize_terminal_text};
 use wt_harness::DerivedState;
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
 use wt_tui::{Board, SessionTarget, SessionView, TerminalSlotView};
@@ -199,12 +199,13 @@ fn compose(
                 }
             }
         }
-        let session_state = typed_state(
+        let session_state = wt_app_core::session_overrides::observed_state(
             session,
-            BoardEvidence {
+            wt_app_core::session_overrides::SessionEvidence {
                 inputs_ready: inventory_ok && discoveries_ok,
                 identity_unproven,
                 tmux_gone: inventory_ok && !live,
+                tmux_live: inventory_ok && live,
                 attached: inventory_data
                     .and_then(|all| all.all.get(&session.tmux_session_name))
                     .is_some_and(|descriptor| descriptor.attached_clients > 0),
@@ -249,7 +250,10 @@ fn compose(
                 .filter(|summary| !summary.is_empty()),
             context_percent: session.extras.context_percent,
             output,
-            session_state: Some(session_state),
+            session_state: Some(match entry.key.harness {
+                wt_core::HarnessId::Opencode => wt_tui::with_input_word(session_state, state),
+                _ => session_state,
+            }),
         };
         if let Some(row) = board.rows.iter_mut().find(|row| row.slug == entry.key.slug) {
             if live {
@@ -484,58 +488,6 @@ fn opencode_input_state<'a>(
     }
 }
 
-/// What the board itself knows about a discovered session beyond the
-/// harness's reading of it.
-struct BoardEvidence {
-    /// The session inventory and the discovery both read live and current.
-    inputs_ready: bool,
-    /// A live Codex, OpenCode or Pi slot whose conversation is not proven.
-    identity_unproven: bool,
-    /// The inventory is current and has no live process for it.
-    tmux_gone: bool,
-    attached: bool,
-}
-
-/// The harness's typed state for a session, with the board's own overrides
-/// applied as typed states rather than words: inputs not ready read as not
-/// read, an unproven identity as unproven, and a reading taken while the
-/// process ran, now that it is gone, as not read until the read that follows
-/// its exit says how it ended. Nothing of the old reading is kept then:
-/// pending work is not known either.
-fn typed_state(session: &wt_harness::HarnessSession, evidence: BoardEvidence) -> SessionState {
-    use wt_core::session_state::{Activity, Pending, PendingUnknown, StateSource, UnknownWhy};
-    let mut state = wt_harness::session_state_of(&session.extras);
-    let unknown = |why| {
-        (
-            Activity::Unknown { why },
-            Pending::Unknown {
-                why: PendingUnknown::NotRead,
-            },
-        )
-    };
-    let overridden = if !evidence.inputs_ready {
-        state.source = StateSource::Restored;
-        Some(unknown(UnknownWhy::NotRead))
-    } else if evidence.identity_unproven {
-        Some(unknown(UnknownWhy::Unproven))
-    } else if evidence.tmux_gone
-        && !matches!(
-            state.activity,
-            Activity::Exited { .. } | Activity::Unknown { .. }
-        )
-    {
-        Some(unknown(UnknownWhy::NotRead))
-    } else {
-        None
-    };
-    if let Some((activity, pending)) = overridden {
-        state.activity = activity;
-        state.pending = pending;
-    }
-    state.attention.attached = evidence.attached;
-    state
-}
-
 fn state_name(state: Option<DerivedState>) -> &'static str {
     match state {
         Some(DerivedState::Working) => "working",
@@ -645,7 +597,7 @@ mod tests {
             Activity, AskKind, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource,
             UnknownWhy, Wake, WorkKind,
         };
-        let state = |activity, pending| SessionState {
+        let state = |activity, pending| wt_core::SessionState {
             activity,
             pending,
             attention: Default::default(),
@@ -721,7 +673,7 @@ mod tests {
         };
         let mut inventory = SessionInventory::default();
         inventory.all.insert("one".into(), descriptor);
-        let discovered = |typed: &SessionState, live: bool| {
+        let discovered = |typed: &wt_core::SessionState, live: bool| {
             vec![DiscoveredSession {
                 key: SessionKey {
                     slug: "one".into(),
@@ -741,7 +693,7 @@ mod tests {
                 },
             }]
         };
-        let shown = |typed: &SessionState, live: bool, ready: SourceState| {
+        let shown = |typed: &wt_core::SessionState, live: bool, ready: SourceState| {
             let result = compose(
                 &mut FailureClock::default(),
                 source.clone(),
@@ -766,6 +718,16 @@ mod tests {
         for typed in &variants {
             let mut expected = typed.clone();
             expected.attention.attached = true;
+            // An exit read while the slot was gone is not current once tmux
+            // has it live again: not read until the next discovery.
+            if matches!(typed.activity, Activity::Exited { .. }) {
+                expected.activity = Activity::Unknown {
+                    why: UnknownWhy::NotRead,
+                };
+                expected.pending = Pending::Unknown {
+                    why: PendingUnknown::NotRead,
+                };
+            }
             assert_eq!(shown(typed, true, SourceState::Ready), expected);
         }
         // The process is gone: a reading taken while it ran is not current.

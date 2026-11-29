@@ -36,6 +36,84 @@ const MAX_DISCOVERY_WORKERS: usize = 4;
 /// plus one discovery, instead of waiting for the 30 s backstop.
 const SESSION_FILE_TICK: Duration = Duration::from_millis(250);
 
+/// At most this many files of each watched directory are looked at, by
+/// name; changes to the rest wait for the 30 s backstop.
+const MAX_WATCHED_FILES: usize = 512;
+
+/// A slot's session files ask for at most one discovery of it this often:
+/// hooks write on every tool call of a working session.
+const SLOT_FILE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Discoveries session files asked for, held to one per slot per
+/// `SLOT_FILE_INTERVAL`: a change sooner than that after the last ask waits
+/// for the interval to pass, and any number of such changes are one ask.
+#[derive(Default)]
+struct FileAsks {
+    asked: BTreeMap<String, tokio::time::Instant>,
+    held: BTreeSet<String>,
+}
+
+impl FileAsks {
+    /// Whether to discover `slug` now; otherwise it is held.
+    fn ask(&mut self, slug: String, now: tokio::time::Instant) -> bool {
+        let held = &self.held;
+        self.asked
+            .retain(|slug, at| held.contains(slug) || now.duration_since(*at) < SLOT_FILE_INTERVAL);
+        match self.asked.entry(slug) {
+            std::collections::btree_map::Entry::Occupied(asked) => {
+                self.held.insert(asked.key().clone());
+                false
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(now);
+                true
+            }
+        }
+    }
+
+    fn next_due(&self) -> Option<tokio::time::Instant> {
+        self.held
+            .iter()
+            .filter_map(|slug| self.asked.get(slug))
+            .min()
+            .map(|at| *at + SLOT_FILE_INTERVAL)
+    }
+
+    /// The held slots whose interval has passed, asked for as of `now`.
+    fn due(&mut self, now: tokio::time::Instant) -> Vec<String> {
+        let asked = &mut self.asked;
+        let mut due = Vec::new();
+        self.held.retain(|slug| {
+            let ready = asked
+                .get(slug)
+                .is_none_or(|at| now.duration_since(*at) >= SLOT_FILE_INTERVAL);
+            if ready {
+                asked.insert(slug.clone(), now);
+                due.push(slug.clone());
+            }
+            !ready
+        });
+        due
+    }
+}
+
+/// A file the watcher looks at: a registry entry or a hook snapshot, not
+/// the hooks' per-process links (`pid-*.json`), locks or temporary files.
+fn watched_file(path: &std::path::Path) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    !stem.is_empty()
+        && !stem.starts_with('.')
+        && !stem.starts_with("pid-")
+        && !stem.ends_with(".tmp")
+        && !stem.ends_with(".lock")
+}
+
 /// Changed files under the watched session directories, gathered between
 /// looks: a burst of writes to one file is one entry, and a discovery pass
 /// that is still running when more arrive takes them all at its end.
@@ -69,18 +147,28 @@ impl SessionFiles {
                     BTreeMap::<std::path::PathBuf, Option<wt_ops::host_facts::FileSignature>>::new(
                     );
                 let mut first = true;
+                let mut warned = BTreeSet::new();
                 while !cancel.is_cancelled() {
                     let mut now = BTreeMap::new();
                     for dir in [&registry, &hooks] {
-                        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                            let path = entry.path();
-                            if path
-                                .extension()
-                                .is_some_and(|extension| extension == "json")
-                            {
-                                let signature = wt_ops::host_facts::FileSignature::of(&path);
-                                now.insert(path, signature);
+                        let mut paths: Vec<_> = std::fs::read_dir(dir)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|entry| entry.path())
+                            .filter(|path| watched_file(path))
+                            .collect();
+                        if paths.len() > MAX_WATCHED_FILES {
+                            // By name, so the same files are looked at each time.
+                            paths.sort();
+                            paths.truncate(MAX_WATCHED_FILES);
+                            if warned.insert(dir.clone()) {
+                                tracing::warn!(dir = %dir.display(), limit = MAX_WATCHED_FILES, "too many session files to watch; the rest refresh on the 30 s backstop");
                             }
+                        }
+                        for path in paths {
+                            let signature = wt_ops::host_facts::FileSignature::of(&path);
+                            now.insert(path, signature);
                         }
                     }
                     let changed: Vec<_> = now
@@ -114,52 +202,108 @@ impl SessionFiles {
     }
 }
 
+/// What registry entries were last read to name.
+#[derive(Default)]
+struct RegistrySlots {
+    /// The slot each entry named when last read.
+    by_file: BTreeMap<std::path::PathBuf, String>,
+    /// Entries already logged as naming no slot.
+    unmapped: BTreeSet<std::path::PathBuf>,
+}
+
+/// The slot whose checkout holds `cwd`: the same path, or the deepest
+/// checkout containing it once both are canonical (a symlinked home, a
+/// session started in a subdirectory).
+fn slot_for_cwd(cwd: &str, worktrees: &[WorktreeSnapshot]) -> Option<String> {
+    let slug = |row: &WorktreeSnapshot| row.worktree.target.slug().to_owned();
+    if let Some(row) = worktrees.iter().find(|row| row.worktree.target.path == cwd) {
+        return Some(slug(row));
+    }
+    let canonical =
+        |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let cwd = canonical(std::path::Path::new(cwd));
+    worktrees
+        .iter()
+        .filter_map(|row| {
+            let path = canonical(std::path::Path::new(&row.worktree.target.path));
+            cwd.starts_with(&path)
+                .then(|| (path.components().count(), slug(row)))
+        })
+        .max()
+        .map(|(_, slug)| slug)
+}
+
+fn registry_cwd(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let entry = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    entry.get("cwd")?.as_str().map(str::to_owned)
+}
+
 /// The Claude slots the changed session files belong to. A registry entry
 /// names its checkout by `cwd`; one that is gone (its process exited) is the
-/// slot it named when last read (`remembered`). A hook snapshot is named for
-/// its conversation, which the last discovery tied to a slot. A file nothing
-/// ties to a slot asks for nothing: the backstop still reads it.
+/// slot it named when last read. A hook snapshot is named for its
+/// conversation, which the last discovery tied to a slot; a conversation
+/// discovery has not seen yet (after `/clear` or `/resume`) is tied by the
+/// one it replaced or by its process's registry entry. A file nothing ties
+/// to a slot asks for nothing: the backstop still reads it.
 fn changed_slots(
     paths: &BTreeSet<std::path::PathBuf>,
     registry: &std::path::Path,
     worktrees: &[WorktreeSnapshot],
     discovered: &SessionDiscoveries,
-    remembered: &mut BTreeMap<std::path::PathBuf, String>,
+    known: &mut RegistrySlots,
 ) -> BTreeSet<String> {
+    let claude_slots = |id: &str| {
+        discovered
+            .iter()
+            .filter(|entry| {
+                entry.key.harness == HarnessId::Claude && entry.session.session_id == id
+            })
+            .map(|entry| entry.key.slug.clone())
+            .collect::<Vec<_>>()
+    };
     let mut slots = BTreeSet::new();
     for path in paths {
         if path.parent() == Some(registry) {
-            let cwd = std::fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|entry| {
-                    entry
-                        .get("cwd")
-                        .and_then(|cwd| cwd.as_str())
-                        .map(str::to_owned)
-                });
-            let slug = cwd.and_then(|cwd| {
-                worktrees
-                    .iter()
-                    .find(|row| row.worktree.target.path == cwd)
-                    .map(|row| row.worktree.target.slug().to_owned())
-            });
-            match slug {
+            let cwd = registry_cwd(path);
+            match cwd.as_deref().and_then(|cwd| slot_for_cwd(cwd, worktrees)) {
                 Some(slug) => {
-                    remembered.insert(path.clone(), slug.clone());
+                    known.unmapped.remove(path);
+                    known.by_file.insert(path.clone(), slug.clone());
                     slots.insert(slug);
                 }
-                None => slots.extend(remembered.remove(path)),
+                None => {
+                    if let Some(cwd) = &cwd
+                        && known.unmapped.insert(path.clone())
+                    {
+                        tracing::info!(entry = %path.display(), cwd, "a Claude session registry entry names no worktree slot");
+                    }
+                    if cwd.is_none() {
+                        known.unmapped.remove(path);
+                    }
+                    slots.extend(known.by_file.remove(path));
+                }
             }
         } else if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
-            slots.extend(
-                discovered
-                    .iter()
-                    .filter(|entry| {
-                        entry.key.harness == HarnessId::Claude && entry.session.session_id == id
-                    })
-                    .map(|entry| entry.key.slug.clone()),
-            );
+            let mut found = claude_slots(id);
+            if found.is_empty()
+                && let Some(snapshot) = path
+                    .parent()
+                    .and_then(|dir| wt_harness::claude_hooks::read_snapshot(dir, id))
+            {
+                if let Some(previous) = &snapshot.previous_session_id {
+                    found = claude_slots(previous);
+                }
+                if found.is_empty() && snapshot.pid != 0 {
+                    let entry = registry.join(format!("{}.json", snapshot.pid));
+                    found.extend(
+                        registry_cwd(&entry)
+                            .and_then(|cwd| slot_for_cwd(&cwd, worktrees))
+                            .or_else(|| known.by_file.get(&entry).cloned()),
+                    );
+                }
+            }
+            slots.extend(found);
         }
     }
     slots
@@ -629,11 +773,19 @@ fn spawn_discoveries(
         let mut discovery_state = SourceState::Ready;
         let mut backstop = tokio::time::interval(Duration::from_secs(30));
         backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut registry_slots = BTreeMap::<std::path::PathBuf, String>::new();
+        let mut registry_slots = RegistrySlots::default();
+        let mut file_asks = FileAsks::default();
         loop {
             let files_changed = async {
                 match &files {
                     Some(files) => files.notify.notified().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let held_due = file_asks.next_due();
+            let held_ready = async {
+                match held_due {
+                    Some(at) => tokio::time::sleep_until(at).await,
                     None => std::future::pending().await,
                 }
             };
@@ -645,9 +797,17 @@ fn spawn_discoveries(
                     if let Some(files) = &files {
                         let git_snapshot = git_updates.borrow().clone();
                         let rows = git_snapshot.data().map(|rows| rows.as_slice()).unwrap_or_default();
+                        let now = tokio::time::Instant::now();
                         for slug in changed_slots(&files.take(), &files.registry, rows, &data, &mut registry_slots) {
-                            pending.insert((slug, HarnessId::Claude));
+                            if file_asks.ask(slug.clone(), now) {
+                                pending.insert((slug, HarnessId::Claude));
+                            }
                         }
+                    }
+                }
+                () = held_ready => {
+                    for slug in file_asks.due(tokio::time::Instant::now()) {
+                        pending.insert((slug, HarnessId::Claude));
                     }
                 }
                 _ = backstop.tick() => {
@@ -1152,7 +1312,7 @@ mod tests {
         .await
         .expect("discoveries never loaded");
         tokio::time::sleep(SESSION_FILE_TICK * 3).await;
-        let before = discoveries.snapshot().revision();
+        let written = Stamp::now();
         let started = std::time::Instant::now();
         std::fs::write(
             registry.join(format!("{}.json", std::process::id())),
@@ -1166,15 +1326,23 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while discoveries.snapshot().revision() <= before {
+        // A discovery that started after the write, well before the 30 s
+        // backstop: about a tick and one discovery, with room for a loaded CI
+        // runner.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while discoveries
+                .snapshot()
+                .domains()
+                .get(&Domain::Sessions)
+                .is_none_or(|meta| meta.observed().at_or_after(&written) != Some(true))
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("the registry write never reached discovery");
         assert!(
-            started.elapsed() < Duration::from_millis(1500),
+            started.elapsed() < Duration::from_secs(10),
             "{:?}",
             started.elapsed()
         );
@@ -1390,13 +1558,13 @@ mod tests {
                 extras: Default::default(),
             },
         }];
-        let mut remembered = BTreeMap::new();
+        let mut known = RegistrySlots::default();
         let slots = changed_slots(
             &[entry.clone(), snapshot, hooks.join("stranger.json")].into(),
             &registry,
             &worktrees,
             &discovered,
-            &mut remembered,
+            &mut known,
         );
         assert_eq!(slots, ["one".to_owned(), "two".to_owned()].into());
         // The process exited and its entry is gone: the slot it named.
@@ -1406,9 +1574,151 @@ mod tests {
             &registry,
             &worktrees,
             &discovered,
-            &mut remembered,
+            &mut known,
         );
         assert_eq!(slots, ["two".to_owned()].into());
+
+        // After `/clear` the conversation is one discovery has not seen: the
+        // snapshot names the one it replaced, or only its process, whose
+        // registry entry names the checkout through a symlink.
+        let cleared = hooks.join("conv-2.json");
+        std::fs::write(
+            &cleared,
+            r#"{"sessionId":"conv-2","pid":43,"previousSessionId":"conv-1"}"#,
+        )
+        .unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut three = row("three");
+        three.worktree.target.path = real.to_string_lossy().into_owned();
+        let worktrees = [row("one"), row("two"), three];
+        std::fs::write(
+            registry.join("44.json"),
+            serde_json::json!({"pid": 44, "cwd": link.join("sub")}).to_string(),
+        )
+        .unwrap();
+        let resumed = hooks.join("conv-3.json");
+        std::fs::write(&resumed, r#"{"sessionId":"conv-3","pid":44}"#).unwrap();
+        for (path, slot) in [(cleared, "one"), (resumed, "three")] {
+            assert_eq!(
+                changed_slots(
+                    &[path].into(),
+                    &registry,
+                    &worktrees,
+                    &discovered,
+                    &mut known
+                ),
+                [slot.to_owned()].into()
+            );
+        }
+        // A registry entry for a checkout wt does not manage asks for nothing.
+        let stranger = registry.join("45.json");
+        std::fs::write(&stranger, r#"{"pid":45,"cwd":"/elsewhere"}"#).unwrap();
+        assert!(
+            changed_slots(
+                &[stranger.clone()].into(),
+                &registry,
+                &worktrees,
+                &discovered,
+                &mut known
+            )
+            .is_empty()
+        );
+        assert!(known.unmapped.contains(&stranger));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_files_ask_for_a_slot_at_most_once_a_second() {
+        let mut asks = FileAsks::default();
+        let start = tokio::time::Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(asks.ask("one".into(), at(0)));
+        assert!(asks.ask("two".into(), at(100)));
+        // A working session's hooks write on every tool call.
+        for ms in (50..1000).step_by(50) {
+            assert!(!asks.ask("one".into(), at(ms)));
+        }
+        assert_eq!(asks.next_due(), Some(at(1000)));
+        assert!(asks.due(at(999)).is_empty());
+        assert_eq!(asks.due(at(1000)), ["one"]);
+        assert_eq!(asks.next_due(), None);
+        // Asked again at 1000, so a write at 1500 waits until 2000.
+        assert!(!asks.ask("one".into(), at(1500)));
+        assert_eq!(asks.next_due(), Some(at(2000)));
+        // A quiet slot is asked for at once.
+        assert!(asks.ask("two".into(), at(1500)));
+    }
+
+    /// The watcher's CPU with 60 registry entries and 200 hook snapshots
+    /// while 5 sessions work. A measurement, not a check: run with
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement"]
+    fn session_file_watch_cpu() {
+        fn cpu_ms() -> u64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "time=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let (minutes, seconds) = text.trim().rsplit_once(':').unwrap();
+            let minutes = minutes.rsplit(':').next().unwrap().parse::<f64>().unwrap();
+            ((minutes * 60.0 + seconds.parse::<f64>().unwrap()) * 1000.0) as u64
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("sessions");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::create_dir_all(&hooks).unwrap();
+        for pid in 0..60 {
+            std::fs::write(registry.join(format!("{pid}.json")), "{}").unwrap();
+        }
+        for id in 0..200 {
+            std::fs::write(hooks.join(format!("conv-{id}.json")), "{}").unwrap();
+        }
+        let phase = |watch: bool| {
+            let cancel = CancellationToken::new();
+            let files = watch.then(|| {
+                SessionFiles::watch(
+                    cancel.clone(),
+                    registry.clone(),
+                    hooks.clone(),
+                    SESSION_FILE_TICK,
+                )
+            });
+            let before = cpu_ms();
+            let started = std::time::Instant::now();
+            let mut n = 0u64;
+            // Five working sessions: a hook write each every 50 ms, a
+            // registry write each every 500 ms.
+            while started.elapsed() < Duration::from_secs(10) {
+                for session in 0..5 {
+                    std::fs::write(hooks.join(format!("conv-{session}.json")), n.to_string())
+                        .unwrap();
+                    if n.is_multiple_of(10) {
+                        std::fs::write(registry.join(format!("{session}.json")), n.to_string())
+                            .unwrap();
+                    }
+                }
+                n += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let used = cpu_ms() - before;
+            if let Some(files) = files {
+                assert!(!files.take().is_empty());
+            }
+            cancel.cancel();
+            used
+        };
+        let writers = phase(false);
+        let watched = phase(true);
+        println!(
+            "10 s: writers alone {writers} ms CPU, with the watcher {watched} ms; the watcher about {} ms ({:.2}% of a core)",
+            watched.saturating_sub(writers),
+            watched.saturating_sub(writers) as f64 / 100.0
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1433,6 +1743,10 @@ mod tests {
         for write in 0..200 {
             std::fs::write(registry.join("1.json"), format!("{{\"n\":{write}}}")).unwrap();
             std::fs::write(hooks.join("conv.json"), format!("{{\"n\":{write}}}")).unwrap();
+            // What the hooks write beside a snapshot is not a change to it.
+            for other in ["pid-7.json", "conv.lock", "conv.7.tmp", "conv.json.tmp"] {
+                std::fs::write(hooks.join(other), format!("{write}")).unwrap();
+            }
         }
         tokio::time::timeout(Duration::from_secs(2), files.notify.notified())
             .await

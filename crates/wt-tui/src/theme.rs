@@ -49,6 +49,16 @@ pub(crate) const PI_ALT: Color = rgb(0xf0a4c2);
 /// Lime, the violet complement, so OpenCode `working` reads as its own hue.
 pub(crate) const OPENCODE_ALT: Color = rgb(0x9ccf6e);
 
+// Agent session states. Each is its family's hue (purple needs you, teal will
+// wake by itself, yellow stopped, steel-white unknown, dim not running) tuned
+// so every pair, with each harness's working and finished colours, is at
+// least 25 apart (CIE76 on BG): one glyph's colour must name its state.
+pub(crate) const SESSION_NEEDS: Color = rgb(0x9c76ad);
+pub(crate) const SESSION_PENDING: Color = rgb(0x52835e);
+pub(crate) const SESSION_ERRORED: Color = rgb(0xd3b38b);
+pub(crate) const SESSION_UNKNOWN: Color = rgb(0xf8efe8);
+pub(crate) const SESSION_EXITED: Color = rgb(0x686f72);
+
 pub(crate) fn fg(color: Color) -> Style {
     Style::new().fg(color)
 }

@@ -512,18 +512,24 @@ forever. Empty passes retain the confirmed inputs' observation stamp instead of
 claiming a new external read. Manual refresh and the backstop enter this same
 confirmed-input path. A thread looks at Claude Code's registry
 (`~/.claude/sessions`) and wt's hook snapshots (`<cache>/claude-hooks/state`,
-`wt_harness::claude_hooks::hook_state_dir`) every 250 ms; a changed file asks
-discovery for just the slot it names (a registry entry by its `cwd`, a gone
-one by the slot it last named, a hook snapshot by the conversation the last
-discovery tied to a slot), and changes gathered while a pass runs are taken
-together at its end, so a Claude session's state reaches the board in about a
-second rather than the 30 s backstop. The board fills each session's typed
+`wt_harness::claude_hooks::hook_state_dir`) every 250 ms: the `*.json`
+entries and snapshots only (not the hooks' `pid-*.json` links, locks or
+temporary files), at most 512 per directory by name. A changed file asks
+discovery for just the slot it names (a registry entry by the checkout holding
+its canonical `cwd`, a gone one by the slot it last named, a hook snapshot by
+the conversation the last discovery tied to a slot, else by the conversation
+it replaced or its process's registry entry), at most once a second per slot,
+and changes gathered while a pass runs are taken together at its end, so a
+Claude session's state reaches the board in about a second rather than the
+30 s backstop. A registry entry that names no slot is logged once. The board fills each session's typed
 `SessionState` from the harness, with its own overrides as typed variants:
 inputs not current read `unknown` (not read, source restored), an unproven
 Codex, OpenCode or Pi slot `unknown` (unproven), and a reading taken while a
 process ran, now that tmux shows it gone, `unknown` (not read) until the read
-after its exit; attachment comes from tmux. Automations count a live session
-busy by `SessionState::busy`.
+after its exit; attachment comes from tmux. Automations hold a fire on a live
+session by `SessionState::automation_hold` (worktree-touching fires) or
+`SessionState::input_hold` (fires that only type into it); see
+[automations.md](automations.md#dispatch-pipeline).
 
 **Optimistic changes.** `wt_runtime::Pending<T, M: Mutation<T>>` is the only
 optimistic engine. It never writes, so it cannot retry. An entry is *in flight*

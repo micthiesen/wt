@@ -664,7 +664,7 @@ mod tests {
         );
         assert_eq!(
             session_row_label(HarnessId::Codex, "abc", &state(None, true), true),
-            "Codex / abc · state unknown"
+            "Codex / abc · state not read yet"
         );
         assert_eq!(
             session_row_label(HarnessId::Opencode, "abc", &state(None, false), false),

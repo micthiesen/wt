@@ -888,8 +888,8 @@ mod tests {
         let mut model = Model::default();
         for (state, color) in [
             ("working", theme::CODEX_ALT),
-            ("asking", theme::INFO),
-            ("unknown", theme::ACCENT_ALT),
+            ("asking", theme::SESSION_NEEDS),
+            ("unknown", theme::SESSION_UNKNOWN),
         ] {
             model.board = Arc::new(Board {
                 live_slots: [(
@@ -950,7 +950,7 @@ mod tests {
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
         assert_eq!(text, "87% [m]  [.]  [,] ");
         assert_eq!(spans[0].style.fg, Some(theme::ERR));
-        assert_eq!(spans[2].style.fg, Some(theme::INFO));
+        assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
     }
 
     #[test]

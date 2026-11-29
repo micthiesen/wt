@@ -1241,7 +1241,18 @@ fn option_for(
     live: Option<&wt_tmux::SessionInfo>,
 ) -> SessionMenuEntry {
     let is_live = live.is_some();
-    let session_state = wt_harness::session_state_of(&session.extras);
+    // The same overrides the board applies: the discovery just read, the
+    // inventory current as given.
+    let session_state = crate::session_overrides::observed_state(
+        &session,
+        crate::session_overrides::SessionEvidence {
+            inputs_ready: true,
+            identity_unproven: false,
+            tmux_gone: !is_live,
+            tmux_live: is_live,
+            attached: live.is_some_and(|slot| slot.attached_clients > 0),
+        },
+    );
     SessionMenuEntry {
         selection: SessionSelection {
             key,
@@ -1693,7 +1704,7 @@ mod tests {
         );
         register(&launched, "busy");
         assert_eq!(close(&shown, Finished).await, kept("working"));
-        // A foreground command such as `wt wait`: Claude Code says `shell`.
+        // A background command still running after the turn: `shell`.
         register(&launched, "shell");
         assert_eq!(
             close(&shown, Finished).await,
@@ -1758,7 +1769,8 @@ mod tests {
             close(&shown, Finished).await,
             kept("may have a scheduled wake; launched without wt's hooks")
         );
-        std::fs::remove_file(&transcript).unwrap();
+        // A conversation read whole with no scheduling tool use proves none.
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
         let hooks = wt_harness::claude_hooks::hook_state_dir(&fixture.ctx.config.paths.cache_root);
         let stop = |crons: serde_json::Value| {
             wt_harness::claude_hooks::record(
@@ -1832,6 +1844,10 @@ mod tests {
             .unwrap();
         let pane_pid = agent_in(&bg).await;
         let bg_id = wt_harness::claude_session_id(&cwd, Some("bg"));
+        // Its conversation, read whole, scheduled nothing.
+        let bg_transcript = wt_harness::session_jsonl_path(&fixture.ctx.home, &cwd, &bg_id);
+        std::fs::create_dir_all(bg_transcript.parent().unwrap()).unwrap();
+        std::fs::write(&bg_transcript, "{\"type\":\"user\"}\n").unwrap();
         std::fs::write(
             registry.join(format!("{pane_pid}.json")),
             serde_json::json!({"pid": pane_pid, "sessionId": bg_id, "cwd": cwd,
@@ -1945,6 +1961,9 @@ mod tests {
             .unwrap();
         let srv_pid = agent_in(&srv).await;
         let srv_id = wt_harness::claude_session_id(&cwd, Some("srv"));
+        let srv_transcript = wt_harness::session_jsonl_path(&fixture.ctx.home, &cwd, &srv_id);
+        std::fs::create_dir_all(srv_transcript.parent().unwrap()).unwrap();
+        std::fs::write(&srv_transcript, "{\"type\":\"user\"}\n").unwrap();
         std::fs::write(
             registry.join(format!("{srv_pid}.json")),
             serde_json::json!({"pid": srv_pid, "sessionId": srv_id, "cwd": cwd,
@@ -2265,6 +2284,14 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         }
         let pane = agent_pid.expect("a claude process under the pane");
+        // Its conversation, read whole, scheduled nothing.
+        let transcript = wt_harness::session_jsonl_path(
+            &fixture.ctx.home,
+            &cwd,
+            &wt_harness::claude_session_id(&cwd, None),
+        );
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
         let registry = fixture.ctx.home.join(".claude").join("sessions");
         std::fs::create_dir_all(&registry).unwrap();
         let register = |status: &str| {

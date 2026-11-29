@@ -53,7 +53,13 @@ const AWAIT_RUN_MAX_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct WorktreeQuiescence {
     pub locked: bool,
     pub action_running: bool,
+    /// A live session holds the automations that need it quiet
+    /// (`SessionState::automation_hold`); `session_hold` says why.
     pub session_busy: bool,
+    pub session_hold: Option<wt_core::session_state::AutomationHold>,
+    /// A live session holds the automations that only type into it
+    /// (`SessionState::input_hold`).
+    pub input_hold: Option<wt_core::session_state::AutomationHold>,
     /// Wall-clock time of the latest edit in the worktree, if known.
     pub last_edit_at_ms: Option<i64>,
 }
@@ -1206,12 +1212,12 @@ impl AutomationEngine {
                 self.waiting.insert(id, "its cooldown".into());
                 continue;
             }
+            let gate = session_gate(&fire, manager_run, breaker_exempt, audience);
             if input.now_ms < intent.settle_at_ms {
                 let reason = match self.deferrals.get(&id) {
                     Some(deferral) => format!("a re-check: {}", deferral.reason),
                     None => {
-                        let exempt = breaker_exempt && !is_wake(&fire);
-                        if exempt || quiesce_block_reason(&fire, &input).is_none() {
+                        if quiesce_block(&fire, gate, &input).is_none() {
                             self.settling.insert(id.clone());
                         }
                         "its settle delay".into()
@@ -1221,9 +1227,10 @@ impl AutomationEngine {
                 continue;
             }
 
-            // A wake is a prompt into a session and waits for it like one.
-            let quiesce_exempt = breaker_exempt && !is_wake(&fire);
-            if !quiesce_exempt && let Some(reason) = quiesce_block_reason(&fire, &input) {
+            if let Some(Block { reason, unresolved }) = quiesce_block(&fire, gate, &input) {
+                if unresolved {
+                    self.engine_held.insert(id.clone());
+                }
                 if rule.busy == AutomationBusyPolicy::Skip {
                     self.ledger
                         .mark_skipped(
@@ -2023,33 +2030,101 @@ fn dispatch_kind(fire: &AutomationFire, audience: wt_automations::ActionAudience
     }
 }
 
-fn quiesce_block_reason(fire: &AutomationFire, input: &AutomationPassInput<'_>) -> Option<String> {
+/// What a fire waits for in the worktrees it names.
+///
+/// | fire | waits for |
+/// |------|-----------|
+/// | a watch's wake, wt's wake for a due check | `Input` |
+/// | a rule whose action prompts the worktree's session | `Input` |
+/// | a manager prompt, notify, close-issue, delete-branch, a watch's other actions, any other branch-advanced, stage-deployed or MCP-event rule, a run with frozen variables | `None` |
+/// | any other rule: a shell action, a headless run, restack, clean, another builtin | `Quiet` |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionGate {
+    /// Nothing: the fire neither touches the worktree nor types into it.
+    None,
+    /// A session that takes typed input. Claude Code queues a prompt behind
+    /// a turn, a loop, a scheduled wake and background work, so only a
+    /// question, a session not yet started or an unknown state holds it.
+    Input,
+    /// A worktree nobody is changing: no wt operation, lock, action, recent
+    /// edit or session at work (`SessionState::automation_hold`).
+    Quiet,
+}
+
+fn session_gate(
+    fire: &AutomationFire,
+    manager_run: bool,
+    breaker_exempt: bool,
+    audience: wt_automations::ActionAudience,
+) -> SessionGate {
+    if is_wake(fire) || (audience == wt_automations::ActionAudience::Session && !manager_run) {
+        SessionGate::Input
+    } else if breaker_exempt {
+        SessionGate::None
+    } else {
+        SessionGate::Quiet
+    }
+}
+
+struct Block {
+    reason: String,
+    /// Nothing wt can see will end the wait, so it is told after an hour.
+    unresolved: bool,
+}
+
+fn quiesce_block(
+    fire: &AutomationFire,
+    gate: SessionGate,
+    input: &AutomationPassInput<'_>,
+) -> Option<Block> {
+    let resolved = |reason: String| {
+        Some(Block {
+            reason,
+            unresolved: false,
+        })
+    };
+    if gate == SessionGate::None {
+        return None;
+    }
     let settle_ms = duration_ms(fire.rule.settle_seconds);
     for slug in &fire.quiesce_slugs {
         let Some(row) = input.rows.iter().find(|row| row.slug == *slug) else {
             continue;
         };
         if row.archived {
-            return Some(format!("{slug} is being cleaned up"));
+            return resolved(format!("{slug} is being cleaned up"));
         }
         let state = input.quiescence.get(slug).copied().unwrap_or_default();
         if row.busy {
-            return Some(format!("{slug} is busy"));
+            return resolved(format!("{slug} is busy"));
         }
         if state.locked {
-            return Some(format!("{slug} is locked"));
+            return resolved(format!("{slug} is locked"));
         }
         if state.action_running {
-            return Some(format!("action running on {slug}"));
+            return resolved(format!("action running on {slug}"));
+        }
+        let hold = match gate {
+            SessionGate::Input => state.input_hold,
+            _ => state.session_hold,
+        };
+        if let Some(hold) = hold {
+            return Some(Block {
+                reason: format!("session on {slug}: {}", hold.reason.text()),
+                unresolved: hold.unresolved,
+            });
+        }
+        if gate == SessionGate::Input {
+            continue;
         }
         if state.session_busy {
-            return Some(format!("session busy on {slug}"));
+            return resolved(format!("session busy on {slug}"));
         }
         if state
             .last_edit_at_ms
             .is_some_and(|at| input.now_ms.saturating_sub(at) < settle_ms)
         {
-            return Some(format!("recent edits in {slug}"));
+            return resolved(format!("recent edits in {slug}"));
         }
     }
     None
@@ -3089,11 +3164,18 @@ mod tests {
         }
     }
 
+    /// A session asking a question: it holds wakes as well as rules.
     fn busy_session() -> BTreeMap<String, WorktreeQuiescence> {
+        let asking = Some(wt_core::session_state::AutomationHold {
+            reason: wt_core::session_state::KeptReason::AwaitingUser,
+            unresolved: false,
+        });
         BTreeMap::from([(
             "worktree".to_owned(),
             WorktreeQuiescence {
                 session_busy: true,
+                session_hold: asking,
+                input_hold: asking,
                 ..WorktreeQuiescence::default()
             },
         )])
@@ -3201,7 +3283,11 @@ mod tests {
                 queued[0].detail.as_str(),
                 queued[0].waiting_for.as_str()
             ),
-            ("watch", "wake: 17:00 today", "session busy on worktree")
+            (
+                "watch",
+                "wake: 17:00 today",
+                "session on worktree: waiting on a question or approval"
+            )
         );
 
         let cleared = engine
@@ -3538,7 +3624,7 @@ mod tests {
             (
                 "check",
                 "verify in staging: 1. open the page",
-                "session busy on worktree"
+                "session on worktree: waiting on a question or approval"
             )
         );
         let cleared = engine
@@ -3816,7 +3902,10 @@ mod tests {
             .await
             .unwrap();
         assert!(tick.claims.is_empty());
-        assert_eq!(engine.queued()[0].waiting_for, "session busy on worktree");
+        assert_eq!(
+            engine.queued()[0].waiting_for,
+            "session on worktree: waiting on a question or approval"
+        );
 
         let idle = BTreeMap::new();
         let tick = engine
@@ -4511,6 +4600,90 @@ mod tests {
         assert_eq!(
             told[0].text,
             "auto test: still waiting after 121 min: action requirements to be evaluated"
+        );
+    }
+
+    /// Claude Code queues a prompt behind a loop, so a session with a
+    /// recurring wake still takes `wt wake merged`. A shell action waits for
+    /// the loop, which nothing wt sees will end, and that is told once after
+    /// an hour.
+    #[tokio::test]
+    async fn a_looping_session_takes_its_wake_and_holds_a_shell_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [rule("custom-action", 0.0)];
+        let rows = [row()];
+        let context = watching(vec![met("aaaaaa", &[(WatchAction::Wake, "merged")])]);
+        let quiescence = BTreeMap::from([(
+            "worktree".to_owned(),
+            WorktreeQuiescence {
+                session_busy: true,
+                session_hold: Some(wt_core::session_state::AutomationHold {
+                    reason: wt_core::session_state::KeptReason::Scheduled,
+                    unresolved: true,
+                }),
+                input_hold: None,
+                ..WorktreeQuiescence::default()
+            },
+        )]);
+        let ready = BTreeMap::from([("test|worktree".into(), RequirementState::Ready)]);
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+
+        let tick = engine
+            .tick(input(
+                &rules,
+                &rows,
+                &context,
+                &ready,
+                &quiescence,
+                &activity,
+                start,
+            ))
+            .await
+            .unwrap();
+        let wakes: Vec<_> = tick
+            .claims
+            .iter()
+            .filter_map(|claim| claim.fire().watch.clone())
+            .collect();
+        assert_eq!(wakes.len(), 1, "{:?}", engine.queued());
+        assert_eq!(wakes[0].action, WatchAction::Wake);
+        for claim in &tick.claims {
+            engine.finish(claim, DONE, start).await.unwrap();
+        }
+        let queued = engine.queued();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued[0].waiting_for,
+            "session on worktree: has a scheduled wake"
+        );
+
+        for at in [
+            start + DEFER_REPORT_AFTER_MS,
+            start + 2 * DEFER_REPORT_AFTER_MS,
+        ] {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &ready,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            assert!(tick.claims.is_empty());
+        }
+        let told = engine.take_long_waits();
+        assert_eq!(
+            told.iter()
+                .map(|wait| wait.text.as_str())
+                .collect::<Vec<_>>(),
+            ["auto test: still waiting after 60 min: session on worktree: has a scheduled wake"]
         );
     }
 

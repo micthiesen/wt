@@ -142,6 +142,37 @@ fn prepare_launch(
     Ok((command, plan.executable))
 }
 
+/// The first argument of the Claude Code hook recorder (`wt _claude-hook`).
+pub const CLAUDE_HOOK_COMMAND: &str = "_claude-hook";
+
+/// The build a Claude Code hook runs, chosen without waiting: no install
+/// lock (the state file is replaced whole, so an unlocked read sees one
+/// version or the other), no boot probe (the hook is config-free and a
+/// failed one only misses an event), and never an unconfirmed candidate.
+/// `None` when no build can be chosen; the hook then does nothing. A hook
+/// runs synchronously on an agent's tool calls, so `wt update` holding the
+/// lock must never stall it.
+pub fn hook_command(paths: &InstallPaths, user_args: &[OsString]) -> Option<Command> {
+    let state = StateStore::new(paths.clone()).load().ok()?;
+    let version = match &state.pending_boot {
+        Some(pending) if state.current.as_ref() == Some(&pending.candidate) => {
+            pending.fallback.clone().or_else(|| state.last_good.clone())
+        }
+        _ => state.current.clone().or_else(|| state.last_good.clone()),
+    }?;
+    let executable = paths.app_binary(&version);
+    let mut command = Command::new(&executable);
+    command
+        .env(INSTALL_ROOT_ENV, paths.root())
+        .env(INSTALL_VERSION_ENV, version.release_version())
+        .env(BUILD_ID_ENV, version.build_id())
+        .env(LAUNCHED_BUILD_ID_ENV, version.build_id())
+        .env(TARGET_ENV, version.target())
+        .env_remove(BOOT_ATTEMPT_TOKEN_ENV)
+        .args(user_args);
+    Some(command)
+}
+
 fn load_snapshot(store: &StateStore) -> Result<InstallState, LaunchError> {
     let _lock = store.lock_wait(Duration::from_secs(3))?;
     Ok(store.load()?)
@@ -261,6 +292,43 @@ mod tests {
         );
         fs::write(path, script).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A Claude Code hook runs the confirmed build without a probe or the
+    /// install lock: an update holding the lock never stalls it, and an
+    /// unconfirmed candidate never receives it.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_runs_the_confirmed_build_without_waiting_for_the_lock() {
+        let temp = tempdir().unwrap();
+        let paths = InstallPaths::new(temp.path().join("install")).unwrap();
+        let good = VersionId::new("v1", "deadbeef", "x86_64-unknown-linux-gnu").unwrap();
+        let candidate = VersionId::new("v2", "01234567", "x86_64-unknown-linux-gnu").unwrap();
+        let store = StateStore::new(paths.clone());
+        let mut state = InstallState::new(Channel::Stable);
+        state.current = Some(candidate.clone());
+        state.last_good = Some(good.clone());
+        state.pending_boot = Some(PendingBoot {
+            candidate: candidate.clone(),
+            fallback: Some(good.clone()),
+            attempt_token: "t".into(),
+            started_unix: 1,
+        });
+        store.save(&state).unwrap();
+        let _held = store.lock().unwrap();
+        let started = std::time::Instant::now();
+        let command = hook_command(&paths, &[CLAUDE_HOOK_COMMAND.into()]).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(command.get_program(), paths.app_binary(&good).as_os_str());
+        state.pending_boot = None;
+        state.current = Some(candidate.clone());
+        drop(_held);
+        store.save(&state).unwrap();
+        let command = hook_command(&paths, &[CLAUDE_HOOK_COMMAND.into()]).unwrap();
+        assert_eq!(
+            command.get_program(),
+            paths.app_binary(&candidate).as_os_str()
+        );
     }
 
     #[cfg(unix)]

@@ -23,6 +23,8 @@ struct Replay {
     ended: Option<String>,
     conversation: u32,
     transcript: Vec<Value>,
+    /// The checkout keeps durable scheduled tasks a start may restore.
+    tasks_restorable: bool,
     dir: tempfile::TempDir,
 }
 
@@ -34,6 +36,7 @@ impl Replay {
             ended: None,
             conversation: 0,
             transcript: Vec::new(),
+            tasks_restorable: false,
             dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -58,6 +61,10 @@ impl Replay {
                     if let Some(status) = change.get("status").and_then(Value::as_str) {
                         entry.status = status_of(status);
                     }
+                    // Claude Code stamps every status change.
+                    entry
+                        .extra
+                        .insert("statusUpdatedAt".into(), step["t"].clone());
                     if let Some(waiting) = change.get("waitingFor") {
                         entry.waiting_for = waiting.as_str().map(str::to_owned);
                     }
@@ -95,6 +102,7 @@ impl Replay {
                 &event,
                 step["t"].as_i64().unwrap_or(0),
                 self.ended.as_deref(),
+                self.tasks_restorable,
             );
             if name == "SessionEnd" {
                 self.ended = Some(id.clone());
@@ -142,7 +150,6 @@ impl Replay {
             self.hooks.as_ref(),
             tmux_live,
             &tail,
-            0,
         )
     }
 }
@@ -404,9 +411,12 @@ fn an_api_error_is_errored_and_kept() {
 /// closable. Before this, it was kept until a turn stopped again.
 #[test]
 fn an_interrupted_turn_keeps_the_last_stops_pending_work() {
-    let started = json!({"t": 1, "hook": {"hook_event_name": "SessionStart", "source": "startup"}});
+    // A turn that stopped first, so the last stop's pending is known.
+    let started = steps("b_text_turn");
     let mut replay = Replay::new(true);
-    replay.step(&started, true);
+    for step in &started {
+        replay.step(step, true);
+    }
     for step in steps("l_esc_interrupt") {
         replay.step(&step, true);
     }
@@ -416,7 +426,9 @@ fn an_interrupted_turn_keeps_the_last_stops_pending_work() {
     assert!(state.closable() && state.restackable(), "{state:?}");
     // The same interrupt after the turn created a cron: a scheduled wake.
     let mut replay = Replay::new(true);
-    replay.step(&started, true);
+    for step in &started {
+        replay.step(step, true);
+    }
     for step in steps("l_esc_interrupt") {
         replay.step(&step, true);
         if step["hook"]["tool_name"] == "Bash" {
@@ -518,22 +530,106 @@ fn a_text_turn_finishes_closable() {
     assert!(states.last().unwrap().closable());
 }
 
-/// A session wt just launched has had no turn: nothing pending, closable.
-/// One that resumed may have its crons restored: not known until a turn
-/// stops.
+/// A fresh start has nothing pending, so a session launched and never
+/// prompted closes. Not so when the checkout keeps durable scheduled tasks
+/// a start may restore, or after a resume, which may bring back crons:
+/// what is pending is known only at the first stop.
 #[test]
-fn a_fresh_start_has_nothing_pending_and_a_resume_is_not_known() {
+fn a_fresh_start_is_quiet_and_a_resume_is_not_known() {
     let fresh = replay("a_started_before_prompt", true, true);
     assert!(fresh.last().unwrap().closable(), "{fresh:?}");
+    let mut restorable = Replay::new(true);
+    restorable.tasks_restorable = true;
+    for step in steps("a_started_before_prompt") {
+        restorable.step(&step, true);
+    }
+    assert!(!restorable.state(true).closable());
     let mut resumed = Replay::new(true);
     resumed.step(
         &json!({"t": 1, "hook": {"hook_event_name": "SessionStart", "source": "resume"}}),
         true,
     );
-    // The resume starts the next conversation's snapshot.
     resumed.conversation = 1;
     resumed.registry.as_mut().unwrap().session_id = "s1".into();
     assert!(!resumed.state(true).closable());
+}
+
+/// Between the prompt and the registry turning busy (50 to 100 ms in the
+/// lab) a turn has just started: working, not finished or interrupted.
+#[test]
+fn a_turn_that_just_started_is_working() {
+    let mut replay = Replay::new(true);
+    for step in steps("b_text_turn") {
+        let prompt = step["hook"]["hook_event_name"] == "UserPromptSubmit";
+        replay.step(&step, true);
+        if prompt {
+            let state = replay.state(true);
+            assert_eq!(state.list_state(), ListState::Working, "{state:?}");
+            assert!(!state.closable());
+            return;
+        }
+    }
+    panic!("no prompt in the capture");
+}
+
+/// A rate limit auto-continues when it resets: never quiet, never
+/// closable, with or without hooks.
+#[test]
+fn a_rate_limited_turn_may_resume_by_itself() {
+    let mut replay = Replay::new(true);
+    for step in steps("b_text_turn") {
+        replay.step(&step, true);
+    }
+    for step in [
+        json!({"t": 3000, "hook": {"hook_event_name": "UserPromptSubmit"}}),
+        json!({"t": 3050, "registry": {"op": "change", "status": "busy"}}),
+        json!({"t": 3400, "hook": {"hook_event_name": "StopFailure", "error": "rate_limit"}}),
+        json!({"t": 3450, "registry": {"op": "change", "status": "idle"}}),
+    ] {
+        replay.step(&step, true);
+    }
+    let state = replay.state(true);
+    assert_eq!(
+        state.activity,
+        Activity::Errored {
+            error: ErrorKind::RateLimit
+        }
+    );
+    assert!(
+        !state.closable() && !state.restackable() && state.busy(),
+        "{state:?}"
+    );
+    // Without hooks the transcript's rate-limit record says the same.
+    let mut hookless = Replay::new(true);
+    hookless
+        .transcript
+        .push(json!({"type": "user", "message": {"content": [{"type": "text", "text": "x"}]}}));
+    hookless.transcript.push(json!({"type": "assistant", "isApiErrorMessage": true,
+        "apiErrorType": "rate_limit_error", "message": {"stop_reason": "stop_sequence", "content": []}}));
+    let state = hookless.state(true);
+    assert!(!state.restackable() && state.busy(), "{state:?}");
+}
+
+/// A recorder that stopped running leaves a snapshot that no longer says
+/// what is pending: a registry change well after its last event is doubt.
+#[test]
+fn a_snapshot_older_than_the_registry_proves_nothing() {
+    let mut replay = Replay::new(true);
+    for step in steps("b_text_turn") {
+        replay.step(&step, true);
+    }
+    assert!(replay.state(true).closable());
+    // A turn ran and ended with no hook recorded.
+    replay.step(
+        &json!({"t": 60000, "registry": {"op": "change", "status": "busy"}}),
+        true,
+    );
+    replay.step(
+        &json!({"t": 70000, "registry": {"op": "change", "status": "idle"}}),
+        true,
+    );
+    let state = replay.state(true);
+    assert!(!state.closable() && !state.restackable(), "{state:?}");
 }
 
 /// The scenarios where the classification before the hook recorder was

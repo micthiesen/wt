@@ -253,17 +253,40 @@ pub const SCHEDULING_SCAN_LIMIT: u64 = 64 * 1024 * 1024;
 /// It proves absence and nothing else. Results are kept per file length
 /// and modification time.
 pub fn scan_scheduling(path: &Path) -> SchedulingScan {
+    let mut found = scan_one(path);
+    // Crons a subagent creates belong to the session it runs in (its
+    // `SubagentStop` lists them as the parent's), so its transcript counts.
+    let subagents = path.with_extension("").join("subagents");
+    if let Ok(entries) = std::fs::read_dir(&subagents) {
+        for entry in entries.flatten().take(256) {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                found = match (found, scan_one(&path)) {
+                    (SchedulingScan::Present, _) | (_, SchedulingScan::Present) => {
+                        SchedulingScan::Present
+                    }
+                    (SchedulingScan::Unreadable, _) | (_, SchedulingScan::Unreadable) => {
+                        SchedulingScan::Unreadable
+                    }
+                    _ => SchedulingScan::Absent,
+                };
+            }
+        }
+    }
+    found
+}
+
+fn scan_one(path: &Path) -> SchedulingScan {
     use std::sync::Mutex;
     type Key = (PathBuf, u64, Option<std::time::SystemTime>);
     static CACHE: Mutex<Vec<(Key, SchedulingScan)>> = Mutex::new(Vec::new());
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        // No transcript yet: the conversation has had no prompt, so it
-        // scheduled nothing.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return SchedulingScan::Absent;
-        }
-        Err(_) => return SchedulingScan::Unreadable,
+    // A missing file proves nothing: it may be the wrong path for this
+    // conversation. Only a session that never had a prompt loses by this.
+    let Ok(meta) = std::fs::metadata(path) else {
+        return SchedulingScan::Unreadable;
     };
     if !meta.is_file() || meta.len() > SCHEDULING_SCAN_LIMIT {
         return SchedulingScan::Unreadable;
@@ -294,10 +317,12 @@ pub fn scan_scheduling(path: &Path) -> SchedulingScan {
 /// [`scan_scheduling`] over a transcript's bytes.
 pub fn scheduling_in(bytes: &[u8]) -> SchedulingScan {
     let text = String::from_utf8_lossy(bytes);
-    // tool_use id -> whether it created a cron (true) or deleted one.
-    let mut creating: std::collections::HashMap<String, bool> = Default::default();
+    // CronCreate calls by tool_use id, and CronDelete calls with the cron
+    // they name: a delete counts once its result says it worked.
+    let mut creating: std::collections::HashSet<String> = Default::default();
+    let mut deleting: std::collections::HashMap<String, String> = Default::default();
     let mut live_crons: Vec<String> = Vec::new();
-    let mut deleting: Vec<String> = Vec::new();
+    let mut deleted: Vec<String> = Vec::new();
     let mut unmatched_creates = 0usize;
     for line in text.lines() {
         if ![
@@ -340,23 +365,29 @@ pub fn scheduling_in(bytes: &[u8]) -> SchedulingScan {
                     Some("CronCreate") => {
                         unmatched_creates += 1;
                         if let Some(id) = block.get("id").and_then(Value::as_str) {
-                            creating.insert(id.to_owned(), true);
+                            creating.insert(id.to_owned());
                         }
                     }
                     Some("CronDelete") => {
-                        if let Some(id) = block.pointer("/input/id").and_then(Value::as_str) {
-                            deleting.push(id.to_owned());
-                            live_crons.retain(|cron| cron != id);
+                        if let (Some(use_id), Some(cron)) = (
+                            block.get("id").and_then(Value::as_str),
+                            block.pointer("/input/id").and_then(Value::as_str),
+                        ) {
+                            deleting.insert(use_id.to_owned(), cron.to_owned());
                         }
                     }
                     _ => {}
                 },
                 Some("tool_result") => {
-                    let created = block
-                        .get("tool_use_id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| creating.remove(id))
-                        .is_some();
+                    let use_id = block.get("tool_use_id").and_then(Value::as_str);
+                    let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                    if let Some(cron) = use_id.and_then(|id| deleting.remove(id))
+                        && !failed
+                    {
+                        live_crons.retain(|live| *live != cron);
+                        deleted.push(cron);
+                    }
+                    let created = use_id.is_some_and(|id| creating.remove(id));
                     let cron = entry
                         .pointer("/toolUseResult/id")
                         .and_then(Value::as_str)
@@ -364,7 +395,7 @@ pub fn scheduling_in(bytes: &[u8]) -> SchedulingScan {
                     if created {
                         unmatched_creates = unmatched_creates.saturating_sub(1);
                         match cron {
-                            Some(cron) if !deleting.contains(&cron) => live_crons.push(cron),
+                            Some(cron) if !deleted.contains(&cron) => live_crons.push(cron),
                             Some(_) => {}
                             // Created, but which cron is not known.
                             None => return SchedulingScan::Present,
@@ -733,6 +764,13 @@ mod tests {
         );
         let delete = line(
             serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"CronDelete","input":{"id":"c1"}}]}}),
+        ) + &line(
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2"}]}}),
+        );
+        let failed_delete = line(
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"CronDelete","input":{"id":"c1"}}]}}),
+        ) + &line(
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","is_error":true}]}}),
         );
         let wakeup = line(
             serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"ScheduleWakeup","input":{}}]}}),
@@ -753,6 +791,11 @@ mod tests {
             scheduling_in(format!("{create}{created}{delete}").as_bytes()),
             SchedulingScan::Absent
         );
+        // A delete that failed or was denied leaves the cron.
+        assert_eq!(
+            scheduling_in(format!("{create}{created}{failed_delete}").as_bytes()),
+            SchedulingScan::Present
+        );
         assert_eq!(scheduling_in(wakeup.as_bytes()), SchedulingScan::Present);
         assert_eq!(scheduling_in(looped.as_bytes()), SchedulingScan::Present);
         assert_eq!(
@@ -760,10 +803,19 @@ mod tests {
             SchedulingScan::Unreadable
         );
         let tmp = tempdir().unwrap();
+        // A missing file is no proof: it may be the wrong path.
         assert_eq!(
             scan_scheduling(&tmp.path().join("none.jsonl")),
-            SchedulingScan::Absent
+            SchedulingScan::Unreadable
         );
+        // A subagent's cron counts for its session.
+        let main = tmp.path().join("s.jsonl");
+        fs::write(&main, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(scan_scheduling(&main), SchedulingScan::Absent);
+        let subagents = tmp.path().join("s").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(subagents.join("agent-a.jsonl"), &wakeup).unwrap();
+        assert_eq!(scan_scheduling(&main), SchedulingScan::Present);
     }
 
     #[test]

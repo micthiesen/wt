@@ -117,67 +117,75 @@ pub fn read_registry(sessions_dir: &Path) -> Vec<RegistrySession> {
         if session.pid == 0 || !pid_alive(session.pid) {
             continue;
         }
-        // A file left behind by a killed process names a pid another
-        // process may reuse: its recorded start time must still match.
-        if let Some(recorded) = session.extra.get("procStart").and_then(Value::as_str)
-            && !same_process_start(session.pid, recorded)
-        {
-            continue;
-        }
         sessions.push(session);
     }
     sessions
 }
 
-/// Whether the process `pid` started when `recorded` says, Claude Code's
-/// `procStart` (`ps -o lstart` text, local time, `Sun Nov 29 02:08:32
-/// 2026`). A start time that cannot be read or parsed is no evidence of
-/// reuse, so it passes.
-fn same_process_start(pid: u32, recorded: &str) -> bool {
-    match (process_start_epoch(pid), parse_lstart(recorded)) {
-        (Some(started), Some(recorded)) => (started - recorded).abs() <= 1,
-        _ => true,
+/// Whether the registry entry's recorded process start disagrees with the
+/// live process at its pid: a file left by a killed process whose pid
+/// another process took. Only a disagreement both sides prove counts; an
+/// unreadable or unparseable start is no evidence. Callers that decide
+/// from the entry (`C`, `S`) treat a mismatch as unknown and keep the
+/// session; finding, starting and messaging a slot never drop an entry
+/// for it.
+pub fn proc_start_mismatch(entry: &RegistrySession) -> bool {
+    let Some(recorded) = entry.extra.get("procStart").and_then(Value::as_str) else {
+        return false;
+    };
+    match (process_start_epoch(entry.pid), parse_proc_start(recorded)) {
+        // A second or two either way: the text has whole seconds, and the
+        // two clocks are read at different moments.
+        (Some(started), Some(recorded)) => (started - recorded).abs() > 2,
+        _ => false,
     }
 }
 
-/// `Sun Nov 29 02:08:32 2026` as epoch seconds in local time.
-fn parse_lstart(text: &str) -> Option<i64> {
+/// Claude Code's `procStart`: `ps -o lstart` text in UTC,
+/// `Thu Nov 26 16:05:05 2026`, as epoch seconds. The day may also come
+/// before the month (`Thu 26 Nov 16:05:05 2026`), as some `ps` locales
+/// print it. Anything else is `None`.
+pub fn parse_proc_start(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let parts = text.split_whitespace().collect::<Vec<_>>();
-    let [_, month, day, clock, year] = parts.as_slice() else {
+    let [_, first, second, clock, year] = parts.as_slice() else {
         return None;
     };
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| name == month)?;
-    let mut clock = clock.split(':').map(str::parse::<i32>);
+    let month_of = |word: &str| MONTHS.iter().position(|name| *name == word);
+    let (month, day) = match (month_of(first), month_of(second)) {
+        (Some(month), None) => (month, second.parse::<u32>().ok()?),
+        (None, Some(month)) => (month, first.parse::<u32>().ok()?),
+        _ => return None,
+    };
+    let mut clock = clock.split(':').map(str::parse::<i64>);
     let (Some(Ok(hour)), Some(Ok(minute)), Some(Ok(second)), None) =
         (clock.next(), clock.next(), clock.next(), clock.next())
     else {
         return None;
     };
-    #[cfg(unix)]
-    {
-        // SAFETY: an all-zero tm is valid input, and mktime only reads and
-        // normalizes it.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        tm.tm_year = year.parse::<i32>().ok()? - 1900;
-        tm.tm_mon = month as i32;
-        tm.tm_mday = day.parse().ok()?;
-        tm.tm_hour = hour;
-        tm.tm_min = minute;
-        tm.tm_sec = second;
-        tm.tm_isdst = -1;
-        // SAFETY: tm is a valid, initialized struct owned by this frame.
-        let epoch = unsafe { libc::mktime(&mut tm) };
-        (epoch != -1).then_some(epoch as i64)
+    let year = year.parse::<i64>().ok()?;
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (month, year, day, hour, minute, second);
-        None
-    }
+    Some(
+        days_from_civil(year, month as i64 + 1, i64::from(day)) * 86_400
+            + hour * 3600
+            + minute * 60
+            + second,
+    )
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+/// algorithm), so the parse needs no time zone.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// When the process `pid` started, epoch seconds.
@@ -262,7 +270,7 @@ pub fn live_entry_for<'a>(
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
+pub(super) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: kill with signal zero only probes a positive pid and does not
@@ -282,10 +290,44 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    /// A registry file left by a killed process whose pid a new process
-    /// took is not the new process's: its recorded start differs.
+    /// Claude Code writes `procStart` in UTC. A pair captured on a machine
+    /// in MST: the registry said "Thu Nov 26 16:05:05 2026" for a process
+    /// the OS says started at epoch 1795709105 (`ps -o lstart` with TZ=UTC
+    /// gave the same text; local `ps` gave 09:05:05). Reading it as local
+    /// time hid every live session.
     #[test]
-    fn a_reused_pid_is_not_a_live_session() {
+    fn proc_start_is_read_as_utc_whatever_the_zone() {
+        assert_eq!(
+            parse_proc_start("Thu Nov 26 16:05:05 2026"),
+            Some(1_795_709_105)
+        );
+        assert_eq!(
+            parse_proc_start("Thu 26 Nov 16:05:05 2026"),
+            Some(1_795_709_105)
+        );
+        assert_eq!(
+            parse_proc_start("Sun Nov 29 02:53:13 2026"),
+            Some(1_795_920_793)
+        );
+        assert_eq!(parse_proc_start("Thu Jan  1 00:00:00 1970"), Some(0));
+        assert_eq!(
+            parse_proc_start("Tue Feb 29 12:00:00 2028"),
+            Some(1_835_438_400)
+        );
+        for bad in [
+            "",
+            "1795709105",
+            "Thu Nov 26 16:05 2026",
+            "Thu Foo 26 16:05:05 2026",
+        ] {
+            assert_eq!(parse_proc_start(bad), None, "{bad}");
+        }
+    }
+
+    /// A stale entry whose pid another process took is flagged for the
+    /// deciders, never dropped: finding and messaging a slot keep it.
+    #[test]
+    fn a_reused_pid_is_flagged_and_still_listed() {
         let tmp = tempdir().unwrap();
         let entry = |proc_start: &str| {
             fs::write(
@@ -297,18 +339,32 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-            read_registry(tmp.path()).len()
+            let entries = read_registry(tmp.path());
+            assert_eq!(entries.len(), 1, "{proc_start}");
+            proc_start_mismatch(&entries[0])
         };
-        assert_eq!(entry("Mon Jan  1 00:00:00 2001"), 0);
-        // This test process's own start, in `ps -o lstart` form.
-        let lstart = std::process::Command::new("ps")
-            .args(["-o", "lstart=", "-p", &std::process::id().to_string()])
+        assert!(entry("Mon Jan  1 00:00:00 2001"));
+        let started = process_start_epoch(std::process::id()).unwrap();
+        // This process's own start, written the way Claude Code writes it.
+        let text = std::process::Command::new("date")
+            .args(["-u", "-r", &started.to_string(), "+%a %b %e %H:%M:%S %Y"])
             .env("LC_ALL", "C")
             .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            // GNU date takes `-d @<epoch>` instead of `-r`.
+            .or_else(|| {
+                std::process::Command::new("date")
+                    .args(["-u", "-d", &format!("@{started}"), "+%a %b %e %H:%M:%S %Y"])
+                    .env("LC_ALL", "C")
+                    .output()
+                    .ok()
+                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            })
             .unwrap();
-        let lstart = String::from_utf8_lossy(&lstart.stdout).trim().to_owned();
-        assert_eq!(entry(&lstart), 1, "{lstart}");
-        assert_eq!(entry("not a date"), 1);
+        assert!(!entry(&text), "{text}");
+        assert!(!entry("not a date"));
     }
 
     #[test]

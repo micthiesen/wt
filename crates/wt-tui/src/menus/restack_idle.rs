@@ -108,7 +108,7 @@ fn blocking(kept: KeptReason) -> String {
         KeptReason::Starting => "is still starting".into(),
         KeptReason::Background => "is running background work".into(),
         KeptReason::Scheduled => "has a scheduled wake".into(),
-        KeptReason::PendingUnknown(PendingUnknown::NoHooks) => kept.text().into(),
+        KeptReason::PendingUnknown(PendingUnknown::NoHooks) => super::idle::kept_text(kept).into(),
         KeptReason::PendingUnknown(_) => "has background work not known yet".into(),
         KeptReason::Queued => "has a queued message".into(),
         KeptReason::Errored => "stopped on an error".into(),
@@ -821,7 +821,7 @@ mod tests {
         };
         assert_eq!(
             blocks(typed(Activity::Finished, hookless)).as_deref(),
-            Some("solo: an agent may have a scheduled wake; launched without wt's hooks")
+            Some("solo: an agent may have a scheduled wake (launched without wt's hooks)")
         );
         let shell = Pending::Known(PendingWork {
             shells: 1,

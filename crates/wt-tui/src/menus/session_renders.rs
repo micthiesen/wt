@@ -14,14 +14,13 @@ use crate::{
 fn colour_name(color: ratatui::style::Color) -> &'static str {
     for (known, name) in [
         (theme::ACCENT, "cyan"),
-        (theme::INFO, "purple"),
-        (theme::TEAL, "teal"),
+        (theme::SESSION_NEEDS, "purple"),
+        (theme::SESSION_PENDING, "teal"),
         (theme::CLAUDE, "orange"),
-        (theme::WARN, "yellow"),
-        (theme::FG_MID, "light grey"),
-        (theme::ACCENT_ALT, "steel"),
+        (theme::SESSION_ERRORED, "yellow"),
+        (theme::SESSION_UNKNOWN, "near-white (not known yet)"),
         (theme::ERR, "red"),
-        (theme::FG_DIM, "dim"),
+        (theme::SESSION_EXITED, "dim"),
     ] {
         if known == color {
             return name;

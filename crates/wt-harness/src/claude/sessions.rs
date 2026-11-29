@@ -182,11 +182,6 @@ impl ClaudeHarness {
             })
             .collect();
         let hook_dir = super::hooks::hook_state_dir(&self.paths.cache_dir);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| {
-                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-            });
         let ids: Vec<_> = unique
             .iter()
             .map(|name| claude_session_id(&request.worktree_path, name.as_deref()))
@@ -235,7 +230,6 @@ impl ClaudeHarness {
                             entry.is_live,
                             tails.get(&entry.name),
                             &entry.name,
-                            now,
                         )
                     }
                 };
@@ -289,23 +283,38 @@ impl ClaudeHarness {
         tmux_live: bool,
         slot_tail: Option<&super::SessionTail>,
         name: &Option<String>,
-        now: i64,
     ) -> wt_core::SessionState {
         let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
-        let live_id = live.map_or(slot_id.as_str(), |entry| entry.session_id.as_str());
-        let path = session_jsonl_path(&self.paths.home, &request.worktree_path, live_id);
-        let mut tail = match slot_tail {
-            Some(tail) if live_id == slot_id => tail.clone(),
-            _ => read_session_tail(&path, name.clone()),
+        // The live conversation's transcript, found from Claude Code's own
+        // cwd and conversation id; the slot's own path otherwise.
+        let live_path = live.and_then(|entry| {
+            super::identity::locate_transcript(
+                &self.paths.config_dir,
+                Path::new(&entry.cwd),
+                &entry.session_id,
+            )
+        });
+        let mut tail = match (live, &live_path, slot_tail) {
+            (Some(entry), Some(path), _) if entry.session_id != slot_id => {
+                read_session_tail(path, name.clone())
+            }
+            (_, _, Some(tail)) => tail.clone(),
+            _ => read_session_tail(
+                &session_jsonl_path(&self.paths.home, &request.worktree_path, &slot_id),
+                name.clone(),
+            ),
         };
         let hooks = live.and_then(|entry| super::hooks::read_snapshot(hook_dir, &entry.session_id));
         if let Some(entry) = live
             && !super::state::has_hooks(Some(entry), hooks.as_ref())
             && entry.status == super::RegistryStatus::Idle
         {
-            tail.scheduling = Some(super::transcript::scan_scheduling(&path));
+            tail.scheduling = Some(super::state::hookless_scheduling(
+                entry,
+                live_path.as_deref(),
+            ));
         }
-        super::state::classify(live, hooks.as_ref(), tmux_live, &tail, now)
+        super::state::classify(live, hooks.as_ref(), tmux_live, &tail)
     }
 
     pub async fn discover_from_tmux(

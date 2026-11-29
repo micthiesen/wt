@@ -24,11 +24,28 @@ use wt_core::session_state::KeptReason;
 /// slug matches that slot's would list the manager in its own picker.
 pub const MANAGER_NAME: &str = "manager";
 
-/// How a count of kept sessions reads: `2 attached`.
+/// Why a session is kept, as its own line says it: `KeptReason::text`,
+/// with the hookless doubt read as one clause.
+pub(super) fn kept_text(kept: KeptReason) -> &'static str {
+    match kept {
+        KeptReason::PendingUnknown(why) => crate::session_state::pending_unknown_words(why),
+        kept => kept.text(),
+    }
+}
+
+/// How a count of kept sessions reads after its number: `2 attached`,
+/// `1 with a scheduled wake`.
 fn counted(kept: KeptReason) -> &'static str {
     match kept {
         KeptReason::Attached => "attached",
+        KeptReason::Scheduled => "with a scheduled wake",
+        KeptReason::Queued => "with a queued message",
+        KeptReason::Draft => "with an unsent draft",
         KeptReason::Unknown => "in an unknown state",
+        KeptReason::PendingUnknown(wt_core::session_state::PendingUnknown::NoHooks) => {
+            "that may have a scheduled wake (launched without wt's hooks)"
+        }
+        KeptReason::PendingUnknown(_) => "with background work not known yet",
         kept => kept.text(),
     }
 }
@@ -238,7 +255,7 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
             lines.push(format!(
                 "Keep {}: {}",
                 session_name(row, entry),
-                kept.text()
+                kept_text(*kept)
             ));
         }
     }
@@ -648,5 +665,57 @@ mod tests {
             ..typed(Activity::Finished, Pending::NONE)
         };
         assert_eq!(kept(attached), "a terminal is attached");
+    }
+
+    /// Kept counts read as phrases after their number.
+    #[test]
+    fn kept_counts_read_naturally() {
+        use wt_core::session_state::{Activity, Pending, PendingUnknown, PendingWork, Wake};
+        let typed = |key: &str, pending| SessionMenuEntry {
+            session_state: Some(wt_core::SessionState {
+                activity: Activity::Finished,
+                pending,
+                attention: Default::default(),
+                source: wt_core::session_state::StateSource::Live,
+                as_of: None,
+            }),
+            ..entry(key, HarnessId::Claude, "p", None)
+        };
+        let board = Board {
+            rows: vec![row("a"), row("b")],
+            session_menus: [
+                (
+                    "a".to_owned(),
+                    vec![typed(
+                        "a",
+                        Pending::Unknown {
+                            why: PendingUnknown::NoHooks,
+                        },
+                    )],
+                ),
+                (
+                    "b".to_owned(),
+                    vec![typed(
+                        "b",
+                        Pending::Known(PendingWork {
+                            wakes: vec![Wake {
+                                next_at: None,
+                                recurring: false,
+                            }],
+                            ..PendingWork::NONE
+                        }),
+                    )],
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            confirm_menu(&board, &IdleScope::Board),
+            LocalMenu::Notice(
+                "No idle agent sessions on the board; keeping 1 with a scheduled wake, 1 that may have a scheduled wake (launched without wt's hooks)"
+                    .into()
+            )
+        );
     }
 }

@@ -21,9 +21,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The largest hook input read. Hook payloads are small; a larger one is
-/// cut and then fails to parse, which records nothing.
-pub const HOOK_INPUT_LIMIT: u64 = 1024 * 1024;
+/// The largest hook input parsed. A `PostToolUse` carries the tool's whole
+/// response, so this is generous; a larger input is drained and records
+/// nothing (the snapshot keeps its last state, and the next `Stop` resets
+/// the turn).
+pub const HOOK_INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Where the settings file and the snapshots live under wt's cache.
 pub fn hook_dir(cache_dir: &Path) -> PathBuf {
@@ -261,8 +263,16 @@ fn pending_of(event: &Value, at: i64, scheduled: &[HookWake]) -> HookPending {
 
 /// Apply one hook event to `snapshot`. `ended` is the conversation the
 /// same process last ended, for a `SessionStart` after `/clear` or
-/// `/resume`.
-pub fn apply(snapshot: &mut HookSnapshot, event: &Value, now: i64, ended: Option<&str>) {
+/// `/resume`. `tasks_restorable` says the checkout's
+/// `.claude/scheduled_tasks.json` may restore tasks at a fresh start
+/// ([`scheduled_tasks_empty`]).
+pub fn apply(
+    snapshot: &mut HookSnapshot,
+    event: &Value,
+    now: i64,
+    ended: Option<&str>,
+    tasks_restorable: bool,
+) {
     snapshot.seq = snapshot.seq.saturating_add(1);
     snapshot.at = now;
     match str_field(event, "hook_event_name").unwrap_or_default() {
@@ -275,16 +285,17 @@ pub fn apply(snapshot: &mut HookSnapshot, event: &Value, now: i64, ended: Option
             if source == "compact" {
                 snapshot.compacting = false;
             }
-            // A new conversation has had no turn to leave anything.
-            if source == "startup" {
+            // A fresh start has nothing pending unless the project's durable
+            // scheduled tasks may be restored. A resumed conversation may
+            // bring back its crons, and a cleared one is not known to drop
+            // them: pending is known again at the first stop, which lists
+            // them.
+            if source == "startup" && !tasks_restorable {
                 snapshot.pending = Some(HookPending {
                     at: now,
                     ..HookPending::default()
                 });
-            }
-            // A resumed one may bring its crons back, and a cleared one is
-            // not known to drop them: known again at its first stop.
-            if matches!(source, "clear" | "resume") {
+            } else if matches!(source, "startup" | "clear" | "resume") {
                 snapshot.pending = None;
                 snapshot.previous_session_id = ended
                     .filter(|previous| *previous != snapshot.session_id)
@@ -320,7 +331,8 @@ pub fn apply(snapshot: &mut HookSnapshot, event: &Value, now: i64, ended: Option
                 "Agent" | "Task" if background => {
                     changes.agents = changes.agents.saturating_add(1);
                 }
-                "CronDelete" => {
+                // A delete that failed or was denied deleted nothing.
+                "CronDelete" if str_field(event, "hook_event_name") == Some("PostToolUse") => {
                     if let Some(id) = event
                         .pointer("/tool_response/id")
                         .or_else(|| event.pointer("/tool_input/id"))
@@ -508,8 +520,16 @@ fn registry_proc_start(pid: u32) -> Option<String> {
 /// Claude Code process the hook runs under. Errors are returned for tests;
 /// the command ignores them.
 pub fn record(dir: &Path, input: impl Read, pid: u32, now: i64) -> std::io::Result<()> {
+    let mut input = input;
     let mut bytes = Vec::new();
-    input.take(HOOK_INPUT_LIMIT).read_to_end(&mut bytes)?;
+    (&mut input)
+        .take(HOOK_INPUT_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > HOOK_INPUT_LIMIT {
+        // Claude Code waits for the hook to read its input: drain it.
+        std::io::copy(&mut input, &mut std::io::sink())?;
+        return Err(std::io::Error::other("hook input over the limit"));
+    }
     let event: Value = serde_json::from_slice(&bytes)?;
     let Some(session_id) = str_field(&event, "session_id").and_then(safe_id) else {
         return Ok(());
@@ -537,9 +557,13 @@ pub fn record(dir: &Path, input: impl Read, pid: u32, now: i64) -> std::io::Resu
         .and_then(|bytes| serde_json::from_slice::<EndedLink>(&bytes).ok())
         .filter(|link| matches!(link.reason.as_str(), "clear" | "resume"))
         .map(|link| link.session_id);
-    apply(&mut snapshot, &event, now, ended.as_deref());
+    let restorable = event_name == "SessionStart"
+        && str_field(&event, "source") == Some("startup")
+        && !str_field(&event, "cwd").is_some_and(|cwd| scheduled_tasks_empty(Path::new(cwd)));
+    apply(&mut snapshot, &event, now, ended.as_deref(), restorable);
     write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
     if event_name == "SessionEnd" {
+        let _ = fs::remove_file(dir.join(format!("{session_id}.lock")));
         write_atomic(
             &link,
             &serde_json::to_vec(&EndedLink {
@@ -608,11 +632,94 @@ pub fn hook_settings(wt: &Path, state: &Path) -> String {
         .expect("settings serialize")
 }
 
+/// The most of a scheduled-tasks file read.
+const SCHEDULED_TASKS_LIMIT: u64 = 1024 * 1024;
+
+/// Whether the checkout at `cwd` keeps no durable scheduled tasks that a
+/// fresh Claude Code start could restore: no `.claude/scheduled_tasks.json`,
+/// or one that reads as an empty list, object or `null`, or an object whose
+/// every value is one of those. Anything else (tasks, an unreadable or
+/// oversized file, a form not known) may restore tasks.
+pub fn scheduled_tasks_empty(cwd: &Path) -> bool {
+    let path = cwd.join(".claude").join("scheduled_tasks.json");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !meta.is_file() || meta.len() > SCHEDULED_TASKS_LIMIT {
+        return false;
+    }
+    let Ok(value) = fs::read(&path)
+        .map_err(|_| ())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|_| ()))
+    else {
+        return false;
+    };
+    let empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    };
+    match &value {
+        Value::Object(fields) => fields.values().all(empty),
+        other => empty(other),
+    }
+}
+
+/// How long the state of a process that is gone is kept.
+const DEAD_STATE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Remove the hook state of processes that are gone: snapshots and links
+/// of a dead pid not written for a day, and temporaries and locks a killed
+/// recorder left behind. `alive` probes a pid. Bounded to the directory's
+/// first few thousand entries; best-effort.
+pub fn prune_hook_state(dir: &Path, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let older_than = |path: &Path, age: std::time::Duration| {
+        fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|elapsed| elapsed > age)
+    };
+    for entry in entries.flatten().take(4096) {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let stale = if name.ends_with(".tmp") {
+            older_than(&path, std::time::Duration::from_secs(60))
+        } else if let Some(pid) = name
+            .strip_prefix("pid-")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        {
+            !alive(pid) && older_than(&path, DEAD_STATE_AGE)
+        } else if let Some(id) = name.strip_suffix(".json") {
+            read_snapshot(dir, id).is_none_or(|snapshot| !alive(snapshot.pid))
+                && older_than(&path, DEAD_STATE_AGE)
+        } else if let Some(id) = name.strip_suffix(".lock") {
+            !dir.join(format!("{id}.json")).exists() || older_than(&path, DEAD_STATE_AGE)
+        } else {
+            false
+        };
+        if stale {
+            let _ = fs::remove_file(&path);
+            if let Some(id) = name.strip_suffix(".json") {
+                let _ = fs::remove_file(dir.join(format!("{id}.lock")));
+            }
+        }
+    }
+}
+
 /// Write the settings file wt passes with `claude --settings` and return
 /// its path. It is wt's own file, replaced whole when its content would
 /// change, so running sessions that read it at their start keep working.
 pub fn ensure_hook_settings(cache_dir: &Path, wt: &Path) -> std::io::Result<PathBuf> {
     let dir = hook_dir(cache_dir);
+    prune_hook_state(&hook_state_dir(cache_dir), super::registry::pid_alive);
     let file = dir.join("settings.json");
     let body = hook_settings(wt, &hook_state_dir(cache_dir));
     if fs::read_to_string(&file).ok().as_deref() != Some(body.as_str()) {
@@ -719,6 +826,33 @@ mod tests {
             read_snapshot(dir.path(), "s1").unwrap().ended.as_deref(),
             Some("clear")
         );
+    }
+
+    /// A fresh start has nothing pending, unless the checkout keeps durable
+    /// scheduled tasks a start may restore.
+    #[test]
+    fn a_fresh_start_is_quiet_unless_scheduled_tasks_may_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("checkout");
+        fs::create_dir_all(cwd.join(".claude")).unwrap();
+        let start = |state: &Path| {
+            let event = json!({"hook_event_name": "SessionStart", "session_id": "s1",
+                "source": "startup", "cwd": cwd});
+            record(state, event.to_string().as_bytes(), 7, 1).unwrap();
+            read_snapshot(state, "s1").unwrap().pending
+        };
+        assert_eq!(start(&dir.path().join("a")).map(|p| p.wakes.len()), Some(0));
+        let tasks = cwd.join(".claude/scheduled_tasks.json");
+        fs::write(&tasks, r#"{"tasks": []}"#).unwrap();
+        assert!(start(&dir.path().join("b")).is_some());
+        fs::write(
+            &tasks,
+            r#"{"tasks": [{"id": "c1", "cron": "*/5 * * * *"}]}"#,
+        )
+        .unwrap();
+        assert!(start(&dir.path().join("c")).is_none());
+        fs::write(&tasks, "not json").unwrap();
+        assert!(start(&dir.path().join("d")).is_none());
     }
 
     #[test]

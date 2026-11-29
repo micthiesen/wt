@@ -70,13 +70,24 @@ fn ask_kind(awaiting: Option<&str>, waiting_for: Option<&str>) -> AskKind {
 fn hook_pending(
     hooks: Option<&HookSnapshot>,
     status: RegistryStatus,
+    status_at: Option<i64>,
     tail: &SessionTail,
 ) -> Pending {
     match hooks {
+        // The registry changed well after the last recorded event, with no
+        // turn open: an event the recorder missed (it stopped running, or
+        // timed out) may have changed what is pending.
+        Some(hooks)
+            if !hooks.turn_open
+                && status_at.is_some_and(|at| at > hooks.at.saturating_add(STALE_SNAPSHOT_MS)) =>
+        {
+            Pending::Unknown {
+                why: PendingUnknown::NotObserved,
+            }
+        }
         Some(hooks) => match &hooks.pending {
             Some(pending) => {
-                let interrupted = hooks.turn_open
-                    && matches!(status, RegistryStatus::Idle | RegistryStatus::Shell);
+                let interrupted = interrupted(hooks, status, status_at);
                 let mut pending = if interrupted {
                     pending.after(&hooks.turn_changes)
                 } else {
@@ -103,6 +114,31 @@ fn hook_pending(
             },
         },
     }
+}
+
+/// How long after the last recorded event a registry change may come and
+/// still follow from it: every turn-ending change in the lab followed its
+/// `Stop`, `StopFailure` or `SessionStart` within about 200 ms.
+const STALE_SNAPSHOT_MS: i64 = 3_000;
+
+/// A turn the snapshot holds open ended without a `Stop` (Esc): the
+/// registry went idle after the turn started. Before the registry first
+/// turns busy (about 50 to 100 ms after the prompt) it is a turn that just
+/// started, not an interrupted one.
+fn interrupted(hooks: &HookSnapshot, status: RegistryStatus, status_at: Option<i64>) -> bool {
+    hooks.turn_open
+        && matches!(status, RegistryStatus::Idle | RegistryStatus::Shell)
+        && matches!((status_at, hooks.turn_since), (Some(at), Some(since)) if at > since)
+}
+
+/// Errors that end a turn for good: anything else (a rate limit that
+/// auto-continues when it resets, a server error, one not known) may be
+/// retried by itself.
+fn terminal(error: ErrorKind) -> bool {
+    matches!(
+        error,
+        ErrorKind::Authentication | ErrorKind::Billing | ErrorKind::ModelNotFound
+    )
 }
 
 fn known(pending: &super::hooks::HookPending) -> Pending {
@@ -136,7 +172,6 @@ pub fn classify(
     hooks: Option<&HookSnapshot>,
     tmux_live: bool,
     tail: &SessionTail,
-    now: i64,
 ) -> SessionState {
     let attention = Attention {
         queued: tail.queued,
@@ -178,14 +213,38 @@ pub fn classify(
         .extra
         .get("procStart")
         .and_then(serde_json::Value::as_str);
+    // A file left by a killed process whose pid another process took: what
+    // it says is not that process's.
+    if super::registry::proc_start_mismatch(entry) {
+        return SessionState {
+            activity: Activity::Unknown {
+                why: UnknownWhy::Unproven,
+            },
+            pending: Pending::Unknown {
+                why: PendingUnknown::NotRead,
+            },
+            attention,
+            source: StateSource::Live,
+            as_of: status_time(entry),
+        };
+    }
     let hooks = hooks.filter(|hooks| hooks.belongs_to(&entry.session_id, entry.pid, proc_start));
-    let pending = hook_pending(hooks, entry.status, tail);
+    let status_at = status_time(entry);
+    let pending = hook_pending(hooks, entry.status, status_at, tail);
     let error = hooks
         .and_then(|hooks| hooks.last_error.as_deref())
         .or(tail.api_error.as_deref())
         .map(error_kind);
-    let _ = now;
+    let just_started = hooks.is_some_and(|hooks| {
+        hooks.turn_open
+            && matches!(entry.status, RegistryStatus::Idle | RegistryStatus::Shell)
+            && !interrupted(hooks, entry.status, status_at)
+    });
     let activity = match entry.status {
+        // The prompt was submitted and the registry has not caught up.
+        RegistryStatus::Idle | RegistryStatus::Shell if just_started => Activity::Working {
+            work: WorkKind::Turn,
+        },
         RegistryStatus::Busy => Activity::Working {
             work: match hooks {
                 Some(hooks) if hooks.compacting => WorkKind::Compacting,
@@ -233,6 +292,14 @@ pub fn classify(
         }),
         (_, pending) => pending,
     };
+    // A turn that stopped on an error that may be retried by itself will
+    // start again without anyone typing.
+    let pending = match &activity {
+        Activity::Errored { error } if !terminal(*error) => Pending::Unknown {
+            why: PendingUnknown::AutoResume,
+        },
+        _ => pending,
+    };
     SessionState {
         activity,
         pending,
@@ -240,6 +307,36 @@ pub fn classify(
         source: StateSource::Live,
         as_of: status_time(entry),
     }
+}
+
+/// How long after its start a registry entry's status may first be
+/// stamped: the trust dialog or a login comes first.
+const LAUNCH_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// What a session launched without wt's hooks may have scheduled, from its
+/// live conversation's transcript, `None` when it was not found. No
+/// transcript proves nothing, unless the conversation never had a prompt:
+/// the registry has said idle since launch (Claude Code stamps a status
+/// only on a change), Claude Code writes no transcript before the first
+/// prompt, and the checkout keeps no durable scheduled tasks a start could
+/// restore.
+pub fn hookless_scheduling(
+    entry: &RegistrySession,
+    transcript: Option<&std::path::Path>,
+) -> SchedulingScan {
+    match transcript {
+        Some(path) => scan_scheduling(path),
+        None if never_prompted(entry) => SchedulingScan::Absent,
+        None => SchedulingScan::Unreadable,
+    }
+}
+
+fn never_prompted(entry: &RegistrySession) -> bool {
+    entry.status == RegistryStatus::Idle
+        && entry.started_at > 0
+        && status_time(entry)
+            .is_some_and(|at| at >= entry.started_at && at - entry.started_at <= LAUNCH_WINDOW_MS)
+        && super::hooks::scheduled_tasks_empty(std::path::Path::new(&entry.cwd))
 }
 
 /// Whether the hook evidence is installed for this process: a snapshot of
@@ -256,5 +353,80 @@ pub fn has_hooks(registry: Option<&RegistrySession>, hooks: Option<&HookSnapshot
                 .and_then(serde_json::Value::as_str),
         ),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hookless session with no transcript is closable only when it was
+    /// never prompted: idle since launch and no durable scheduled tasks.
+    #[test]
+    fn a_never_prompted_hookless_session_has_nothing_scheduled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut entry = RegistrySession {
+            pid: 1,
+            session_id: "s".into(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            name: None,
+            status: RegistryStatus::Idle,
+            waiting_for: None,
+            kind: "interactive".into(),
+            entrypoint: "cli".into(),
+            started_at: 1_000,
+            updated_at: 1_000,
+            extra: [("statusUpdatedAt".to_owned(), 5_000.into())].into(),
+        };
+        assert_eq!(hookless_scheduling(&entry, None), SchedulingScan::Absent);
+        // Its status changed long after launch: it ran turns.
+        entry
+            .extra
+            .insert("statusUpdatedAt".into(), 3_600_000.into());
+        assert_eq!(
+            hookless_scheduling(&entry, None),
+            SchedulingScan::Unreadable
+        );
+        entry.extra.insert("statusUpdatedAt".into(), 5_000.into());
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/scheduled_tasks.json"),
+            r#"[{"cron": "0 9 * * *"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hookless_scheduling(&entry, None),
+            SchedulingScan::Unreadable
+        );
+    }
+
+    /// A registry entry whose recorded start disagrees with the live
+    /// process at its pid is not that process's: unknown, kept by `C` and
+    /// `S`, though finding and messaging the slot still list it.
+    #[test]
+    fn a_reused_pid_reads_unknown() {
+        let entry = RegistrySession {
+            pid: std::process::id(),
+            session_id: "s".into(),
+            cwd: "/tmp".into(),
+            name: None,
+            status: RegistryStatus::Idle,
+            waiting_for: None,
+            kind: "interactive".into(),
+            entrypoint: "cli".into(),
+            started_at: 1,
+            updated_at: 1,
+            extra: [("procStart".to_owned(), "Mon Jan  1 00:00:00 2001".into())].into(),
+        };
+        let mut tail = SessionTail::empty(None);
+        tail.scheduling = Some(SchedulingScan::Absent);
+        let state = classify(Some(&entry), None, true, &tail);
+        assert_eq!(
+            state.activity,
+            Activity::Unknown {
+                why: UnknownWhy::Unproven
+            }
+        );
+        assert!(!state.closable() && !state.restackable());
     }
 }

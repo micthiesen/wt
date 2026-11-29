@@ -32,6 +32,34 @@ pub fn session_jsonl_path(home: &Path, worktree_path: &Path, session_id: &str) -
     project_dir(home, worktree_path).join(format!("{session_id}.jsonl"))
 }
 
+/// The transcript of conversation `session_id` that Claude Code keeps for a
+/// process whose own cwd is `cwd` (its registry entry's), under its
+/// configuration directory `config_dir`: under the slug of that cwd, or of
+/// its canonical form, else wherever a project directory holds it (Claude
+/// Code shortens a long cwd's slug with a hash wt does not reproduce). The
+/// search reads at most a few thousand project directories. `None` when
+/// none holds it.
+pub fn locate_transcript(config_dir: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
+    if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
+        return None;
+    }
+    let projects = config_dir.join("projects");
+    let file = format!("{session_id}.jsonl");
+    let canonical = std::fs::canonicalize(cwd).ok();
+    for cwd in std::iter::once(cwd).chain(canonical.as_deref()) {
+        let path = projects.join(project_slug(cwd)).join(&file);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    std::fs::read_dir(&projects)
+        .ok()?
+        .flatten()
+        .take(4096)
+        .map(|entry| entry.path().join(&file))
+        .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

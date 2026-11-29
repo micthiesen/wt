@@ -300,7 +300,19 @@ pub struct AttentionLine {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveSlotView {
     pub harness: String,
+    /// The pane's own activity signal (a Codex title, OpenCode input),
+    /// read through [`LiveSlotView::session`].
     pub state: String,
+}
+
+impl LiveSlotView {
+    /// The slot's signal as a state, for display only: nothing proves it
+    /// belongs to a conversation, so it never decides.
+    pub fn session(&self) -> wt_core::SessionState {
+        let mut state = crate::session_state::legacy(Some(&self.state), false, true, 0);
+        state.source = wt_core::session_state::StateSource::Process;
+        state
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

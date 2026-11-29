@@ -86,7 +86,8 @@ wt dev status --all                        # slots and queue
 ```
 
 Read `mergeStateStatus` for every PR, every pass. Skip further digging only on a
-row that is `CLEAN`, `examined_current`, not stale, and busy. Whenever you
+row that is `CLEAN`, `examined_current`, not stale, and busy with a turn
+(`session.state` `working`). Whenever you
 conclude a row needs nothing, record it so the next pass skips it:
 
 ```
@@ -109,6 +110,7 @@ verdict says.
 | armed (`merge_queue` entry or `pr.auto_merge`), not merged | Nothing to do; re-check next pass. |
 | you armed it, open, now neither armed nor queued, or queue `UNMERGEABLE` | Evicted: see *Evictions*. |
 | `working`/`review`, idle session, stale status | Nudge with a concrete question ("status says review since yesterday; what blocks ready?"). |
+| `busy` with `session.state` `pending` (the turn is over; the agent waits on its own background command, usually a `wt wait`, or a loop or scheduled wake) | Not working, and not stuck: it is waiting for what it asked for. A message is queued behind that work and reaches it, so nudge it as an idle session when the row needs something else from it; otherwise leave it to its wait. Read `session.pending` for what it waits on. |
 | `ready` or `dropped` holding a dev slot while idle | Reclaim it: promote any waiter (`wt dev queue <slug> --first`), then ask the holder to stop its own server if its remaining work doesn't need it. |
 | gated (`blockedOn`) on something wt can observe, with no watch in `wt watch --slug <slug>` | `wt status <slug> --until <condition>` (`pr:3806:production`, `wt:<slug>:merged`, `release:production`): the gate clears itself and a later pass merges the row. Leave a gate on a person's decision. |
 | `todo` | Gated: leave it. Ungated: apply the start policy. |
