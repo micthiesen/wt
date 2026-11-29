@@ -10,10 +10,11 @@
 //! attached to a finished session does not block, and is named. Landed
 //! rows are never restacked, though their agents are checked like the
 //! rest's, since the restack locks them too; archived rows are left alone.
-//! Whether a stack is behind is left to the restack, which fetches first:
-//! the board cannot tell that a child whose parent landed needs replaying.
-//! The owning host checks every stack again under its locks before it
-//! starts.
+//! A stack is offered only when the board shows it needs a restack
+//! (`needs_restack`); one it shows up to date is counted and left alone.
+//! The engine still decides for real, after a fetch: a stack the board
+//! thought behind that is current is a cheap no-op. The owning host checks
+//! every stack again under its locks before it starts.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +30,8 @@ use wt_core::session_state::{KeptReason, PendingUnknown};
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Restack,
+    /// Nothing for a restack to do, as the board shows it.
+    UpToDate,
     Skip(String),
 }
 
@@ -121,6 +124,40 @@ fn blocking(kept: KeptReason) -> String {
     }
 }
 
+/// Whether a live member needs a restack, as the board shows it: behind
+/// its recorded base, or that is not read yet; recorded on a base other
+/// than the one it should now be on (its parent's work landed, or the
+/// parent was removed or renamed, so it moves onto the next live ancestor
+/// or the trunk, which `base_behind` against the old base cannot show); or
+/// holding commits its origin branch lacks, which the restack's push sends.
+fn needs_restack(board: &Board, row: &BoardRow) -> bool {
+    if row.git.base_behind.is_none_or(|behind| behind > 0) {
+        return true;
+    }
+    // A remote row's trunk is its host's.
+    let trunk = row
+        .host
+        .as_ref()
+        .and_then(|host| board.host_display.get(host))
+        .unwrap_or(&board.display)
+        .trunk
+        .as_str();
+    let should_be = match row
+        .stack_parent
+        .as_deref()
+        .and_then(|parent| board.rows.iter().find(|candidate| candidate.key == parent))
+    {
+        Some(parent) => parent.branch.as_str(),
+        None => trunk,
+    };
+    // No record reads as the trunk, as the engine reads it.
+    let recorded = row.base_branch.as_deref().unwrap_or(trunk);
+    if recorded != should_be {
+        return true;
+    }
+    row.git.upstream.is_some() && row.git.ahead.is_none_or(|ahead| ahead > 0)
+}
+
 /// Why the row itself, agents aside, cannot be restacked now.
 fn row_blocks(row: &BoardRow) -> Option<String> {
     let name = &row.slug;
@@ -182,16 +219,22 @@ fn units<'a>(board: &'a Board, rows: &[&'a BoardRow]) -> (Vec<Unit<'a>>, usize) 
             continue;
         }
         let mut attached = Vec::new();
-        let blocked = ordered
-            .iter()
-            .find_map(|row| member_blocks(board, row, &mut attached));
         let rows = ordered
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|row| !landed(row))
             .collect::<Vec<_>>();
-        let verdict = match blocked {
-            Some(why) => Verdict::Skip(why),
-            None => Verdict::Restack,
+        // An up-to-date stack is left alone whatever its agents do.
+        let verdict = if !rows.iter().any(|row| needs_restack(board, row)) {
+            Verdict::UpToDate
+        } else {
+            match ordered
+                .iter()
+                .find_map(|row| member_blocks(board, row, &mut attached))
+            {
+                Some(why) => Verdict::Skip(why),
+                None => Verdict::Restack,
+            }
         };
         out.push(Unit {
             rows,
@@ -203,16 +246,24 @@ fn units<'a>(board: &'a Board, rows: &[&'a BoardRow]) -> (Vec<Unit<'a>>, usize) 
     (out, landed_alone)
 }
 
+fn up_to_date(units: &[Unit<'_>]) -> usize {
+    units
+        .iter()
+        .filter(|unit| unit.verdict == Verdict::UpToDate)
+        .count()
+}
+
 fn landed_total(units: &[Unit<'_>], alone: usize) -> usize {
     alone + units.iter().map(|unit| unit.landed).sum::<usize>()
 }
 
-/// `2 to restack · 1 skipped`, for a picker row.
+/// `3 to restack · 5 up to date · 2 skipped · 7 landed`, for a picker row.
 fn counts(units: &[Unit<'_>], alone: usize) -> String {
     let restack = units
         .iter()
         .filter(|unit| unit.verdict == Verdict::Restack)
         .count();
+    let current = up_to_date(units);
     let skipped = units
         .iter()
         .filter(|unit| matches!(unit.verdict, Verdict::Skip(_)))
@@ -222,6 +273,9 @@ fn counts(units: &[Unit<'_>], alone: usize) -> String {
     } else {
         format!("{restack} to restack")
     }];
+    if current > 0 {
+        parts.push(format!("{current} up to date"));
+    }
     if skipped > 0 {
         parts.push(format!("{skipped} skipped"));
     }
@@ -324,9 +378,25 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
             _ => None,
         })
         .collect::<Vec<_>>();
+    let current = up_to_date(&units);
     if restack.is_empty() {
+        if skipped.is_empty() && current > 0 {
+            let all = if current == 1 {
+                "Its stack is"
+            } else {
+                "Every stack is"
+            };
+            let mut text = format!("Nothing to restack {place}: {all} up to date");
+            if landed > 0 {
+                text.push_str(&format!("; {landed} landed, skipped"));
+            }
+            return LocalMenu::Notice(text);
+        }
         let mut text = format!("Nothing to restack {place}");
         let mut parts = Vec::new();
+        if current > 0 {
+            parts.push(format!("{current} up to date"));
+        }
         if !skipped.is_empty() {
             parts.push(format!("{} skipped: {}", skipped.len(), skipped[0].1));
         }
@@ -341,7 +411,7 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
     }
     let mut lines = vec![
         format!(
-            "{} stack{} to restack, each from its first worktree after a fetch (one already on its base is left as it is); a few run at a time and the rest wait on their rows.",
+            "{} stack{} to restack, each from its first worktree after a fetch; a few run at a time and the rest wait on their rows.",
             restack.len(),
             if restack.len() == 1 { "" } else { "s" }
         ),
@@ -357,6 +427,12 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
             .strip_prefix(&format!("{}: ", unit.rows[0].slug))
             .unwrap_or(why);
         lines.push(format!("Keep {name}: {why}"));
+    }
+    if current > 0 {
+        lines.push(format!(
+            "{current} up to date, left as {}.",
+            if current == 1 { "it is" } else { "they are" }
+        ));
     }
     if landed > 0 {
         lines.push(format!("{landed} landed, skipped."));
@@ -412,6 +488,7 @@ mod tests {
             key: key.into(),
             slug: key.into(),
             branch: format!("feature/{key}"),
+            base_branch: Some(parent.map_or_else(|| "main".to_owned(), |p| format!("feature/{p}"))),
             stack_parent: parent.map(str::to_owned),
             git: GitPresentation {
                 head_sha: Some(format!("{key}-head")),
@@ -492,7 +569,112 @@ mod tests {
                 ("archived".to_owned(), Vec::new()),
             ]
             .into(),
+            display: crate::DisplayPolicy {
+                trunk: "main".into(),
+                ..Default::default()
+            },
             ..Default::default()
+        }
+    }
+
+    /// Current on its base and on origin, as a just-restacked row reads.
+    fn current(row: &mut BoardRow) {
+        row.git.base_behind = Some(0);
+        row.git.ahead = Some(0);
+    }
+
+    /// A stack the board shows current is counted up to date and not
+    /// dispatched, whatever its agents do; the rest are listed as before.
+    #[test]
+    fn a_just_restacked_stack_is_up_to_date_and_not_dispatched() {
+        let mut board = board();
+        for index in [0, 1, 2] {
+            current(&mut board.rows[index]);
+        }
+        let (title, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
+        assert_eq!(title, "Restack 1 stack on the board?");
+        assert_eq!(
+            units
+                .iter()
+                .map(|unit| unit.members[0].key.as_str())
+                .collect::<Vec<_>>(),
+            ["quiet"]
+        );
+        assert!(
+            lines.contains(&"2 up to date, left as they are.".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("root") || line.contains("solo")),
+            "{lines:?}"
+        );
+        let LocalMenu::Modal { modal, .. } = scope_menu(&board, None) else {
+            panic!("expected the scope picker")
+        };
+        let UiModal::Picker { options, .. } = *modal else {
+            panic!("expected the scope picker")
+        };
+        assert_eq!(
+            options[0].detail.as_deref(),
+            Some("1 to restack · 2 up to date · 2 skipped · 1 landed")
+        );
+    }
+
+    /// With every stack current, nothing is offered, and the notice says so.
+    #[test]
+    fn nothing_to_restack_when_every_stack_is_up_to_date() {
+        let mut board = board();
+        board.rows.truncate(3);
+        board.sections.truncate(1);
+        for index in [0, 1, 2] {
+            current(&mut board.rows[index]);
+        }
+        assert_eq!(
+            confirm_menu(&board, &IdleScope::Board),
+            LocalMenu::Notice("Nothing to restack on the board: Every stack is up to date".into())
+        );
+    }
+
+    /// The child of a squash-merged root is drawn with no parent, still
+    /// recorded on the root's branch, and current against it: it must move
+    /// onto the trunk. A member whose facts are not read yet needs it too,
+    /// and so does one holding commits its origin branch lacks.
+    #[test]
+    fn a_member_off_its_due_base_or_unread_or_unpushed_needs_a_restack() {
+        let mut board = board();
+        board.rows.truncate(3);
+        board.sections.truncate(1);
+        board.rows[0].owed_phase = Some(wt_core::OwedPhase::Done);
+        board.rows[1].stack_parent = None;
+        for index in [1, 2] {
+            current(&mut board.rows[index]);
+        }
+        board
+            .session_menus
+            .insert("child".into(), vec![session("child", "Waiting", true)]);
+        let keys = |board: &Board| {
+            confirm(confirm_menu(board, &IdleScope::Board))
+                .2
+                .iter()
+                .map(|unit| unit.members[0].key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&board), ["child"]);
+        board.rows[1].base_branch = Some("main".into());
+        assert!(matches!(
+            confirm_menu(&board, &IdleScope::Board),
+            LocalMenu::Notice(_)
+        ));
+        for unknown in [
+            |row: &mut BoardRow| row.git.base_behind = None,
+            |row: &mut BoardRow| row.git.ahead = None,
+            |row: &mut BoardRow| row.git.ahead = Some(1),
+        ] {
+            let mut board = board.clone();
+            unknown(&mut board.rows[2]);
+            assert_eq!(keys(&board), ["solo"]);
         }
     }
 
@@ -644,9 +826,8 @@ mod tests {
         );
     }
 
-    /// The board cannot tell that a child whose parent squash-merged needs
-    /// replaying, so it never calls a stack up to date; a landed member's
-    /// agent is read like the rest, since the restack locks it too.
+    /// A child still drawn under a landed parent restacks; the landed
+    /// member's agent is read like the rest, since the restack locks it too.
     #[test]
     fn a_child_of_a_landed_parent_restacks_and_the_landed_parents_agent_counts() {
         let mut board = board();

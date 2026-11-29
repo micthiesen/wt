@@ -173,10 +173,15 @@ backups. Unrecognized refs under `backup/` are kept.
 ### Restacking idle stacks
 
 `S` in the TUI restacks every stack of a section (`s`) or of the whole
-board (`a`) that no agent is working in. The picker and its confirmation
-are built from the board; the confirmation lists each stack it restacks,
-each it skips and why, how many landed rows it leaves out, and any finished
-session a terminal is attached to.
+board (`a`) that needs one and no agent is working in. The picker and its
+confirmation are built from the board. Each scope's picker row counts its
+stacks (`3 to restack · 5 up to date · 2 skipped · 7 landed`), and the
+confirmation lists each stack it restacks, each it skips and why, one line
+for those up to date, how many landed rows it leaves out, and any finished
+session a terminal is attached to. With nothing to restack it says so
+instead ("Nothing to restack on the board: Every stack is up to date").
+When a run ends wt rereads every row's Git state, so the counts fall as
+the board catches up.
 
 - **A stack is the unit.** A standalone row is a stack of one. Each stack
   restacks once, from its first row, through the same validation and engine
@@ -199,10 +204,17 @@ session a terminal is attached to.
   others', since the restack locks them too. Archived rows, rows being
   created or removed, rows with a lock or an action running, rows whose head
   or sessions are not loaded keep their stack.
-- **Nothing is judged up to date from the board.** A child whose parent
-  squash-merged shows no commits behind its old base yet still needs
-  replaying, so every eligible stack is restacked; the engine fetches first
-  and leaves a stack already on its base as it is.
+- **Up to date, from the board.** A stack needs a restack when any member
+  that has not landed is behind its recorded base, or that count is not
+  read yet; or is recorded on a base other than the one it should now be
+  on (its parent's work landed, or its parent was removed or renamed, so it
+  moves onto the next live ancestor or the trunk: a child of a squash-merged
+  root shows nothing behind its old base yet needs this); or holds commits
+  its origin branch lacks, which the restack's push sends. Any other stack
+  is up to date: counted, not dispatched, whatever its agents do. The board
+  reads no origin for this; the engine fetches first and decides for real,
+  so a stack the board thought behind that turns out current is a cheap
+  no-op.
 - **Rechecked before it runs.** The host compares each stack's rows and
   heads with what the confirmation showed before it queues anything, then
   the worker checks again under the stack's locks: every row shown is still

@@ -265,7 +265,10 @@ impl RefreshTargets {
                         .worktree_ref
                         .as_ref()
                         .map_or_else(|| run.meta.slug.clone(), wt_core::worktree_ledger_key);
-                    if key.is_empty() {
+                    // A restack moves every branch of its stack, and a member's
+                    // place on its base changes when its parent's branch moves
+                    // though its own HEAD does not: read every row.
+                    if key.is_empty() || run.meta.action_id == wt_ops::restack_action::ACTION_ID {
                         self.git.refresh();
                     } else {
                         self.git.request_keys(wt_runtime::Request::Refresh, [key]);
