@@ -326,7 +326,7 @@ pub async fn worker(
                 .await;
             }
             report(reason.label(), error.clone(), Vec::new());
-            Ok(1)
+            Ok(kept_exit(idle))
         }
         RestackOutcome::Refused { error } => {
             eprintln!("restack refused: {error}");
@@ -334,9 +334,16 @@ pub async fn worker(
                 record(context, branch, None, Some(format!("kept: {error}"))).await;
                 report("kept", error.clone(), Vec::new());
             }
-            Ok(1)
+            Ok(kept_exit(idle))
         }
     }
+}
+
+/// The exit code of a run that moved nothing and handed nothing off. `S`
+/// keeping a stack because a session there is busy is the answer the
+/// person asked for, not a failed action; `R` was asked to move it.
+fn kept_exit(idle: bool) -> i32 {
+    i32::from(!idle)
 }
 
 /// Say how the run ended, for its row and the attention feed.

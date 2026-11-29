@@ -60,6 +60,8 @@ pub struct WorktreeQuiescence {
     /// A live session holds the automations that only type into it
     /// (`SessionState::input_hold`).
     pub input_hold: Option<wt_core::session_state::AutomationHold>,
+    /// A live session holds a restack (`SessionState::restack_hold`).
+    pub restack_hold: Option<wt_core::session_state::AutomationHold>,
     /// Wall-clock time of the latest edit in the worktree, if known.
     pub last_edit_at_ms: Option<i64>,
 }
@@ -2037,7 +2039,8 @@ fn dispatch_kind(fire: &AutomationFire, audience: wt_automations::ActionAudience
 /// | a watch's wake, wt's wake for a due check | `Input` |
 /// | a rule whose action prompts the worktree's session | `Input` |
 /// | a manager prompt, notify, close-issue, delete-branch, a watch's other actions, any other branch-advanced, stage-deployed or MCP-event rule, a run with frozen variables | `None` |
-/// | any other rule: a shell action, a headless run, restack, clean, another builtin | `Quiet` |
+/// | `builtin:restack` | `Restack` |
+/// | any other rule: a shell action, a headless run, clean, another builtin | `Quiet` |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionGate {
     /// Nothing: the fire neither touches the worktree nor types into it.
@@ -2049,6 +2052,10 @@ enum SessionGate {
     /// A worktree nobody is changing: no wt operation, lock, action, recent
     /// edit or session at work (`SessionState::automation_hold`).
     Quiet,
+    /// `Quiet`, with sessions judged as the restack worker judges them
+    /// (`SessionState::restack_hold`): a fire the gate passed would
+    /// otherwise run its pre-clean and then be refused.
+    Restack,
 }
 
 fn session_gate(
@@ -2059,6 +2066,8 @@ fn session_gate(
 ) -> SessionGate {
     if is_wake(fire) || (audience == wt_automations::ActionAudience::Session && !manager_run) {
         SessionGate::Input
+    } else if fire.rule.run == "builtin:restack" {
+        SessionGate::Restack
     } else if breaker_exempt {
         SessionGate::None
     } else {
@@ -2106,6 +2115,7 @@ fn quiesce_block(
         }
         let hold = match gate {
             SessionGate::Input => state.input_hold,
+            SessionGate::Restack => state.restack_hold,
             _ => state.session_hold,
         };
         if let Some(hold) = hold {
@@ -3167,7 +3177,9 @@ mod tests {
     /// A session asking a question: it holds wakes as well as rules.
     fn busy_session() -> BTreeMap<String, WorktreeQuiescence> {
         let asking = Some(wt_core::session_state::AutomationHold {
-            reason: wt_core::session_state::KeptReason::AwaitingUser,
+            reason: wt_core::session_state::KeptReason::AwaitingUser(
+                wt_core::session_state::Ask::Question,
+            ),
             unresolved: false,
         });
         BTreeMap::from([(
@@ -3286,7 +3298,7 @@ mod tests {
             (
                 "watch",
                 "wake: 17:00 today",
-                "session on worktree: waiting on a question or approval"
+                "session on worktree: waiting on a question"
             )
         );
 
@@ -3624,7 +3636,7 @@ mod tests {
             (
                 "check",
                 "verify in staging: 1. open the page",
-                "session on worktree: waiting on a question or approval"
+                "session on worktree: waiting on a question"
             )
         );
         let cleared = engine
@@ -3904,7 +3916,7 @@ mod tests {
         assert!(tick.claims.is_empty());
         assert_eq!(
             engine.queued()[0].waiting_for,
-            "session on worktree: waiting on a question or approval"
+            "session on worktree: waiting on a question"
         );
 
         let idle = BTreeMap::new();
@@ -4685,6 +4697,87 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["auto test: still waiting after 60 min: session on worktree: has a scheduled wake"]
         );
+    }
+
+    /// A restack waits on the restack worker's own check (here a session
+    /// launched without wt's hooks), where a shell action may run, and the
+    /// wait is told once after an hour, instead of the restack passing the
+    /// gate and being refused after its pre-clean.
+    #[tokio::test]
+    async fn a_restack_waits_on_what_the_restack_worker_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [
+            AutomationDef {
+                id: "restack".into(),
+                ..rule("builtin:restack", 0.0)
+            },
+            rule("custom-action", 0.0),
+        ];
+        let rows = [row()];
+        let context = AutomationEvalContext::default();
+        let quiescence = BTreeMap::from([(
+            "worktree".to_owned(),
+            WorktreeQuiescence {
+                restack_hold: Some(wt_core::session_state::AutomationHold {
+                    reason: wt_core::session_state::KeptReason::PendingUnknown(
+                        wt_core::session_state::PendingUnknown::NoHooks,
+                    ),
+                    unresolved: true,
+                }),
+                ..WorktreeQuiescence::default()
+            },
+        )]);
+        let ready = BTreeMap::from([("test|worktree".into(), RequirementState::Ready)]);
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+        let tick = engine
+            .tick(input(
+                &rules,
+                &rows,
+                &context,
+                &ready,
+                &quiescence,
+                &activity,
+                start,
+            ))
+            .await
+            .unwrap();
+        let claimed: Vec<_> = tick
+            .claims
+            .iter()
+            .map(|claim| claim.fire().rule.run.clone())
+            .collect();
+        assert_eq!(claimed, ["custom-action"], "{:?}", engine.queued());
+        for claim in &tick.claims {
+            engine.finish(claim, DONE, start).await.unwrap();
+        }
+        let queued = engine.queued();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert_eq!(
+            queued[0].waiting_for,
+            "session on worktree: may have a scheduled wake (launched without wt's hooks)"
+        );
+        for at in [
+            start + DEFER_REPORT_AFTER_MS,
+            start + 2 * DEFER_REPORT_AFTER_MS,
+        ] {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &ready,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            assert!(tick.claims.is_empty());
+        }
+        assert_eq!(engine.take_long_waits().len(), 1);
     }
 
     /// A deferred branch delete whose condition stopped being produced must

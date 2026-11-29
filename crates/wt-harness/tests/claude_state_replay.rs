@@ -599,6 +599,12 @@ fn a_rate_limited_turn_may_resume_by_itself() {
         !state.closable() && !state.restackable() && state.busy(),
         "{state:?}"
     );
+    // It will run again by itself, so automations wait for it too, and
+    // say so after an hour.
+    assert!(
+        state.automation_hold().is_some_and(|hold| hold.unresolved),
+        "{state:?}"
+    );
     // Without hooks the transcript's rate-limit record says the same.
     let mut hookless = Replay::new(true);
     hookless
@@ -608,6 +614,7 @@ fn a_rate_limited_turn_may_resume_by_itself() {
         "apiErrorType": "rate_limit_error", "message": {"stop_reason": "stop_sequence", "content": []}}));
     let state = hookless.state(true);
     assert!(!state.restackable() && state.busy(), "{state:?}");
+    assert!(!state.quiet_for_automations(), "{state:?}");
 }
 
 /// A recorder that stopped running leaves a snapshot that no longer says

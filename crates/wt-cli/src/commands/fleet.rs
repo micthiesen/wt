@@ -245,6 +245,23 @@ pub(super) async fn pull_requests(
     (fetched, None)
 }
 
+const GITHUB_OFF: &str = "GitHub is switched off (WT_GITHUB=off)";
+
+/// The fleet's PR data, or why there is none. With GitHub switched off
+/// nothing is read from it, not even the events daemon's snapshot, as
+/// `wt ls` does.
+async fn fleet_pull_requests(
+    ctx: &AppContext,
+    branches: &[String],
+    github_off: bool,
+) -> (Result<wt_github::GithubData, String>, Option<PrSnapshot>) {
+    if github_off {
+        return (Err(GITHUB_OFF.into()), None);
+    }
+    let (fetched, snapshot) = pull_requests(ctx, branches).await;
+    (fetched.map_err(|error| error.to_string()), snapshot)
+}
+
 /// The fleet report, or the exit code after saying why there is none.
 async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>> {
     let (records, head_by_slug) = match select_rows(ctx, &args.slugs).await? {
@@ -293,9 +310,14 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
         locks,
     ) = tokio::join!(
         wt_ops::worktree_facts::display_statuses(ctx, records.clone(), args.fresh),
-        pull_requests(ctx, &branches),
+        fleet_pull_requests(
+            ctx,
+            &branches,
+            std::env::var("WT_GITHUB").as_deref() == Ok("off")
+        ),
         super::landing::read_local(ctx, &records, &state),
-        tmux.list_sessions(&ctx.cancellation),
+        // A slot whose pane is dead runs nothing, as the board reads it.
+        wt_app_core::session_overrides::list_running_sessions(&tmux, &ctx.cancellation),
         tokio::task::spawn_blocking(move || read_claude_registry(&registry_dir)),
         dev_status(ctx, &records),
         operation_locks(ctx, &records),
@@ -324,7 +346,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             data.merge_queue_complete,
             None,
         ),
-        Err(error) => (None, None, false, Some(error.to_string())),
+        Err(error) => (None, None, false, Some(error)),
     };
     let (live_sessions, session_note) = match sessions {
         Ok(sessions) => (
@@ -1133,6 +1155,12 @@ mod tests {
         // A daemon on its ordinary floor planned its next read long ago.
         let write = |age_ms: i64| write_paced(age_ms, 9_000 - age_ms, 4_000);
         write(12_000);
+        // Switched off, even a fresh snapshot is not read, and nothing asks `gh`.
+        let (read, shown) = fleet_pull_requests(&ctx, &["feature/a".into()], true).await;
+        assert_eq!(
+            (read.unwrap_err().as_str(), shown.is_none()),
+            (GITHUB_OFF, true)
+        );
         let (read, shown) = pull_requests(&ctx, &["feature/a".into()]).await;
         assert_eq!(read.unwrap().prs["feature/a"].number, 7);
         let shown = shown.unwrap();

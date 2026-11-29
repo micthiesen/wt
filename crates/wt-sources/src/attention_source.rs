@@ -12,7 +12,6 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use wt_dev::DevStatusRow;
 use wt_github::{GithubClient, GithubData, GithubOptions, PrComment};
-use wt_harness::DerivedState;
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
 use wt_tui::Board;
 
@@ -292,7 +291,8 @@ struct TransitionTracker {
     sections: Option<BTreeMap<String, Option<String>>>,
     issues: Option<BTreeMap<String, String>>,
     dev: Option<BTreeMap<String, bool>>,
-    manager: Option<(String, Option<DerivedState>)>,
+    /// The manager's session and whether it waits on a person.
+    manager: Option<(String, bool)>,
     comments: BTreeMap<String, String>,
     events: VecDeque<wt_tui::AttentionLine>,
 }
@@ -411,15 +411,14 @@ impl TransitionTracker {
             .map(|entry| {
                 (
                     format!("{}:{}", entry.key.harness.as_str(), entry.key.session_id),
-                    entry.session.extras.derived_state,
+                    wt_harness::session_state_of(&entry.session.extras).list_state()
+                        == wt_core::session_state::ListState::AwaitingUser,
                 )
             });
         let previous = self.manager.clone();
         self.manager = current.clone();
-        if let (Some((old_id, old_state)), Some((id, Some(DerivedState::Asking)))) =
-            (previous, current)
+        if let (Some((old_id, false)), Some((id, true))) = (previous, current)
             && old_id == id
-            && old_state != Some(DerivedState::Asking)
         {
             self.push("manager session is waiting on input (m to attach)".into());
         }
@@ -623,6 +622,7 @@ fn truncate(value: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_harness::DerivedState;
 
     fn comment(author: &str, body: &str, created_at: &str) -> PrComment {
         PrComment {

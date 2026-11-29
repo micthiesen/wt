@@ -17,7 +17,7 @@ mod refresh_wave;
 mod render;
 mod reviews;
 mod session_state;
-pub use session_state::with_input_word;
+pub use session_state::{with_input_word, words as session_words};
 mod terminal;
 mod terminal_probe;
 mod theme;

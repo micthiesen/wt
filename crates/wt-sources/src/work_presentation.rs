@@ -107,10 +107,10 @@ const PAUSED_DETAIL: &str = "Automations paused for this worktree";
 
 fn prepare_work(row: &mut BoardRow, separate_production: bool, now_ms: i64) {
     let record = row.work.as_ref().and_then(|work| work.record.as_ref());
-    let asking = row
-        .sessions
-        .iter()
-        .any(|session| session.live && session.state == "asking");
+    let asking = row.sessions.iter().any(|session| {
+        session.live
+            && session.session().list_state() == wt_core::session_state::ListState::AwaitingUser
+    });
     // Only the Git facts lane may establish landing after checking the
     // non-vacuous own-commit and advertised-base proof.
     let landed = row.git.landed_on.is_some();
@@ -404,7 +404,7 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                         "{} {} · {}{}",
                         sanitize_terminal_text(&session.harness),
                         sanitize_terminal_text(&session.name),
-                        sanitize_terminal_text(&session.state),
+                        wt_tui::session_words(&session.session(), None),
                         if session.queued > 0 {
                             format!(" · {} queued", session.queued)
                         } else {

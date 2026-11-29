@@ -128,6 +128,10 @@ pub struct HookSnapshot {
     /// fire times.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled: Vec<HookWake>,
+    /// Fields a newer recorder wrote that this build does not know, kept
+    /// as they are when it rewrites the snapshot.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl HookSnapshot {
@@ -340,6 +344,9 @@ pub fn apply(
                     {
                         changes.wakes.retain(|wake| wake.id.as_deref() != Some(id));
                         changes.deleted.push(id.to_owned());
+                        snapshot
+                            .scheduled
+                            .retain(|wake| wake.id.as_deref() != Some(id));
                     }
                 }
                 "CronCreate" | "ScheduleWakeup"
@@ -806,6 +813,40 @@ mod tests {
         assert!(snapshot.turn_changes.is_empty());
     }
 
+    /// A cron deleted with success leaves the snapshot's scheduled list;
+    /// one whose delete failed stays.
+    #[test]
+    fn a_deleted_cron_is_no_longer_scheduled() {
+        let create = |id: &str| {
+            event(
+                "PostToolUse",
+                json!({"tool_name": "CronCreate", "tool_response": {"id": id, "nextFireAt": 1795918393445_i64}}),
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = feed(
+            dir.path(),
+            &[
+                create("c1"),
+                create("c2"),
+                event(
+                    "PostToolUse",
+                    json!({"tool_name": "CronDelete", "tool_input": {"id": "c1"}}),
+                ),
+                event(
+                    "PostToolUseFailure",
+                    json!({"tool_name": "CronDelete", "tool_input": {"id": "c2"}}),
+                ),
+            ],
+        );
+        let ids = snapshot
+            .scheduled
+            .iter()
+            .map(|wake| wake.id.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [Some("c2")]);
+    }
+
     /// `/clear` ends one conversation and starts another in the same
     /// process; the new snapshot names the old one.
     #[test]
@@ -892,6 +933,21 @@ mod tests {
         let huge = vec![b' '; (HOOK_INPUT_LIMIT + 10) as usize];
         assert!(record(dir.path(), &huge[..], 1, 1).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A field a newer recorder wrote survives this build's rewrite.
+    #[test]
+    fn unknown_snapshot_fields_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        feed(dir.path(), &[event("UserPromptSubmit", json!({}))]);
+        let path = dir.path().join("s1.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["futureField"] = json!({"x": 1});
+        fs::write(&path, value.to_string()).unwrap();
+        let snapshot = feed(dir.path(), &[event("PreCompact", json!({}))]);
+        assert_eq!(snapshot.extra["futureField"]["x"], 1);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["futureField"]["x"], 1);
     }
 
     /// A pid reused by another Claude starts a fresh snapshot.

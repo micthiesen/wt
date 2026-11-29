@@ -8,91 +8,36 @@ use wt_core::session_state::{
     UnknownWhy, WorkKind,
 };
 
-/// A state from the legacy words an older host sends (`working`,
-/// `asking`, `polling`, `waiting`, `idle`, `abandoned`, `unknown`),
-/// read as `wt_harness::DerivedState::to_session_state` and
-/// `session_state_of` do (keep the two in step). `live_status` is whether
-/// the word came from the live process's own status; `live` whether the
-/// process runs at all, which only a view knows: without it there is
-/// nothing to read but that it is gone.
+/// A state from the legacy words an older host sends, read by
+/// `SessionState::from_legacy_word` as the harness reads its own.
+/// `live_status` is whether the word came from the live process's own
+/// status; `live` whether the process runs at all, which only a view
+/// knows: without it there is nothing to read but that it is gone.
 pub fn legacy(state: Option<&str>, live_status: bool, live: bool, queued: u32) -> SessionState {
     let word = state.map(str::to_ascii_lowercase);
-    let source = if live_status {
-        StateSource::Live
-    } else {
-        StateSource::Transcript
-    };
-    let unread = Pending::Unknown {
-        why: PendingUnknown::NotRead,
-    };
-    let (activity, pending, source) = match word.as_deref() {
-        Some("working") => (
-            Activity::Working {
-                work: WorkKind::Turn,
-            },
-            unread,
-            source,
-        ),
-        Some("asking") => (
-            Activity::AwaitingUser {
-                ask: AskKind::Dialog,
-            },
-            unread,
-            source,
-        ),
-        // Claude Code's `shell`: the turn is over and a background shell
-        // still runs.
-        Some("polling") => (
-            Activity::Finished,
-            Pending::Known(PendingWork {
-                shells: 1,
-                ..PendingWork::NONE
-            }),
-            source,
-        ),
-        Some("waiting") if live_status => (Activity::Finished, Pending::NONE, source),
-        Some("waiting") => (Activity::Finished, unread, source),
-        Some("idle") => (
-            Activity::Exited { mid_turn: false },
-            Pending::NONE,
-            StateSource::Process,
-        ),
-        Some("abandoned") => (
-            Activity::Exited { mid_turn: true },
-            Pending::NONE,
-            StateSource::Process,
-        ),
+    let known = matches!(
+        word.as_deref(),
+        Some("working" | "asking" | "polling" | "waiting" | "idle" | "abandoned")
+    );
+    let mut state = match word.as_deref() {
+        Some(word) if known => SessionState::from_legacy_word(word, live_status),
         // The view says the process is gone; no word says how it ended.
-        _ if !live => (
-            Activity::Exited { mid_turn: false },
-            Pending::NONE,
-            StateSource::Process,
-        ),
-        Some(_) => (
-            Activity::Unknown {
-                why: UnknownWhy::Unproven,
-            },
-            unread,
-            source,
-        ),
-        None => (
-            Activity::Unknown {
+        _ if !live => SessionState::from_legacy_word("idle", live_status),
+        Some(word) => SessionState::from_legacy_word(word, live_status),
+        None => SessionState {
+            activity: Activity::Unknown {
                 why: UnknownWhy::NotRead,
             },
-            unread,
-            StateSource::Restored,
-        ),
-    };
-    SessionState {
-        activity,
-        pending,
-        attention: Attention {
-            queued,
-            ..Attention::default()
+            pending: Pending::Unknown {
+                why: PendingUnknown::NotRead,
+            },
+            attention: Attention::default(),
+            source: StateSource::Restored,
+            as_of: None,
         },
-        source,
-        as_of: None,
-    }
+    };
+    state.attention.queued = queued;
+    state
 }
 
 /// One state per list colour, with what it means, for the help legend.
@@ -191,13 +136,7 @@ pub fn with_input_word(mut state: SessionState, word: &str) -> SessionState {
 
 /// Why a finished turn may still have work that starts another.
 pub fn pending_unknown_words(why: PendingUnknown) -> &'static str {
-    match why {
-        PendingUnknown::NoHooks => "may have a scheduled wake (launched without wt's hooks)",
-        PendingUnknown::NotObserved => "background work not seen since it began",
-        PendingUnknown::NotRead => "background work not read yet",
-        PendingUnknown::Unsupported => "background work not reported",
-        PendingUnknown::AutoResume => "may continue by itself after a rate limit",
-    }
+    why.words()
 }
 
 fn plural(count: u32, one: &str, many: &str) -> String {

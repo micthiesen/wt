@@ -623,7 +623,9 @@ fn idle_now(
     if let Some(state) = session.and_then(|session| session.extras.session_state.as_ref()) {
         return match decide(state) {
             None => Ok(wt_tui::IdleKind::Finished),
-            Some(wt_core::session_state::KeptReason::AwaitingUser) => Ok(wt_tui::IdleKind::Asking),
+            Some(wt_core::session_state::KeptReason::AwaitingUser(_)) => {
+                Ok(wt_tui::IdleKind::Asking)
+            }
             Some(kept) => Err(kept.text()),
         };
     }
@@ -1695,13 +1697,10 @@ mod tests {
             kept("state unknown: Claude Code has not registered it")
         );
         // Busy after `/clear`: the live process registers another sessionId.
-        // A lookup by the launch id would miss it and fall back to the old
-        // conversation's transcript.
+        // Its current conversation decides, as on the board; a lookup by the
+        // launch id would miss it and read the old conversation.
         register("after-clear", "busy");
-        assert_eq!(
-            close(&shown, Finished).await,
-            kept("state unknown: it holds another conversation since /clear or /resume")
-        );
+        assert_eq!(close(&shown, Finished).await, kept("working"));
         register(&launched, "busy");
         assert_eq!(close(&shown, Finished).await, kept("working"));
         // A background command still running after the turn: `shell`.
@@ -1747,10 +1746,7 @@ mod tests {
             kept("waiting on a question or approval")
         );
         register(&launched, "waiting");
-        assert_eq!(
-            close(&shown, Finished).await,
-            kept("waiting on a question or approval")
-        );
+        assert_eq!(close(&shown, Finished).await, kept("waiting on a prompt"));
         register(&launched, "idle");
         // Without wt's hooks, a conversation that ever scheduled a wake it
         // did not cancel may wake by itself; with them, the last stopped
@@ -1767,7 +1763,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             close(&shown, Finished).await,
-            kept("may have a scheduled wake; launched without wt's hooks")
+            kept("may have a scheduled wake (launched without wt's hooks)")
         );
         // A conversation read whole with no scheduling tool use proves none.
         std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
@@ -2313,7 +2309,7 @@ mod tests {
         register("waiting");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
-            Some("one: waiting on a question or approval")
+            Some("one: waiting on a prompt")
         );
         register("idle");
         let held = check().await.unwrap().expect("a finished turn lets it run");

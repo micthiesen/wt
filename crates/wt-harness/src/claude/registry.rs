@@ -134,12 +134,36 @@ pub fn proc_start_mismatch(entry: &RegistrySession) -> bool {
         return false;
     };
     match (process_start_epoch(entry.pid), parse_proc_start(recorded)) {
-        // A second or two either way: the text has whole seconds, and the
-        // two clocks are read at different moments.
-        (Some(started), Some(recorded)) => (started - recorded).abs() > 2,
+        (Some(started), Some(recorded)) => {
+            let difference = started - recorded;
+            // A second or two either way: the text has whole seconds, and
+            // the two clocks are read at different moments.
+            if difference.abs() <= 2 {
+                return false;
+            }
+            // Off by a whole number of quarter hours: the same instant
+            // written in another time zone (a Claude Code build that wrote
+            // local time), not another process.
+            let off_quarter = difference.rem_euclid(QUARTER_HOUR);
+            if off_quarter <= 2 || off_quarter >= QUARTER_HOUR - 2 {
+                static TOLD: std::sync::Once = std::sync::Once::new();
+                TOLD.call_once(|| {
+                    tracing::warn!(
+                        pid = entry.pid,
+                        procStart = recorded,
+                        offset_seconds = difference,
+                        "Claude Code's procStart differs from the process start by whole quarter hours; read as a time-zone difference"
+                    );
+                });
+                return false;
+            }
+            true
+        }
         _ => false,
     }
 }
+
+const QUARTER_HOUR: i64 = 15 * 60;
 
 /// Claude Code's `procStart`: `ps -o lstart` text in UTC,
 /// `Thu Nov 26 16:05:05 2026`, as epoch seconds. The day may also come
@@ -344,6 +368,26 @@ mod tests {
             proc_start_mismatch(&entries[0])
         };
         assert!(entry("Mon Jan  1 00:00:00 2001"));
+        // The same start written in another zone: not another process.
+        let started = process_start_epoch(std::process::id()).unwrap();
+        let shifted = |seconds: i64| {
+            let text = std::process::Command::new("date")
+                .args([
+                    "-u",
+                    "-r",
+                    &(started + seconds).to_string(),
+                    "+%a %b %e %H:%M:%S %Y",
+                ])
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&text.stdout).trim().to_owned()
+        };
+        if cfg!(target_os = "macos") {
+            assert!(!entry(&shifted(-7 * 3600)), "seven hours off");
+            assert!(!entry(&shifted(5 * 3600 + 1800 + 1)), "a half-hour zone");
+            assert!(entry(&shifted(-7 * 3600 + 400)), "not a zone");
+        }
         let started = process_start_epoch(std::process::id()).unwrap();
         // This process's own start, written the way Claude Code writes it.
         let text = std::process::Command::new("date")

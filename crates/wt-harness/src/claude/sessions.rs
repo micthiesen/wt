@@ -79,6 +79,15 @@ pub enum ClaudeHarnessError {
     Tmux(#[from] TmuxError),
 }
 
+/// What [`ClaudeHarness::live_read`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveRead {
+    pub state: wt_core::SessionState,
+    /// wt's hook snapshot of this process's conversation was used.
+    pub hooked: bool,
+    pub transcript: super::identity::TranscriptLookup,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClaudeHarness {
     paths: ClaudePaths,
@@ -279,42 +288,46 @@ impl ClaudeHarness {
         &self,
         request: &DiscoveryRequest,
         live: Option<&super::RegistrySession>,
-        hook_dir: &Path,
+        _hook_dir: &Path,
         tmux_live: bool,
         slot_tail: Option<&super::SessionTail>,
         name: &Option<String>,
     ) -> wt_core::SessionState {
-        let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
-        // The live conversation's transcript, found from Claude Code's own
-        // cwd and conversation id; the slot's own path otherwise.
-        let live_path = live.and_then(|entry| {
-            super::identity::locate_transcript(
-                &self.paths.config_dir,
-                Path::new(&entry.cwd),
-                &entry.session_id,
-            )
-        });
-        let mut tail = match (live, &live_path, slot_tail) {
-            (Some(entry), Some(path), _) if entry.session_id != slot_id => {
-                read_session_tail(path, name.clone())
+        let launched = claude_session_id(
+            &super::lifecycle::canonical(&request.worktree_path),
+            name.as_deref(),
+        );
+        match live {
+            Some(entry) => self.live_read(entry, &launched, tmux_live).state,
+            None => {
+                let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
+                let tail = slot_tail.cloned().unwrap_or_else(|| {
+                    read_session_tail(
+                        &session_jsonl_path(&self.paths.home, &request.worktree_path, &slot_id),
+                        name.clone(),
+                    )
+                });
+                super::state::classify(None, None, tmux_live, &tail)
             }
-            (_, _, Some(tail)) => tail.clone(),
-            _ => read_session_tail(
-                &session_jsonl_path(&self.paths.home, &request.worktree_path, &slot_id),
-                name.clone(),
-            ),
-        };
-        let hooks = live.and_then(|entry| super::hooks::read_snapshot(hook_dir, &entry.session_id));
-        if let Some(entry) = live
-            && !super::state::has_hooks(Some(entry), hooks.as_ref())
-            && entry.status == super::RegistryStatus::Idle
-        {
-            tail.scheduling = Some(super::state::hookless_scheduling(
-                entry,
-                live_path.as_deref(),
-            ));
         }
-        super::state::classify(live, hooks.as_ref(), tmux_live, &tail)
+    }
+
+    /// The state of a slot's live Claude Code process, read the one way the
+    /// board's discovery and the hosts' rechecks for `C` and `S` both read
+    /// it: the hook snapshot of the process's current conversation (the one
+    /// its registry entry names, after any `/clear` or `/resume`), that
+    /// conversation's transcript, and for a process without wt's hooks the
+    /// scheduling scan (`state::hookless_scheduling`, with `launched` the
+    /// conversation wt launched the slot on). The caller found `entry` for
+    /// the slot (`registry::live_entry_for` or `find`), which proves the
+    /// process; the snapshot counts only for that very process.
+    pub fn live_read(
+        &self,
+        entry: &super::RegistrySession,
+        launched: &str,
+        tmux_live: bool,
+    ) -> LiveRead {
+        live_read(&self.paths, entry, launched, tmux_live)
     }
 
     pub async fn discover_from_tmux(
@@ -348,6 +361,47 @@ impl ClaudeHarness {
             }
         }
         Ok(status)
+    }
+}
+
+/// [`ClaudeHarness::live_read`], for the hosts that hold only the paths.
+pub(super) fn live_read(
+    paths: &ClaudePaths,
+    entry: &super::RegistrySession,
+    launched: &str,
+    tmux_live: bool,
+) -> LiveRead {
+    let hooks = super::hooks::read_snapshot(
+        &super::hooks::hook_state_dir(&paths.cache_dir),
+        &entry.session_id,
+    );
+    let hooked = super::state::has_hooks(Some(entry), hooks.as_ref());
+    let transcript = super::identity::locate_transcript(
+        &paths.config_dir,
+        Path::new(&entry.cwd),
+        &entry.session_id,
+    );
+    let mut tail = transcript.path().map_or_else(
+        || super::SessionTail::empty(None),
+        |path| read_session_tail(path, None),
+    );
+    if !hooked && entry.status == super::RegistryStatus::Idle {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        tail.scheduling = Some(super::state::hookless_scheduling(
+            entry,
+            launched,
+            &transcript,
+            now,
+        ));
+    }
+    LiveRead {
+        state: super::state::classify(Some(entry), hooks.as_ref(), tmux_live, &tail),
+        hooked,
+        transcript,
     }
 }
 
@@ -427,6 +481,44 @@ mod tests {
         assert!(primary.extras.live_status);
         let state = primary.extras.session_state.as_ref().unwrap();
         assert!(state.busy() && !state.closable());
+    }
+
+    /// Without hooks nothing links a process's conversations across a
+    /// `/clear`, and crons created before it may survive: a process that no
+    /// longer holds the conversation wt launched is not proven quiet, even
+    /// when its new conversation shows no scheduling.
+    #[test]
+    fn a_hookless_session_after_a_clear_is_not_proven_quiet() {
+        let tmp = tempdir().unwrap();
+        let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        let harness = ClaudeHarness::new(paths.clone());
+        let worktree = tmp.path().join("repo-a");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let cwd = fs::canonicalize(&worktree).unwrap();
+        let fresh = session_jsonl_path(&paths.home, &cwd, "after-clear");
+        fs::create_dir_all(fresh.parent().unwrap()).unwrap();
+        fs::write(&fresh, "{\"type\":\"user\"}\n").unwrap();
+        fs::write(
+            paths.sessions_dir().join("me.json"),
+            serde_json::json!({"pid": std::process::id(), "sessionId": "after-clear",
+                "cwd": cwd, "name": "repo-a", "status": "idle", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let request = DiscoveryRequest {
+            slug: "repo-a".into(),
+            worktree_path: cwd.clone(),
+            live_session_id: None,
+        };
+        let found = harness.discover(&request, &["repo-a".into()]).unwrap();
+        let primary = found
+            .iter()
+            .find(|s| s.extras.managed_name.is_none())
+            .unwrap();
+        let state = primary.extras.session_state.as_ref().unwrap();
+        assert_eq!(state.activity, wt_core::session_state::Activity::Finished);
+        assert!(!state.closable() && !state.restackable(), "{state:?}");
     }
 
     #[test]

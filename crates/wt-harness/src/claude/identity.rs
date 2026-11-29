@@ -32,16 +32,45 @@ pub fn session_jsonl_path(home: &Path, worktree_path: &Path, session_id: &str) -
     project_dir(home, worktree_path).join(format!("{session_id}.jsonl"))
 }
 
+/// Where a lookup for a conversation's transcript ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriptLookup {
+    Found(PathBuf),
+    /// Every project directory was read and none holds it.
+    Missing,
+    /// The search stopped before it read every project directory, or one
+    /// could not be read: absence is not proven.
+    Incomplete,
+}
+
+impl TranscriptLookup {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Found(path) => Some(path),
+            _ => None,
+        }
+    }
+}
+
+/// The most project directories one search reads.
+const PROJECT_SEARCH_LIMIT: usize = 4096;
+
+/// How long a miss is believed before the next search.
+const MISS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The transcript of conversation `session_id` that Claude Code keeps for a
 /// process whose own cwd is `cwd` (its registry entry's), under its
 /// configuration directory `config_dir`: under the slug of that cwd, or of
 /// its canonical form, else wherever a project directory holds it (Claude
-/// Code shortens a long cwd's slug with a hash wt does not reproduce). The
-/// search reads at most a few thousand project directories. `None` when
-/// none holds it.
-pub fn locate_transcript(config_dir: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
+/// Code shortens a long cwd's slug with a hash wt does not reproduce). A
+/// search that finds nothing is remembered for a short while, so a session
+/// that has not been prompted yet does not cost a walk on every discovery.
+pub fn locate_transcript(config_dir: &Path, cwd: &Path, session_id: &str) -> TranscriptLookup {
+    use std::sync::Mutex;
+    type Miss = (PathBuf, String, std::time::Instant, TranscriptLookup);
+    static MISSES: Mutex<Vec<Miss>> = Mutex::new(Vec::new());
     if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
-        return None;
+        return TranscriptLookup::Incomplete;
     }
     let projects = config_dir.join("projects");
     let file = format!("{session_id}.jsonl");
@@ -49,20 +78,98 @@ pub fn locate_transcript(config_dir: &Path, cwd: &Path, session_id: &str) -> Opt
     for cwd in std::iter::once(cwd).chain(canonical.as_deref()) {
         let path = projects.join(project_slug(cwd)).join(&file);
         if path.is_file() {
-            return Some(path);
+            return TranscriptLookup::Found(path);
         }
     }
-    std::fs::read_dir(&projects)
-        .ok()?
-        .flatten()
-        .take(4096)
-        .map(|entry| entry.path().join(&file))
-        .find(|path| path.is_file())
+    let now = std::time::Instant::now();
+    {
+        let mut misses = MISSES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        misses.retain(|(_, _, at, _)| now.duration_since(*at) < MISS_TTL);
+        if let Some((_, _, _, lookup)) = misses
+            .iter()
+            .find(|(dir, id, _, _)| *dir == projects && id == session_id)
+        {
+            return lookup.clone();
+        }
+    }
+    let lookup = search_projects(&projects, &file);
+    if !matches!(lookup, TranscriptLookup::Found(_)) {
+        let mut misses = MISSES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        misses.push((projects, session_id.to_owned(), now, lookup.clone()));
+        if misses.len() > 256 {
+            misses.remove(0);
+        }
+    }
+    lookup
+}
+
+fn search_projects(projects: &Path, file: &str) -> TranscriptLookup {
+    let entries = match std::fs::read_dir(projects) {
+        Ok(entries) => entries,
+        // No projects directory: no conversation has a transcript.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return TranscriptLookup::Missing;
+        }
+        Err(_) => return TranscriptLookup::Incomplete,
+    };
+    let mut read = 0;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return TranscriptLookup::Incomplete;
+        };
+        read += 1;
+        if read > PROJECT_SEARCH_LIMIT {
+            return TranscriptLookup::Incomplete;
+        }
+        let path = entry.path().join(file);
+        if path.is_file() {
+            return TranscriptLookup::Found(path);
+        }
+    }
+    TranscriptLookup::Missing
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lookup finds the transcript under a slug wt cannot compute, says
+    /// Missing only after reading every project directory, and Incomplete
+    /// when the search was capped.
+    #[test]
+    fn a_transcript_lookup_says_whether_absence_is_proven() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(projects.join("-long-hashed-slug")).unwrap();
+        std::fs::write(projects.join("-long-hashed-slug/found.jsonl"), "{}").unwrap();
+        assert_eq!(
+            locate_transcript(dir.path(), Path::new("/w"), "found"),
+            TranscriptLookup::Found(projects.join("-long-hashed-slug/found.jsonl"))
+        );
+        assert_eq!(
+            locate_transcript(dir.path(), Path::new("/w"), "absent"),
+            TranscriptLookup::Missing
+        );
+        assert_eq!(
+            search_projects(&projects, "absent.jsonl"),
+            TranscriptLookup::Missing
+        );
+        for index in 0..=PROJECT_SEARCH_LIMIT {
+            std::fs::create_dir(projects.join(format!("p{index}"))).unwrap();
+        }
+        assert_eq!(
+            search_projects(&projects, "absent.jsonl"),
+            TranscriptLookup::Incomplete
+        );
+        assert_eq!(
+            locate_transcript(dir.path(), Path::new("/w"), "../x"),
+            TranscriptLookup::Incomplete
+        );
+    }
 
     #[test]
     fn uuid_v5_matches_stable_identity_inputs() {

@@ -930,10 +930,13 @@ scheduled wake or loop), as the live process itself reports it now. A session
 at a question, approval or plan prompt is mid-turn, so it is kept as `waiting
 on a question or approval`, and one whose last turn stopped on an error or a
 rate limit is kept as `stopped on an error`. `S` uses the same evidence with
-one difference: a turn that stopped on an error, with nothing pending or
-queued, counts as over and lets its stack restack, while `C` keeps that
-session so its error can be read (and a rate-limited one that will continue
-by itself carries a resume time, which keeps it from both). An attached
+one difference: a turn that stopped on an error that ends it for good (an
+authentication or billing failure, a model that was not found), with
+nothing pending or queued, counts as over and lets its stack restack, while
+`C` keeps that session so its error can be read. Any other error (a rate
+limit, which continues by itself when it resets, a server error, one wt does
+not know) may start the turn again, so both `C` and `S` keep that session
+("may continue by itself after a rate limit"); wt does not know when. An attached
 terminal keeps a session from `C` but does not block `S`.
 Evidence comes only from the harness's own live status, never from a
 transcript:
@@ -995,12 +998,13 @@ wt's hooks (started before them, or outside wt) counts as idle only when a
 bounded read of its current conversation finds no scheduling call at all
 (`CronCreate`, `ScheduleWakeup`, a `/loop`) since it began or since the
 matching delete; any such call, or a conversation too large or unreadable to
-check, keeps it as `may have a scheduled wake; launched without wt's hooks`.
+check, keeps it as `may have a scheduled wake (launched without wt's hooks)`.
 Codex and Pi have no scheduler of this kind, so their own live status and the
 host's process tree decide.
 
 Everything else is kept and listed as kept with why: a session that is
-working, one waiting on a question or approval, one that stopped on an error,
+working, one waiting on a person (`waiting on an approval`, `a question`,
+`a plan approval` or `a prompt`), one that stopped on an error,
 one running background work (Claude Code's `shell` status means the turn is
 over and a background command still runs; a foreground command such as `wt
 wait` reads as working), one with a scheduled wake, one with a message queued,

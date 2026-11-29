@@ -180,7 +180,9 @@ mod tests {
         // A question or approval keeps the session from C: its turn is open.
         assert_eq!(
             active(&["waitingOnApproval"]).close_kept(),
-            Some(KeptReason::AwaitingUser)
+            Some(KeptReason::AwaitingUser(
+                wt_core::session_state::Ask::Approval
+            ))
         );
         assert_eq!(
             active(&["somethingNew"]).activity,

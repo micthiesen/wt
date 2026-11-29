@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use wt_core::session_state::{
-    Activity, AskKind, Attention, Pending, PendingUnknown, PendingWork, SessionState, StateSource,
-    UnknownWhy, WorkKind,
+    Activity, AskKind, Attention, Pending, PendingUnknown, SessionState, StateSource, UnknownWhy,
 };
 
 use crate::{HarnessExtras, LastEntryKind, RegistryStatus, SessionTail};
@@ -49,77 +48,25 @@ pub fn derive_session_state(
     }
 }
 
-// Migration shim between the legacy `DerivedState` and `SessionState`.
-// It reproduces today's decisions exactly, including the known limit that a
-// live finished session is taken to have nothing pending: no legacy source
-// can see a scheduled wake. Adapters that classify into `SessionState`
-// directly replace it.
-
 impl DerivedState {
-    /// This legacy state as a `SessionState`. `live_status` is
-    /// `HarnessExtras::live_status`: the state came from the live process's
-    /// own status. Attention is left empty.
-    pub fn to_session_state(self, live_status: bool) -> SessionState {
-        let source = if live_status {
-            StateSource::Live
-        } else {
-            StateSource::Transcript
-        };
-        let unread = Pending::Unknown {
-            why: PendingUnknown::NotRead,
-        };
-        let (activity, pending, source) = match self {
-            Self::Working => (
-                Activity::Working {
-                    work: WorkKind::Turn,
-                },
-                unread,
-                source,
-            ),
-            Self::Asking => (
-                Activity::AwaitingUser {
-                    ask: AskKind::Dialog,
-                },
-                unread,
-                source,
-            ),
-            // Claude Code's `shell`: the turn is over and a background
-            // shell task still runs.
-            Self::Polling => (
-                Activity::Finished,
-                Pending::Known(PendingWork {
-                    shells: 1,
-                    ..PendingWork::NONE
-                }),
-                source,
-            ),
-            Self::Waiting if live_status => (Activity::Finished, Pending::NONE, source),
-            Self::Waiting => (Activity::Finished, unread, source),
-            Self::Unknown => (
-                Activity::Unknown {
-                    why: UnknownWhy::Unproven,
-                },
-                unread,
-                source,
-            ),
-            Self::Abandoned => (
-                Activity::Exited { mid_turn: true },
-                Pending::NONE,
-                StateSource::Process,
-            ),
-            Self::Idle => (
-                Activity::Exited { mid_turn: false },
-                Pending::NONE,
-                StateSource::Process,
-            ),
-        };
-        SessionState {
-            activity,
-            pending,
-            attention: Attention::default(),
-            source,
-            as_of: None,
+    /// The word this state serializes as.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Asking => "asking",
+            Self::Polling => "polling",
+            Self::Unknown => "unknown",
+            Self::Waiting => "waiting",
+            Self::Abandoned => "abandoned",
+            Self::Idle => "idle",
         }
+    }
+
+    /// This legacy state as a `SessionState` (`SessionState::from_legacy_word`).
+    /// `live_status` is `HarnessExtras::live_status`: the state came from the
+    /// live process's own status. Attention is left empty.
+    pub fn to_session_state(self, live_status: bool) -> SessionState {
+        SessionState::from_legacy_word(self.word(), live_status)
     }
 
     /// The legacy state code not yet migrated shows for `state`. Its

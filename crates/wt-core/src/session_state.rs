@@ -82,6 +82,38 @@ pub enum AskKind {
     Dialog,
 }
 
+/// What a prompt waits on a person for, as a kept session's reason names
+/// it: [`AskKind`] without the tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ask {
+    Approval,
+    Question,
+    Plan,
+    Prompt,
+}
+
+impl Ask {
+    pub fn waiting(self) -> &'static str {
+        match self {
+            Self::Approval => "waiting on an approval",
+            Self::Question => "waiting on a question",
+            Self::Plan => "waiting on a plan approval",
+            Self::Prompt => "waiting on a prompt",
+        }
+    }
+}
+
+impl AskKind {
+    pub fn ask(&self) -> Ask {
+        match self {
+            Self::Permission { .. } => Ask::Approval,
+            Self::Question => Ask::Question,
+            Self::Plan => Ask::Plan,
+            Self::Dialog => Ask::Prompt,
+        }
+    }
+}
+
 /// Why a turn stopped on an error. Unrecognized values read as `Other`, so
 /// a harness adding a new one does not fail a snapshot read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +236,19 @@ pub enum PendingUnknown {
     AutoResume,
 }
 
+impl PendingUnknown {
+    /// The one wording of each, wherever a session's pending work shows.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NoHooks => "may have a scheduled wake (launched without wt's hooks)",
+            Self::NotObserved => "background work not known yet",
+            Self::NotRead => "background work not read yet",
+            Self::Unsupported => "background work not reported",
+            Self::AutoResume => "may continue by itself after a rate limit",
+        }
+    }
+}
+
 /// What a person has put in front of the session. Never part of
 /// `activity`: a session can be finished and attached at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,7 +301,7 @@ impl StateSource {
 pub enum KeptReason {
     Attached,
     Working,
-    AwaitingUser,
+    AwaitingUser(Ask),
     Errored,
     Starting,
     /// Background tasks run now.
@@ -290,18 +335,12 @@ impl KeptReason {
         match self {
             Self::Attached => "a terminal is attached",
             Self::Working => "working",
-            Self::AwaitingUser => "waiting on a question or approval",
+            Self::AwaitingUser(ask) => ask.waiting(),
             Self::Errored => "stopped on an error",
             Self::Starting => "still starting",
             Self::Background => "running background work",
             Self::Scheduled => "has a scheduled wake",
-            Self::PendingUnknown(PendingUnknown::NoHooks) => {
-                "may have a scheduled wake; launched without wt's hooks"
-            }
-            Self::PendingUnknown(PendingUnknown::AutoResume) => {
-                "may continue by itself after a rate limit"
-            }
-            Self::PendingUnknown(_) => "background work not known yet",
+            Self::PendingUnknown(why) => why.words(),
             Self::Queued => "has a queued message",
             Self::Draft => "has an unsent draft",
             Self::Unknown => "state unknown",
@@ -338,7 +377,7 @@ impl SessionState {
             Activity::Errored { .. } => Some(KeptReason::Errored),
             Activity::Starting => Some(KeptReason::Starting),
             Activity::Working { .. } => Some(KeptReason::Working),
-            Activity::AwaitingUser { .. } => Some(KeptReason::AwaitingUser),
+            Activity::AwaitingUser { ask } => Some(KeptReason::AwaitingUser(ask.ask())),
             Activity::Unknown { .. } => Some(KeptReason::Unknown),
             Activity::Exited { .. } => Some(KeptReason::Exited),
         }
@@ -423,7 +462,7 @@ impl SessionState {
         match &self.activity {
             Activity::Exited { .. } => None,
             Activity::Working { .. } => hold(KeptReason::Working, false),
-            Activity::AwaitingUser { .. } => hold(KeptReason::AwaitingUser, false),
+            Activity::AwaitingUser { ask } => hold(KeptReason::AwaitingUser(ask.ask()), false),
             Activity::Starting => hold(KeptReason::Starting, true),
             Activity::Unknown { .. } => hold(KeptReason::Unknown, true),
             // A saved snapshot from before this process says nothing now.
@@ -439,9 +478,116 @@ impl SessionState {
                     KeptReason::Scheduled,
                     work.wakes.iter().any(|wake| wake.recurring),
                 ),
+                // Live status said it will continue by itself once a rate
+                // limit resets: work to come, whenever that is.
+                Pending::Unknown {
+                    why: PendingUnknown::AutoResume,
+                } => hold(KeptReason::PendingUnknown(PendingUnknown::AutoResume), true),
                 _ if self.attention.queued > 0 => hold(KeptReason::Queued, true),
                 _ => None,
             },
+        }
+    }
+
+    /// Why a restack waits for this session: `restack_blocks`, the check
+    /// the restack worker makes, so a fire the gate lets through is not
+    /// refused after its pre-clean. Unresolved when nothing wt sees will end
+    /// it (an unknown state or pending work, a start, a loop, a queue).
+    pub fn restack_hold(&self) -> Option<AutomationHold> {
+        let reason = self.restack_blocks()?;
+        let unresolved = match reason {
+            KeptReason::Working
+            | KeptReason::AwaitingUser(_)
+            | KeptReason::Background
+            | KeptReason::Errored => false,
+            KeptReason::Scheduled => matches!(
+                &self.pending,
+                Pending::Known(work) if work.wakes.iter().any(|wake| wake.recurring)
+            ),
+            _ => true,
+        };
+        Some(AutomationHold { reason, unresolved })
+    }
+
+    /// A turn runs or may: working, waiting on a person, starting, or not
+    /// known. A finished turn with a loop, a wake or background work
+    /// pending is not one; a prompt typed into it now is taken.
+    pub fn turn_open(&self) -> bool {
+        self.source == StateSource::Restored
+            || matches!(
+                self.activity,
+                Activity::Working { .. }
+                    | Activity::AwaitingUser { .. }
+                    | Activity::Starting
+                    | Activity::Unknown { .. }
+            )
+    }
+
+    /// A state from a legacy word (`working`, `asking`, `polling`,
+    /// `waiting`, `idle`, `abandoned`, any case), as older hosts and
+    /// the harness's `DerivedState` send it; any other word is unknown.
+    /// `live_status`: the word came from the live process's own status.
+    /// Attention is left empty.
+    pub fn from_legacy_word(word: &str, live_status: bool) -> Self {
+        let source = if live_status {
+            StateSource::Live
+        } else {
+            StateSource::Transcript
+        };
+        let unread = Pending::Unknown {
+            why: PendingUnknown::NotRead,
+        };
+        let (activity, pending, source) = match word.to_ascii_lowercase().as_str() {
+            "working" => (
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                unread,
+                source,
+            ),
+            "asking" => (
+                Activity::AwaitingUser {
+                    ask: AskKind::Dialog,
+                },
+                unread,
+                source,
+            ),
+            // Claude Code's `shell`: the turn is over and a background
+            // shell task still runs.
+            "polling" => (
+                Activity::Finished,
+                Pending::Known(PendingWork {
+                    shells: 1,
+                    ..PendingWork::NONE
+                }),
+                source,
+            ),
+            "waiting" if live_status => (Activity::Finished, Pending::NONE, source),
+            "waiting" => (Activity::Finished, unread, source),
+            "abandoned" => (
+                Activity::Exited { mid_turn: true },
+                Pending::NONE,
+                StateSource::Process,
+            ),
+            "idle" => (
+                Activity::Exited { mid_turn: false },
+                Pending::NONE,
+                StateSource::Process,
+            ),
+            _ => (
+                Activity::Unknown {
+                    why: UnknownWhy::Unproven,
+                },
+                unread,
+                source,
+            ),
+        };
+        SessionState {
+            activity,
+            pending,
+            attention: Attention::default(),
+            source,
+            as_of: None,
         }
     }
 
@@ -462,7 +608,7 @@ impl SessionState {
     pub fn input_hold(&self) -> Option<AutomationHold> {
         let hold = |reason, unresolved| Some(AutomationHold { reason, unresolved });
         match &self.activity {
-            Activity::AwaitingUser { .. } => hold(KeptReason::AwaitingUser, false),
+            Activity::AwaitingUser { ask } => hold(KeptReason::AwaitingUser(ask.ask()), false),
             Activity::Starting => hold(KeptReason::Starting, true),
             Activity::Unknown { .. } => hold(KeptReason::Unknown, true),
             _ if self.source == StateSource::Restored => hold(KeptReason::Unknown, true),
@@ -509,6 +655,22 @@ pub enum ListState {
     Exited {
         mid_turn: bool,
     },
+}
+
+impl ListState {
+    /// Its serialized name (`awaiting-user`, `exited`, ...), for text.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::AwaitingUser => "awaiting-user",
+            Self::Pending => "pending",
+            Self::Finished => "finished",
+            Self::Errored => "errored",
+            Self::Starting => "starting",
+            Self::Unknown => "unknown",
+            Self::Exited { .. } => "exited",
+        }
+    }
 }
 
 /// The theme role each list state is drawn in. The TUI theme owns the
@@ -633,7 +795,7 @@ mod tests {
                     Pending::NONE,
                     StateSource::Live,
                 ),
-                (KeptReason::AwaitingUser, false),
+                (KeptReason::AwaitingUser(Ask::Plan), false),
             ),
             (
                 state(Activity::Starting, Pending::NONE, StateSource::Process),
@@ -680,6 +842,19 @@ mod tests {
                 state(Activity::Finished, Pending::NONE, StateSource::Restored),
                 (KeptReason::Unknown, true),
             ),
+            // A rate limit it continues after by itself.
+            (
+                state(
+                    Activity::Errored {
+                        error: ErrorKind::RateLimit,
+                    },
+                    Pending::Unknown {
+                        why: PendingUnknown::AutoResume,
+                    },
+                    StateSource::Live,
+                ),
+                (KeptReason::PendingUnknown(PendingUnknown::AutoResume), true),
+            ),
         ] {
             assert_eq!(held(&busy), Some(reason), "{busy:?}");
         }
@@ -718,7 +893,7 @@ mod tests {
                 Pending::NONE,
                 StateSource::Live
             )),
-            Some((KeptReason::AwaitingUser, false))
+            Some((KeptReason::AwaitingUser(Ask::Question), false))
         );
         assert_eq!(
             typed(&state(
@@ -966,7 +1141,7 @@ mod tests {
         let finished = |pending| live(Activity::Finished, pending);
         assert_eq!(
             live(Activity::AwaitingUser { ask: AskKind::Plan }, Pending::NONE).close_kept(),
-            Some(KeptReason::AwaitingUser)
+            Some(KeptReason::AwaitingUser(Ask::Plan))
         );
         let errored = live(
             Activity::Errored {
@@ -1002,7 +1177,7 @@ mod tests {
         });
         assert_eq!(
             hookless.close_kept().map(KeptReason::text),
-            Some("may have a scheduled wake; launched without wt's hooks")
+            Some("may have a scheduled wake (launched without wt's hooks)")
         );
         let mut attached = finished(Pending::NONE);
         attached.attention.attached = true;
@@ -1190,6 +1365,79 @@ mod tests {
                 .unwrap(),
             Activity::Errored {
                 error: ErrorKind::Other
+            }
+        );
+    }
+
+    #[test]
+    fn a_restack_waits_on_what_the_restack_worker_refuses() {
+        let state = |activity, pending| SessionState {
+            activity,
+            pending,
+            attention: Attention::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        let hookless = state(
+            Activity::Finished,
+            Pending::Unknown {
+                why: PendingUnknown::NoHooks,
+            },
+        );
+        // Quiet for a shell action, not for a restack.
+        assert!(hookless.quiet_for_automations());
+        assert_eq!(
+            hookless.restack_hold(),
+            Some(AutomationHold {
+                reason: KeptReason::PendingUnknown(PendingUnknown::NoHooks),
+                unresolved: true,
+            })
+        );
+        assert_eq!(
+            state(
+                Activity::Working {
+                    work: WorkKind::Turn
+                },
+                Pending::NONE
+            )
+            .restack_hold()
+            .map(|hold| hold.unresolved),
+            Some(false)
+        );
+        assert_eq!(
+            state(Activity::Finished, Pending::NONE).restack_hold(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_loop_between_turns_has_no_turn_open() {
+        let looping = SessionState {
+            activity: Activity::Finished,
+            pending: Pending::Known(PendingWork {
+                wakes: vec![Wake {
+                    next_at: None,
+                    recurring: true,
+                }],
+                ..PendingWork::NONE
+            }),
+            attention: Attention::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        assert!(!looping.turn_open());
+        assert!(looping.busy());
+        assert!(SessionState::from_legacy_word("working", true).turn_open());
+        assert_eq!(
+            SessionState::from_legacy_word("Polling", true).list_state(),
+            ListState::Pending
+        );
+        assert!(SessionState::from_legacy_word("waiting", true).closable());
+        assert!(!SessionState::from_legacy_word("waiting", false).closable());
+        assert_eq!(
+            SessionState::from_legacy_word("sleeping", true).activity,
+            Activity::Unknown {
+                why: UnknownWhy::Unproven
             }
         );
     }

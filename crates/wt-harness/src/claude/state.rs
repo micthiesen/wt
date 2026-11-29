@@ -309,33 +309,44 @@ pub fn classify(
     }
 }
 
-/// How long after its start a registry entry's status may first be
-/// stamped: the trust dialog or a login comes first.
-const LAUNCH_WINDOW_MS: i64 = 10 * 60 * 1000;
+/// How long after its start a hookless session with no transcript is taken
+/// to be one nobody prompted yet: the registry restamps its status on every
+/// change, so it cannot show that the status never changed, and only a very
+/// young session is safely unprompted.
+const UNPROMPTED_WINDOW_MS: i64 = 60 * 1000;
 
 /// What a session launched without wt's hooks may have scheduled, from its
-/// live conversation's transcript, `None` when it was not found. No
-/// transcript proves nothing, unless the conversation never had a prompt:
-/// the registry has said idle since launch (Claude Code stamps a status
-/// only on a change), Claude Code writes no transcript before the first
-/// prompt, and the checkout keeps no durable scheduled tasks a start could
-/// restore.
+/// live conversation's transcript.
+/// - Without hooks nothing links the conversations a process held before a
+///   `/clear` or `/resume`, and their crons may survive: a process whose
+///   live conversation is not the one wt launched it on (`launched`) may
+///   have pending work nothing shows.
+/// - No transcript proves nothing, unless the lookup read every project
+///   directory, the session is less than a minute old, its registry says
+///   idle, and the checkout keeps no durable scheduled tasks a start could
+///   restore: Claude Code writes no transcript before the first prompt.
 pub fn hookless_scheduling(
     entry: &RegistrySession,
-    transcript: Option<&std::path::Path>,
+    launched: &str,
+    transcript: &super::identity::TranscriptLookup,
+    now: i64,
 ) -> SchedulingScan {
+    use super::identity::TranscriptLookup;
+    if entry.session_id != launched {
+        return SchedulingScan::Unreadable;
+    }
     match transcript {
-        Some(path) => scan_scheduling(path),
-        None if never_prompted(entry) => SchedulingScan::Absent,
-        None => SchedulingScan::Unreadable,
+        TranscriptLookup::Found(path) => scan_scheduling(path),
+        TranscriptLookup::Missing if never_prompted(entry, now) => SchedulingScan::Absent,
+        TranscriptLookup::Missing | TranscriptLookup::Incomplete => SchedulingScan::Unreadable,
     }
 }
 
-fn never_prompted(entry: &RegistrySession) -> bool {
+fn never_prompted(entry: &RegistrySession, now: i64) -> bool {
     entry.status == RegistryStatus::Idle
         && entry.started_at > 0
-        && status_time(entry)
-            .is_some_and(|at| at >= entry.started_at && at - entry.started_at <= LAUNCH_WINDOW_MS)
+        && now >= entry.started_at
+        && now - entry.started_at <= UNPROMPTED_WINDOW_MS
         && super::hooks::scheduled_tasks_empty(std::path::Path::new(&entry.cwd))
 }
 
@@ -360,12 +371,15 @@ pub fn has_hooks(registry: Option<&RegistrySession>, hooks: Option<&HookSnapshot
 mod tests {
     use super::*;
 
-    /// A hookless session with no transcript is closable only when it was
-    /// never prompted: idle since launch and no durable scheduled tasks.
+    /// A hookless session with no transcript is closable only on positive
+    /// evidence that nobody prompted it: every project directory read, a
+    /// session under a minute old, idle, no durable scheduled tasks, and on
+    /// the conversation wt launched it on.
     #[test]
     fn a_never_prompted_hookless_session_has_nothing_scheduled() {
+        use super::super::identity::TranscriptLookup::{Incomplete, Missing};
         let dir = tempfile::tempdir().unwrap();
-        let mut entry = RegistrySession {
+        let entry = RegistrySession {
             pid: 1,
             session_id: "s".into(),
             cwd: dir.path().to_string_lossy().into_owned(),
@@ -376,18 +390,28 @@ mod tests {
             entrypoint: "cli".into(),
             started_at: 1_000,
             updated_at: 1_000,
-            extra: [("statusUpdatedAt".to_owned(), 5_000.into())].into(),
+            extra: Default::default(),
         };
-        assert_eq!(hookless_scheduling(&entry, None), SchedulingScan::Absent);
-        // Its status changed long after launch: it ran turns.
-        entry
-            .extra
-            .insert("statusUpdatedAt".into(), 3_600_000.into());
         assert_eq!(
-            hookless_scheduling(&entry, None),
+            hookless_scheduling(&entry, "s", &Missing, 5_000),
+            SchedulingScan::Absent
+        );
+        // A capped search proves no absence.
+        assert_eq!(
+            hookless_scheduling(&entry, "s", &Incomplete, 5_000),
             SchedulingScan::Unreadable
         );
-        entry.extra.insert("statusUpdatedAt".into(), 5_000.into());
+        // Older than a minute: it may have been prompted and the lookup
+        // missed its transcript.
+        assert_eq!(
+            hookless_scheduling(&entry, "s", &Missing, 120_000),
+            SchedulingScan::Unreadable
+        );
+        // After a /clear the crons of the conversation before may survive.
+        assert_eq!(
+            hookless_scheduling(&entry, "other", &Missing, 5_000),
+            SchedulingScan::Unreadable
+        );
         std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
         std::fs::write(
             dir.path().join(".claude/scheduled_tasks.json"),
@@ -395,7 +419,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hookless_scheduling(&entry, None),
+            hookless_scheduling(&entry, "s", &Missing, 5_000),
             SchedulingScan::Unreadable
         );
     }

@@ -138,6 +138,16 @@ mod tests {
             .unwrap();
         assert!(CheckoutGate::enter(dir.path(), "one").unwrap().is_none());
         drop(restack);
-        assert!(CheckoutGate::enter(dir.path(), "one").unwrap().is_some());
+        // Another test's child, between its fork and exec, can carry the
+        // released descriptor for a moment.
+        let mut entered = false;
+        for _ in 0..50 {
+            if CheckoutGate::enter(dir.path(), "one").unwrap().is_some() {
+                entered = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(entered, "the gate stayed closed after the restack ended");
     }
 }

@@ -784,7 +784,11 @@ impl AppHarness {
 
     pub async fn routes(&self, context: &AppContext) -> Result<Vec<AgentRoute>> {
         let records = context.repository.inventory(&context.cancellation).await?;
-        let sessions = self.tmux.list_sessions(&context.cancellation).await.ok();
+        // A slot whose pane is dead runs nothing: not a live harness here.
+        let sessions =
+            crate::session_overrides::list_running_sessions(&self.tmux, &context.cancellation)
+                .await
+                .ok();
         Ok(self.routes_from(&records, sessions.as_deref()))
     }
 

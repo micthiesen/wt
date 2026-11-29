@@ -310,7 +310,11 @@ impl ClaudeSessionManager {
         let name = self.tmux_name(target);
         if self.tmux.session_exists(&name, cancel).await? {
             self.refuse_foreign_slot("attach", target, cancel).await?;
-            return Ok(false);
+            // A slot whose process died (`kill -9`, a crash) holds only its
+            // dead pane: start a fresh session instead of opening it.
+            if !self.clear_dead_slot(target, &name, cancel).await? {
+                return Ok(false);
+            }
         }
         // A Claude registered for this slot with no tmux session is one
         // still exiting after its slot was stopped, or one started outside
@@ -494,9 +498,9 @@ impl ClaudeSessionManager {
     /// Close the slot's live session only on current evidence that its turn
     /// is finished with nothing pending (`SessionState::closable`): no
     /// question, approval or plan prompt, no error, no background work, no
-    /// scheduled wake, nothing queued. A missing or ambiguous entry, or one
-    /// for another conversation after `/clear` or `/resume` (which `;`
-    /// would not resume), keeps the session.
+    /// scheduled wake, nothing queued. A missing or ambiguous entry keeps
+    /// the session. After `/clear` or `/resume` the process's current
+    /// conversation decides, read as the board reads it.
     ///
     /// Holds the session lock that start and stop take for the whole check
     /// and kill, and keeps the session while a sender holds its send lock,
@@ -561,6 +565,49 @@ impl ClaudeSessionManager {
         })
     }
 
+    /// The slot's live process, classified the way the board classifies
+    /// it (`super::sessions::live_read`), or why it cannot be.
+    async fn read_live(
+        &self,
+        target: &ClaudeSessionTarget,
+    ) -> Result<
+        Result<(super::sessions::LiveRead, super::RegistrySession), String>,
+        ClaudeSessionManagerError,
+    > {
+        let Ok(found) = self.find(target) else {
+            return Ok(Err(
+                "state unknown: more than one Claude Code process claims it".to_owned(),
+            ));
+        };
+        let Some(found) = found else {
+            return Ok(Err(
+                "state unknown: Claude Code has not registered it".to_owned()
+            ));
+        };
+        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
+        let Some(entry) = read_registry(&self.paths.sessions_dir())
+            .into_iter()
+            .find(|entry| entry.pid == found.pid && entry.session_id == found.session_id)
+        else {
+            return Ok(Err(
+                "state unknown: Claude Code has not registered it".to_owned()
+            ));
+        };
+        // The board reads the same process through the same function, so
+        // `C` and `S` refuse exactly what the board shows kept, including a
+        // conversation started by `/clear` or `/resume` in this process.
+        let paths = self.paths.clone();
+        let (read, entry) = tokio::task::spawn_blocking(move || {
+            (
+                super::sessions::live_read(&paths, &entry, &launched, true),
+                entry,
+            )
+        })
+        .await
+        .map_err(|error| operation("classify", error.to_string()))?;
+        Ok(Ok((read, entry)))
+    }
+
     /// Whether the slot's live session `live` may be closed (`C`) or
     /// restacked under (`S`): a fresh classification of its live process
     /// (`super::state::classify`, from its registry entry, wt's hook
@@ -579,63 +626,17 @@ impl ClaudeSessionManager {
         if self.slot_is_own(target, cancel).await? == Some(false) {
             return Ok(Err("its tmux name belongs to another slot".to_owned()));
         }
-        let Ok(found) = self.find(target) else {
-            return Ok(Err(
-                "state unknown: more than one Claude Code process claims it".to_owned(),
-            ));
-        };
-        let Some(found) = found else {
-            return Ok(Err(
-                "state unknown: Claude Code has not registered it".to_owned()
-            ));
-        };
-        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
-        if found.session_id != launched {
-            return Ok(Err(
-                "state unknown: it holds another conversation since /clear or /resume".to_owned(),
-            ));
-        }
-        let Some(entry) = read_registry(&self.paths.sessions_dir())
-            .into_iter()
-            .find(|entry| entry.pid == found.pid && entry.session_id == found.session_id)
-        else {
-            return Ok(Err(
-                "state unknown: Claude Code has not registered it".to_owned()
-            ));
-        };
-        let hooks = super::hooks::read_snapshot(
-            &super::hooks::hook_state_dir(&self.paths.cache_dir),
-            &entry.session_id,
-        );
-        let hooked = super::state::has_hooks(Some(&entry), hooks.as_ref());
-        // Claude Code's own cwd and conversation name the transcript; wt's
-        // view of the checkout path may differ (a symlink, `/private`).
-        let scan = !hooked && entry.status == RegistryStatus::Idle;
-        let config_dir = self.paths.config_dir.clone();
-        let (state, entry, transcript) = tokio::task::spawn_blocking(move || {
-            let transcript = super::identity::locate_transcript(
-                &config_dir,
-                Path::new(&entry.cwd),
-                &entry.session_id,
-            );
-            let mut tail = transcript.as_deref().map_or_else(
-                || super::transcript::SessionTail::empty(None),
-                |path| super::transcript::read_session_tail(path, None),
-            );
-            if scan {
-                tail.scheduling = Some(super::state::hookless_scheduling(
-                    &entry,
-                    transcript.as_deref(),
-                ));
-            }
-            (
-                super::state::classify(Some(&entry), hooks.as_ref(), true, &tail),
-                entry,
+        let (
+            super::sessions::LiveRead {
+                state,
+                hooked,
                 transcript,
-            )
-        })
-        .await
-        .map_err(|error| operation("classify", error.to_string()))?;
+            },
+            entry,
+        ) = match self.read_live(target).await? {
+            Ok(read) => read,
+            Err(why) => return Ok(Err(why)),
+        };
         if let Some(kept) = decide(&state) {
             return Ok(Err(kept.text().to_owned()));
         }
@@ -670,11 +671,7 @@ impl ClaudeSessionManager {
         // build's in-process agent shows only in its transcript.
         if !hooked {
             // Under the project directory that holds the live transcript.
-            let Some(project) = transcript
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_owned)
-            else {
+            let Some(project) = transcript.path().and_then(Path::parent).map(Path::to_owned) else {
                 return Ok(Err(
                     "state unknown: its conversation's files were not found".to_owned(),
                 ));
@@ -813,7 +810,8 @@ impl ClaudeSessionManager {
         self.reap_handoffs();
         // Query the explicit tmux server before touching the socket path.
         // Errors propagate, preventing a duplicate cold start on uncertainty.
-        let existed = self.tmux.session_exists(&name, cancel).await?;
+        let existed = self.tmux.session_exists(&name, cancel).await?
+            && !self.clear_dead_slot(target, &name, cancel).await?;
         if !existed {
             self.prepare_inspector(&name)?;
         }
@@ -879,6 +877,30 @@ impl ClaudeSessionManager {
                 self.start_timeout.as_secs()
             ),
         ))
+    }
+
+    /// Remove the slot's tmux session when it is this slot's own and its
+    /// every pane is dead: its process is gone and only `remain-on-exit`
+    /// keeps the pane. Returns whether it was removed. A live pane, a
+    /// session recorded as another slot's, or one a person is attached to
+    /// is left alone.
+    async fn clear_dead_slot(
+        &self,
+        target: &ClaudeSessionTarget,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ClaudeSessionManagerError> {
+        let panes = self.tmux.list_panes(name, cancel).await?;
+        if panes.is_empty() || panes.iter().any(|pane| !pane.dead) {
+            return Ok(false);
+        }
+        if self.slot_is_own(target, cancel).await? != Some(true)
+            || self.attended(name, cancel).await?
+        {
+            return Ok(false);
+        }
+        self.tmux.kill_session(name, cancel).await?;
+        Ok(true)
     }
 
     async fn refuse_attended(
@@ -997,7 +1019,18 @@ impl ClaudeSessionManager {
             .join("sessions")
             .join(format!("{tmux_name}.err"));
         fs::create_dir_all(stderr_path.parent().unwrap())?;
-        let mut command = vec!["env".to_owned()];
+        // The pane runs this again on every retry (tmux `respawn-pane`), with
+        // no wt process to prepare it: it removes the Inspector socket a dead
+        // predecessor left, judged by the pid it recorded, and records its
+        // own. A socket whose recorded owner still runs is left alone.
+        let mut command = vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            INSPECTOR_GUARD.to_owned(),
+            "sh".to_owned(),
+            socket.to_string_lossy().into_owned(),
+            "env".to_owned(),
+        ];
         for var in [
             "TMUX",
             "TMUX_PANE",
@@ -1115,6 +1148,10 @@ impl ClaudeSessionManager {
         }
         if let Ok(meta) = fs::symlink_metadata(&socket)
             && meta.file_type().is_socket()
+            // A process still listening there owns it; a socket no one
+            // answers on is left by a process that died (`kill -9`), and a
+            // new Claude Code would fail to bind it.
+            && std::os::unix::net::UnixStream::connect(&socket).is_err()
         {
             fs::remove_file(&socket)?;
         }
@@ -1191,6 +1228,11 @@ fn operation(operation: &'static str, detail: impl Into<String>) -> ClaudeSessio
         detail: detail.into(),
     }
 }
+/// The pane's guard for its Inspector socket (`$1`): remove one whose
+/// recorded owner (`$1.pid`) is gone, record this pane's pid (kept through
+/// the `exec`s that follow), and run the rest of the command.
+const INSPECTOR_GUARD: &str = r#"s=$1; shift; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; exec "$@""#;
+
 /// Claude Code sources `CLAUDE_ENV_FILE` before each Bash command. Running
 /// sessions read it while another session starts, so it is replaced whole.
 fn bash_env_file(cache_dir: &Path) -> std::io::Result<PathBuf> {
@@ -2078,6 +2120,142 @@ exec /bin/sleep 30
         assert!(!cold);
     }
 
+    /// `/clear` gives the live process a new conversation. The board's
+    /// discovery and the host's recheck for `C` and `S` read it alike:
+    /// with wt's hooks, its first stopped turn makes it closable on both;
+    /// without them, pending work is unknown on both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_board_and_the_host_agree_after_a_clear() {
+        use crate::types::DiscoveryRequest;
+        for hooked in [true, false] {
+            let tmp = tempdir().unwrap();
+            let (manager, _tmux, paths) = fixture_manager(tmp.path());
+            let worktree = tmp.path().join("repo");
+            fs::create_dir_all(&worktree).unwrap();
+            let cwd = fs::canonicalize(&worktree).unwrap();
+            let pid = std::process::id();
+            let now = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+            let transcript =
+                super::super::identity::session_jsonl_path(&paths.home, &cwd, "after-clear");
+            fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            fs::write(
+                &transcript,
+                "{\"type\":\"user\"}\n{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"end_turn\"}}\n",
+            )
+            .unwrap();
+            if hooked {
+                let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
+                for (at, event) in [
+                    serde_json::json!({"hook_event_name": "SessionStart", "source": "clear"}),
+                    serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
+                    serde_json::json!({"hook_event_name": "Stop", "background_tasks": [],
+                        "session_crons": []}),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut event = event;
+                    event["session_id"] = "after-clear".into();
+                    event["cwd"] = serde_json::json!(cwd);
+                    let at = now - 3_000 + i64::try_from(at).unwrap();
+                    super::super::hooks::record(&dir, event.to_string().as_bytes(), pid, at)
+                        .unwrap();
+                }
+            }
+            fs::create_dir_all(paths.sessions_dir()).unwrap();
+            fs::write(
+                paths.sessions_dir().join(format!("{pid}.json")),
+                serde_json::json!({"pid": pid, "sessionId": "after-clear", "cwd": cwd,
+                    "name": "repo", "status": "idle", "startedAt": now - 60_000,
+                    "updatedAt": now - 1_000, "statusUpdatedAt": now - 1_000})
+                .to_string(),
+            )
+            .unwrap();
+            let board = ClaudeHarness::new(paths.clone())
+                .discover(
+                    &DiscoveryRequest {
+                        slug: "repo".into(),
+                        worktree_path: worktree.clone(),
+                        live_session_id: None,
+                    },
+                    &["repo".into()],
+                )
+                .unwrap()
+                .into_iter()
+                .find(|session| session.extras.managed_name.is_none())
+                .and_then(|session| session.extras.session_state)
+                .unwrap();
+            let target = ClaudeSessionTarget {
+                slug: "repo".into(),
+                cwd: worktree,
+                managed_name: None,
+            };
+            let (host, _) = manager.read_live(&target).await.unwrap().unwrap();
+            assert_eq!(board, host.state, "hooked: {hooked}");
+            assert_eq!(host.hooked, hooked);
+            if hooked {
+                assert!(board.closable() && board.restackable(), "{board:?}");
+            } else {
+                assert!(!board.closable() && !board.restackable(), "{board:?}");
+                assert!(
+                    matches!(
+                        board.pending,
+                        wt_core::session_state::Pending::Unknown { .. }
+                    ),
+                    "{board:?}"
+                );
+            }
+        }
+    }
+
+    /// A registry `procStart` that disagrees with the process, or cannot be
+    /// read, never hides the live process from `ensure`: the slot is found,
+    /// not waited on, killed and relaunched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mismatched_proc_start_never_relaunches_a_live_slot() {
+        for proc_start in ["Mon Jan  1 00:00:00 2001", "not a date", "1795709105"] {
+            let tmp = tempdir().unwrap();
+            let (manager, tmux, paths) = fixture_manager(tmp.path());
+            let cwd = fs::canonicalize(tmp.path()).unwrap();
+            let cancel = CancellationToken::new();
+            let own = claude_session_id(&cwd, None);
+            fixture_session(&tmux, "repo", &cwd, &[(CLAUDE_SLOT_OPTION, &own)]).await;
+            let before = tmux_session_id(&tmux, "repo").await;
+            fs::create_dir_all(paths.sessions_dir()).unwrap();
+            // This test process stands in for the live Claude.
+            fs::write(
+                paths
+                    .sessions_dir()
+                    .join(format!("{}.json", std::process::id())),
+                serde_json::json!({"pid": std::process::id(), "sessionId": own,
+                    "cwd": cwd, "name": "repo", "status": "idle",
+                    "procStart": proc_start, "startedAt": 1, "updatedAt": 2})
+                .to_string(),
+            )
+            .unwrap();
+            let target = ClaudeSessionTarget {
+                slug: "repo".into(),
+                cwd,
+                managed_name: None,
+            };
+            let ensured = manager.ensure(&target, &cancel).await;
+            let after = tmux_session_id(&tmux, "repo").await;
+            let _ = tmux.kill_server(&cancel).await;
+            assert_eq!(after, before, "{proc_start}: the live slot was recycled");
+            let (session, cold) = ensured.unwrap();
+            assert_eq!(session.session_id, own);
+            assert!(!cold, "{proc_start}");
+        }
+    }
+
     /// Worktree `x-codex` has the tmux name of worktree `x`'s Codex slot. A
     /// session that is not recorded as this Claude slot is never recycled,
     /// and one recorded as another slot is never stopped.
@@ -2117,6 +2295,136 @@ exec /bin/sleep 30
             let refused = refused.expect("refused").to_string();
             assert!(refused.contains("left running"), "{refused}");
         }
+    }
+
+    /// A slot whose Claude was killed (`kill -9`) keeps its dead pane under
+    /// `remain-on-exit` and leaves its Inspector socket behind. Entering
+    /// it starts a fresh session, not the corpse, and the new Claude finds
+    /// the socket path free.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dead_slot_starts_afresh_past_its_stale_socket() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths) = fixture_manager(tmp.path());
+        let manager = manager.with_spawn_path(unregistered_claude(tmp.path()));
+        fs::create_dir_all(&paths.home).unwrap();
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let own = claude_session_id(&cwd, None);
+        fixture_session(&tmux, "repo", &cwd, &[(CLAUDE_SLOT_OPTION, &own)]).await;
+        tmux.set_option(
+            &OptionScope::Session("repo".into()),
+            "remain-on-exit",
+            Some("on"),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let pid = tmux.list_panes("repo", &cancel).await.unwrap()[0]
+            .pid
+            .unwrap();
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .unwrap();
+        for _ in 0..50 {
+            if tmux
+                .list_panes("repo", &cancel)
+                .await
+                .unwrap()
+                .iter()
+                .all(|pane| pane.dead)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let socket = inspector_socket_path(&paths.cache_dir, "repo");
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let created = manager
+            .ensure_slot(
+                &ClaudeSessionTarget {
+                    slug: "repo".into(),
+                    cwd,
+                    managed_name: None,
+                },
+                &cancel,
+            )
+            .await;
+        let live = tmux
+            .list_panes("repo", &cancel)
+            .await
+            .map(|panes| panes.iter().any(|pane| !pane.dead));
+        let _ = tmux.kill_server(&cancel).await;
+        assert!(created.unwrap(), "the dead slot was not replaced");
+        assert!(live.unwrap());
+        assert!(
+            fs::symlink_metadata(&socket).is_err(),
+            "the stale socket was kept"
+        );
+    }
+
+    /// A socket a live process listens on is never removed; only one no
+    /// one answers on.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_socket_no_one_answers_on_is_removed() {
+        let tmp = tempdir().unwrap();
+        let (manager, _tmux, paths) = fixture_manager(tmp.path());
+        let socket = inspector_socket_path(&paths.cache_dir, "live");
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        manager.prepare_inspector("live").unwrap();
+        assert!(
+            fs::symlink_metadata(&socket).is_ok(),
+            "a live socket was removed"
+        );
+        drop(listener);
+        manager.prepare_inspector("live").unwrap();
+        assert!(
+            fs::symlink_metadata(&socket).is_err(),
+            "a stale socket was kept"
+        );
+    }
+
+    /// The respawn guard (Enter on a dead pane re-runs the pane's command
+    /// without wt) removes the socket of a dead owner, keeps a live one's,
+    /// and records the new owner.
+    #[cfg(unix)]
+    #[test]
+    fn the_respawn_guard_removes_only_a_dead_owners_socket() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("s.sock");
+        let pid_file = tmp.path().join("s.sock.pid");
+        let run = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", INSPECTOR_GUARD, "sh"])
+                .arg(&socket)
+                .arg("/usr/bin/true")
+                .status()
+                .unwrap()
+        };
+        let mut dead = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::write(&pid_file, std::process::id().to_string()).unwrap();
+        assert!(run().success());
+        assert!(
+            fs::symlink_metadata(&socket).is_ok(),
+            "a live owner's socket was removed"
+        );
+        fs::write(&pid_file, dead_pid.to_string()).unwrap();
+        assert!(run().success());
+        assert!(
+            fs::symlink_metadata(&socket).is_err(),
+            "a dead owner's socket was kept"
+        );
+        assert_ne!(
+            fs::read_to_string(&pid_file).unwrap().trim(),
+            dead_pid.to_string()
+        );
     }
 
     /// A `claude` that starts and never registers, as one stopped at a

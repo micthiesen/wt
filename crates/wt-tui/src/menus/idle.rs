@@ -417,7 +417,9 @@ mod tests {
         // At a question or approval prompt the turn is still open.
         assert_eq!(
             state(Some("Asking")),
-            Some(Idleness::Kept(KeptReason::AwaitingUser))
+            Some(Idleness::Kept(KeptReason::AwaitingUser(
+                wt_core::session_state::Ask::Prompt
+            )))
         );
         assert_eq!(
             state(Some("Working")),
@@ -479,8 +481,8 @@ mod tests {
                 "1 finished its turn",
                 "Each closes as ; d does; its conversation stays and ; resumes it.",
                 "Close landed · Claude Code / review · finished",
-                "Keeping 1 attached, 1 waiting on a question or approval, 1 running background work",
-                "Keep landed · Codex / primary: waiting on a question or approval",
+                "Keeping 1 attached, 1 waiting on a prompt, 1 running background work",
+                "Keep landed · Codex / primary: waiting on a prompt",
                 "Keep shipped · Claude Code / wait: running background work",
                 "Keep shipped · Pi / primary: a terminal is attached",
                 "Shells, diff viewers, dev servers, the manager and slot sessions stay.",
@@ -637,7 +639,7 @@ mod tests {
         };
         assert_eq!(
             kept(typed(Activity::Finished, hookless)),
-            "may have a scheduled wake; launched without wt's hooks"
+            "may have a scheduled wake (launched without wt's hooks)"
         );
         assert_eq!(
             kept(typed(
@@ -653,7 +655,7 @@ mod tests {
                 Activity::AwaitingUser { ask: AskKind::Plan },
                 Pending::NONE
             )),
-            "waiting on a question or approval"
+            "waiting on a plan approval"
         );
         assert_eq!(
             kept(typed(Activity::Starting, Pending::NONE)),

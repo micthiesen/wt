@@ -104,12 +104,14 @@ fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> O
 fn blocking(kept: KeptReason) -> String {
     match kept {
         KeptReason::Working => "is working".into(),
-        KeptReason::AwaitingUser => format!("is {}", kept.text()),
+        KeptReason::AwaitingUser(_) => format!("is {}", kept.text()),
         KeptReason::Starting => "is still starting".into(),
         KeptReason::Background => "is running background work".into(),
         KeptReason::Scheduled => "has a scheduled wake".into(),
-        KeptReason::PendingUnknown(PendingUnknown::NoHooks) => super::idle::kept_text(kept).into(),
-        KeptReason::PendingUnknown(_) => "has background work not known yet".into(),
+        KeptReason::PendingUnknown(
+            why @ (PendingUnknown::NoHooks | PendingUnknown::AutoResume),
+        ) => why.words().into(),
+        KeptReason::PendingUnknown(why) => format!("has {}", why.words()),
         KeptReason::Queued => "has a queued message".into(),
         KeptReason::Errored => "stopped on an error".into(),
         KeptReason::Exited => "is not running".into(),
@@ -349,7 +351,10 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
         lines.push(format!("Restack {}{}", unit_name(unit), push_note(unit)));
     }
     for (unit, why) in &skipped {
-        lines.push(format!("Keep {}: {why}", unit_name(unit)));
+        // A lone member's reason starts with its own name.
+        let name = unit_name(unit);
+        let why = why.strip_prefix(&format!("{name}: ")).unwrap_or(why);
+        lines.push(format!("Keep {name}: {why}"));
     }
     if landed > 0 {
         lines.push(format!("{landed} landed, skipped."));
@@ -542,7 +547,7 @@ mod tests {
             "{lines:?}"
         );
         assert!(
-            lines.contains(&"Keep blind: blind: sessions not loaded yet".to_owned()),
+            lines.contains(&"Keep blind: sessions not loaded yet".to_owned()),
             "{lines:?}"
         );
         assert!(
@@ -570,7 +575,7 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].members[0].key, "quiet");
         assert!(
-            lines.contains(&"Keep solo: solo: an agent is in an unknown state".to_owned()),
+            lines.contains(&"Keep solo: an agent is in an unknown state".to_owned()),
             "{lines:?}"
         );
         assert!(
@@ -610,15 +615,15 @@ mod tests {
         let asking = session("solo", "Asking", true);
         assert_eq!(
             super::super::idle::idleness(&asking),
-            Some(super::super::idle::Idleness::Kept(KeptReason::AwaitingUser))
+            Some(super::super::idle::Idleness::Kept(
+                KeptReason::AwaitingUser(wt_core::session_state::Ask::Prompt)
+            ))
         );
         board.session_menus.insert("solo".into(), vec![asking]);
         let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
         assert!(units.iter().all(|unit| unit.members[0].key != "solo"));
         assert!(
-            lines.contains(
-                &"Keep solo: solo: an agent is waiting on a question or approval".to_owned()
-            ),
+            lines.contains(&"Keep solo: an agent is waiting on a prompt".to_owned()),
             "{lines:?}"
         );
     }
@@ -666,7 +671,7 @@ mod tests {
         board.session_menus.insert("solo".into(), vec![watched]);
         let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
         assert!(
-            lines.contains(&"Keep solo: solo: an agent is working".to_owned()),
+            lines.contains(&"Keep solo: an agent is working".to_owned()),
             "{lines:?}"
         );
         assert!(
@@ -683,7 +688,7 @@ mod tests {
         board.rows[2].git.head_sha = None;
         let (_, lines, _) = confirm(confirm_menu(&board, &IdleScope::Board));
         assert!(
-            lines.contains(&"Keep solo: solo: its branch head is not read yet".to_owned()),
+            lines.contains(&"Keep solo: its branch head is not read yet".to_owned()),
             "{lines:?}"
         );
     }

@@ -8,6 +8,36 @@
 use wt_core::SessionState;
 use wt_core::session_state::{Activity, Pending, PendingUnknown, StateSource, UnknownWhy};
 
+/// The tmux sessions that still run a process. A session whose every pane
+/// is dead (kept by `remain-on-exit` after its command exited, a killed
+/// agent) runs nothing: it is not live for any reader. A session with no
+/// pane listed is kept, since nothing proves it dead.
+pub fn running_sessions(
+    sessions: Vec<wt_tmux::SessionInfo>,
+    panes: &[wt_tmux::PaneInfo],
+) -> Vec<wt_tmux::SessionInfo> {
+    sessions
+        .into_iter()
+        .filter(|session| {
+            let mut own = panes
+                .iter()
+                .filter(|pane| pane.session_name == session.name)
+                .peekable();
+            own.peek().is_none() || own.any(|pane| !pane.dead)
+        })
+        .collect()
+}
+
+/// [`running_sessions`] of a tmux server, read now.
+pub async fn list_running_sessions(
+    tmux: &wt_tmux::TmuxClient,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Vec<wt_tmux::SessionInfo>, wt_tmux::TmuxError> {
+    let sessions = tmux.list_sessions(cancel).await?;
+    let panes = tmux.list_all_panes(cancel).await?;
+    Ok(running_sessions(sessions, &panes))
+}
+
 /// What the caller knows about one discovered session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionEvidence {
@@ -87,6 +117,46 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    /// A slot whose pane is dead (a killed agent kept by remain-on-exit) is
+    /// not live for `wt fleet`, `wt agent ls` or the board.
+    #[test]
+    fn a_dead_pane_is_not_a_running_session() {
+        let session = |name: &str| wt_tmux::SessionInfo {
+            name: name.into(),
+            id: format!("${name}"),
+            created_at: 1,
+            attached_clients: 0,
+            window_count: 1,
+            harness_session_id: None,
+        };
+        let pane = |name: &str, dead: bool| wt_tmux::PaneInfo {
+            title: String::new(),
+            id: format!("%{name}"),
+            session_name: name.into(),
+            window_id: "@1".into(),
+            window_index: 0,
+            index: 0,
+            active: true,
+            pid: Some(1),
+            current_path: "/".into(),
+            width: 80,
+            height: 24,
+            dead,
+        };
+        let running = running_sessions(
+            vec![session("echo"), session("alpha"), session("unlisted")],
+            &[
+                pane("echo", true),
+                pane("alpha", false),
+                pane("alpha", true),
+            ],
+        );
+        assert_eq!(
+            running.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["alpha", "unlisted"]
+        );
     }
 
     /// A discovery read while the slot was gone says exited; once tmux has

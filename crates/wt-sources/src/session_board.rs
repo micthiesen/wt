@@ -138,7 +138,9 @@ fn compose(
         // remote host can never inherit a local physical slot.
         if row.host.is_none() {
             row.live_sessions = board.live_slots.get(&row.slug).cloned().unwrap_or_default();
-            row.needs_attention |= row.live_sessions.iter().any(|slot| slot.state == "asking");
+            row.needs_attention |= row.live_sessions.iter().any(|slot| {
+                slot.session().list_state() == wt_core::session_state::ListState::AwaitingUser
+            });
         }
     }
     for entry in discoveries.data().iter().flat_map(|data| data.iter()) {
@@ -257,8 +259,10 @@ fn compose(
         };
         if let Some(row) = board.rows.iter_mut().find(|row| row.slug == entry.key.slug) {
             if live {
-                row.badge.push_str(&format!("  {} {state}", view.harness));
-                row.needs_attention |= state == "asking";
+                let shown = view.session().list_state();
+                row.badge
+                    .push_str(&format!("  {} {}", view.harness, shown.word()));
+                row.needs_attention |= shown == wt_core::session_state::ListState::AwaitingUser;
             }
             row.sessions.push(view);
         } else if ["main", "manager", "wt", "dotfiles"].contains(&entry.key.slug.as_str()) {

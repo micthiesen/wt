@@ -153,6 +153,7 @@ async fn list_claude(
                 .iter()
                 .find(|live| live.name == session.tmux_session_name)
                 .expect("filtered live entry");
+            let typed = wt_harness::session_state_of(&session.extras);
             rows.push(json!({
                 "slug": route.target.slug,
                 "name": session.extras.managed_name,
@@ -161,7 +162,9 @@ async fn list_claude(
                 "tmux_session": tmux.name,
                 "alive": true,
                 "last_activity_ms": session.last_active_ms,
-                "status": session.extras.derived_state,
+                "status": wt_harness::DerivedState::of(&typed),
+                "state": typed.list_state().word(),
+                "pending": typed.pending,
                 "waiting_for": session.extras.waiting_for,
             }));
         }
