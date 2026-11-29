@@ -577,7 +577,7 @@ fn slot_buttons(model: &Model, base: Style) -> Vec<Span<'static>> {
         spans.push(Span::styled(
             key.to_string(),
             base.fg(state.map_or(theme::FG_DIM, |(harness, state)| {
-                badges::session_state_color(harness, state)
+                badges::session_color(harness, &state)
             })),
         ));
         spans.push(Span::styled("]", base.fg(theme::FG_DIM)));

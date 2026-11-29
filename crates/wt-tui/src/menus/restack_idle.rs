@@ -18,11 +18,12 @@
 use std::collections::BTreeMap;
 
 use super::host_unknown;
-use super::idle::{Idleness, Kept, scope_rows, session_state};
+use super::idle::{eligible, scope_rows};
 use crate::{
     Board, BoardRow, ConfirmAction, IdleScope, LocalMenu, PickerAction, PickerOption,
     RestackMember, RestackUnit, UiModal,
 };
+use wt_core::session_state::{KeptReason, PendingUnknown};
 
 /// How a whole stack is judged.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,31 +87,36 @@ fn member_blocks(board: &Board, row: &BoardRow, attached: &mut Vec<String>) -> O
             },
         );
     };
-    for entry in entries {
-        let kept = match session_state(entry) {
-            None => continue,
-            Some(Idleness::Idle(kind)) if kind.is_idle() => {
+    for entry in entries.iter().filter(|entry| eligible(entry)) {
+        match entry.session().restack_blocks() {
+            None => {
                 if entry.attached {
                     attached.push(format!("{name} · {}", entry.display_name));
                 }
-                continue;
             }
-            Some(Idleness::Idle(kind)) => {
-                return Some(format!("{name}: an agent is {}", kind.kept_reason()));
-            }
-            Some(Idleness::Kept(kept)) => kept,
-        };
-        return Some(format!(
-            "{name}: an agent is {}",
-            match kept {
-                Kept::Working => "working",
-                Kept::RunningCommand => "running a command",
-                Kept::Asking => crate::IdleKind::Asking.kept_reason(),
-                Kept::Attached | Kept::Unknown => "in an unknown state",
-            }
-        ));
+            Some(kept) => return Some(format!("{name}: an agent {}", blocking(kept))),
+        }
     }
     None
+}
+
+/// `KeptReason` as what an agent is or has, after "an agent".
+fn blocking(kept: KeptReason) -> String {
+    match kept {
+        KeptReason::Working => "is working".into(),
+        KeptReason::AwaitingUser => format!("is {}", kept.text()),
+        KeptReason::Starting => "is still starting".into(),
+        KeptReason::Background => "is running background work".into(),
+        KeptReason::Scheduled => "has a scheduled wake".into(),
+        KeptReason::PendingUnknown(PendingUnknown::NoHooks) => kept.text().into(),
+        KeptReason::PendingUnknown(_) => "has background work not known yet".into(),
+        KeptReason::Queued => "has a queued message".into(),
+        KeptReason::Errored => "stopped on an error".into(),
+        KeptReason::Exited => "is not running".into(),
+        KeptReason::Unknown | KeptReason::Attached | KeptReason::Draft => {
+            "is in an unknown state".into()
+        }
+    }
 }
 
 /// Why the row itself, agents aside, cannot be restacked now.
@@ -434,6 +440,7 @@ mod tests {
             last_active_ms: None,
             attached: false,
             live_status,
+            session_state: None,
         }
     }
 
@@ -603,7 +610,7 @@ mod tests {
         let asking = session("solo", "Asking", true);
         assert_eq!(
             super::super::idle::idleness(&asking),
-            Some(Idleness::Kept(Kept::Asking))
+            Some(super::super::idle::Idleness::Kept(KeptReason::AwaitingUser))
         );
         board.session_menus.insert("solo".into(), vec![asking]);
         let (_, lines, units) = confirm(confirm_menu(&board, &IdleScope::Board));
@@ -763,5 +770,66 @@ mod tests {
         board.rows[2].git.head_sha = Some("moved".into());
         let (_, _, units) = confirm(confirm_menu(&board, &IdleScope::Board));
         assert!(units.iter().any(|unit| unit.members[0].key == "solo"));
+    }
+
+    /// `S` reads `SessionState::restack_blocks`: an errored turn with
+    /// nothing pending lets its stack run, a scheduled wake or work not known
+    /// to be absent blocks it.
+    #[test]
+    fn s_reads_the_typed_state() {
+        use wt_core::session_state::{
+            Activity, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource, Wake,
+        };
+        let typed = |activity, pending| SessionMenuEntry {
+            session_state: Some(wt_core::SessionState {
+                activity,
+                pending,
+                attention: Default::default(),
+                source: StateSource::Live,
+                as_of: None,
+            }),
+            ..session("solo", "Waiting", true)
+        };
+        let blocks = |entry: SessionMenuEntry| {
+            let mut board = board();
+            board.session_menus.insert("solo".into(), vec![entry]);
+            let row = board
+                .rows
+                .iter()
+                .find(|row| row.key == "solo")
+                .unwrap()
+                .clone();
+            member_blocks(&board, &row, &mut Vec::new())
+        };
+        let errored = Activity::Errored {
+            error: ErrorKind::Server,
+        };
+        assert_eq!(blocks(typed(errored, Pending::NONE)), None);
+        let wake = Pending::Known(PendingWork {
+            wakes: vec![Wake {
+                next_at: None,
+                recurring: false,
+            }],
+            ..PendingWork::NONE
+        });
+        assert_eq!(
+            blocks(typed(Activity::Finished, wake)).as_deref(),
+            Some("solo: an agent has a scheduled wake")
+        );
+        let hookless = Pending::Unknown {
+            why: PendingUnknown::NoHooks,
+        };
+        assert_eq!(
+            blocks(typed(Activity::Finished, hookless)).as_deref(),
+            Some("solo: an agent may have a scheduled wake; launched without wt's hooks")
+        );
+        let shell = Pending::Known(PendingWork {
+            shells: 1,
+            ..PendingWork::NONE
+        });
+        assert_eq!(
+            blocks(typed(Activity::Finished, shell)).as_deref(),
+            Some("solo: an agent is running background work")
+        );
     }
 }

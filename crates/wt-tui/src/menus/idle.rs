@@ -1,14 +1,16 @@
 //! `C`: close the idle agent sessions of a section or of the whole board,
 //! built from the session lists the board already holds.
 //!
-//! Idle means the session finished its turn, on the live process's own
-//! current status (`IdleKind::is_idle`, the rule `S` shares). A session at
-//! a question or approval prompt is mid-turn and kept, and so is one that
-//! is working or runs a foreground command such as `wt wait` (Claude Code
-//! reports that as its `shell` status), one a terminal is attached to, and
-//! one whose state rests on a transcript alone or is not known. Only the agent
-//! sessions of worktree rows are listed: the manager and the other slot
-//! sessions, shells, diff viewers and dev servers are never closed here.
+//! Idle means the session finished its turn with nothing pending, on the
+//! live process's own current status (`SessionState::closable`, the rule
+//! the owning host checks again). A session at a question, approval or plan
+//! prompt is mid-turn and kept, and so is one that is working, stopped on an
+//! error, starting, has background work running or a wake scheduled, may
+//! have one (launched without wt's hooks), has a queued message, has a
+//! terminal attached, or whose state rests on a transcript alone or is not
+//! known (`KeptReason`). Only the agent sessions of worktree rows are
+//! listed: the manager and the other slot sessions, shells, diff viewers and
+//! dev servers are never closed here.
 
 use super::host_unknown;
 use super::sessions::harness_label;
@@ -16,88 +18,45 @@ use crate::{
     Board, BoardRow, ConfirmAction, IdleKind, IdleScope, IdleSession, LocalMenu, PickerAction,
     PickerOption, Seen, SessionMenuEntry, SessionTarget, UiModal,
 };
+use wt_core::session_state::KeptReason;
 
 /// The managed name of the manager slot's Claude session. A worktree whose
 /// slug matches that slot's would list the manager in its own picker.
 pub const MANAGER_NAME: &str = "manager";
 
-/// Why a live agent session is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kept {
-    Working,
-    RunningCommand,
-    /// At a question or approval prompt: its turn is still open.
-    Asking,
-    Attached,
-    Unknown,
-}
-
-impl Kept {
-    fn reason(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::RunningCommand => "running a command",
-            Self::Asking => IdleKind::Asking.kept_reason(),
-            Self::Attached => "a terminal is attached",
-            Self::Unknown => "state unknown",
-        }
-    }
-
-    /// How a count of these reads: `2 attached`.
-    fn counted(self) -> &'static str {
-        match self {
-            Self::Attached => "attached",
-            Self::Unknown => "in an unknown state",
-            kept => kept.reason(),
-        }
+/// How a count of kept sessions reads: `2 attached`.
+fn counted(kept: KeptReason) -> &'static str {
+    match kept {
+        KeptReason::Attached => "attached",
+        KeptReason::Unknown => "in an unknown state",
+        kept => kept.text(),
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Idleness {
     Idle(IdleKind),
-    Kept(Kept),
+    Kept(KeptReason),
+}
+
+/// Whether an entry is a live worktree agent session `C` and `S` read.
+pub(super) fn eligible(entry: &SessionMenuEntry) -> bool {
+    let selection = &entry.selection;
+    entry.is_live
+        && selection.live_slot.is_some()
+        && selection.target == SessionTarget::Harness
+        && selection.managed_name.as_deref() != Some(MANAGER_NAME)
 }
 
 /// How `C` sees one picker entry: `None` for one that is not a live
-/// worktree agent session this menu may close. A terminal attached to it
-/// keeps it whatever its state, and so does a turn that is not over.
+/// worktree agent session this menu may close.
 pub fn idleness(entry: &SessionMenuEntry) -> Option<Idleness> {
-    let state = session_state(entry)?;
-    if entry.attached {
-        return Some(Idleness::Kept(Kept::Attached));
-    }
-    Some(match state {
-        Idleness::Idle(kind) if !kind.is_idle() => Idleness::Kept(Kept::Asking),
-        state => state,
-    })
-}
-
-/// What a live worktree agent session is doing, attachment aside, on the
-/// board's evidence. `C` and `S` both read it; each decides what to do
-/// with an idle kind (`IdleKind::is_idle`).
-pub(super) fn session_state(entry: &SessionMenuEntry) -> Option<Idleness> {
-    let selection = &entry.selection;
-    if !entry.is_live
-        || selection.live_slot.is_none()
-        || selection.target != SessionTarget::Harness
-        || selection.managed_name.as_deref() == Some(MANAGER_NAME)
-    {
+    if !eligible(entry) {
         return None;
     }
-    let state = entry.state.as_deref().map(str::to_ascii_lowercase);
-    // A transcript can say a turn ended while the live process works on in
-    // another conversation; only the process's own status says it is idle.
-    let idle = |kind| match entry.live_status {
-        true => Idleness::Idle(kind),
-        false => Idleness::Kept(Kept::Unknown),
-    };
-    Some(match state.as_deref() {
-        Some("waiting" | "idle") => idle(IdleKind::Finished),
-        Some("asking") => idle(IdleKind::Asking),
-        Some("working") => Idleness::Kept(Kept::Working),
-        Some("polling") => Idleness::Kept(Kept::RunningCommand),
-        _ => Idleness::Kept(Kept::Unknown),
+    Some(match entry.session().close_kept() {
+        None => Idleness::Idle(IdleKind::Finished),
+        Some(kept) => Idleness::Kept(kept),
     })
 }
 
@@ -105,7 +64,7 @@ pub(super) fn session_state(entry: &SessionMenuEntry) -> Option<Idleness> {
 #[derive(Default)]
 struct Survey<'a> {
     close: Vec<(&'a BoardRow, &'a SessionMenuEntry, IdleKind)>,
-    kept: Vec<(&'a BoardRow, &'a SessionMenuEntry, Kept)>,
+    kept: Vec<(&'a BoardRow, &'a SessionMenuEntry, KeptReason)>,
     /// Rows whose host has not listed their sessions here.
     unread: Vec<&'a BoardRow>,
 }
@@ -150,7 +109,7 @@ impl<'a> Survey<'a> {
 
     /// `2 working, 1 running a command`, most common first.
     fn kept_counts(&self) -> String {
-        let mut counts: Vec<(Kept, usize)> = Vec::new();
+        let mut counts: Vec<(KeptReason, usize)> = Vec::new();
         for (_, _, kept) in &self.kept {
             match counts.iter_mut().find(|(seen, _)| seen == kept) {
                 Some((_, count)) => *count += 1,
@@ -160,7 +119,7 @@ impl<'a> Survey<'a> {
         counts.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
         counts
             .iter()
-            .map(|(kept, count)| format!("{count} {}", kept.counted()))
+            .map(|(kept, count)| format!("{count} {}", counted(*kept)))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -279,7 +238,7 @@ pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
             lines.push(format!(
                 "Keep {}: {}",
                 session_name(row, entry),
-                kept.reason()
+                kept.text()
             ));
         }
     }
@@ -342,6 +301,7 @@ mod tests {
             last_active_ms: None,
             attached: false,
             live_status: true,
+            session_state: None,
         }
     }
 
@@ -394,7 +354,7 @@ mod tests {
                     "busy".to_owned(),
                     vec![
                         entry("busy", HarnessId::Claude, "work", Some("Working")),
-                        entry("busy", HarnessId::Claude, "done", Some("Idle")),
+                        entry("busy", HarnessId::Claude, "done", Some("Waiting")),
                     ],
                 ),
             ]
@@ -432,36 +392,50 @@ mod tests {
             state(Some("Waiting")),
             Some(Idleness::Idle(IdleKind::Finished))
         );
+        // A process that has gone is not running, not finished.
         assert_eq!(
             state(Some("Idle")),
-            Some(Idleness::Idle(IdleKind::Finished))
+            Some(Idleness::Kept(KeptReason::Exited))
         );
         // At a question or approval prompt the turn is still open.
-        assert_eq!(state(Some("Asking")), Some(Idleness::Kept(Kept::Asking)));
-        assert_eq!(state(Some("Working")), Some(Idleness::Kept(Kept::Working)));
-        // Claude Code's `shell` status: a foreground command like `wt wait`.
+        assert_eq!(
+            state(Some("Asking")),
+            Some(Idleness::Kept(KeptReason::AwaitingUser))
+        );
+        assert_eq!(
+            state(Some("Working")),
+            Some(Idleness::Kept(KeptReason::Working))
+        );
+        // Claude Code's `shell` status: the turn is over and a background
+        // shell still runs, which starts another turn when it ends.
         assert_eq!(
             state(Some("Polling")),
-            Some(Idleness::Kept(Kept::RunningCommand))
+            Some(Idleness::Kept(KeptReason::Background))
         );
-        for unknown in [None, Some("Unknown"), Some("Abandoned")] {
-            assert_eq!(state(unknown), Some(Idleness::Kept(Kept::Unknown)));
+        for unknown in [None, Some("Unknown")] {
+            assert_eq!(state(unknown), Some(Idleness::Kept(KeptReason::Unknown)));
         }
         // A state read from a transcript alone proves nothing of the live
         // process: after `/clear` it may be mid-turn in another conversation.
-        for state in ["Waiting", "Asking", "Idle"] {
+        for state in ["Waiting", "Asking"] {
             let transcript = SessionMenuEntry {
                 live_status: false,
                 ..entry("one", HarnessId::Claude, "p", Some(state))
             };
-            assert_eq!(idleness(&transcript), Some(Idleness::Kept(Kept::Unknown)));
+            assert_eq!(
+                idleness(&transcript),
+                Some(Idleness::Kept(KeptReason::Unknown))
+            );
         }
         // Someone may be reading it, whatever its state.
         let attached = SessionMenuEntry {
             attached: true,
             ..entry("one", HarnessId::Codex, "p", Some("Waiting"))
         };
-        assert_eq!(idleness(&attached), Some(Idleness::Kept(Kept::Attached)));
+        assert_eq!(
+            idleness(&attached),
+            Some(Idleness::Kept(KeptReason::Attached))
+        );
         // Not a running worktree agent session: never listed.
         let dead = SessionMenuEntry {
             is_live: false,
@@ -488,9 +462,9 @@ mod tests {
                 "1 finished its turn",
                 "Each closes as ; d does; its conversation stays and ; resumes it.",
                 "Close landed · Claude Code / review · finished",
-                "Keeping 1 running a command, 1 waiting on a question or approval, 1 attached",
+                "Keeping 1 attached, 1 waiting on a question or approval, 1 running background work",
                 "Keep landed · Codex / primary: waiting on a question or approval",
-                "Keep shipped · Claude Code / wait: running a command",
+                "Keep shipped · Claude Code / wait: running background work",
                 "Keep shipped · Pi / primary: a terminal is attached",
                 "Shells, diff viewers, dev servers, the manager and slot sessions stay.",
             ]
@@ -543,7 +517,8 @@ mod tests {
         assert_eq!(
             confirm_menu(&board, &landed()),
             LocalMenu::Notice(
-                "No idle agent sessions in Landed; keeping 1 running a command, 1 attached".into()
+                "No idle agent sessions in Landed; keeping 1 attached, 1 running background work"
+                    .into()
             )
         );
         assert_eq!(
@@ -594,5 +569,84 @@ mod tests {
             assert!(action.is_board_menu(), "{action:?}");
             assert!(matches!(action.menu(&Board::default()), Menu::Local(_)));
         }
+    }
+
+    /// `C` decides from the typed state, `SessionState::close_kept`: only a
+    /// finished turn with nothing pending closes, and each kept one says why.
+    #[test]
+    fn c_reads_the_typed_state_and_its_kept_reason() {
+        use wt_core::session_state::{
+            Activity, AskKind, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource, Wake,
+        };
+        let typed = |activity, pending| SessionMenuEntry {
+            session_state: Some(wt_core::SessionState {
+                activity,
+                pending,
+                attention: Default::default(),
+                source: StateSource::Live,
+                as_of: None,
+            }),
+            ..entry("one", HarnessId::Claude, "p", None)
+        };
+        let kept = |entry: SessionMenuEntry| match idleness(&entry) {
+            Some(Idleness::Kept(kept)) => kept.text(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            idleness(&typed(Activity::Finished, Pending::NONE)),
+            Some(Idleness::Idle(IdleKind::Finished))
+        );
+        let wake = Pending::Known(PendingWork {
+            wakes: vec![Wake {
+                next_at: None,
+                recurring: true,
+            }],
+            ..PendingWork::NONE
+        });
+        assert_eq!(
+            kept(typed(Activity::Finished, wake)),
+            "has a scheduled wake"
+        );
+        let shell = Pending::Known(PendingWork {
+            shells: 1,
+            ..PendingWork::NONE
+        });
+        assert_eq!(
+            kept(typed(Activity::Finished, shell)),
+            "running background work"
+        );
+        let hookless = Pending::Unknown {
+            why: PendingUnknown::NoHooks,
+        };
+        assert_eq!(
+            kept(typed(Activity::Finished, hookless)),
+            "may have a scheduled wake; launched without wt's hooks"
+        );
+        assert_eq!(
+            kept(typed(
+                Activity::Errored {
+                    error: ErrorKind::RateLimit
+                },
+                Pending::NONE
+            )),
+            "stopped on an error"
+        );
+        assert_eq!(
+            kept(typed(
+                Activity::AwaitingUser { ask: AskKind::Plan },
+                Pending::NONE
+            )),
+            "waiting on a question or approval"
+        );
+        assert_eq!(
+            kept(typed(Activity::Starting, Pending::NONE)),
+            "still starting"
+        );
+        // The entry's attached terminal joins the typed state.
+        let attached = SessionMenuEntry {
+            attached: true,
+            ..typed(Activity::Finished, Pending::NONE)
+        };
+        assert_eq!(kept(attached), "a terminal is attached");
     }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use wt_config::Config;
-use wt_core::{DerivedState, sanitize_terminal_text};
+use wt_core::sanitize_terminal_text;
 use wt_github::{GithubData, PrChecks, PrReview, PullRequest};
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
 use wt_tui::{Board, BoardRow, PreparedDetailGroup, WorkPresentation};
@@ -115,8 +115,7 @@ fn prepare_work(row: &mut BoardRow, separate_production: bool, now_ms: i64) {
     // non-vacuous own-commit and advertised-base proof.
     let landed = row.git.landed_on.is_some();
     let landing = crate::watch_board::row_landing(row, separate_production);
-    let session_state = asking.then_some(DerivedState::Asking);
-    let effective = wt_core::effective_work_state_at(record, session_state, landing, now_ms);
+    let effective = wt_core::effective_work_state_at(record, asking, landing, now_ms);
     // A landed check waiting on promotion has nothing for anyone to do yet.
     let check_waiting = wt_core::owes_post_merge_verification(record, landed)
         && !wt_core::verification_due_at(record, landing, now_ms);

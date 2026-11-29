@@ -96,6 +96,14 @@ your whole mandate until they change it; with none, the fleet is.
 
 ### `wt fleet --json` traps
 
+- `session.busy` is true while the Claude primary works, waits on a person,
+  is starting, has background work or a scheduled wake, may have one
+  (launched without wt's hooks), or its state is unknown; `session.state`
+  says which (`working`, `awaiting-user`, `pending`, `finished`,
+  `errored`, `starting`, `unknown`, `exited`) and `session.pending` what
+  will start a turn by itself. Only `busy: false` is idle; `null` is not
+  known.
+
 - Rows with `kind` `"merged"`/`"removed"` are the last 48h of history (also in
   `wt status --all --json` and `wt ls --json`). Filter `kind == "live"`; don't
   reconcile counts with `wt section ls` or `wt doctor`, which list live rows

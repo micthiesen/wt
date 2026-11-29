@@ -26,6 +26,24 @@ pub struct SessionTail {
     pub last_assistant_text: Option<String>,
     pub session_summary: Option<String>,
     pub context_usage: Option<SessionContextUsage>,
+    /// The last turn ended on an API error (`isApiErrorMessage`): its type
+    /// (`rate_limit_error`, `invalid_request_error`) or error text. For
+    /// display; the hook's `StopFailure` is the live signal.
+    pub api_error: Option<String>,
+    /// Whether the conversation ever scheduled a wake that is still live,
+    /// from [`scan_scheduling`]; `None` when not scanned.
+    pub scheduling: Option<SchedulingScan>,
+}
+
+/// What a scan of a whole conversation found about scheduled wakes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SchedulingScan {
+    /// No scheduling tool use, or every cron it created was deleted.
+    Absent,
+    /// A cron, a wakeup or a `/loop` that nothing cancelled.
+    Present,
+    /// The transcript could not be read whole within the bound.
+    Unreadable,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +77,8 @@ impl SessionTail {
             last_assistant_text: None,
             session_summary: None,
             context_usage: None,
+            api_error: None,
+            scheduling: None,
         }
     }
 }
@@ -178,7 +198,9 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
         if entry.get("type").and_then(Value::as_str) == Some("queue-operation") {
             match entry.get("operation").and_then(Value::as_str) {
                 Some("enqueue") => enqueued += 1,
-                Some("dequeue") => dequeued += 1,
+                // A queued message taken back (`remove`) leaves the queue
+                // as a dequeue does.
+                Some("dequeue" | "remove") => dequeued += 1,
                 _ => {}
             }
         }
@@ -189,7 +211,190 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
     tail.last_assistant_text = last_assistant_text(&entries);
     tail.session_summary = current_summary(&entries);
     tail.context_usage = context_usage(&entries);
+    tail.api_error = api_error(&entries);
     tail
+}
+
+/// The API error the last turn ended on, if the last user or assistant
+/// record is Claude Code's error message.
+fn api_error(entries: &[Value]) -> Option<String> {
+    let last = entries.iter().rev().find(|entry| {
+        matches!(
+            entry.get("type").and_then(Value::as_str),
+            Some("user" | "assistant")
+        ) && entry.get("isSidechain").and_then(Value::as_bool) != Some(true)
+    })?;
+    if last.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let text = last
+        .get("apiErrorType")
+        .or_else(|| last.get("error"))
+        .and_then(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Object(object) => object
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        })
+        .unwrap_or_else(|| "api_error".to_owned());
+    Some(sanitize_line(&text).chars().take(64).collect())
+}
+
+/// The most of a conversation [`scan_scheduling`] reads. A longer one is
+/// `Unreadable`: doubt keeps the session.
+pub const SCHEDULING_SCAN_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Whether the conversation at `path` has a scheduled wake that nothing
+/// cancelled, for a session launched without wt's hooks: `Absent` only
+/// when the whole file was read and holds no `CronCreate` without its
+/// `CronDelete`, no `ScheduleWakeup`, no `/loop` and no scheduled fire.
+/// It proves absence and nothing else. Results are kept per file length
+/// and modification time.
+pub fn scan_scheduling(path: &Path) -> SchedulingScan {
+    use std::sync::Mutex;
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Vec<(Key, SchedulingScan)>> = Mutex::new(Vec::new());
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        // No transcript yet: the conversation has had no prompt, so it
+        // scheduled nothing.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return SchedulingScan::Absent;
+        }
+        Err(_) => return SchedulingScan::Unreadable,
+    };
+    if !meta.is_file() || meta.len() > SCHEDULING_SCAN_LIMIT {
+        return SchedulingScan::Unreadable;
+    }
+    let key = (path.to_owned(), meta.len(), meta.modified().ok());
+    let cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, found)) = cache.iter().find(|(seen, _)| *seen == key) {
+        return *found;
+    }
+    drop(cache);
+    let found = match std::fs::read(path) {
+        Ok(bytes) if bytes.len() as u64 <= SCHEDULING_SCAN_LIMIT => scheduling_in(&bytes),
+        _ => SchedulingScan::Unreadable,
+    };
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|(seen, _)| seen.0 != key.0);
+    cache.push((key, found));
+    if cache.len() > 256 {
+        cache.remove(0);
+    }
+    found
+}
+
+/// [`scan_scheduling`] over a transcript's bytes.
+pub fn scheduling_in(bytes: &[u8]) -> SchedulingScan {
+    let text = String::from_utf8_lossy(bytes);
+    // tool_use id -> whether it created a cron (true) or deleted one.
+    let mut creating: std::collections::HashMap<String, bool> = Default::default();
+    let mut live_crons: Vec<String> = Vec::new();
+    let mut deleting: Vec<String> = Vec::new();
+    let mut unmatched_creates = 0usize;
+    for line in text.lines() {
+        if ![
+            "CronCreate",
+            "CronDelete",
+            "ScheduleWakeup",
+            "/loop",
+            "scheduled_task_fire",
+            "tool_result",
+        ]
+        .iter()
+        .any(|word| line.contains(word))
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            // A record that names a scheduling word but cannot be read is
+            // doubt.
+            if !line.contains("tool_result") {
+                return SchedulingScan::Unreadable;
+            }
+            continue;
+        };
+        if entry.get("type").and_then(Value::as_str) == Some("system")
+            && entry.get("subtype").and_then(Value::as_str) == Some("scheduled_task_fire")
+            && live_crons.is_empty()
+            && unmatched_creates == 0
+        {
+            return SchedulingScan::Present;
+        }
+        let blocks = entry
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for block in &blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => match block.get("name").and_then(Value::as_str) {
+                    Some("ScheduleWakeup") => return SchedulingScan::Present,
+                    Some("CronCreate") => {
+                        unmatched_creates += 1;
+                        if let Some(id) = block.get("id").and_then(Value::as_str) {
+                            creating.insert(id.to_owned(), true);
+                        }
+                    }
+                    Some("CronDelete") => {
+                        if let Some(id) = block.pointer("/input/id").and_then(Value::as_str) {
+                            deleting.push(id.to_owned());
+                            live_crons.retain(|cron| cron != id);
+                        }
+                    }
+                    _ => {}
+                },
+                Some("tool_result") => {
+                    let created = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| creating.remove(id))
+                        .is_some();
+                    let cron = entry
+                        .pointer("/toolUseResult/id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if created {
+                        unmatched_creates = unmatched_creates.saturating_sub(1);
+                        match cron {
+                            Some(cron) if !deleting.contains(&cron) => live_crons.push(cron),
+                            Some(_) => {}
+                            // Created, but which cron is not known.
+                            None => return SchedulingScan::Present,
+                        }
+                    }
+                }
+                Some("text")
+                    if block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| {
+                            text.contains("<command-name>/loop</command-name>")
+                        }) =>
+                {
+                    return SchedulingScan::Present;
+                }
+                _ => {}
+            }
+        }
+        if let Some(text) = entry.pointer("/message/content").and_then(Value::as_str)
+            && text.contains("<command-name>/loop</command-name>")
+        {
+            return SchedulingScan::Present;
+        }
+    }
+    if live_crons.is_empty() && unmatched_creates == 0 {
+        SchedulingScan::Absent
+    } else {
+        SchedulingScan::Present
+    }
 }
 
 fn context_usage(entries: &[Value]) -> Option<SessionContextUsage> {
@@ -492,6 +697,74 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// A queued message taken back is not still queued, and a turn that
+    /// ended on Claude Code's API error record says so.
+    #[test]
+    fn a_removed_message_leaves_the_queue_and_an_api_error_is_read() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("s.jsonl");
+        fs::write(
+            &path,
+            [
+                r#"{"type":"queue-operation","operation":"enqueue"}"#,
+                r#"{"type":"queue-operation","operation":"remove"}"#,
+                r#"{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+                r#"{"type":"assistant","isApiErrorMessage":true,"apiErrorType":"rate_limit_error","message":{"stop_reason":"stop_sequence","content":[{"type":"text","text":"x"}]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let tail = read_session_tail(&path, None);
+        assert_eq!(tail.queued, 0);
+        assert_eq!(tail.api_error.as_deref(), Some("rate_limit_error"));
+    }
+
+    /// Only a conversation that never scheduled a wake, or deleted every
+    /// cron it created, is proven to have none.
+    #[test]
+    fn scheduling_is_absent_only_when_nothing_scheduled_is_left() {
+        let line = |value: serde_json::Value| value.to_string() + "\n";
+        let create = line(
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"CronCreate","input":{}}]}}),
+        );
+        let created = line(
+            serde_json::json!({"type":"user","toolUseResult":{"id":"c1"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}),
+        );
+        let delete = line(
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"CronDelete","input":{"id":"c1"}}]}}),
+        );
+        let wakeup = line(
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"ScheduleWakeup","input":{}}]}}),
+        );
+        let looped = line(
+            serde_json::json!({"type":"user","message":{"content":"<command-name>/loop</command-name>"}}),
+        );
+        assert_eq!(
+            scheduling_in(b"{\"type\":\"user\"}\n"),
+            SchedulingScan::Absent
+        );
+        assert_eq!(scheduling_in(create.as_bytes()), SchedulingScan::Present);
+        assert_eq!(
+            scheduling_in(format!("{create}{created}").as_bytes()),
+            SchedulingScan::Present
+        );
+        assert_eq!(
+            scheduling_in(format!("{create}{created}{delete}").as_bytes()),
+            SchedulingScan::Absent
+        );
+        assert_eq!(scheduling_in(wakeup.as_bytes()), SchedulingScan::Present);
+        assert_eq!(scheduling_in(looped.as_bytes()), SchedulingScan::Present);
+        assert_eq!(
+            scheduling_in(b"{\"type\":\"assistant\",\"name\":\"CronCreate\""),
+            SchedulingScan::Unreadable
+        );
+        let tmp = tempdir().unwrap();
+        assert_eq!(
+            scan_scheduling(&tmp.path().join("none.jsonl")),
+            SchedulingScan::Absent
+        );
+    }
 
     #[test]
     fn reads_bounded_tail_classification_queue_and_current_recap() {

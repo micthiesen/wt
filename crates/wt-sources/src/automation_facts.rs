@@ -793,16 +793,13 @@ pub fn refresh_sessions(
     facts.activity.headless_running = headless_running(inventory, &active_slugs);
 }
 
+/// One rule for every harness (`SessionState::busy`): a live session that
+/// is working, at a prompt, starting, of unknown state, read only from a
+/// transcript or a saved snapshot, or with background or scheduled work (or
+/// none known) is busy. Its turn over on its own live status with nothing
+/// pending, or its process gone, is quiet.
 fn session_working(discovered: &crate::session_source::DiscoveredSession) -> bool {
-    discovered.session.is_live
-        && discovered.session.extras.derived_state.is_none_or(|state| {
-            !matches!(
-                state,
-                wt_harness::DerivedState::Waiting
-                    | wt_harness::DerivedState::Idle
-                    | wt_harness::DerivedState::Abandoned
-            )
-        })
+    discovered.session.is_live && wt_harness::session_state_of(&discovered.session.extras).busy()
 }
 
 /// Unknown session state keeps every delivery slot occupied.
@@ -2098,6 +2095,116 @@ mod tests {
             .shutdown(std::time::Duration::from_secs(1))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn automations_hold_on_a_busy_session_and_release_on_a_quiet_one() {
+        use wt_core::session_state::{
+            Activity, AskKind, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource,
+            UnknownWhy, Wake, WorkKind,
+        };
+        let state = |activity, pending, source| wt_core::SessionState {
+            activity,
+            pending,
+            attention: Default::default(),
+            source,
+            as_of: None,
+        };
+        let inventory = Confirmed::for_test(SessionInventory {
+            kinds: SessionKinds {
+                codex: ["one".to_owned()].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let busy = |typed: wt_core::SessionState| {
+            let mut session = idle_session("one");
+            session.session.extras.session_state = Some(typed);
+            let discoveries = Confirmed::for_test(vec![session]);
+            let mut facts = PreparedAutomationFacts {
+                rows: vec![AutomationRow {
+                    slug: "one".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            refresh_sessions(&mut facts, Some(&discoveries), Some(&inventory));
+            assert_eq!(
+                facts.quiescence["one"].session_busy,
+                facts.activity.busy_sessions.contains("one")
+            );
+            facts.quiescence["one"].session_busy
+        };
+        let live = StateSource::Live;
+        for held in [
+            state(
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                Pending::NONE,
+                live,
+            ),
+            state(
+                Activity::AwaitingUser { ask: AskKind::Plan },
+                Pending::NONE,
+                live,
+            ),
+            state(Activity::Starting, Pending::NONE, StateSource::Process),
+            state(
+                Activity::Unknown {
+                    why: UnknownWhy::Unproven,
+                },
+                Pending::NONE,
+                live,
+            ),
+            // A transcript says the turn is over; only the live status may.
+            state(Activity::Finished, Pending::NONE, StateSource::Transcript),
+            state(
+                Activity::Finished,
+                Pending::Known(PendingWork {
+                    shells: 1,
+                    ..PendingWork::NONE
+                }),
+                live,
+            ),
+            state(
+                Activity::Finished,
+                Pending::Known(PendingWork {
+                    wakes: vec![Wake {
+                        next_at: None,
+                        recurring: false,
+                    }],
+                    ..PendingWork::NONE
+                }),
+                live,
+            ),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::NoHooks,
+                },
+                live,
+            ),
+        ] {
+            assert!(busy(held.clone()), "{held:?} released an automation");
+        }
+        for released in [
+            state(Activity::Finished, Pending::NONE, live),
+            state(
+                Activity::Errored {
+                    error: ErrorKind::Server,
+                },
+                Pending::NONE,
+                live,
+            ),
+            state(
+                Activity::Exited { mid_turn: false },
+                Pending::NONE,
+                StateSource::Process,
+            ),
+        ] {
+            assert!(!busy(released.clone()), "{released:?} held an automation");
+        }
     }
 
     #[tokio::test(start_paused = true)]

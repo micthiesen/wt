@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use std::path::PathBuf;
 
-use wt_core::{HarnessId, sanitize_terminal_text};
+use wt_core::{HarnessId, SessionState, sanitize_terminal_text};
 use wt_harness::DerivedState;
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
 use wt_tui::{Board, SessionTarget, SessionView, TerminalSlotView};
@@ -199,6 +199,17 @@ fn compose(
                 }
             }
         }
+        let session_state = typed_state(
+            session,
+            BoardEvidence {
+                inputs_ready: inventory_ok && discoveries_ok,
+                identity_unproven,
+                tmux_gone: inventory_ok && !live,
+                attached: inventory_data
+                    .and_then(|all| all.all.get(&session.tmux_session_name))
+                    .is_some_and(|descriptor| descriptor.attached_clients > 0),
+            },
+        );
         let output = activity
             .data()
             .and_then(|data| data.tails.iter().find(|tail| tail.key == entry.key))
@@ -238,6 +249,7 @@ fn compose(
                 .filter(|summary| !summary.is_empty()),
             context_percent: session.extras.context_percent,
             output,
+            session_state: Some(session_state),
         };
         if let Some(row) = board.rows.iter_mut().find(|row| row.slug == entry.key.slug) {
             if live {
@@ -472,6 +484,58 @@ fn opencode_input_state<'a>(
     }
 }
 
+/// What the board itself knows about a discovered session beyond the
+/// harness's reading of it.
+struct BoardEvidence {
+    /// The session inventory and the discovery both read live and current.
+    inputs_ready: bool,
+    /// A live Codex, OpenCode or Pi slot whose conversation is not proven.
+    identity_unproven: bool,
+    /// The inventory is current and has no live process for it.
+    tmux_gone: bool,
+    attached: bool,
+}
+
+/// The harness's typed state for a session, with the board's own overrides
+/// applied as typed states rather than words: inputs not ready read as not
+/// read, an unproven identity as unproven, and a reading taken while the
+/// process ran, now that it is gone, as not read until the read that follows
+/// its exit says how it ended. Nothing of the old reading is kept then:
+/// pending work is not known either.
+fn typed_state(session: &wt_harness::HarnessSession, evidence: BoardEvidence) -> SessionState {
+    use wt_core::session_state::{Activity, Pending, PendingUnknown, StateSource, UnknownWhy};
+    let mut state = wt_harness::session_state_of(&session.extras);
+    let unknown = |why| {
+        (
+            Activity::Unknown { why },
+            Pending::Unknown {
+                why: PendingUnknown::NotRead,
+            },
+        )
+    };
+    let overridden = if !evidence.inputs_ready {
+        state.source = StateSource::Restored;
+        Some(unknown(UnknownWhy::NotRead))
+    } else if evidence.identity_unproven {
+        Some(unknown(UnknownWhy::Unproven))
+    } else if evidence.tmux_gone
+        && !matches!(
+            state.activity,
+            Activity::Exited { .. } | Activity::Unknown { .. }
+        )
+    {
+        Some(unknown(UnknownWhy::NotRead))
+    } else {
+        None
+    };
+    if let Some((activity, pending)) = overridden {
+        state.activity = activity;
+        state.pending = pending;
+    }
+    state.attention.attached = evidence.attached;
+    state
+}
+
 fn state_name(state: Option<DerivedState>) -> &'static str {
     match state {
         Some(DerivedState::Working) => "working",
@@ -571,6 +635,169 @@ mod tests {
     use wt_core::Domain;
     use wt_harness::{HarnessExtras, HarnessSession};
     use wt_tui::BoardRow;
+
+    /// Every typed state the harness reports reaches the board as it is,
+    /// with the attachment from tmux; the board's own overrides become the
+    /// corresponding typed variants.
+    #[test]
+    fn the_board_carries_each_typed_state_and_its_own_overrides() {
+        use wt_core::session_state::{
+            Activity, AskKind, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource,
+            UnknownWhy, Wake, WorkKind,
+        };
+        let state = |activity, pending| SessionState {
+            activity,
+            pending,
+            attention: Default::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        let variants = [
+            state(Activity::Starting, Pending::NONE),
+            state(
+                Activity::Working {
+                    work: WorkKind::Command {
+                        tool: Some("Bash".into()),
+                    },
+                },
+                Pending::NONE,
+            ),
+            state(
+                Activity::AwaitingUser {
+                    ask: AskKind::Question,
+                },
+                Pending::NONE,
+            ),
+            state(Activity::Finished, Pending::NONE),
+            state(
+                Activity::Finished,
+                Pending::Known(PendingWork {
+                    shells: 1,
+                    wakes: vec![Wake {
+                        next_at: Some(9),
+                        recurring: true,
+                    }],
+                    ..PendingWork::NONE
+                }),
+            ),
+            state(
+                Activity::Finished,
+                Pending::Unknown {
+                    why: PendingUnknown::NoHooks,
+                },
+            ),
+            state(
+                Activity::Errored {
+                    error: ErrorKind::RateLimit,
+                },
+                Pending::NONE,
+            ),
+            state(
+                Activity::Unknown {
+                    why: UnknownWhy::Unrecognized,
+                },
+                Pending::NONE,
+            ),
+            state(Activity::Exited { mid_turn: true }, Pending::NONE),
+        ];
+        let source = SourceSnapshot::test_live(
+            Some(Board {
+                rows: vec![BoardRow {
+                    slug: "one".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            SourceState::Ready,
+            Domain::Git,
+        );
+        let descriptor = crate::session_source::SessionDescriptor {
+            name: "one".into(),
+            id: "$1".into(),
+            created_at: 1,
+            attached_clients: 1,
+            window_count: 1,
+            harness_session_id: None,
+        };
+        let mut inventory = SessionInventory::default();
+        inventory.all.insert("one".into(), descriptor);
+        let discovered = |typed: &SessionState, live: bool| {
+            vec![DiscoveredSession {
+                key: SessionKey {
+                    slug: "one".into(),
+                    harness: wt_core::HarnessId::Claude,
+                    session_id: "id".into(),
+                },
+                session: HarnessSession {
+                    display_name: "one".into(),
+                    session_id: "id".into(),
+                    tmux_session_name: if live { "one".into() } else { "gone".into() },
+                    last_active_ms: None,
+                    is_live: live,
+                    extras: HarnessExtras {
+                        session_state: Some(typed.clone()),
+                        ..Default::default()
+                    },
+                },
+            }]
+        };
+        let shown = |typed: &SessionState, live: bool, ready: SourceState| {
+            let result = compose(
+                &mut FailureClock::default(),
+                source.clone(),
+                SourceSnapshot::test_live(Some(inventory.clone()), ready, Domain::Sessions),
+                SourceSnapshot::test_live(
+                    Some(discovered(typed, live)),
+                    SourceState::Ready,
+                    Domain::Sessions,
+                ),
+                SourceSnapshot::test_live(
+                    Some(SessionActivitySnapshot::default()),
+                    SourceState::Ready,
+                    Domain::Sessions,
+                ),
+                &[],
+            );
+            result.data().unwrap().rows[0].sessions[0]
+                .session_state
+                .clone()
+                .unwrap()
+        };
+        for typed in &variants {
+            let mut expected = typed.clone();
+            expected.attention.attached = true;
+            assert_eq!(shown(typed, true, SourceState::Ready), expected);
+        }
+        // The process is gone: a reading taken while it ran is not current.
+        let gone = shown(&variants[1], false, SourceState::Ready);
+        assert_eq!(
+            gone.activity,
+            Activity::Unknown {
+                why: UnknownWhy::NotRead
+            }
+        );
+        assert_eq!(
+            gone.pending,
+            Pending::Unknown {
+                why: PendingUnknown::NotRead
+            }
+        );
+        // Its exit stays what it is.
+        assert_eq!(
+            shown(&variants[8], false, SourceState::Ready).activity,
+            variants[8].activity
+        );
+        // An inventory that is not current makes every state unread.
+        let unread = shown(&variants[3], true, SourceState::Refreshing);
+        assert_eq!(
+            unread.activity,
+            Activity::Unknown {
+                why: UnknownWhy::NotRead
+            }
+        );
+        assert_eq!(unread.source, StateSource::Restored);
+        assert!(unread.busy() && !unread.closable());
+    }
 
     #[test]
     fn opencode_pending_input_updates_slots_and_session_view_together() {

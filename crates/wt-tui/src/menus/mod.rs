@@ -22,6 +22,8 @@ pub(crate) mod palette;
 mod remove;
 mod restack_idle;
 mod section;
+#[cfg(test)]
+mod session_renders;
 mod status;
 
 mod confirms;

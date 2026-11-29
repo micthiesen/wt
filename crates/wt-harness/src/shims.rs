@@ -49,7 +49,7 @@ fn ensure_session_shims(cache_dir: &Path, path_value: &str, tmux: &wt_tmux::Tmux
 /// current release, where the `wt` on a session's `PATH` is the build that
 /// started the session and may predate the guard. Only a client that pins an
 /// install root names one; nothing is guessed from the caller's environment.
-fn stable_launcher(tmux: &wt_tmux::TmuxClient) -> Option<PathBuf> {
+pub(crate) fn stable_launcher(tmux: &wt_tmux::TmuxClient) -> Option<PathBuf> {
     tmux.session_environment_value("WT_INSTALL_ROOT")
         .filter(|root| !root.is_empty())
         .map(|root| Path::new(root).join("bin/wt"))

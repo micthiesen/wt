@@ -1,0 +1,9 @@
+{"t":566,"hook":{"hook_event_name":"UserPromptSubmit"}}
+{"t":614,"registry":{"op":"change","status":"busy"}}
+{"t":848,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":1491,"hook":{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}}
+{"t":1491,"hook":{"hook_event_name":"MessageDisplay"}}
+{"t":1672,"registry":{"op":"change","status":"idle"}}
+{"t":1673,"transcript":{"type":"assistant","stop_reason":"end_turn","isSidechain":false,"blocks":["text"]}}
+{"t":1674,"transcript":{"type":"system","subtype":"stop_hook_summary","isSidechain":false}}
+{"t":1674,"transcript":{"type":"system","subtype":"turn_duration","isSidechain":false,"isMeta":false}}

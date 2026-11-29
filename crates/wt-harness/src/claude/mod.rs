@@ -1,5 +1,6 @@
 mod activity;
 mod auth;
+pub mod hooks;
 mod identity;
 mod injection;
 mod inspector;
@@ -8,6 +9,7 @@ mod messaging;
 mod names;
 mod registry;
 mod sessions;
+pub mod state;
 mod summaries;
 mod transcript;
 mod trust;

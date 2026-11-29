@@ -24,6 +24,7 @@ mod file_cache;
 mod messaging;
 mod output;
 mod rollout_index;
+mod state;
 mod trust;
 mod usage;
 
@@ -248,6 +249,7 @@ impl CodexHarness {
         Ok(rollouts
             .into_iter()
             .map(|rollout| {
+                let in_slot = live_session_id == Some(rollout.session_id.as_str());
                 let managed = names
                     .get(&rollout.session_id)
                     .cloned()
@@ -255,23 +257,30 @@ impl CodexHarness {
                 let tail = read_codex_tail(&rollout.path, rollout.mtime_ms, rollout.size)
                     .ok()
                     .flatten();
+                let mut extras = HarnessExtras {
+                    managed_name: Some(managed.clone()),
+                    derived_state: tail.as_ref().map(derive_codex_state),
+                    waiting_for: tail.as_ref().and_then(|t| match t.pending_interaction {
+                        Some(PendingInteraction::Approval) => Some("approval prompt".into()),
+                        Some(PendingInteraction::Question) => Some("question prompt".into()),
+                        None => None,
+                    }),
+                    tail_ended_at: tail.as_ref().map(|t| t.last_event_ms),
+                    ..HarnessExtras::default()
+                };
+                extras.session_state = Some(state::classify(
+                    state::recorded_rollout(&extras).as_ref(),
+                    None,
+                    in_slot,
+                    extras.tail_ended_at,
+                ));
                 HarnessSession {
                     display_name: managed.clone(),
                     session_id: rollout.session_id,
                     tmux_session_name: self.tmux_session_name(&request.slug),
                     last_active_ms: Some(rollout.mtime_ms),
                     is_live: false,
-                    extras: HarnessExtras {
-                        managed_name: Some(managed),
-                        derived_state: tail.as_ref().map(derive_codex_state),
-                        waiting_for: tail.as_ref().and_then(|t| match t.pending_interaction {
-                            Some(PendingInteraction::Approval) => Some("approval prompt".into()),
-                            Some(PendingInteraction::Question) => Some("question prompt".into()),
-                            None => None,
-                        }),
-                        tail_ended_at: tail.as_ref().map(|t| t.last_event_ms),
-                        ..HarnessExtras::default()
-                    },
+                    extras,
                 }
             })
             .collect())
@@ -297,7 +306,7 @@ impl CodexHarness {
             return Ok(sessions);
         }
         match self.read_native_snapshots(&sessions, cancellation).await {
-            Ok(snapshots) => Ok(enrich_native_status(sessions, snapshots)),
+            Ok(snapshots) => Ok(enrich_native_status(sessions, snapshots, live_session_id)),
             // Socket absence, busy, and old daemon schemas are optional; the
             // rollout is still a valid source for picker state.
             Err(_) if !cancellation.is_cancelled() => Ok(sessions),
@@ -852,15 +861,23 @@ struct NativeSnapshot {
     queued: u32,
 }
 
+/// `live_session_id` is the conversation wt's tmux slot holds.
 fn enrich_native_status(
     sessions: Vec<HarnessSession>,
     map: HashMap<String, NativeSnapshot>,
+    live_session_id: Option<&str>,
 ) -> Vec<HarnessSession> {
     sessions
         .into_iter()
         .map(|mut session| {
             if let Some(native) = map.get(&session.session_id) {
                 let rollout = session.extras.derived_state;
+                session.extras.session_state = Some(state::classify(
+                    state::recorded_rollout(&session.extras).as_ref(),
+                    Some((&native.status, native.queued)),
+                    live_session_id == Some(session.session_id.as_str()),
+                    session.extras.tail_ended_at,
+                ));
                 session.extras.queued = native.queued;
                 let (state, waiting_for) = match &native.status {
                     // The daemon's Idle while the rollout shows a prompt open
@@ -942,7 +959,9 @@ mod tests {
         };
         let read = |status| {
             let map = HashMap::from([("thread".to_owned(), NativeSnapshot { status, queued: 0 })]);
-            enrich_native_status(vec![session()], map).remove(0).extras
+            enrich_native_status(vec![session()], map, Some("thread"))
+                .remove(0)
+                .extras
         };
         // Not loaded by the app-server: shown as waiting, but no evidence.
         let unloaded = read(CodexThreadStatus::NotLoaded);
@@ -967,6 +986,7 @@ mod tests {
                     queued: 0,
                 },
             )]),
+            Some("thread"),
         );
         assert!(!embedded[0].extras.live_status);
         // The same while the rollout shows an approval open: asking, never
@@ -987,6 +1007,7 @@ mod tests {
                         queued: 0,
                     },
                 )]),
+                Some("thread"),
             )
             .remove(0)
             .extras
@@ -997,12 +1018,52 @@ mod tests {
         let ended = idle_with(DerivedState::Waiting);
         assert_eq!(ended.derived_state, Some(DerivedState::Waiting));
         assert!(ended.live_status);
+        {
+            use wt_core::session_state::{Activity, StateSource, UnknownWhy};
+            let state = |extras: &HarnessExtras| crate::session_state_of(extras);
+            assert_eq!(state(&ended).activity, Activity::Finished);
+            assert_eq!(state(&ended).source, StateSource::Live);
+            assert!(state(&ended).closable());
+            // The legacy reading shows this one finished; the rollout says
+            // a turn runs, so the state is not known.
+            assert_eq!(
+                state(&embedded[0].extras).activity,
+                Activity::Unknown {
+                    why: UnknownWhy::Ambiguous
+                }
+            );
+            let unloaded = state(&read(CodexThreadStatus::NotLoaded));
+            assert_eq!(unloaded.source, StateSource::Transcript);
+            assert!(!unloaded.closable());
+            // A conversation the slot does not hold.
+            let elsewhere = enrich_native_status(
+                vec![HarnessSession {
+                    extras: HarnessExtras {
+                        derived_state: Some(DerivedState::Waiting),
+                        ..HarnessExtras::default()
+                    },
+                    ..session()
+                }],
+                HashMap::from([(
+                    "thread".to_owned(),
+                    NativeSnapshot {
+                        status: CodexThreadStatus::Idle,
+                        queued: 0,
+                    },
+                )]),
+                Some("another"),
+            );
+            assert_eq!(
+                state(&elsewhere[0].extras).activity,
+                Activity::Exited { mid_turn: false }
+            );
+        }
         assert!(!idle_with(DerivedState::Unknown).live_status);
         assert!(read(CodexThreadStatus::Active(Vec::new())).live_status);
         assert!(!read(CodexThreadStatus::SystemError).live_status);
         // Without a snapshot the rollout is all there is.
         assert!(
-            !enrich_native_status(vec![session()], HashMap::new())[0]
+            !enrich_native_status(vec![session()], HashMap::new(), Some("thread"))[0]
                 .extras
                 .live_status
         );
@@ -1289,6 +1350,28 @@ mod tests {
         let with_live = harness.discover_sync(&request, Some("old-live")).unwrap();
         assert!(with_live.iter().any(|s| s.session_id == "old-live"));
         assert!(current.exists() && old.exists());
+        // The slot's conversation reads from its rollout until the daemon
+        // answers; the others have no process.
+        let state = |id: &str| {
+            crate::session_state_of(
+                &with_live
+                    .iter()
+                    .find(|s| s.session_id == id)
+                    .unwrap()
+                    .extras,
+            )
+        };
+        use wt_core::session_state::{Activity, StateSource};
+        let slot = state("old-live");
+        assert_eq!(
+            (slot.activity, slot.source),
+            (Activity::Finished, StateSource::Transcript)
+        );
+        let other = state("current");
+        assert_eq!(
+            (other.activity, other.source),
+            (Activity::Exited { mid_turn: false }, StateSource::Process)
+        );
     }
 
     /// The stamp is written by the command that creates the slot. A second

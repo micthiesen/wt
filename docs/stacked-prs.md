@@ -181,14 +181,17 @@ session a terminal is attached to.
 - **A stack is the unit.** A standalone row is a stack of one. Each stack
   restacks once, from its first row, through the same validation and engine
   as `R`, and only when no row of it has an agent at work: one working
-  member keeps the whole stack. It reads the evidence `C` reads, but only a
-  finished turn (or no session) lets a stack run. A session that works,
-  runs a command (`wt wait` included), asks a question or waits for an
-  approval (its turn is still open, and resumes against the rewritten tree
-  once answered), has a message queued or being delivered, is starting, or
-  whose state is not known blocks its stack; `C` keeps the same sessions
-  (one rule, `IdleKind::is_idle`). A terminal attached to a
-  finished session does not block; the confirmation names it. OpenCode
+  member keeps the whole stack. It reads the evidence `C` reads: only a
+  turn that is over (finished, or stopped on an error) with nothing pending,
+  or no session, lets a stack run. A session that works (a foreground `wt
+  wait` included), asks a question or waits for an approval (its turn is
+  still open, and resumes against the rewritten tree once answered), runs
+  background work, has a scheduled wake or loop, may have one (launched
+  without wt's hooks), has a message queued or being delivered, is starting,
+  or whose state is not known blocks its stack
+  (`SessionState::restack_blocks`, the rule automations' quiescence uses
+  too). A terminal attached to a finished session does not block; the
+  confirmation names it. OpenCode
   sessions always block (wt reads no live status for them).
 - **What is left alone.** Landed rows are never restacked (counted as "N
   landed, skipped"; the engine also skips them inside a stack and `R`'s

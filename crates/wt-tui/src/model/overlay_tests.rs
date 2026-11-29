@@ -605,7 +605,8 @@ fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
                 is_live: true,
                 last_active_ms: None,
                 attached: false,
-                live_status: false,
+                live_status: true,
+                session_state: None,
             }],
         )]
         .into(),

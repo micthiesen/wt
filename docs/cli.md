@@ -603,6 +603,13 @@ wt does not install the hook. Add it to the Claude Code settings the sessions re
 
 Keep the `|| true`: a session still running a wt from before this command exits 2 on it, and Claude Code treats exit 2 from a `UserPromptSubmit` hook as a refusal of the prompt.
 
+
+### `wt _claude-hook record --dir <dir>` (internal)
+
+The hook recorder wt installs for every Claude Code session it launches or resumes. wt writes its own settings file, `<cache>/claude-hooks/settings.json`, whole, and passes it with `claude --settings`; no user or project settings file is touched. The file runs the installed launcher (`$WT_INSTALL_ROOT/bin/wt`), or a development build outside a release's `versions/` directory, so an update never leaves a hook pointing at a removed build; with neither, the session is launched without hooks. The hooks are `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`/`PostToolUse`/`PostToolUseFailure` (for `Bash`, `Agent`, `Task`, `CronCreate`, `CronDelete`, `ScheduleWakeup`, `ExitPlanMode`, `AskUserQuestion`), `PermissionRequest`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Notification`, each with a 5 s timeout.
+
+Each event updates one snapshot per conversation, `<dir>/<session_id>.json`, written atomically under a per-conversation lock: the Claude Code pid and its registry `procStart`, an event count, whether a turn is open, the foreground tool, a compaction, the tool a permission request is for, what the last stopped turn left pending (running background tasks and scheduled crons, from `Stop`, `SubagentStop` and `StopFailure`), the `StopFailure` error, and on a `/clear` or `/resume` the conversation it replaced. wt classifies a session from this snapshot and the registry (see [tui.md](tui.md#closing-idle-sessions)). The command loads no configuration, opens no network, reads at most 1 MiB of input, prints nothing and always exits 0. Any other `wt _claude-hook` arguments, as older releases' hooks pass them, do nothing and exit 0.
+
 ### `wt title [<title…>] [-w <slug>]`
 
 Show or set the worktree's title (default: the current worktree). Bare `wt title` prints the title and its source. Setting one records source `agent`; people rename with the TUI's `t`. A lower source never replaces a higher one, so an agent can retitle as often as the outcome changes but never over a person's title; a refused write exits 1 and names the title it kept. See [Worktree titles](tui.md#worktree-titles).
@@ -632,9 +639,20 @@ worker's checkout/state is untouched.
 **Key spelling in `work`.** Read `work.blocked_on`, `work.verify_after_merge` and `work.verify_in`: snake_case, the spelling `wt status --all --json` uses for the same fields. The stored camelCase keys (`blockedOn`, `verifyAfterMerge`, `verifyIn`) stay in the block for existing readers, but a key read in the wrong spelling is `null`, which means "no gate", so new readers use snake_case. Those three keys are always present, `null` when unset, and `verify_in` reads `staging` for a check recorded before stages existed. A gated record's `work` block on `wt fleet --json` also carries `blockedOnState`, an object `{state, gate}`: the state the gate was asserted in (`todo` for a start gate) and the gate text it was recorded for. It counts only while `gate` equals the current `blockedOn`. `wt status --json` does not carry it. The two verify keys show only the first open check; a row can owe one per stage, and `owes` lists them all.
 
 Session `alive` includes live Claude primary, Codex, OpenCode, and Pi tmux slots.
-`busy` and `last_activity` come from the live Claude primary's registry entry;
-they remain `null` when that detail is unavailable, including Codex and OpenCode.
-`null` means unknown, not idle.
+`busy`, `state` and `pending` come from Claude discovery's typed state for the
+live Claude primary, the same state the board and automations read. `busy` is
+true unless its turn is over on its own live status with nothing pending, or
+its process is gone: working, waiting on a question, approval or plan,
+starting, background commands or subagents, a scheduled wake or loop, an
+unknown state, a transcript-only reading, and a session launched without
+wt's hooks that may have a wake are all busy. `state` is one of `working`,
+`awaiting-user`, `pending` (turn over, background or scheduled work),
+`finished`, `errored`, `starting`, `unknown` or `exited`. `pending` is
+`{"state":"known","shells","agents","monitors","wakes":[{"nextAt","recurring"}],"resumeAt"}`
+or `{"state":"unknown","why":"no-hooks"|"not-observed"|"not-read"|"unsupported"}`.
+`last_activity` comes from the primary's registry entry. All four are `null`
+when that detail is unavailable, including Codex and OpenCode. `null` means
+unknown, not idle.
 
 The [manager session](manager.md)'s single audit surface: one row per live worktree joining the **asserted** work status (state, note, risk, `at`, staleness vs HEAD) with observable **reality** — the active harness session's liveness (`alive`/`busy`/`last_activity`, using the same discovery behind `wt agent ls --json`) and the PR (number, title, draft, merge state, mergeability, CI rollup), all from the same single batched GraphQL round trip the TUI uses (never per-row `gh` calls). Each row also carries the human's manual TUI **section** — a second channel of asserted intent alongside the work status (a name like "Merge after Release" is a merge-ordering hint the manager should weigh; `null`/`—` = inbox, and inferred stack groupings never appear — those are derivable from base records and PRs). Rows follow inventory order, and the recently-removed rows ride along like on every fleet surface. The text table's `WORK` column shows `blocked/<state>` when a gate is set on a row whose work has not landed (a gated `ready` never reads as mergeable), and `due/<state>` or `waiting/<state>` for a landed row that still owes something, from the row's `owed_phase`; a landed row that owes nothing shows its plain state.
 

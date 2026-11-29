@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::status::DerivedState;
+use wt_core::SessionState;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +28,12 @@ pub struct HarnessExtras {
     /// false. Only this evidence may call a running session idle.
     #[serde(default, skip_serializing)]
     pub live_status: bool,
+    /// The state the harness's adapter classified from its own evidence.
+    /// When set, `session_state_of` returns it instead of mapping the
+    /// legacy fields. Never serialized, like `live_status`: a copy restored
+    /// from a snapshot is not the live process's status.
+    #[serde(default, skip_serializing)]
+    pub session_state: Option<SessionState>,
 }
 
 /// The live tmux session a person was shown, which a close must still find.

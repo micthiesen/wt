@@ -8,6 +8,7 @@ mod merge_arm;
 mod merge_edges;
 mod other_branches;
 pub mod owed;
+pub mod session_state;
 mod stack_layout;
 mod stage;
 mod stamp;
@@ -29,6 +30,7 @@ pub use owed::{
     OWED_HAZARD, OWED_PER_SLUG_MAX, OwedBlock, OwedItem, OwedKind, OwedPhase, OwedRecord,
     OwedState, OwedWhen, OwnerLanding, owed_hazards, owed_items, owed_phase, owes_anything,
 };
+pub use session_state::SessionState;
 pub use stack_layout::*;
 pub use stage::stage_name;
 pub use stamp::*;

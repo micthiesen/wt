@@ -510,7 +510,20 @@ starts the first live discovery pass. A confirmed empty session inventory also
 finishes that pass, so an unused restored discovery cache cannot remain pending
 forever. Empty passes retain the confirmed inputs' observation stamp instead of
 claiming a new external read. Manual refresh and the backstop enter this same
-confirmed-input path.
+confirmed-input path. A thread looks at Claude Code's registry
+(`~/.claude/sessions`) and wt's hook snapshots (`<cache>/claude-hooks/state`,
+`wt_harness::claude_hooks::hook_state_dir`) every 250 ms; a changed file asks
+discovery for just the slot it names (a registry entry by its `cwd`, a gone
+one by the slot it last named, a hook snapshot by the conversation the last
+discovery tied to a slot), and changes gathered while a pass runs are taken
+together at its end, so a Claude session's state reaches the board in about a
+second rather than the 30 s backstop. The board fills each session's typed
+`SessionState` from the harness, with its own overrides as typed variants:
+inputs not current read `unknown` (not read, source restored), an unproven
+Codex, OpenCode or Pi slot `unknown` (unproven), and a reading taken while a
+process ran, now that tmux shows it gone, `unknown` (not read) until the read
+after its exit; attachment comes from tmux. Automations count a live session
+busy by `SessionState::busy`.
 
 **Optimistic changes.** `wt_runtime::Pending<T, M: Mutation<T>>` is the only
 optimistic engine. It never writes, so it cannot retry. An entry is *in flight*

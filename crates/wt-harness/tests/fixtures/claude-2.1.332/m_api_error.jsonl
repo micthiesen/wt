@@ -1,0 +1,8 @@
+{"t":380,"hook":{"hook_event_name":"SessionStart","source":"startup"}}
+{"t":383,"registry":{"op":"new","status":"idle"}}
+{"t":7685,"hook":{"hook_event_name":"UserPromptSubmit"}}
+{"t":7809,"registry":{"op":"change","status":"busy"}}
+{"t":7811,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":8222,"hook":{"hook_event_name":"StopFailure","error":"model_not_found"}}
+{"t":8229,"registry":{"op":"change","status":"idle"}}
+{"t":8475,"transcript":{"type":"assistant","stop_reason":"stop_sequence","isSidechain":false,"isApiErrorMessage":true,"blocks":["text"]}}

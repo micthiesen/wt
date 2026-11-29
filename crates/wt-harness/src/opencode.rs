@@ -8,6 +8,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
+use wt_core::session_state::{
+    Activity, Attention, ErrorKind, Pending, PendingUnknown, SessionState, StateSource, UnknownWhy,
+    WorkKind,
+};
 use wt_platform::process::{CommandSpec, ProcessRunner};
 use wt_tmux::{CreateSession, OptionScope, TmuxClient, TmuxError};
 
@@ -213,7 +217,8 @@ impl OpenCodeHarness {
                     .cloned()
                     .unwrap_or_else(|| row.id.chars().take(8).collect());
                 let last = read_last_message(&connection, &row.id)?;
-                let state = session_state(&connection, &row.id)?;
+                let stored = stored_state(&connection, &row.id)?;
+                let in_slot = request.live_session_id.as_deref() == Some(row.id.as_str());
                 Ok(HarnessSession {
                     display_name: opencode_display_title(Some(&row.title), &row.id)
                         .unwrap_or_else(|| managed.clone()),
@@ -223,8 +228,9 @@ impl OpenCodeHarness {
                     is_live: false,
                     extras: HarnessExtras {
                         managed_name: Some(managed),
-                        derived_state: state,
+                        derived_state: Some(stored.legacy()),
                         tail_ended_at: last.as_ref().map(|m| m.time_updated),
+                        session_state: Some(stored.session_state(in_slot)),
                         ..HarnessExtras::default()
                     },
                 })
@@ -1155,31 +1161,109 @@ fn same_directory(observed: Option<&str>, expected: &Path) -> bool {
     })
 }
 
-fn session_state(
-    conn: &Connection,
-    id: &str,
-) -> Result<Option<crate::DerivedState>, rusqlite::Error> {
+/// A session's turn as OpenCode's database records it.
+struct StoredState {
+    idle: Option<i64>,
+    compacting: Option<i64>,
+    outcome: Option<String>,
+    suspended: Option<i64>,
+}
+
+fn stored_state(conn: &Connection, id: &str) -> Result<StoredState, rusqlite::Error> {
     conn.query_row(
         "SELECT time_idle,time_compacting,idle_outcome,time_suspended FROM session_v2 WHERE id=?1",
         [id],
         |r| {
-            let idle: Option<i64> = r.get(0)?;
-            let compacting: Option<i64> = r.get(1)?;
-            let outcome: Option<String> = r.get(2)?;
-            let suspended: Option<i64> = r.get(3)?;
-            Ok(Some(if suspended.is_some() {
-                crate::DerivedState::Unknown
-            } else if idle.is_some() && compacting.is_none() {
-                if outcome.as_deref() == Some("failed") {
-                    crate::DerivedState::Asking
-                } else {
-                    crate::DerivedState::Waiting
-                }
-            } else {
-                crate::DerivedState::Working
-            }))
+            Ok(StoredState {
+                idle: r.get(0)?,
+                compacting: r.get(1)?,
+                outcome: r.get(2)?,
+                suspended: r.get(3)?,
+            })
         },
     )
+}
+
+impl StoredState {
+    fn legacy(&self) -> crate::DerivedState {
+        if self.suspended.is_some() {
+            crate::DerivedState::Unknown
+        } else if self.idle.is_some() && self.compacting.is_none() {
+            if self.outcome.as_deref() == Some("failed") {
+                crate::DerivedState::Asking
+            } else {
+                crate::DerivedState::Waiting
+            }
+        } else {
+            crate::DerivedState::Working
+        }
+    }
+
+    /// The turn, and when the database last dated it.
+    fn activity(&self) -> (Activity, Option<i64>) {
+        if self.suspended.is_some() {
+            return (
+                Activity::Unknown {
+                    why: UnknownWhy::Unrecognized,
+                },
+                self.suspended,
+            );
+        }
+        if self.compacting.is_some() {
+            return (
+                Activity::Working {
+                    work: WorkKind::Compacting,
+                },
+                self.compacting,
+            );
+        }
+        match (self.idle, self.outcome.as_deref()) {
+            (Some(at), Some("failed")) => (
+                Activity::Errored {
+                    error: ErrorKind::Other,
+                },
+                Some(at),
+            ),
+            (Some(at), _) => (Activity::Finished, Some(at)),
+            (None, _) => (
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                None,
+            ),
+        }
+    }
+
+    /// The database is written by whichever OpenCode process runs the
+    /// session, and nothing ties a row to the process in wt's slot, so it
+    /// shows the state but decides nothing (`Transcript`); OpenCode reports
+    /// no background or scheduled work. `in_slot`: wt's tmux slot holds
+    /// this conversation. One it does not hold has exited once its turn is
+    /// over; one still mid-turn may run in a shared OpenCode server.
+    fn session_state(&self, in_slot: bool) -> SessionState {
+        let (activity, as_of) = self.activity();
+        let (activity, source) = match activity {
+            activity if in_slot => (activity, StateSource::Transcript),
+            Activity::Finished | Activity::Errored { .. } => {
+                (Activity::Exited { mid_turn: false }, StateSource::Process)
+            }
+            _ => (
+                Activity::Unknown {
+                    why: UnknownWhy::Unproven,
+                },
+                StateSource::Transcript,
+            ),
+        };
+        SessionState {
+            activity,
+            pending: Pending::Unknown {
+                why: PendingUnknown::Unsupported,
+            },
+            attention: Attention::default(),
+            source,
+            as_of,
+        }
+    }
 }
 
 pub fn opencode_display_title(title: Option<&str>, session_id: &str) -> Option<String> {
@@ -1405,14 +1489,14 @@ mod tests {
         let (_dir, _harness, db) = fixture();
         db.execute("INSERT INTO session_v2(id,slug,directory,time_idle,idle_outcome) VALUES ('ses_a','a','/repo',10,'failed')",[]).unwrap();
         assert_eq!(
-            session_state(&db, "ses_a").unwrap(),
-            Some(crate::DerivedState::Asking)
+            stored_state(&db, "ses_a").unwrap().legacy(),
+            crate::DerivedState::Asking
         );
         db.execute("UPDATE session_v2 SET time_suspended=11", [])
             .unwrap();
         assert_eq!(
-            session_state(&db, "ses_a").unwrap(),
-            Some(crate::DerivedState::Unknown)
+            stored_state(&db, "ses_a").unwrap().legacy(),
+            crate::DerivedState::Unknown
         );
         db.execute(
             "UPDATE session_v2 SET time_suspended=NULL,idle_outcome='interrupted'",
@@ -1420,9 +1504,91 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            session_state(&db, "ses_a").unwrap(),
-            Some(crate::DerivedState::Waiting)
+            stored_state(&db, "ses_a").unwrap().legacy(),
+            crate::DerivedState::Waiting
         );
+    }
+
+    #[test]
+    fn the_database_shows_the_turn_but_decides_nothing() {
+        let (_dir, harness, db) = fixture();
+        db.execute_batch("INSERT INTO session_v2(id,slug,title,directory,time_updated,time_idle,time_compacting,idle_outcome,time_suspended) VALUES ('ses_done','a','A','/repo',50,40,NULL,NULL,NULL),('ses_failed','b','B','/repo',49,41,NULL,'failed',NULL),('ses_busy','c','C','/repo',48,NULL,NULL,NULL,NULL),('ses_compact','d','D','/repo',47,30,42,NULL,NULL),('ses_paused','e','E','/repo',46,NULL,NULL,NULL,43);").unwrap();
+        let read = |live: Option<&str>| {
+            harness
+                .discover_sync(&DiscoveryRequest {
+                    slug: "r".into(),
+                    worktree_path: "/repo".into(),
+                    live_session_id: live.map(str::to_owned),
+                })
+                .unwrap()
+        };
+        let state = |rows: &[HarnessSession], id: &str| {
+            crate::session_state_of(&rows.iter().find(|row| row.session_id == id).unwrap().extras)
+        };
+        let unsupported = Pending::Unknown {
+            why: PendingUnknown::Unsupported,
+        };
+        for (id, activity, as_of) in [
+            ("ses_done", Activity::Finished, Some(40)),
+            (
+                "ses_failed",
+                Activity::Errored {
+                    error: ErrorKind::Other,
+                },
+                Some(41),
+            ),
+            (
+                "ses_busy",
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                None,
+            ),
+            (
+                "ses_compact",
+                Activity::Working {
+                    work: WorkKind::Compacting,
+                },
+                Some(42),
+            ),
+            (
+                "ses_paused",
+                Activity::Unknown {
+                    why: UnknownWhy::Unrecognized,
+                },
+                Some(43),
+            ),
+        ] {
+            let slot = state(&read(Some(id)), id);
+            assert_eq!(slot.activity, activity, "{id}");
+            assert_eq!(slot.as_of, as_of, "{id}");
+            assert_eq!(slot.source, StateSource::Transcript, "{id}");
+            assert_eq!(slot.pending, unsupported, "{id}");
+            assert!(
+                !slot.closable() && !slot.restackable() && slot.busy(),
+                "{id}"
+            );
+        }
+        // Not the slot's: over once its turn is, and not known while a
+        // shared server may still run it.
+        let rows = read(None);
+        for id in ["ses_done", "ses_failed"] {
+            let gone = state(&rows, id);
+            assert_eq!(
+                (gone.activity, gone.source),
+                (Activity::Exited { mid_turn: false }, StateSource::Process),
+                "{id}"
+            );
+        }
+        for id in ["ses_busy", "ses_compact", "ses_paused"] {
+            assert_eq!(
+                state(&rows, id).activity,
+                Activity::Unknown {
+                    why: UnknownWhy::Unproven
+                },
+                "{id}"
+            );
+        }
     }
     #[tokio::test]
     async fn durable_owner_prevents_cross_server_adoption_until_original_slot_is_absent() {

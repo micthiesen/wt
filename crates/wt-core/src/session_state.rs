@@ -1,0 +1,937 @@
+//! One live agent session's state, harness-blind: what it is doing now
+//! (`activity`), what will start a turn by itself later (`pending`), what a
+//! person has put in front of it (`attention`), and how the state was
+//! learned (`source`). Every harness adapter produces it, and every decider
+//! (`C` close, `S` restack, delivery, automation quiescence) reads it through
+//! the predicates here, on the board and again on the host, so the two can
+//! never disagree about the same evidence.
+//!
+//! Unknown is always safe: a state that is not known, or that rests on a
+//! transcript or a restored snapshot instead of the live process, keeps the
+//! session, blocks its restack, holds delivery and counts as busy.
+//!
+//! The serialized names are stable: they reach snapshots and `wt` JSON.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionState {
+    pub activity: Activity,
+    pub pending: Pending,
+    #[serde(default)]
+    pub attention: Attention,
+    pub source: StateSource,
+    /// When the evidence for `activity` last changed, epoch ms (Claude
+    /// Code's `statusUpdatedAt`, a hook snapshot's time, a transcript
+    /// record's time). Display only: a long turn is legitimate, so an old
+    /// `as_of` never decides anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<i64>,
+}
+
+/// What the session's process is doing now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Activity {
+    /// Launched but not yet at its prompt (a trust dialog, a login).
+    Starting,
+    /// A turn or a compaction is in progress.
+    Working { work: WorkKind },
+    /// Stopped on a person: its turn is open and resumes once answered.
+    AwaitingUser { ask: AskKind },
+    /// The turn is over. Whether something will start another by itself is
+    /// `pending`.
+    Finished,
+    /// The last turn ended on an error instead of finishing.
+    Errored { error: ErrorKind },
+    /// Cannot tell.
+    Unknown { why: UnknownWhy },
+    /// No live process: `mid_turn` when it went away during a turn.
+    #[serde(rename_all = "camelCase")]
+    Exited { mid_turn: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WorkKind {
+    /// A turn, with nothing more specific known.
+    Turn,
+    /// A tool call in the foreground of the turn, named when known.
+    Command {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+    },
+    /// A subagent runs after the main turn stopped.
+    Subagent,
+    Compacting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AskKind {
+    /// Approval to use a tool, named when known.
+    Permission {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+    },
+    Question,
+    /// Approval of a plan.
+    Plan,
+    /// Some other prompt, or one whose kind is not known.
+    Dialog,
+}
+
+/// Why a turn stopped on an error. Unrecognized values read as `Other`, so
+/// a harness adding a new one does not fail a snapshot read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorKind {
+    RateLimit,
+    Authentication,
+    Billing,
+    Server,
+    ModelNotFound,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnknownWhy {
+    /// The inputs (inventory, discovery) are not loaded or not current.
+    NotRead,
+    /// Nothing proves the status read belongs to this process and
+    /// conversation.
+    Unproven,
+    /// The harness reported a status wt does not know.
+    Unrecognized,
+    /// The harness reports no status at all.
+    Unsupported,
+    /// The evidence contradicts itself.
+    Ambiguous,
+}
+
+/// Work that will start a turn without anyone typing. Only `Known` with
+/// nothing in it lets a session count as quiet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Pending {
+    Known(PendingWork),
+    Unknown { why: PendingUnknown },
+}
+
+impl Pending {
+    /// Known to hold nothing.
+    pub const NONE: Self = Self::Known(PendingWork::NONE);
+
+    pub fn is_known_empty(&self) -> bool {
+        matches!(self, Self::Known(work) if work.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWork {
+    /// Background shell commands still running.
+    #[serde(default)]
+    pub shells: u32,
+    /// Background subagents still running.
+    #[serde(default)]
+    pub agents: u32,
+    /// Monitors and other background tasks still running.
+    #[serde(default)]
+    pub monitors: u32,
+    /// Scheduled wakes and loops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<Wake>,
+    /// When a rate-limited turn continues by itself, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<i64>,
+}
+
+impl PendingWork {
+    pub const NONE: Self = Self {
+        shells: 0,
+        agents: 0,
+        monitors: 0,
+        wakes: Vec::new(),
+        resume_at: None,
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.running() == 0 && !self.scheduled()
+    }
+
+    /// Background tasks running now.
+    pub fn running(&self) -> u32 {
+        self.shells
+            .saturating_add(self.agents)
+            .saturating_add(self.monitors)
+    }
+
+    /// Something will start a turn at a later time: a wake, a loop, an
+    /// auto-resume.
+    pub fn scheduled(&self) -> bool {
+        !self.wakes.is_empty() || self.resume_at.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wake {
+    /// The next fire, epoch ms, when known. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
+    pub recurring: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PendingUnknown {
+    /// Launched without wt's hooks, and nothing rules out a scheduled wake.
+    NoHooks,
+    /// wt's hooks are installed, but no turn has stopped since the
+    /// conversation began, was cleared or was resumed.
+    NotObserved,
+    /// The evidence is not loaded, or was restored from a snapshot.
+    NotRead,
+    /// The harness reports no background or scheduled work.
+    Unsupported,
+}
+
+/// What a person has put in front of the session. Never part of
+/// `activity`: a session can be finished and attached at once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attention {
+    /// A terminal is attached to its tmux session.
+    #[serde(default)]
+    pub attached: bool,
+    /// Messages typed or sent while it worked, not yet taken.
+    #[serde(default)]
+    pub queued: u32,
+    /// Text in its composer: `None` when not probed. Only a host can probe,
+    /// at the decision, so the board leaves it `None` and the host's
+    /// recheck decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+}
+
+/// How `activity` was learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StateSource {
+    /// The live process's own current status for this very conversation:
+    /// Claude Code's registry entry and wt's hook snapshot, a thread the
+    /// Codex app-server has loaded, Pi's control socket.
+    Live,
+    /// tmux or the process table alone: it is starting, or it is gone.
+    Process,
+    /// A transcript or rollout file alone.
+    Transcript,
+    /// A saved snapshot from before this process started.
+    Restored,
+}
+
+impl StateSource {
+    /// Whether this evidence may decide `activity`. Only the live
+    /// process's status may call a running session quiet; tmux or the pid
+    /// probe proves only that a process is starting or gone.
+    pub fn decides(self, activity: &Activity) -> bool {
+        match self {
+            Self::Live => true,
+            Self::Process => matches!(activity, Activity::Starting | Activity::Exited { .. }),
+            Self::Transcript | Self::Restored => false,
+        }
+    }
+}
+
+/// Why a decider keeps a session (`C`) or a stack (`S`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeptReason {
+    Attached,
+    Working,
+    AwaitingUser,
+    Errored,
+    Starting,
+    /// Background tasks run now.
+    Background,
+    /// A wake, a loop or an auto-resume will start a turn later.
+    Scheduled,
+    /// Whether anything is pending is not known.
+    PendingUnknown(PendingUnknown),
+    Queued,
+    Draft,
+    /// The state is not known, or rests on a transcript or a saved
+    /// snapshot rather than the live process.
+    Unknown,
+    Exited,
+}
+
+impl KeptReason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Attached => "a terminal is attached",
+            Self::Working => "working",
+            Self::AwaitingUser => "waiting on a question or approval",
+            Self::Errored => "stopped on an error",
+            Self::Starting => "still starting",
+            Self::Background => "running background work",
+            Self::Scheduled => "has a scheduled wake",
+            Self::PendingUnknown(PendingUnknown::NoHooks) => {
+                "may have a scheduled wake; launched without wt's hooks"
+            }
+            Self::PendingUnknown(_) => "background work not known yet",
+            Self::Queued => "has a queued message",
+            Self::Draft => "has an unsent draft",
+            Self::Unknown => "state unknown",
+            Self::Exited => "not running",
+        }
+    }
+}
+
+impl SessionState {
+    /// Evidence that may decide.
+    fn decisive(&self) -> bool {
+        self.source.decides(&self.activity)
+    }
+
+    /// Why pending work keeps it, if it does.
+    fn pending_blocks(&self) -> Option<KeptReason> {
+        match &self.pending {
+            Pending::Unknown { why } => Some(KeptReason::PendingUnknown(*why)),
+            Pending::Known(work) if work.running() > 0 => Some(KeptReason::Background),
+            Pending::Known(work) if work.scheduled() => Some(KeptReason::Scheduled),
+            Pending::Known(_) => None,
+        }
+    }
+
+    /// Why `activity` keeps a running session, if it does: anything but a
+    /// finished turn. `errored_quiet` lets an errored turn pass too.
+    fn activity_blocks(&self, errored_quiet: bool) -> Option<KeptReason> {
+        if !self.decisive() {
+            return Some(KeptReason::Unknown);
+        }
+        match &self.activity {
+            Activity::Finished => None,
+            Activity::Errored { .. } if errored_quiet => None,
+            Activity::Errored { .. } => Some(KeptReason::Errored),
+            Activity::Starting => Some(KeptReason::Starting),
+            Activity::Working { .. } => Some(KeptReason::Working),
+            Activity::AwaitingUser { .. } => Some(KeptReason::AwaitingUser),
+            Activity::Unknown { .. } => Some(KeptReason::Unknown),
+            Activity::Exited { .. } => Some(KeptReason::Exited),
+        }
+    }
+
+    /// Why `C` keeps this session, or `None` when it may close it. Only a
+    /// finished turn with nothing pending, on the live process's own
+    /// status, with no terminal attached, nothing queued and no draft
+    /// found. A question, approval or plan prompt and an error are kept.
+    pub fn close_kept(&self) -> Option<KeptReason> {
+        if self.attention.attached && !matches!(self.activity, Activity::Exited { .. }) {
+            return Some(KeptReason::Attached);
+        }
+        self.activity_blocks(false)
+            .or_else(|| self.pending_blocks())
+            .or_else(|| (self.attention.queued > 0).then_some(KeptReason::Queued))
+            .or_else(|| (self.attention.draft == Some(true)).then_some(KeptReason::Draft))
+    }
+
+    /// `C` may close it.
+    pub fn closable(&self) -> bool {
+        self.close_kept().is_none()
+    }
+
+    /// Why this session blocks an `S` restack of its stack, or `None`.
+    /// A process that is gone never blocks. A running one passes only when
+    /// its turn is over (finished, or stopped on an error) with nothing
+    /// pending or queued, on the live process's own status. An attached
+    /// terminal or a draft does not block: neither starts a turn.
+    pub fn restack_blocks(&self) -> Option<KeptReason> {
+        if matches!(self.activity, Activity::Exited { .. }) && self.decisive() {
+            return None;
+        }
+        self.activity_blocks(true)
+            .or_else(|| self.pending_blocks())
+            .or_else(|| (self.attention.queued > 0).then_some(KeptReason::Queued))
+    }
+
+    /// `S` may restack under it.
+    pub fn restackable(&self) -> bool {
+        self.restack_blocks().is_none()
+    }
+
+    /// A message may be typed into it now (`wt send`, wakes, manager
+    /// nudges). A working or finished session takes it: the harness queues
+    /// typed input, and a scheduled wake does not change that. A prompt
+    /// waiting on a person would take the text as its answer, and a
+    /// starting one may be at a trust dialog, so both hold; so does an
+    /// unknown state, which could be either, and a process that is gone.
+    pub fn deliverable(&self) -> bool {
+        self.decisive()
+            && matches!(
+                self.activity,
+                Activity::Working { .. } | Activity::Finished | Activity::Errored { .. }
+            )
+    }
+
+    /// Something is happening or will happen without anyone typing, for
+    /// automation quiescence and `wt fleet`'s `busy`. Quiet means its
+    /// turn is over (finished or errored) with nothing pending or queued,
+    /// or its process is gone, on evidence that may decide. A session at a
+    /// prompt counts as busy, as before: its turn is open.
+    /// One rule with `S`: what may run under a restack is exactly what is
+    /// quiet.
+    pub fn busy(&self) -> bool {
+        self.restack_blocks().is_some()
+    }
+
+    /// The state the session list shows, one hue each.
+    pub fn list_state(&self) -> ListState {
+        match &self.activity {
+            Activity::Starting => ListState::Starting,
+            Activity::Working { .. } => ListState::Working,
+            Activity::AwaitingUser { .. } => ListState::AwaitingUser,
+            Activity::Errored { .. } => ListState::Errored,
+            Activity::Unknown { .. } => ListState::Unknown,
+            Activity::Exited { mid_turn } => ListState::Exited {
+                mid_turn: *mid_turn,
+            },
+            Activity::Finished => match &self.pending {
+                Pending::Known(work) if !work.is_empty() => ListState::Pending,
+                // Pending work not known still shows the finished turn:
+                // the reason `C` keeps it is in the details.
+                Pending::Known(_) | Pending::Unknown { .. } => ListState::Finished,
+            },
+        }
+    }
+}
+
+/// The session list's states. An error wins over pending work: a
+/// rate-limited turn that will auto-resume shows as stopped, and its
+/// details give the resume time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ListState {
+    Working,
+    AwaitingUser,
+    /// Its turn is over, and background work runs or a wake is scheduled.
+    Pending,
+    Finished,
+    Errored,
+    Starting,
+    Unknown,
+    #[serde(rename_all = "camelCase")]
+    Exited {
+        mid_turn: bool,
+    },
+}
+
+/// The theme role each list state is drawn in. The TUI theme owns the
+/// colours; the roles name its constants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteKey {
+    /// Working: `ACCENT` for Claude, the brand's `_ALT` hue for others.
+    Active,
+    /// Waiting on you: `INFO`.
+    Info,
+    /// Background or scheduled work: `TEAL`.
+    Teal,
+    /// Finished, your turn: the harness brand colour.
+    Brand,
+    /// Stopped on an error or a rate limit: `WARN`.
+    Warn,
+    /// Starting: `FG_MID`.
+    FgMid,
+    /// Unknown: `ACCENT_ALT`.
+    AccentAlt,
+    /// Exited mid-turn: `ERR`.
+    Err,
+    /// Exited: `FG_DIM`.
+    FgDim,
+}
+
+impl ListState {
+    pub fn palette(self) -> PaletteKey {
+        match self {
+            Self::Working => PaletteKey::Active,
+            Self::AwaitingUser => PaletteKey::Info,
+            Self::Pending => PaletteKey::Teal,
+            Self::Finished => PaletteKey::Brand,
+            Self::Errored => PaletteKey::Warn,
+            Self::Starting => PaletteKey::FgMid,
+            Self::Unknown => PaletteKey::AccentAlt,
+            Self::Exited { mid_turn: true } => PaletteKey::Err,
+            Self::Exited { mid_turn: false } => PaletteKey::FgDim,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn activities() -> Vec<Activity> {
+        let mut all = vec![
+            Activity::Starting,
+            Activity::Finished,
+            Activity::Exited { mid_turn: false },
+            Activity::Exited { mid_turn: true },
+        ];
+        all.extend(
+            [
+                WorkKind::Turn,
+                WorkKind::Command { tool: None },
+                WorkKind::Command {
+                    tool: Some("Bash".into()),
+                },
+                WorkKind::Subagent,
+                WorkKind::Compacting,
+            ]
+            .map(|work| Activity::Working { work }),
+        );
+        all.extend(
+            [
+                AskKind::Permission { tool: None },
+                AskKind::Permission {
+                    tool: Some("Write".into()),
+                },
+                AskKind::Question,
+                AskKind::Plan,
+                AskKind::Dialog,
+            ]
+            .map(|ask| Activity::AwaitingUser { ask }),
+        );
+        all.extend(
+            [
+                ErrorKind::RateLimit,
+                ErrorKind::Authentication,
+                ErrorKind::Billing,
+                ErrorKind::Server,
+                ErrorKind::ModelNotFound,
+                ErrorKind::Other,
+            ]
+            .map(|error| Activity::Errored { error }),
+        );
+        all.extend(
+            [
+                UnknownWhy::NotRead,
+                UnknownWhy::Unproven,
+                UnknownWhy::Unrecognized,
+                UnknownWhy::Unsupported,
+                UnknownWhy::Ambiguous,
+            ]
+            .map(|why| Activity::Unknown { why }),
+        );
+        all
+    }
+
+    fn pendings() -> Vec<Pending> {
+        let wake = |recurring| Wake {
+            next_at: Some(1),
+            recurring,
+        };
+        let mut all = vec![
+            Pending::NONE,
+            Pending::Known(PendingWork {
+                shells: 1,
+                ..PendingWork::NONE
+            }),
+            Pending::Known(PendingWork {
+                agents: 2,
+                ..PendingWork::NONE
+            }),
+            Pending::Known(PendingWork {
+                monitors: 1,
+                ..PendingWork::NONE
+            }),
+            Pending::Known(PendingWork {
+                wakes: vec![wake(false)],
+                ..PendingWork::NONE
+            }),
+            Pending::Known(PendingWork {
+                wakes: vec![wake(true), wake(false)],
+                ..PendingWork::NONE
+            }),
+            Pending::Known(PendingWork {
+                resume_at: Some(5),
+                ..PendingWork::NONE
+            }),
+        ];
+        all.extend(
+            [
+                PendingUnknown::NoHooks,
+                PendingUnknown::NotObserved,
+                PendingUnknown::NotRead,
+                PendingUnknown::Unsupported,
+            ]
+            .map(|why| Pending::Unknown { why }),
+        );
+        all
+    }
+
+    fn attentions() -> Vec<Attention> {
+        let mut all = Vec::new();
+        for attached in [false, true] {
+            for queued in [0, 1] {
+                for draft in [None, Some(false), Some(true)] {
+                    all.push(Attention {
+                        attached,
+                        queued,
+                        draft,
+                    });
+                }
+            }
+        }
+        all
+    }
+
+    const SOURCES: [StateSource; 4] = [
+        StateSource::Live,
+        StateSource::Process,
+        StateSource::Transcript,
+        StateSource::Restored,
+    ];
+
+    /// Every combination of the four axes.
+    fn every_state() -> Vec<SessionState> {
+        let mut all = Vec::new();
+        for activity in activities() {
+            for pending in pendings() {
+                for attention in attentions() {
+                    for source in SOURCES {
+                        all.push(SessionState {
+                            activity: activity.clone(),
+                            pending: pending.clone(),
+                            attention: attention.clone(),
+                            source,
+                            as_of: Some(0),
+                        });
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    fn exited_proven(state: &SessionState) -> bool {
+        matches!(state.activity, Activity::Exited { .. })
+            && matches!(state.source, StateSource::Live | StateSource::Process)
+    }
+
+    fn turn_over_live(state: &SessionState) -> bool {
+        state.source == StateSource::Live
+            && matches!(
+                state.activity,
+                Activity::Finished | Activity::Errored { .. }
+            )
+            && state.pending == Pending::NONE
+            && state.attention.queued == 0
+    }
+
+    #[test]
+    fn closable_is_only_a_quiet_finished_turn_on_live_status() {
+        for state in every_state() {
+            let expected = state.source == StateSource::Live
+                && state.activity == Activity::Finished
+                && state.pending == Pending::NONE
+                && !state.attention.attached
+                && state.attention.queued == 0
+                && state.attention.draft != Some(true);
+            assert_eq!(state.closable(), expected, "{state:?}");
+            assert_eq!(state.close_kept().is_none(), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn restackable_is_a_gone_process_or_a_quiet_ended_turn_on_live_status() {
+        for state in every_state() {
+            let expected = exited_proven(&state) || turn_over_live(&state);
+            assert_eq!(state.restackable(), expected, "{state:?}");
+            assert_eq!(state.restack_blocks().is_none(), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn busy_is_everything_that_is_not_quiet() {
+        for state in every_state() {
+            let quiet = exited_proven(&state) || turn_over_live(&state);
+            assert_eq!(state.busy(), !quiet, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn deliverable_is_a_live_session_that_is_not_at_a_prompt() {
+        for state in every_state() {
+            let expected = state.source == StateSource::Live
+                && matches!(
+                    state.activity,
+                    Activity::Working { .. } | Activity::Finished | Activity::Errored { .. }
+                );
+            assert_eq!(state.deliverable(), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_is_always_safe() {
+        for state in every_state() {
+            let unknown_activity = matches!(state.activity, Activity::Unknown { .. });
+            let unproven = matches!(
+                state.source,
+                StateSource::Transcript | StateSource::Restored
+            );
+            let unknown_pending = matches!(state.pending, Pending::Unknown { .. })
+                && !matches!(state.activity, Activity::Exited { .. });
+            if unknown_activity || unproven || unknown_pending {
+                assert!(!state.closable(), "{state:?}");
+                assert!(!state.restackable(), "{state:?}");
+                assert!(state.busy(), "{state:?}");
+            }
+            if unknown_activity || unproven {
+                assert!(!state.deliverable(), "{state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_prompt_an_error_or_pending_work_keeps_the_session_from_c() {
+        let live = |activity, pending| SessionState {
+            activity,
+            pending,
+            attention: Attention::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        let finished = |pending| live(Activity::Finished, pending);
+        assert_eq!(
+            live(Activity::AwaitingUser { ask: AskKind::Plan }, Pending::NONE).close_kept(),
+            Some(KeptReason::AwaitingUser)
+        );
+        let errored = live(
+            Activity::Errored {
+                error: ErrorKind::RateLimit,
+            },
+            Pending::NONE,
+        );
+        assert_eq!(errored.close_kept(), Some(KeptReason::Errored));
+        assert!(errored.restackable());
+        let shell = Pending::Known(PendingWork {
+            shells: 1,
+            wakes: vec![Wake {
+                next_at: None,
+                recurring: true,
+            }],
+            ..PendingWork::NONE
+        });
+        assert_eq!(finished(shell).close_kept(), Some(KeptReason::Background));
+        let wake = Pending::Known(PendingWork {
+            wakes: vec![Wake {
+                next_at: None,
+                recurring: false,
+            }],
+            ..PendingWork::NONE
+        });
+        let scheduled = finished(wake);
+        assert_eq!(scheduled.close_kept(), Some(KeptReason::Scheduled));
+        assert_eq!(scheduled.restack_blocks(), Some(KeptReason::Scheduled));
+        assert!(scheduled.busy());
+        assert!(scheduled.deliverable());
+        let hookless = finished(Pending::Unknown {
+            why: PendingUnknown::NoHooks,
+        });
+        assert_eq!(
+            hookless.close_kept().map(KeptReason::text),
+            Some("may have a scheduled wake; launched without wt's hooks")
+        );
+        let mut attached = finished(Pending::NONE);
+        attached.attention.attached = true;
+        assert_eq!(attached.close_kept(), Some(KeptReason::Attached));
+        assert!(attached.restackable());
+        let mut transcript = finished(Pending::NONE);
+        transcript.source = StateSource::Transcript;
+        assert_eq!(transcript.close_kept(), Some(KeptReason::Unknown));
+        let starting = SessionState {
+            source: StateSource::Process,
+            ..live(Activity::Starting, Pending::NONE)
+        };
+        assert_eq!(starting.close_kept(), Some(KeptReason::Starting));
+    }
+
+    #[test]
+    fn list_state_and_palette() {
+        let state = |activity, pending| {
+            SessionState {
+                activity,
+                pending,
+                attention: Attention::default(),
+                source: StateSource::Live,
+                as_of: None,
+            }
+            .list_state()
+        };
+        let shells = Pending::Known(PendingWork {
+            shells: 1,
+            ..PendingWork::NONE
+        });
+        let resume = Pending::Known(PendingWork {
+            resume_at: Some(9),
+            ..PendingWork::NONE
+        });
+        let no_hooks = Pending::Unknown {
+            why: PendingUnknown::NoHooks,
+        };
+        let cases = [
+            (Activity::Starting, Pending::NONE, ListState::Starting),
+            (
+                Activity::Working {
+                    work: WorkKind::Compacting,
+                },
+                shells.clone(),
+                ListState::Working,
+            ),
+            (
+                Activity::AwaitingUser {
+                    ask: AskKind::Question,
+                },
+                shells.clone(),
+                ListState::AwaitingUser,
+            ),
+            (Activity::Finished, Pending::NONE, ListState::Finished),
+            (Activity::Finished, no_hooks, ListState::Finished),
+            (Activity::Finished, shells, ListState::Pending),
+            (Activity::Finished, resume.clone(), ListState::Pending),
+            (
+                Activity::Errored {
+                    error: ErrorKind::RateLimit,
+                },
+                resume,
+                ListState::Errored,
+            ),
+            (
+                Activity::Unknown {
+                    why: UnknownWhy::Unproven,
+                },
+                Pending::NONE,
+                ListState::Unknown,
+            ),
+            (
+                Activity::Exited { mid_turn: true },
+                Pending::NONE,
+                ListState::Exited { mid_turn: true },
+            ),
+        ];
+        for (activity, pending, expected) in cases {
+            assert_eq!(
+                state(activity.clone(), pending.clone()),
+                expected,
+                "{activity:?} {pending:?}"
+            );
+        }
+        let palette = [
+            (ListState::Working, PaletteKey::Active),
+            (ListState::AwaitingUser, PaletteKey::Info),
+            (ListState::Pending, PaletteKey::Teal),
+            (ListState::Finished, PaletteKey::Brand),
+            (ListState::Errored, PaletteKey::Warn),
+            (ListState::Starting, PaletteKey::FgMid),
+            (ListState::Unknown, PaletteKey::AccentAlt),
+            (ListState::Exited { mid_turn: true }, PaletteKey::Err),
+            (ListState::Exited { mid_turn: false }, PaletteKey::FgDim),
+        ];
+        for (list, key) in palette {
+            assert_eq!(list.palette(), key, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn serialized_names_are_stable() {
+        let state = SessionState {
+            activity: Activity::Working {
+                work: WorkKind::Command {
+                    tool: Some("Bash".into()),
+                },
+            },
+            pending: Pending::Known(PendingWork {
+                shells: 1,
+                wakes: vec![Wake {
+                    next_at: Some(7),
+                    recurring: true,
+                }],
+                resume_at: Some(8),
+                ..PendingWork::NONE
+            }),
+            attention: Attention {
+                attached: true,
+                queued: 2,
+                draft: None,
+            },
+            source: StateSource::Live,
+            as_of: Some(3),
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "activity": {"state": "working", "work": {"kind": "command", "tool": "Bash"}},
+                "pending": {
+                    "state": "known", "shells": 1, "agents": 0, "monitors": 0,
+                    "wakes": [{"nextAt": 7, "recurring": true}], "resumeAt": 8
+                },
+                "attention": {"attached": true, "queued": 2},
+                "source": "live",
+                "asOf": 3
+            })
+        );
+        assert_eq!(serde_json::from_value::<SessionState>(json).unwrap(), state);
+        let names = [
+            (Activity::Starting, r#"{"state":"starting"}"#),
+            (Activity::Finished, r#"{"state":"finished"}"#),
+            (
+                Activity::AwaitingUser {
+                    ask: AskKind::Permission { tool: None },
+                },
+                r#"{"state":"awaiting-user","ask":{"kind":"permission"}}"#,
+            ),
+            (
+                Activity::Errored {
+                    error: ErrorKind::ModelNotFound,
+                },
+                r#"{"state":"errored","error":"model-not-found"}"#,
+            ),
+            (
+                Activity::Unknown {
+                    why: UnknownWhy::NotRead,
+                },
+                r#"{"state":"unknown","why":"not-read"}"#,
+            ),
+            (
+                Activity::Exited { mid_turn: true },
+                r#"{"state":"exited","midTurn":true}"#,
+            ),
+        ];
+        for (activity, text) in names {
+            assert_eq!(serde_json::to_string(&activity).unwrap(), text);
+            assert_eq!(serde_json::from_str::<Activity>(text).unwrap(), activity);
+        }
+        assert_eq!(
+            serde_json::to_string(&Pending::Unknown {
+                why: PendingUnknown::NoHooks
+            })
+            .unwrap(),
+            r#"{"state":"unknown","why":"no-hooks"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ListState::AwaitingUser).unwrap(),
+            r#"{"state":"awaiting-user"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Activity>(r#"{"state":"errored","error":"quota-gone"}"#)
+                .unwrap(),
+            Activity::Errored {
+                error: ErrorKind::Other
+            }
+        );
+    }
+}

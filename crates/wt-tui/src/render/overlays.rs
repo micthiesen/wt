@@ -2437,24 +2437,16 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
         ));
     }
 
-    let session_items = [
-        ("working", "working"),
-        ("asking", "asking"),
-        ("polling", "polling"),
-        ("waiting", "waiting (your turn)"),
-        ("idle", "idle"),
-        ("abandoned", "abandoned"),
-        ("unknown", "unknown"),
-    ]
-    .into_iter()
-    // What the list draws: the harness glyph, in the state's color.
-    .map(|(state, label)| HelpItem::Glyph {
-        glyph: badges::harness_glyph(primary).to_owned(),
-        color: badges::session_state_color(primary, state),
-        label,
-        search: "ai session state",
-    })
-    .collect();
+    // What the list draws: the harness glyph, in the state's colour.
+    let session_items = crate::session_state::legend()
+        .into_iter()
+        .map(|(state, label)| HelpItem::Glyph {
+            glyph: badges::harness_glyph(primary).to_owned(),
+            color: badges::session_color(primary, &state),
+            label,
+            search: "ai session state colour",
+        })
+        .collect();
 
     vec![
         HelpBlock {
@@ -3317,8 +3309,10 @@ mod tests {
             .iter()
             .find(|block| block.title == "AI session states")
             .unwrap();
-        assert_eq!(block.items.len(), 7);
-        for item in &block.items {
+        let legend = crate::session_state::legend();
+        assert_eq!(block.items.len(), legend.len());
+        let mut colors = Vec::new();
+        for (item, (state, meaning)) in block.items.iter().zip(&legend) {
             let HelpItem::Glyph {
                 glyph,
                 color,
@@ -3329,9 +3323,15 @@ mod tests {
                 panic!("session legend rows are glyph rows");
             };
             assert_eq!(glyph, badges::harness_glyph("codex"));
-            let state = label.split(' ').next().unwrap();
-            assert_eq!(*color, badges::session_state_color("codex", state));
+            assert_eq!(label, meaning);
+            assert_eq!(*color, badges::session_color("codex", state));
+            colors.push(*color);
         }
+        // One hue per state.
+        let mut distinct = colors.clone();
+        distinct.sort_by_key(|color| format!("{color:?}"));
+        distinct.dedup();
+        assert_eq!(distinct.len(), colors.len(), "{colors:?}");
     }
 
     #[test]

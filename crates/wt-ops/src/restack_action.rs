@@ -1295,8 +1295,7 @@ mod tests {
         assert_eq!(
             outcome,
             wt_stack::RestackOutcome::Refused {
-                error: "an agent is at work in one (one: working now); nothing was restacked"
-                    .into()
+                error: "an agent is at work in one (one: working); nothing was restacked".into()
             }
         );
         assert_eq!(head().await, before);

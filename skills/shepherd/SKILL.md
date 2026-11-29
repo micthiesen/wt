@@ -81,7 +81,7 @@ queue order, starting held work), and one-shot resources.
 git fetch origin -q                        # in the main clone
 gh pr list --state open --json number,headRefName,baseRefName,isDraft,mergeable,mergeStateStatus
 wt status --all --json                     # states, gates, examined verdicts
-wt fleet --json                            # session busy/idle, edges, bases
+wt fleet --json                            # session busy, state and pending, edges, bases
 wt dev status --all                        # slots and queue
 ```
 

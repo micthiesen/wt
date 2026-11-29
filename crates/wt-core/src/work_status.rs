@@ -830,18 +830,6 @@ impl WorkStatusRecord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DerivedState {
-    Working,
-    Asking,
-    Polling,
-    Unknown,
-    Waiting,
-    Abandoned,
-    Idle,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EffectiveWorkState {
     pub state: WorkState,
@@ -1058,15 +1046,16 @@ pub fn verification_due_at(
     !checks_due(record, landing, now_ms).is_empty()
 }
 
-/// The state a row shows: needs-human while its session asks, needs-testing
+/// The state a row shows: needs-human while one of its live sessions waits
+/// on a person (`session_state::Activity::AwaitingUser`), needs-testing
 /// while any owed check is due, else the asserted state.
 pub fn effective_work_state_at(
     record: Option<&WorkStatusRecord>,
-    session_state: Option<DerivedState>,
+    session_awaits_user: bool,
     landing: Landing,
     now_ms: i64,
 ) -> Option<EffectiveWorkState> {
-    if session_state == Some(DerivedState::Asking) {
+    if session_awaits_user {
         return Some(EffectiveWorkState {
             state: WorkState::NeedsHuman,
             derived: true,
@@ -1418,10 +1407,10 @@ mod tests {
 
     fn effective_work_state(
         record: Option<&WorkStatusRecord>,
-        session_state: Option<DerivedState>,
+        session_awaits_user: bool,
         landing: Landing,
     ) -> Option<EffectiveWorkState> {
-        effective_work_state_at(record, session_state, landing, i64::MIN)
+        effective_work_state_at(record, session_awaits_user, landing, i64::MIN)
     }
 
     fn verification_overdue(
@@ -1464,7 +1453,7 @@ mod tests {
         assert!(is_gated(Some(&ready)));
         assert_eq!(work_record_rank(Some(&ready)), BLOCKED_RANK);
         assert_eq!(
-            effective_work_state(Some(&ready), Some(DerivedState::Asking), Landing::NONE),
+            effective_work_state(Some(&ready), true, Landing::NONE),
             Some(EffectiveWorkState {
                 state: WorkState::NeedsHuman,
                 derived: true,
@@ -1496,7 +1485,7 @@ mod tests {
         assert!(!owes_post_merge_verification(Some(&ready), false));
         assert!(owes_post_merge_verification(Some(&ready), true));
         assert_eq!(
-            effective_work_state(Some(&ready), None, landed)
+            effective_work_state(Some(&ready), false, landed)
                 .unwrap()
                 .state,
             WorkState::NeedsTesting
@@ -1527,7 +1516,7 @@ mod tests {
         assert!(owes_post_merge_verification(Some(&ready), staged.base));
         assert!(!verification_due(Some(&ready), staged));
         assert_eq!(
-            effective_work_state(Some(&ready), None, staged)
+            effective_work_state(Some(&ready), false, staged)
                 .unwrap()
                 .state,
             WorkState::Ready
@@ -1624,7 +1613,7 @@ mod tests {
             Some(Staging)
         );
         assert_eq!(
-            effective_work_state(Some(&ready), None, waiting)
+            effective_work_state(Some(&ready), false, waiting)
                 .unwrap()
                 .state,
             WorkState::Ready
@@ -1994,7 +1983,7 @@ mod tests {
             [STAGING, PRODUCTION]
         );
         assert_eq!(
-            effective_work_state_at(Some(&ready), None, staged, now)
+            effective_work_state_at(Some(&ready), false, staged, now)
                 .unwrap()
                 .state,
             WorkState::NeedsTesting
@@ -2103,7 +2092,7 @@ mod tests {
         // Without a clock a check that was put off is not due.
         assert!(!verification_due(Some(&ready), landed));
         assert_eq!(
-            effective_work_state(Some(&ready), None, landed)
+            effective_work_state(Some(&ready), false, landed)
                 .unwrap()
                 .state,
             WorkState::Ready

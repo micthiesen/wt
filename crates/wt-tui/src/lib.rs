@@ -16,6 +16,7 @@ mod output;
 mod refresh_wave;
 mod render;
 mod reviews;
+mod session_state;
 mod terminal;
 mod terminal_probe;
 mod theme;

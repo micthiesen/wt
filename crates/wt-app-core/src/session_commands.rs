@@ -607,8 +607,26 @@ pub fn idle_kind(state: Option<wt_harness::DerivedState>) -> Option<wt_tui::Idle
 /// Why a freshly discovered session is not idle now, or what it is. Idle
 /// only on the live process's own current status: a transcript, an
 /// unloaded Codex thread or an unreachable Pi socket is `state unknown`.
-fn idle_now(session: Option<&HarnessSession>) -> Result<wt_tui::IdleKind, &'static str> {
+/// The shared predicate a decider applies to a classified state:
+/// `SessionState::close_kept` for `C`, `SessionState::restack_blocks` for
+/// `S`.
+type Decide = fn(&wt_core::SessionState) -> Option<wt_core::session_state::KeptReason>;
+
+fn idle_now(
+    session: Option<&HarnessSession>,
+    decide: Decide,
+) -> Result<wt_tui::IdleKind, &'static str> {
     use wt_harness::DerivedState as State;
+    // A harness that classifies its own state decides with the shared
+    // predicate, the same for every harness; a prompt is reported as
+    // asking, which every caller keeps.
+    if let Some(state) = session.and_then(|session| session.extras.session_state.as_ref()) {
+        return match decide(state) {
+            None => Ok(wt_tui::IdleKind::Finished),
+            Some(wt_core::session_state::KeptReason::AwaitingUser) => Ok(wt_tui::IdleKind::Asking),
+            Some(kept) => Err(kept.text()),
+        };
+    }
     let Some(session) = session.filter(|session| session.extras.live_status) else {
         return Err("state unknown: no live status from its process");
     };
@@ -826,6 +844,7 @@ async fn close_idle_session_with(
         live,
         session_id,
         &sessions,
+        wt_core::SessionState::close_kept,
     )
     .await?
     {
@@ -845,6 +864,7 @@ async fn close_idle_session_with(
 /// of the harness's own live status for `session_id` says idle, and nothing
 /// but its helpers runs in its pane. The caller holds its start and send
 /// locks.
+#[allow(clippy::too_many_arguments)]
 async fn agent_evidence(
     context: &AppContext,
     app: &AppHarness,
@@ -853,6 +873,7 @@ async fn agent_evidence(
     live: &wt_tmux::SessionInfo,
     session_id: &str,
     sessions: &[wt_tmux::SessionInfo],
+    decide: Decide,
 ) -> Result<std::result::Result<wt_tui::IdleKind, String>> {
     let names = sessions
         .iter()
@@ -876,6 +897,7 @@ async fn agent_evidence(
         discovered
             .iter()
             .find(|session| session.session_id == session_id),
+        decide,
     ) {
         Ok(now) => now,
         Err(why) => return Ok(Err(why.into())),
@@ -1017,7 +1039,18 @@ async fn hold_idle_agents_with(
                 "{name}: state unknown: its conversation is not identified"
             )));
         };
-        match agent_evidence(context, app, &agent, harness, live, session_id, &sessions).await? {
+        match agent_evidence(
+            context,
+            app,
+            &agent,
+            harness,
+            live,
+            session_id,
+            &sessions,
+            wt_core::SessionState::restack_blocks,
+        )
+        .await?
+        {
             Ok(kind) => {
                 if let Some(why) = open_turn(&name, kind) {
                     return Ok(Err(why));
@@ -1208,6 +1241,7 @@ fn option_for(
     live: Option<&wt_tmux::SessionInfo>,
 ) -> SessionMenuEntry {
     let is_live = live.is_some();
+    let session_state = wt_harness::session_state_of(&session.extras);
     SessionMenuEntry {
         selection: SessionSelection {
             key,
@@ -1229,6 +1263,7 @@ fn option_for(
         last_active_ms: session.last_active_ms,
         attached: live.is_some_and(|slot| slot.attached_clients > 0),
         live_status: session.extras.live_status,
+        session_state: Some(session_state),
     }
 }
 
@@ -1263,6 +1298,7 @@ fn live_slot_option(
         last_active_ms: None,
         attached: slot.attached_clients > 0,
         live_status: false,
+        session_state: None,
     }
 }
 
@@ -1656,10 +1692,13 @@ mod tests {
             kept("state unknown: it holds another conversation since /clear or /resume")
         );
         register(&launched, "busy");
-        assert_eq!(close(&shown, Finished).await, kept("working now"));
+        assert_eq!(close(&shown, Finished).await, kept("working"));
         // A foreground command such as `wt wait`: Claude Code says `shell`.
         register(&launched, "shell");
-        assert_eq!(close(&shown, Finished).await, kept("running a command now"));
+        assert_eq!(
+            close(&shown, Finished).await,
+            kept("running background work")
+        );
         // Idle, but a sender is typing a message into it.
         register(&launched, "idle");
         let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
@@ -1702,6 +1741,42 @@ mod tests {
             kept("waiting on a question or approval")
         );
         register(&launched, "idle");
+        // Without wt's hooks, a conversation that ever scheduled a wake it
+        // did not cancel may wake by itself; with them, the last stopped
+        // turn's crons say so.
+        let transcript = wt_harness::session_jsonl_path(&fixture.ctx.home, &cwd, &launched);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(
+            &transcript,
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "ScheduleWakeup", "input": {}}]}})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        assert_eq!(
+            close(&shown, Finished).await,
+            kept("may have a scheduled wake; launched without wt's hooks")
+        );
+        std::fs::remove_file(&transcript).unwrap();
+        let hooks = wt_harness::claude_hooks::hook_state_dir(&fixture.ctx.config.paths.cache_root);
+        let stop = |crons: serde_json::Value| {
+            wt_harness::claude_hooks::record(
+                &hooks,
+                serde_json::json!({"hook_event_name": "Stop", "session_id": launched,
+                    "background_tasks": [], "session_crons": crons})
+                .to_string()
+                .as_bytes(),
+                pane_pid,
+                1,
+            )
+            .unwrap();
+        };
+        stop(serde_json::json!([{"id": "c1", "recurring": true}]));
+        assert_eq!(close(&shown, Finished).await, kept("has a scheduled wake"));
+        stop(serde_json::json!([]));
+        // The rest of this test is about sessions launched without hooks.
+        std::fs::remove_dir_all(&hooks).unwrap();
         // Someone has a terminal on it, idle or not.
         let mut client = std::process::Command::new("tmux")
             .args(["-L", &fixture.ctx.config.tmux.socket])
@@ -2206,12 +2281,12 @@ mod tests {
         register("busy");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
-            Some("one: working now")
+            Some("one: working")
         );
         register("waiting");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
-            Some("one: an agent is waiting on a question or approval")
+            Some("one: waiting on a question or approval")
         );
         register("idle");
         let held = check().await.unwrap().expect("a finished turn lets it run");
@@ -2268,32 +2343,77 @@ mod tests {
             },
         };
         let unknown = Err("state unknown: no live status from its process");
-        assert_eq!(idle_now(None), unknown);
+        assert_eq!(idle_now(None, wt_core::SessionState::close_kept), unknown);
         // A transcript that says the turn ended is not the live process.
-        assert_eq!(idle_now(Some(&session(State::Waiting, false, 0))), unknown);
         assert_eq!(
-            idle_now(Some(&session(State::Waiting, true, 0))),
+            idle_now(
+                Some(&session(State::Waiting, false, 0)),
+                wt_core::SessionState::close_kept
+            ),
+            unknown
+        );
+        assert_eq!(
+            idle_now(
+                Some(&session(State::Waiting, true, 0)),
+                wt_core::SessionState::close_kept
+            ),
             Ok(wt_tui::IdleKind::Finished)
         );
         assert_eq!(
-            idle_now(Some(&session(State::Asking, true, 0))),
+            idle_now(
+                Some(&session(State::Asking, true, 0)),
+                wt_core::SessionState::close_kept
+            ),
             Ok(wt_tui::IdleKind::Asking)
         );
         assert_eq!(
-            idle_now(Some(&session(State::Waiting, true, 1))),
+            idle_now(
+                Some(&session(State::Waiting, true, 1)),
+                wt_core::SessionState::close_kept
+            ),
             Err("a message is queued for it")
         );
         assert_eq!(
-            idle_now(Some(&session(State::Working, true, 0))),
+            idle_now(
+                Some(&session(State::Working, true, 0)),
+                wt_core::SessionState::close_kept
+            ),
             Err("working now")
         );
         assert_eq!(
-            idle_now(Some(&session(State::Polling, true, 0))),
+            idle_now(
+                Some(&session(State::Polling, true, 0)),
+                wt_core::SessionState::close_kept
+            ),
             Err("running a command now")
         );
         assert_eq!(
-            idle_now(Some(&session(State::Unknown, true, 0))),
+            idle_now(
+                Some(&session(State::Unknown, true, 0)),
+                wt_core::SessionState::close_kept
+            ),
             Err("state unknown")
+        );
+        // A harness's own classification decides with the shared rule: an
+        // errored turn with nothing pending is kept by `C` and passes `S`,
+        // whichever harness it is.
+        let mut errored = session(State::Waiting, true, 0);
+        errored.extras.session_state = Some(wt_core::SessionState {
+            activity: wt_core::session_state::Activity::Errored {
+                error: wt_core::session_state::ErrorKind::Server,
+            },
+            pending: wt_core::session_state::Pending::NONE,
+            attention: Default::default(),
+            source: wt_core::session_state::StateSource::Live,
+            as_of: None,
+        });
+        assert_eq!(
+            idle_now(Some(&errored), wt_core::SessionState::close_kept),
+            Err("stopped on an error")
+        );
+        assert_eq!(
+            idle_now(Some(&errored), wt_core::SessionState::restack_blocks),
+            Ok(wt_tui::IdleKind::Finished)
         );
     }
 

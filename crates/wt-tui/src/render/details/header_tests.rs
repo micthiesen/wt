@@ -1468,3 +1468,80 @@ fn v_in_a_short_pane_keeps_the_blocked_count() {
         tall.join("\n")
     );
 }
+
+/// The details pane says each session state in words, in its list colour.
+#[test]
+fn the_details_pane_says_each_session_state() {
+    use wt_core::session_state::{Activity, AskKind, ErrorKind, Pending, PendingWork, WorkKind};
+    let state = |activity, pending| wt_core::SessionState {
+        activity,
+        pending,
+        attention: Default::default(),
+        source: wt_core::session_state::StateSource::Live,
+        as_of: None,
+    };
+    let cases = [
+        (
+            state(
+                Activity::Working {
+                    work: WorkKind::Command {
+                        tool: Some("Bash".into()),
+                    },
+                },
+                Pending::NONE,
+            ),
+            "running Bash",
+        ),
+        (
+            state(
+                Activity::AwaitingUser {
+                    ask: AskKind::Permission {
+                        tool: Some("Write".into()),
+                    },
+                },
+                Pending::NONE,
+            ),
+            "waiting on an approval: Write",
+        ),
+        (
+            state(
+                Activity::Finished,
+                Pending::Known(PendingWork {
+                    shells: 1,
+                    ..PendingWork::NONE
+                }),
+            ),
+            "finished · 1 background command",
+        ),
+        (
+            state(
+                Activity::Errored {
+                    error: ErrorKind::RateLimit,
+                },
+                Pending::NONE,
+            ),
+            "stopped: rate limit",
+        ),
+        (state(Activity::Starting, Pending::NONE), "starting"),
+    ];
+    for harness in ["Claude", "Codex", "Pi"] {
+        for (session, words) in &cases {
+            let mut row = base("one", "One");
+            row.sessions = vec![SessionView {
+                id: "s".into(),
+                harness: harness.into(),
+                name: "primary".into(),
+                live: true,
+                session_state: Some(session.clone()),
+                ..Default::default()
+            }];
+            let lines = session_values(&row, &DisplayPolicy::default());
+            let spans = &lines[0];
+            let said = spans
+                .iter()
+                .find(|span| span.content == *words)
+                .unwrap_or_else(|| panic!("{harness}: {words} missing from {spans:?}"));
+            assert_eq!(said.style.fg, Some(badges::session_color(harness, session)));
+        }
+    }
+}

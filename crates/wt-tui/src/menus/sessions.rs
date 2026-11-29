@@ -79,7 +79,7 @@ pub fn session_picker(
             label: session_row_label(
                 entry.selection.harness,
                 &entry.display_name,
-                entry.state.as_deref(),
+                &entry.session(),
                 entry.is_live,
             ),
             chord: None,
@@ -260,19 +260,19 @@ pub fn terminal_label(target: SessionTarget) -> &'static str {
     }
 }
 
-/// One resumable session row: the harness, the session name, and the derived
-/// state, falling back to live without a state signal. A session whose
-/// process is gone reads dead whatever its transcript last said.
+/// One resumable session row: the harness, the session name, and its state
+/// in the details pane's words. A session whose process is gone reads not
+/// running whatever its transcript last said.
 fn session_row_label(
     harness: wt_core::HarnessId,
     name: &str,
-    state: Option<&str>,
+    state: &wt_core::SessionState,
     live: bool,
 ) -> String {
-    let status = match state {
-        _ if !live => "dead".into(),
-        Some(state) => state.to_ascii_lowercase(),
-        None => "live".into(),
+    let status = if live {
+        crate::session_state::words(state, None)
+    } else {
+        "not running".to_owned()
     };
     format!("{} / {name} · {status}", harness_label(harness))
 }
@@ -325,6 +325,7 @@ mod tests {
             last_active_ms: Some(1),
             attached: false,
             live_status: false,
+            session_state: None,
         }
     }
 
@@ -488,7 +489,7 @@ mod tests {
             panic!()
         };
         assert_eq!(options[0].label, "Codex / abc · working");
-        assert_eq!(options[1].label, "Claude Code / old · dead");
+        assert_eq!(options[1].label, "Claude Code / old · not running");
         assert_eq!(options[3].chord, Some('x'));
         assert_eq!(
             title,
@@ -647,21 +648,31 @@ mod tests {
 
     #[test]
     fn session_rows_name_the_harness_and_state() {
+        let state = |word: Option<&str>, live| crate::session_state::legacy(word, true, live, 0);
         assert_eq!(
-            session_row_label(HarnessId::Claude, "main", Some("Working"), true),
+            session_row_label(
+                HarnessId::Claude,
+                "main",
+                &state(Some("Working"), true),
+                true
+            ),
             "Claude Code / main · working"
         );
         assert_eq!(
-            session_row_label(HarnessId::Codex, "abc", None, true),
-            "Codex / abc · live"
+            session_row_label(HarnessId::Claude, "bg", &state(Some("Polling"), true), true),
+            "Claude Code / bg · finished · 1 background command"
         );
         assert_eq!(
-            session_row_label(HarnessId::Opencode, "abc", None, false),
-            "OpenCode / abc · dead"
+            session_row_label(HarnessId::Codex, "abc", &state(None, true), true),
+            "Codex / abc · state unknown"
         );
         assert_eq!(
-            session_row_label(HarnessId::Claude, "old", Some("Idle"), false),
-            "Claude Code / old · dead"
+            session_row_label(HarnessId::Opencode, "abc", &state(None, false), false),
+            "OpenCode / abc · not running"
+        );
+        assert_eq!(
+            session_row_label(HarnessId::Claude, "old", &state(Some("Idle"), false), false),
+            "Claude Code / old · not running"
         );
     }
 

@@ -891,14 +891,39 @@ armed or the unconfirmed attempt expires.
 | `<` / `>` / `\` | Open the corresponding special-session palette (`g` continue, `m` compact, `z` open in editor, `c` custom) |
 | `O` | Open the main clone in the editor |
 
+#### Session colours
+
+An agent session's glyph, in the list, the footer's slot sessions and the
+details pane, takes one colour per state, the same for every harness except
+the two that wear the harness's own pair: cyan (Codex amber, Pi pink,
+OpenCode green) while it works, on a turn, a command, a subagent or a
+compaction; purple when it needs you, at a question, an approval or a plan;
+teal when its turn is over but it will wake by itself, with background work
+running or a wake or loop scheduled; the harness's brand colour (Claude Code
+orange) when it finished and it is your turn; yellow when its last turn stopped
+on an error or a rate limit; light grey while it starts; steel when its state
+is not known; red when its process went away mid-turn and dim when it is not
+running. The help overlay (`?`) shows the same legend. The details pane says
+the specifics in words: `running Bash`, `compacting`, `waiting on an
+approval: Write`, `finished · 1 background command · scheduled wake, next in
+12m`, `stopped: rate limit · resumes in 40m`, `state unknown: launched
+without wt's hooks`, and how old a reading is when it rests on a transcript
+or a saved snapshot (`· as of 5m ago`). The session picker (`;`) names each
+session's state in the same words, and a section header's notes (`V`) give a
+row's agent the line `agent` when it waits on you, stopped on an error, or has
+background or scheduled work.
+
 #### Closing idle sessions
 
 `C` closes agent sessions that only hold resources, typically on the
-Landed block. Idle means the session finished its turn, as the live process
-itself reports it now; `S` uses the same rule. A session at a question or
-approval prompt is mid-turn, so it is kept as `waiting on a question or
-approval`. Evidence comes only from the harness's own live status, never
-from a transcript:
+Landed block. Idle means the session finished its turn and nothing will start
+another by itself (no background command or subagent still running, no
+scheduled wake or loop), as the live process itself reports it now; `S` uses
+the same rule. A session at a question, approval or plan prompt is mid-turn,
+so it is kept as `waiting on a question or approval`, and one whose last turn
+stopped on an error or a rate limit is kept as `stopped on an error`.
+Evidence comes only from the harness's own live status, never from a
+transcript:
 
 - **Claude Code**: the running process's registry entry, for the
   conversation the slot was launched on, says `idle` (finished); `waiting`
@@ -948,17 +973,26 @@ written in the last 30 minutes. An unfinished agent silent for longer is
 taken to belong to a process that has exited, so one that thinks for over
 30 minutes without writing is not seen.
 
-Known limit: Claude Code's in-process scheduled work (`/loop`, a scheduled
-wakeup, a session cron) has no process and no agent of its own, and neither
-the registry nor the conversation's files record that one is pending. A
-session whose turn ended waiting for one reads as idle, and `C` closes it;
-keep such a session out of the scope, or let it finish first.
+Claude Code's in-process scheduled work (`/loop`, a scheduled wakeup, a
+session cron) has no process of its own. For the sessions wt launches, wt's
+hooks record the background tasks and scheduled wakes Claude Code reports at
+the end of each turn, so a session with one pending is kept as `has a
+scheduled wake` or `running background work`. A session launched without
+wt's hooks (started before them, or outside wt) counts as idle only when a
+bounded read of its current conversation finds no scheduling call at all
+(`CronCreate`, `ScheduleWakeup`, a `/loop`) since it began or since the
+matching delete; any such call, or a conversation too large or unreadable to
+check, keeps it as `may have a scheduled wake; launched without wt's hooks`.
+Codex and Pi have no scheduler of this kind, so their own live status and the
+host's process tree decide.
 
 Everything else is kept and listed as kept with why: a session that is
-working, one waiting on a question or approval, one running a foreground command (`wt wait` and the like: Claude
-Code's `shell` status), one with a message queued (Codex, Pi), one a terminal is
-attached to, one still starting, and one whose state is unknown (no live
-status, or any ambiguity). Only worktree rows' agent sessions are listed;
+working, one waiting on a question or approval, one that stopped on an error,
+one running background work (Claude Code's `shell` status means the turn is
+over and a background command still runs; a foreground command such as `wt
+wait` reads as working), one with a scheduled wake, one with a message queued,
+one a terminal is attached to, one still starting, and one whose state is
+unknown (no live status, or any ambiguity). Only worktree rows' agent sessions are listed;
 the manager, the main, wt and dotfiles slot sessions, shells, diff viewers
 and dev servers are never closed.
 

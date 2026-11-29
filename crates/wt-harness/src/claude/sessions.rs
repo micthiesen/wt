@@ -9,7 +9,7 @@ use super::{
     claude_tmux_name,
     identity::{claude_session_id, session_jsonl_path},
     names::{NamesError, build_claude_session_entries, list_claude_names},
-    registry::{read_registry, registry_by_session_id},
+    registry::{live_entry_for, read_registry},
     summaries::read_session_summaries,
     transcript::{ClaudeStatus, read_session_tail},
 };
@@ -155,12 +155,38 @@ impl ClaudeHarness {
             }
             tails.insert(name.clone(), tail);
         }
-        let registry =
-            registry_by_session_id(&read_registry(&self.paths.sessions_dir()), &request.slug);
-        let registry_status: HashMap<_, _> = registry
+        // Each slot's live process: by its own conversation, else, after
+        // `/clear` or `/resume`, by its launch name, as
+        // `ClaudeSessionManager::find` matches it.
+        let entries = read_registry(&self.paths.sessions_dir());
+        let cwd = super::lifecycle::canonical(&request.worktree_path);
+        let live_entries: HashMap<Option<String>, Result<Option<super::RegistrySession>, ()>> =
+            unique
+                .iter()
+                .map(|name| {
+                    let id = claude_session_id(&request.worktree_path, name.as_deref());
+                    let tmux_name = claude_tmux_name(&request.slug, name.as_deref());
+                    let found = live_entry_for(&entries, &cwd, &id, &tmux_name, name.is_none())
+                        .map(|entry| entry.cloned());
+                    (name.clone(), found)
+                })
+                .collect();
+        let registry_status: HashMap<_, _> = live_entries
             .iter()
-            .map(|(id, entry)| (id.clone(), entry.status))
+            .filter_map(|(name, entry)| {
+                let entry = entry.as_ref().ok()?.as_ref()?;
+                Some((
+                    claude_session_id(&request.worktree_path, name.as_deref()),
+                    entry.status,
+                ))
+            })
             .collect();
+        let hook_dir = super::hooks::hook_state_dir(&self.paths.cache_dir);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
         let ids: Vec<_> = unique
             .iter()
             .map(|name| claude_session_id(&request.worktree_path, name.as_deref()))
@@ -186,16 +212,47 @@ impl ClaudeHarness {
                     .and_then(|tail| tail.context_usage.as_ref())
                     .map(|usage| usage.percent());
                 let session_id = entry.session_id.clone();
-                let waiting_for = registry.get(&session_id).and_then(|r| {
-                    (entry.state == crate::DerivedState::Asking)
-                        .then(|| r.waiting_for.clone())
-                        .flatten()
+                let state = match live_entries.get(&entry.name) {
+                    Some(Err(())) => wt_core::SessionState {
+                        activity: wt_core::session_state::Activity::Unknown {
+                            why: wt_core::session_state::UnknownWhy::Ambiguous,
+                        },
+                        pending: wt_core::session_state::Pending::Unknown {
+                            why: wt_core::session_state::PendingUnknown::NotRead,
+                        },
+                        attention: Default::default(),
+                        source: wt_core::session_state::StateSource::Live,
+                        as_of: None,
+                    },
+                    found => {
+                        let live = found
+                            .and_then(|found| found.as_ref().ok())
+                            .and_then(Option::as_ref);
+                        self.slot_state(
+                            request,
+                            live,
+                            &hook_dir,
+                            entry.is_live,
+                            tails.get(&entry.name),
+                            &entry.name,
+                            now,
+                        )
+                    }
+                };
+                let live = live_entries
+                    .get(&entry.name)
+                    .and_then(|found| found.as_ref().ok())
+                    .and_then(Option::as_ref);
+                let waiting_for = live.and_then(|r| {
+                    matches!(
+                        state.activity,
+                        wt_core::session_state::Activity::AwaitingUser { .. }
+                    )
+                    .then(|| r.waiting_for.clone())
+                    .flatten()
                 });
-                let live_status = registry.contains_key(&session_id);
-                let status_since = registry
-                    .get(&session_id)
-                    .map(|r| r.updated_at)
-                    .filter(|t| *t != 0);
+                let live_status = state.source == wt_core::session_state::StateSource::Live;
+                let status_since = state.as_of;
                 HarnessSession {
                     display_name: entry.name.clone().unwrap_or_else(|| "primary".to_owned()),
                     tmux_session_name: claude_tmux_name(&request.slug, entry.name.as_deref()),
@@ -204,18 +261,51 @@ impl ClaudeHarness {
                     is_live: false,
                     extras: HarnessExtras {
                         managed_name: entry.name,
-                        derived_state: Some(entry.state),
-                        queued: entry.queued,
+                        derived_state: Some(crate::DerivedState::of(&state)),
+                        queued: state.attention.queued,
                         waiting_for,
                         status_since,
                         tail_ended_at: None,
                         session_summary: entry.session_summary,
                         context_percent,
                         live_status,
+                        session_state: Some(state),
                     },
                 }
             })
             .collect())
+    }
+
+    /// One slot's state from its live registry entry, the hook snapshot of
+    /// that entry's conversation and the live conversation's tail. A
+    /// session without wt's hooks whose registry says idle gets its whole
+    /// live conversation scanned for scheduling tool use.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_state(
+        &self,
+        request: &DiscoveryRequest,
+        live: Option<&super::RegistrySession>,
+        hook_dir: &Path,
+        tmux_live: bool,
+        slot_tail: Option<&super::SessionTail>,
+        name: &Option<String>,
+        now: i64,
+    ) -> wt_core::SessionState {
+        let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
+        let live_id = live.map_or(slot_id.as_str(), |entry| entry.session_id.as_str());
+        let path = session_jsonl_path(&self.paths.home, &request.worktree_path, live_id);
+        let mut tail = match slot_tail {
+            Some(tail) if live_id == slot_id => tail.clone(),
+            _ => read_session_tail(&path, name.clone()),
+        };
+        let hooks = live.and_then(|entry| super::hooks::read_snapshot(hook_dir, &entry.session_id));
+        if let Some(entry) = live
+            && !super::state::has_hooks(Some(entry), hooks.as_ref())
+            && entry.status == super::RegistryStatus::Idle
+        {
+            tail.scheduling = Some(super::transcript::scan_scheduling(&path));
+        }
+        super::state::classify(live, hooks.as_ref(), tmux_live, &tail, now)
     }
 
     pub async fn discover_from_tmux(
@@ -280,6 +370,54 @@ mod tests {
         let resumed = harness.build_spawn_command(&req);
         assert_eq!(resumed.args[2], "--resume");
         assert_eq!(resumed.args[3], id);
+    }
+
+    /// After `/clear` the registry entry carries a new conversation id under
+    /// the slot's launch name. Discovery follows the live process, as the
+    /// hosts' `find` does, instead of reading the old conversation.
+    #[test]
+    fn discovery_follows_the_live_process_after_a_clear() {
+        let tmp = tempdir().unwrap();
+        let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        let harness = ClaudeHarness::new(paths.clone());
+        let worktree = tmp.path().join("repo-a");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let cwd = fs::canonicalize(&worktree).unwrap();
+        // The slot's own conversation ended its turn; the live process now
+        // works in another one.
+        let own = claude_session_id(&cwd, None);
+        let old = session_jsonl_path(&paths.home, &cwd, &own);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(
+            &old,
+            "{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"end_turn\"}}\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.sessions_dir().join("me.json"),
+            serde_json::json!({"pid": std::process::id(), "sessionId": "after-clear",
+                "cwd": cwd, "name": "repo-a", "status": "busy", "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let request = DiscoveryRequest {
+            slug: "repo-a".into(),
+            worktree_path: worktree,
+            live_session_id: None,
+        };
+        let found = harness.discover(&request, &["repo-a".into()]).unwrap();
+        let primary = found
+            .iter()
+            .find(|s| s.extras.managed_name.is_none())
+            .unwrap();
+        assert_eq!(
+            primary.extras.derived_state,
+            Some(crate::DerivedState::Working)
+        );
+        assert!(primary.extras.live_status);
+        let state = primary.extras.session_state.as_ref().unwrap();
+        assert!(state.busy() && !state.closable());
     }
 
     #[test]

@@ -1,0 +1,14 @@
+{"t":510,"hook":{"hook_event_name":"UserPromptSubmit"}}
+{"t":583,"registry":{"op":"change","status":"busy"}}
+{"t":826,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":1508,"hook":{"hook_event_name":"PreToolUse","tool_name":"Bash"}}
+{"t":4982,"transcript":{"type":"assistant","stop_reason":"tool_use","isSidechain":false,"blocks":["tool_use:Bash"]}}
+{"t":21676,"hook":{"hook_event_name":"PostToolUse","tool_name":"Bash"}}
+{"t":21710,"hook":{"hook_event_name":"PostToolBatch"}}
+{"t":21829,"transcript":{"type":"user","isSidechain":false,"blocks":["tool_result"]}}
+{"t":22418,"hook":{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}}
+{"t":22418,"hook":{"hook_event_name":"MessageDisplay"}}
+{"t":22457,"registry":{"op":"change","status":"idle"}}
+{"t":22693,"transcript":{"type":"assistant","stop_reason":"end_turn","isSidechain":false,"blocks":["text"]}}
+{"t":22693,"transcript":{"type":"system","subtype":"stop_hook_summary","isSidechain":false}}
+{"t":22693,"transcript":{"type":"system","subtype":"turn_duration","isSidechain":false,"isMeta":false}}

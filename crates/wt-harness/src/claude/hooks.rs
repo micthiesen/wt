@@ -1,0 +1,814 @@
+//! wt's Claude Code hook recorder: `wt _claude-hook record --dir <dir>`,
+//! installed for the sessions wt launches through a settings file passed
+//! with `claude --settings`. Each hook event updates one small snapshot per
+//! conversation, `<dir>/<session_id>.json`, written whole (temporary file
+//! and rename) under a per-conversation lock. The snapshot is what the
+//! registry cannot say: what the last turn left pending (background tasks,
+//! scheduled wakes), the tool in the foreground, a compaction, the prompt a
+//! permission request is for, an API error, and which conversation a
+//! `/clear` or `/resume` replaced.
+//!
+//! The recorder runs on every hook, so it loads no configuration, opens no
+//! network, prints nothing (a `UserPromptSubmit` hook's output reaches the
+//! model) and never fails the hook: every error is swallowed.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The largest hook input read. Hook payloads are small; a larger one is
+/// cut and then fails to parse, which records nothing.
+pub const HOOK_INPUT_LIMIT: u64 = 1024 * 1024;
+
+/// Where the settings file and the snapshots live under wt's cache.
+pub fn hook_dir(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("claude-hooks")
+}
+
+/// The snapshots' directory, passed to the recorder on its command line.
+pub fn hook_state_dir(cache_dir: &Path) -> PathBuf {
+    hook_dir(cache_dir).join("state")
+}
+
+/// What the last stopped turn left: the `background_tasks` still running
+/// and the `session_crons` scheduled, from `Stop`, `SubagentStop` or
+/// `StopFailure`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookPending {
+    #[serde(default)]
+    pub shells: u32,
+    #[serde(default)]
+    pub agents: u32,
+    /// Monitors and background tasks of any other kind.
+    #[serde(default)]
+    pub monitors: u32,
+    #[serde(default)]
+    pub wakes: Vec<HookWake>,
+    /// When it was taken, epoch ms.
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookWake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub recurring: bool,
+    /// The next fire, epoch ms, from the creating tool's result when it
+    /// was seen. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
+}
+
+/// One conversation's hook evidence.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSnapshot {
+    pub session_id: String,
+    /// The Claude Code process the hooks ran under.
+    #[serde(default)]
+    pub pid: u32,
+    /// That process's `procStart` from its registry entry, when it could be
+    /// read: with `pid` it tells this process from a later one that reused
+    /// the pid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc_start: Option<String>,
+    /// Hook events recorded, in order.
+    #[serde(default)]
+    pub seq: u64,
+    /// When the last event was recorded, epoch ms.
+    #[serde(default)]
+    pub at: i64,
+    /// A turn started (`UserPromptSubmit`) and has not stopped.
+    #[serde(default)]
+    pub turn_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_since: Option<i64>,
+    /// The tool running in the foreground of the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub compacting: bool,
+    /// The tool a permission request is open for (`AskUserQuestion` and
+    /// `ExitPlanMode` are a question and a plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting: Option<String>,
+    /// What the last stopped turn left pending: crons and wakes persist
+    /// across turns, so it holds through the next turn until that one
+    /// stops. `None` until this conversation was seen to start fresh or a
+    /// turn of it stopped with wt's hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<HookPending>,
+    /// What the open turn did that changes what it leaves pending, for a
+    /// turn that ends without a `Stop` (Esc) or with a `StopFailure` that
+    /// carries no task lists.
+    #[serde(default, skip_serializing_if = "TurnChanges::is_empty")]
+    pub turn_changes: TurnChanges,
+    /// `StopFailure.error` of the last turn, cleared by the next prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The conversation this one replaced in the same process, on a
+    /// `/clear` or `/resume`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_session_id: Option<String>,
+    /// `SessionEnd.reason`, once the conversation ended in its process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// Scheduling tools' results seen in this conversation, for the next
+    /// fire times.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled: Vec<HookWake>,
+}
+
+impl HookSnapshot {
+    /// Whether this snapshot is the hook evidence of the process `pid`
+    /// with registry `proc_start`, in conversation `session_id`.
+    pub fn belongs_to(&self, session_id: &str, pid: u32, proc_start: Option<&str>) -> bool {
+        self.session_id == session_id
+            && self.pid == pid
+            && match (self.proc_start.as_deref(), proc_start) {
+                (Some(seen), Some(now)) => seen == now,
+                _ => true,
+            }
+    }
+}
+
+/// What one turn's hooks showed that changes pending work.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnChanges {
+    /// Wakes the turn scheduled (`CronCreate`, `ScheduleWakeup` results).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<HookWake>,
+    /// Crons the turn deleted, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
+    /// Background shells and agents the turn started.
+    #[serde(default)]
+    pub shells: u32,
+    #[serde(default)]
+    pub agents: u32,
+    /// Subagents started and not stopped.
+    #[serde(default)]
+    pub open_subagents: u32,
+}
+
+impl TurnChanges {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl HookPending {
+    /// What a turn that ended without telling leaves: this pending, with
+    /// the wakes the turn scheduled added, the crons it deleted removed,
+    /// and the background work it started.
+    pub fn after(&self, changes: &TurnChanges) -> Self {
+        let mut pending = self.clone();
+        pending.wakes.retain(|wake| {
+            wake.id
+                .as_ref()
+                .is_none_or(|id| !changes.deleted.contains(id))
+        });
+        pending.wakes.extend(changes.wakes.iter().cloned());
+        pending.shells = pending.shells.saturating_add(changes.shells);
+        pending.agents = pending
+            .agents
+            .saturating_add(changes.agents)
+            .saturating_add(changes.open_subagents);
+        pending
+    }
+}
+
+/// The link a `SessionEnd` leaves for the `SessionStart` that follows it
+/// in the same process.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EndedLink {
+    session_id: String,
+    reason: String,
+}
+
+fn str_field<'a>(event: &'a Value, key: &str) -> Option<&'a str> {
+    event.get(key).and_then(Value::as_str)
+}
+
+/// The scheduling tools wt follows for the next fire times.
+const SCHEDULING_TOOLS: [&str; 3] = ["CronCreate", "CronDelete", "ScheduleWakeup"];
+
+fn epoch_ms(value: Option<&Value>) -> Option<i64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| ms as i64)
+}
+
+fn pending_of(event: &Value, at: i64, scheduled: &[HookWake]) -> HookPending {
+    let mut pending = HookPending {
+        at,
+        ..HookPending::default()
+    };
+    for task in event
+        .get("background_tasks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if task
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| status != "running")
+        {
+            continue;
+        }
+        match task.get("type").and_then(Value::as_str) {
+            Some("shell" | "bash") => pending.shells += 1,
+            Some("subagent" | "agent") => pending.agents += 1,
+            _ => pending.monitors += 1,
+        }
+    }
+    for cron in event
+        .get("session_crons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = str_field(cron, "id").map(str::to_owned);
+        let next_at = scheduled
+            .iter()
+            .rev()
+            .find(|seen| seen.id.is_some() && seen.id == id)
+            .and_then(|seen| seen.next_at);
+        pending.wakes.push(HookWake {
+            recurring: cron
+                .get("recurring")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            id,
+            next_at,
+        });
+    }
+    pending
+}
+
+/// Apply one hook event to `snapshot`. `ended` is the conversation the
+/// same process last ended, for a `SessionStart` after `/clear` or
+/// `/resume`.
+pub fn apply(snapshot: &mut HookSnapshot, event: &Value, now: i64, ended: Option<&str>) {
+    snapshot.seq = snapshot.seq.saturating_add(1);
+    snapshot.at = now;
+    match str_field(event, "hook_event_name").unwrap_or_default() {
+        "SessionStart" => {
+            let source = str_field(event, "source").unwrap_or_default();
+            snapshot.ended = None;
+            snapshot.turn_open = false;
+            snapshot.tool = None;
+            snapshot.awaiting = None;
+            if source == "compact" {
+                snapshot.compacting = false;
+            }
+            // A new conversation has had no turn to leave anything.
+            if source == "startup" {
+                snapshot.pending = Some(HookPending {
+                    at: now,
+                    ..HookPending::default()
+                });
+            }
+            // A resumed one may bring its crons back, and a cleared one is
+            // not known to drop them: known again at its first stop.
+            if matches!(source, "clear" | "resume") {
+                snapshot.pending = None;
+                snapshot.previous_session_id = ended
+                    .filter(|previous| *previous != snapshot.session_id)
+                    .map(str::to_owned);
+            }
+        }
+        "UserPromptSubmit" => {
+            snapshot.turn_open = true;
+            snapshot.turn_since = Some(now);
+            snapshot.tool = None;
+            snapshot.awaiting = None;
+            snapshot.last_error = None;
+            snapshot.turn_changes = TurnChanges::default();
+        }
+        "SubagentStart" => {
+            snapshot.turn_changes.open_subagents =
+                snapshot.turn_changes.open_subagents.saturating_add(1);
+        }
+        "PreToolUse" => {
+            snapshot.tool = str_field(event, "tool_name").map(str::to_owned);
+        }
+        "PostToolUse" | "PostToolUseFailure" => {
+            snapshot.tool = None;
+            snapshot.awaiting = None;
+            let tool = str_field(event, "tool_name").unwrap_or_default();
+            let background = event
+                .pointer("/tool_input/run_in_background")
+                .and_then(Value::as_bool)
+                == Some(true);
+            let changes = &mut snapshot.turn_changes;
+            match tool {
+                "Bash" if background => changes.shells = changes.shells.saturating_add(1),
+                "Agent" | "Task" if background => {
+                    changes.agents = changes.agents.saturating_add(1);
+                }
+                "CronDelete" => {
+                    if let Some(id) = event
+                        .pointer("/tool_response/id")
+                        .or_else(|| event.pointer("/tool_input/id"))
+                        .and_then(Value::as_str)
+                    {
+                        changes.wakes.retain(|wake| wake.id.as_deref() != Some(id));
+                        changes.deleted.push(id.to_owned());
+                    }
+                }
+                "CronCreate" | "ScheduleWakeup"
+                    if str_field(event, "hook_event_name") == Some("PostToolUse") =>
+                {
+                    let response = event.get("tool_response");
+                    changes.wakes.push(HookWake {
+                        id: response
+                            .and_then(|response| response.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        recurring: response
+                            .and_then(|response| response.get("recurring"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        next_at: response.and_then(|response| {
+                            epoch_ms(response.get("nextFireAt"))
+                                .or_else(|| epoch_ms(response.get("scheduledFor")))
+                        }),
+                    });
+                }
+                _ => {}
+            }
+            if SCHEDULING_TOOLS.contains(&tool) {
+                let response = event.get("tool_response");
+                let id = response
+                    .and_then(|response| response.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let next_at = response.and_then(|response| {
+                    epoch_ms(response.get("nextFireAt"))
+                        .or_else(|| epoch_ms(response.get("scheduledFor")))
+                });
+                if next_at.is_some() {
+                    snapshot.scheduled.push(HookWake {
+                        id,
+                        recurring: response
+                            .and_then(|response| response.get("recurring"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        next_at,
+                    });
+                    let keep = snapshot.scheduled.len().saturating_sub(16);
+                    snapshot.scheduled.drain(..keep);
+                }
+            }
+        }
+        "PermissionRequest" => {
+            snapshot.awaiting = Some(
+                str_field(event, "tool_name")
+                    .unwrap_or("permission")
+                    .to_owned(),
+            );
+        }
+        "Stop" | "SubagentStop" => {
+            let stop = str_field(event, "hook_event_name") == Some("Stop");
+            if stop {
+                snapshot.turn_open = false;
+                snapshot.tool = None;
+                snapshot.awaiting = None;
+            } else {
+                snapshot.turn_changes.open_subagents =
+                    snapshot.turn_changes.open_subagents.saturating_sub(1);
+            }
+            if event.get("background_tasks").is_some() || event.get("session_crons").is_some() {
+                snapshot.pending = Some(pending_of(event, now, &snapshot.scheduled));
+                if stop {
+                    snapshot.turn_changes = TurnChanges::default();
+                }
+            }
+        }
+        "StopFailure" => {
+            snapshot.turn_open = false;
+            snapshot.tool = None;
+            snapshot.awaiting = None;
+            snapshot.last_error = Some(
+                str_field(event, "error")
+                    .unwrap_or("unknown")
+                    .chars()
+                    .take(64)
+                    .collect(),
+            );
+            if event.get("background_tasks").is_some() || event.get("session_crons").is_some() {
+                snapshot.pending = Some(pending_of(event, now, &snapshot.scheduled));
+            } else if let Some(pending) = &snapshot.pending {
+                snapshot.pending = Some(pending.after(&snapshot.turn_changes));
+            }
+            snapshot.turn_changes = TurnChanges::default();
+        }
+        "PreCompact" => snapshot.compacting = true,
+        "PostCompact" => snapshot.compacting = false,
+        "SessionEnd" => {
+            snapshot.ended = Some(
+                str_field(event, "reason")
+                    .unwrap_or("other")
+                    .chars()
+                    .take(32)
+                    .collect(),
+            );
+            snapshot.turn_open = false;
+            snapshot.tool = None;
+            snapshot.awaiting = None;
+            snapshot.compacting = false;
+        }
+        _ => {}
+    }
+}
+
+/// A session id as a file name, or `None` for one that could name another
+/// file.
+fn safe_id(id: &str) -> Option<&str> {
+    (!id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+    .then_some(id)
+}
+
+/// The snapshot of conversation `session_id` in `dir`, if one was recorded.
+pub fn read_snapshot(dir: &Path, session_id: &str) -> Option<HookSnapshot> {
+    let id = safe_id(session_id)?;
+    let bytes = fs::read(dir.join(format!("{id}.json"))).ok()?;
+    serde_json::from_slice::<HookSnapshot>(&bytes)
+        .ok()
+        .filter(|snapshot| snapshot.session_id == session_id)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(bytes)?;
+    drop(file);
+    fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
+/// An exclusive flock on `path`, released when the file closes on drop.
+struct FileLock {
+    _file: fs::File,
+}
+
+impl FileLock {
+    fn take(path: &Path) -> std::io::Result<Self> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor is open for the duration of the call.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+/// The `procStart` Claude Code's registry records for `pid`.
+fn registry_proc_start(pid: u32) -> Option<String> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
+    let bytes = fs::read(config.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("procStart")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Record one hook event, read from `input`, under `dir`. `pid` is the
+/// Claude Code process the hook runs under. Errors are returned for tests;
+/// the command ignores them.
+pub fn record(dir: &Path, input: impl Read, pid: u32, now: i64) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    input.take(HOOK_INPUT_LIMIT).read_to_end(&mut bytes)?;
+    let event: Value = serde_json::from_slice(&bytes)?;
+    let Some(session_id) = str_field(&event, "session_id").and_then(safe_id) else {
+        return Ok(());
+    };
+    fs::create_dir_all(dir)?;
+    let _lock = FileLock::take(&dir.join(format!("{session_id}.lock")))?;
+    let path = dir.join(format!("{session_id}.json"));
+    let mut snapshot = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HookSnapshot>(&bytes).ok())
+        .filter(|snapshot| snapshot.session_id == session_id && snapshot.pid == pid)
+        .unwrap_or_else(|| HookSnapshot {
+            session_id: session_id.to_owned(),
+            pid,
+            ..HookSnapshot::default()
+        });
+    if snapshot.proc_start.is_none() {
+        snapshot.proc_start = registry_proc_start(pid);
+    }
+    let event_name = str_field(&event, "hook_event_name").unwrap_or_default();
+    let link = dir.join(format!("pid-{pid}.json"));
+    let ended = (event_name == "SessionStart")
+        .then(|| fs::read(&link).ok())
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<EndedLink>(&bytes).ok())
+        .filter(|link| matches!(link.reason.as_str(), "clear" | "resume"))
+        .map(|link| link.session_id);
+    apply(&mut snapshot, &event, now, ended.as_deref());
+    write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
+    if event_name == "SessionEnd" {
+        write_atomic(
+            &link,
+            &serde_json::to_vec(&EndedLink {
+                session_id: session_id.to_owned(),
+                reason: snapshot.ended.clone().unwrap_or_default(),
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
+/// The hook events wt records, with the tool matcher each takes.
+const EVENTS: [(&str, Option<&str>); 14] = [
+    ("SessionStart", None),
+    ("SessionEnd", None),
+    ("UserPromptSubmit", None),
+    ("PreToolUse", Some(TOOL_MATCHER)),
+    ("PostToolUse", Some(TOOL_MATCHER)),
+    ("PostToolUseFailure", Some(TOOL_MATCHER)),
+    ("PermissionRequest", None),
+    ("Stop", None),
+    ("StopFailure", None),
+    ("SubagentStart", None),
+    ("SubagentStop", None),
+    ("PreCompact", None),
+    ("PostCompact", None),
+    ("Notification", None),
+];
+
+/// The tools whose calls the recorder follows: the foreground work a
+/// details line names, and the scheduling tools for the next fire times.
+const TOOL_MATCHER: &str =
+    "Bash|Agent|Task|CronCreate|CronDelete|ScheduleWakeup|ExitPlanMode|AskUserQuestion";
+
+/// How long Claude Code waits for the recorder before it moves on.
+const HOOK_TIMEOUT_SECONDS: u64 = 5;
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The settings file content for recorder `wt` and snapshot dir `state`.
+pub fn hook_settings(wt: &Path, state: &Path) -> String {
+    let command = format!(
+        "exec {} _claude-hook record --dir {}",
+        shell_quote(&wt.to_string_lossy()),
+        shell_quote(&state.to_string_lossy())
+    );
+    let mut hooks = serde_json::Map::new();
+    for (event, matcher) in EVENTS {
+        let mut group = serde_json::Map::new();
+        if let Some(matcher) = matcher {
+            group.insert("matcher".into(), Value::from(matcher));
+        }
+        group.insert(
+            "hooks".into(),
+            serde_json::json!([{
+                "type": "command",
+                "command": command,
+                "timeout": HOOK_TIMEOUT_SECONDS,
+            }]),
+        );
+        hooks.insert(event.to_owned(), Value::Array(vec![Value::Object(group)]));
+    }
+    serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks }))
+        .expect("settings serialize")
+}
+
+/// Write the settings file wt passes with `claude --settings` and return
+/// its path. It is wt's own file, replaced whole when its content would
+/// change, so running sessions that read it at their start keep working.
+pub fn ensure_hook_settings(cache_dir: &Path, wt: &Path) -> std::io::Result<PathBuf> {
+    let dir = hook_dir(cache_dir);
+    let file = dir.join("settings.json");
+    let body = hook_settings(wt, &hook_state_dir(cache_dir));
+    if fs::read_to_string(&file).ok().as_deref() != Some(body.as_str()) {
+        fs::create_dir_all(&dir)?;
+        write_atomic(&file, body.as_bytes())?;
+    }
+    Ok(file)
+}
+
+/// The `wt` the hooks run: the installed launcher, which always runs the
+/// current release, so an update never leaves hooks pointing at a removed
+/// build. Without a launcher, a build outside a release's `versions/`
+/// directory (a development build) runs itself; a versioned build path is
+/// never used.
+pub fn hook_executable(launcher: Option<&Path>, current: Option<&Path>) -> Option<PathBuf> {
+    if let Some(launcher) = launcher.filter(|path| path.is_file()) {
+        return Some(launcher.to_owned());
+    }
+    current
+        .filter(|path| !path.components().any(|part| part.as_os_str() == "versions"))
+        .map(Path::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event(name: &str, extra: Value) -> Value {
+        let mut event = json!({"hook_event_name": name, "session_id": "s1"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        event
+    }
+
+    fn feed(dir: &Path, events: &[Value]) -> HookSnapshot {
+        for (at, event) in events.iter().enumerate() {
+            record(dir, event.to_string().as_bytes(), 42, at as i64 + 1).unwrap();
+        }
+        read_snapshot(dir, "s1").unwrap()
+    }
+
+    /// A turn's stop says what it left: background tasks and crons.
+    #[test]
+    fn a_stop_records_pending_work_and_a_prompt_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = feed(
+            dir.path(),
+            &[
+                event("UserPromptSubmit", json!({"prompt": "x"})),
+                event("PreToolUse", json!({"tool_name": "Bash"})),
+                event(
+                    "PostToolUse",
+                    json!({"tool_name": "CronCreate", "tool_response": {"id": "c1", "nextFireAt": 1795918393445.161_f64, "recurring": true}}),
+                ),
+                event(
+                    "Stop",
+                    json!({"background_tasks": [{"id": "b", "type": "shell", "status": "running"}, {"id": "d", "type": "subagent", "status": "completed"}], "session_crons": [{"id": "c1", "recurring": true}]}),
+                ),
+            ],
+        );
+        assert!(!snapshot.turn_open);
+        assert_eq!(snapshot.tool, None);
+        let pending = snapshot.pending.unwrap();
+        assert_eq!(
+            (pending.shells, pending.agents, pending.monitors),
+            (1, 0, 0)
+        );
+        assert_eq!(
+            pending.wakes,
+            vec![HookWake {
+                id: Some("c1".into()),
+                recurring: true,
+                next_at: Some(1_795_918_393_445),
+            }]
+        );
+        assert_eq!(snapshot.seq, 4);
+        // Crons persist across turns: the next prompt keeps them until its
+        // own stop, and starts a fresh record of its own changes.
+        let snapshot = feed(dir.path(), &[event("UserPromptSubmit", json!({}))]);
+        assert!(snapshot.turn_open && snapshot.pending.is_some());
+        assert!(snapshot.turn_changes.is_empty());
+    }
+
+    /// `/clear` ends one conversation and starts another in the same
+    /// process; the new snapshot names the old one.
+    #[test]
+    fn a_clear_links_the_new_conversation_to_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        feed(
+            dir.path(),
+            &[event("SessionEnd", json!({"reason": "clear"}))],
+        );
+        let start =
+            json!({"hook_event_name": "SessionStart", "session_id": "s2", "source": "clear"});
+        record(dir.path(), start.to_string().as_bytes(), 42, 9).unwrap();
+        let next = read_snapshot(dir.path(), "s2").unwrap();
+        assert_eq!(next.previous_session_id.as_deref(), Some("s1"));
+        assert_eq!(next.pid, 42);
+        assert!(next.pending.is_none());
+        assert_eq!(
+            read_snapshot(dir.path(), "s1").unwrap().ended.as_deref(),
+            Some("clear")
+        );
+    }
+
+    #[test]
+    fn errors_prompts_and_compaction_are_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = feed(
+            dir.path(),
+            &[
+                event("UserPromptSubmit", json!({})),
+                event("PermissionRequest", json!({"tool_name": "ExitPlanMode"})),
+            ],
+        );
+        assert_eq!(snapshot.awaiting.as_deref(), Some("ExitPlanMode"));
+        let snapshot = feed(
+            dir.path(),
+            &[event("StopFailure", json!({"error": "rate_limit"}))],
+        );
+        assert_eq!(snapshot.last_error.as_deref(), Some("rate_limit"));
+        assert!(!snapshot.turn_open && snapshot.awaiting.is_none());
+        let snapshot = feed(dir.path(), &[event("PreCompact", json!({}))]);
+        assert!(snapshot.compacting);
+        let snapshot = feed(
+            dir.path(),
+            &[event("SessionStart", json!({"source": "compact"}))],
+        );
+        assert!(!snapshot.compacting);
+    }
+
+    /// Garbage, an unsafe id or an oversized input records nothing and
+    /// never panics.
+    #[test]
+    fn bad_input_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(record(dir.path(), &b"not json"[..], 1, 1).is_err());
+        let escape = json!({"hook_event_name": "Stop", "session_id": "../x"});
+        record(dir.path(), escape.to_string().as_bytes(), 1, 1).unwrap();
+        let huge = vec![b' '; (HOOK_INPUT_LIMIT + 10) as usize];
+        assert!(record(dir.path(), &huge[..], 1, 1).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A pid reused by another Claude starts a fresh snapshot.
+    #[test]
+    fn another_process_starts_a_fresh_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        feed(dir.path(), &[event("UserPromptSubmit", json!({}))]);
+        record(
+            dir.path(),
+            event("PreCompact", json!({})).to_string().as_bytes(),
+            43,
+            5,
+        )
+        .unwrap();
+        let snapshot = read_snapshot(dir.path(), "s1").unwrap();
+        assert_eq!((snapshot.pid, snapshot.seq), (43, 1));
+        assert!(!snapshot.turn_open);
+    }
+
+    #[test]
+    fn the_settings_name_the_stable_recorder_for_every_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = Path::new("/opt/wt it's/bin/wt");
+        let file = ensure_hook_settings(dir.path(), wt).unwrap();
+        let settings: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let hooks = settings["hooks"].as_object().unwrap();
+        for name in [
+            "Stop",
+            "StopFailure",
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+        ] {
+            let command = hooks[name][0]["hooks"][0]["command"].as_str().unwrap();
+            assert!(
+                command.starts_with(r"exec '/opt/wt it'\''s/bin/wt' _claude-hook record --dir '"),
+                "{command}"
+            );
+        }
+        assert_eq!(hooks["PreToolUse"][0]["matcher"], TOOL_MATCHER);
+        assert!(hooks["Stop"][0].get("matcher").is_none());
+        assert_eq!(hooks.len(), 14);
+        let versioned = Path::new("/home/me/.local/share/wt/versions/0.1.83/bin/wt");
+        assert_eq!(hook_executable(None, Some(versioned)), None);
+        let dev = Path::new("/src/wt/target/release/wt");
+        assert_eq!(hook_executable(None, Some(dev)), Some(dev.to_owned()));
+        let launcher = dir.path().join("bin-wt");
+        fs::write(&launcher, "").unwrap();
+        assert_eq!(
+            hook_executable(Some(&launcher), Some(versioned)),
+            Some(launcher)
+        );
+    }
+}

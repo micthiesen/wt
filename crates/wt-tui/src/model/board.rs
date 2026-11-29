@@ -156,6 +156,21 @@ pub struct SessionMenuEntry {
     /// state counts a session as idle.
     #[serde(default)]
     pub live_status: bool,
+    /// The typed state. A host on an older build sends only `state` and
+    /// `live_status`, which [`SessionMenuEntry::session`] reads instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_state: Option<wt_core::SessionState>,
+}
+
+impl SessionMenuEntry {
+    /// The session's state, with this entry's attached terminal folded in.
+    pub fn session(&self) -> wt_core::SessionState {
+        let mut state = self.session_state.clone().unwrap_or_else(|| {
+            crate::session_state::legacy(self.state.as_deref(), self.live_status, self.is_live, 0)
+        });
+        state.attention.attached |= self.attached;
+        state
+    }
 }
 
 /// A shell or diff terminal and its exact tmux identity.
@@ -293,6 +308,8 @@ pub struct SessionView {
     pub id: String,
     pub harness: String,
     pub name: String,
+    /// The legacy state word, kept for hosts on an older build; read
+    /// [`SessionView::session`].
     pub state: String,
     pub live: bool,
     pub queued: u32,
@@ -301,6 +318,21 @@ pub struct SessionView {
     #[serde(default)]
     pub context_percent: Option<u8>,
     pub output: Vec<String>,
+    /// The typed state, when the host sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_state: Option<wt_core::SessionState>,
+}
+
+impl SessionView {
+    /// The session's state: the typed one, or one read from the legacy
+    /// word an older host sends. A transcript view carries no live-status
+    /// proof, so a legacy "waiting" reads as finished with background work
+    /// not read.
+    pub fn session(&self) -> wt_core::SessionState {
+        self.session_state.clone().unwrap_or_else(|| {
+            crate::session_state::legacy(Some(&self.state), false, self.live, self.queued)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

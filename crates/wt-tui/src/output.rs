@@ -288,7 +288,9 @@ impl Model {
                     (
                         format!(
                             "{label} · {} / {} · {}{position}",
-                            session.harness, session.name, session.state
+                            session.harness,
+                            session.name,
+                            crate::session_state::words(&session.session(), None)
                         ),
                         output,
                         identity,

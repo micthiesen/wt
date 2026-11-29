@@ -1,0 +1,10 @@
+{"t":488,"registry":{"op":"change","status":"busy"}}
+{"t":490,"hook":{"hook_event_name":"SessionEnd","reason":"clear"}}
+{"t":523,"hook":{"hook_event_name":"SessionStart","source":"clear"}}
+{"t":699,"registry":{"op":"change","status":"idle","newSession":true}}
+{"t":701,"transcript":{"type":"user","isSidechain":false,"isMeta":true,"blocks":["text"]}}
+{"t":701,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":701,"transcript":{"type":"system","subtype":"local_command","isSidechain":false,"isMeta":false}}
+{"t":7121,"hook":{"hook_event_name":"SessionEnd","reason":"resume"}}
+{"t":7147,"hook":{"hook_event_name":"SessionStart","source":"resume"}}
+{"t":7220,"registry":{"op":"change","newSession":true}}

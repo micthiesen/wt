@@ -29,6 +29,142 @@ pub use wt_app_core::session_discovery::{DiscoveredSession, SessionDiscoveries, 
 
 const MAX_DISCOVERY_WORKERS: usize = 4;
 
+/// How often Claude Code's session registry and wt's hook snapshots are
+/// looked at for changes. Each look is one directory listing and a stat per
+/// file of two small directories; a change asks discovery for just the slot
+/// it belongs to, so a session's state reaches the board in about this long
+/// plus one discovery, instead of waiting for the 30 s backstop.
+const SESSION_FILE_TICK: Duration = Duration::from_millis(250);
+
+/// Changed files under the watched session directories, gathered between
+/// looks: a burst of writes to one file is one entry, and a discovery pass
+/// that is still running when more arrive takes them all at its end.
+#[derive(Clone)]
+struct SessionFiles {
+    changed: std::sync::Arc<std::sync::Mutex<BTreeSet<std::path::PathBuf>>>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+    registry: std::path::PathBuf,
+}
+
+impl SessionFiles {
+    /// Look at the `*.json` files of `registry` (Claude Code's
+    /// `~/.claude/sessions`) and `hooks` (wt's hook snapshots) every
+    /// `SESSION_FILE_TICK` on a thread of its own, until `cancel`.
+    fn watch(
+        cancel: CancellationToken,
+        registry: std::path::PathBuf,
+        hooks: std::path::PathBuf,
+        tick: Duration,
+    ) -> Self {
+        let files = Self {
+            changed: Default::default(),
+            notify: Default::default(),
+            registry: registry.clone(),
+        };
+        let shared = files.clone();
+        let started = std::thread::Builder::new()
+            .name("wt-session-files".into())
+            .spawn(move || {
+                let mut seen =
+                    BTreeMap::<std::path::PathBuf, Option<wt_ops::host_facts::FileSignature>>::new(
+                    );
+                let mut first = true;
+                while !cancel.is_cancelled() {
+                    let mut now = BTreeMap::new();
+                    for dir in [&registry, &hooks] {
+                        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                            let path = entry.path();
+                            if path
+                                .extension()
+                                .is_some_and(|extension| extension == "json")
+                            {
+                                let signature = wt_ops::host_facts::FileSignature::of(&path);
+                                now.insert(path, signature);
+                            }
+                        }
+                    }
+                    let changed: Vec<_> = now
+                        .iter()
+                        .filter(|(path, signature)| seen.get(*path) != Some(signature))
+                        .map(|(path, _)| path.clone())
+                        .chain(seen.keys().filter(|path| !now.contains_key(*path)).cloned())
+                        .collect();
+                    seen = now;
+                    if !first && !changed.is_empty() {
+                        if let Ok(mut pending) = shared.changed.lock() {
+                            pending.extend(changed);
+                        }
+                        shared.notify.notify_one();
+                    }
+                    first = false;
+                    std::thread::sleep(tick);
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!(%error, "cannot watch Claude session files; sessions refresh on the 30 s backstop");
+        }
+        files
+    }
+
+    fn take(&self) -> BTreeSet<std::path::PathBuf> {
+        self.changed
+            .lock()
+            .map(|mut changed| std::mem::take(&mut *changed))
+            .unwrap_or_default()
+    }
+}
+
+/// The Claude slots the changed session files belong to. A registry entry
+/// names its checkout by `cwd`; one that is gone (its process exited) is the
+/// slot it named when last read (`remembered`). A hook snapshot is named for
+/// its conversation, which the last discovery tied to a slot. A file nothing
+/// ties to a slot asks for nothing: the backstop still reads it.
+fn changed_slots(
+    paths: &BTreeSet<std::path::PathBuf>,
+    registry: &std::path::Path,
+    worktrees: &[WorktreeSnapshot],
+    discovered: &SessionDiscoveries,
+    remembered: &mut BTreeMap<std::path::PathBuf, String>,
+) -> BTreeSet<String> {
+    let mut slots = BTreeSet::new();
+    for path in paths {
+        if path.parent() == Some(registry) {
+            let cwd = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|entry| {
+                    entry
+                        .get("cwd")
+                        .and_then(|cwd| cwd.as_str())
+                        .map(str::to_owned)
+                });
+            let slug = cwd.and_then(|cwd| {
+                worktrees
+                    .iter()
+                    .find(|row| row.worktree.target.path == cwd)
+                    .map(|row| row.worktree.target.slug().to_owned())
+            });
+            match slug {
+                Some(slug) => {
+                    remembered.insert(path.clone(), slug.clone());
+                    slots.insert(slug);
+                }
+                None => slots.extend(remembered.remove(path)),
+            }
+        } else if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
+            slots.extend(
+                discovered
+                    .iter()
+                    .filter(|entry| {
+                        entry.key.harness == HarnessId::Claude && entry.session.session_id == id
+                    })
+                    .map(|entry| entry.key.slug.clone()),
+            );
+        }
+    }
+    slots
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDescriptor {
@@ -176,6 +312,14 @@ pub fn start(
         DiscoveryInputs {
             git: git.clone(),
             inventory: inventory.clone(),
+            files: // Claude Code's registry and wt's own hook snapshots: the two
+        // places a Claude session's state changes.
+        Some(SessionFiles::watch(
+            scope.token(),
+            ClaudePaths::new(&context.home, &context.config.paths.cache_root).sessions_dir(),
+            wt_harness::claude_hooks::hook_state_dir(&context.config.paths.cache_root),
+            SESSION_FILE_TICK,
+        )),
         },
         publisher,
         request_rx,
@@ -409,6 +553,8 @@ fn strip_kind_suffix(name: &str) -> Option<(&str, &'static str)> {
 struct DiscoveryInputs {
     git: LeafHandle<Vec<WorktreeSnapshot>>,
     inventory: LeafHandle<SessionInventory>,
+    /// The watched session files, when this host watches them.
+    files: Option<SessionFiles>,
 }
 
 fn confirm_discovery_inputs(
@@ -459,7 +605,11 @@ fn spawn_discoveries(
     mut publisher: LeafPublisher<SessionDiscoveries>,
     mut requests: mpsc::Receiver<(String, HarnessId)>,
 ) {
-    let DiscoveryInputs { git, inventory } = inputs;
+    let DiscoveryInputs {
+        git,
+        inventory,
+        files,
+    } = inputs;
     let scope_cancel = scope.token();
     scope.spawn(async move {
         let mut git_updates = git.subscribe();
@@ -479,11 +629,27 @@ fn spawn_discoveries(
         let mut discovery_state = SourceState::Ready;
         let mut backstop = tokio::time::interval(Duration::from_secs(30));
         backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut registry_slots = BTreeMap::<std::path::PathBuf, String>::new();
         loop {
+            let files_changed = async {
+                match &files {
+                    Some(files) => files.notify.notified().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = scope_cancel.cancelled() => break,
                 _ = cancel.cancelled() => break,
+                () = files_changed => {
+                    if let Some(files) = &files {
+                        let git_snapshot = git_updates.borrow().clone();
+                        let rows = git_snapshot.data().map(|rows| rows.as_slice()).unwrap_or_default();
+                        for slug in changed_slots(&files.take(), &files.registry, rows, &data, &mut registry_slots) {
+                            pending.insert((slug, HarnessId::Claude));
+                        }
+                    }
+                }
                 _ = backstop.tick() => {
                     force_refresh = true;
                 }
@@ -903,6 +1069,119 @@ mod tests {
         assert_eq!(state, successful);
     }
 
+    /// A Claude registry write for one slot reaches the published
+    /// discoveries within the watch bound, through a discovery of that slot,
+    /// not the 30 s backstop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_registry_write_reaches_discovery_within_the_bound() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let scope = TaskScope::new();
+        fn spec<T>(name: &'static str, domain: Domain) -> SourceSpec<T> {
+            SourceSpec {
+                name,
+                domain,
+                persistence: Persistence::Never("test fixture"),
+                policy: RefreshPolicy::default(),
+            }
+        }
+        let (git, git_publisher) = leaf_channel(&scope, spec("test-git", Domain::Git));
+        let (inventory, inventory_publisher) =
+            leaf_channel(&scope, spec("test-inventory", Domain::Sessions));
+        let (discoveries, discoveries_publisher) =
+            leaf_channel::<SessionDiscoveries>(&scope, spec("test-discoveries", Domain::Sessions));
+        let paths = ClaudePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root);
+        let registry = paths.sessions_dir();
+        std::fs::create_dir_all(&registry).unwrap();
+        let service = HarnessService::new(
+            paths.clone(),
+            wt_app_core::harness::codex_paths(
+                &fixture.ctx.home,
+                &fixture.ctx.config.paths.cache_root,
+            ),
+            OpenCodePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
+            wt_harness::PiPaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
+            fixture.ctx.processes.clone(),
+            TmuxClient::new(
+                fixture.ctx.processes.clone(),
+                TmuxServer::named(fixture.ctx.config.tmux.socket.clone())
+                    .with_cwd(fixture.ctx.home.clone()),
+            ),
+        );
+        let (_requests, request_rx) = mpsc::channel(4);
+        spawn_discoveries(
+            &scope,
+            AppHarness::new(&fixture.ctx),
+            service,
+            fixture.ctx.cancellation.clone(),
+            DiscoveryInputs {
+                git: git.clone(),
+                inventory: inventory.clone(),
+                files: Some(SessionFiles::watch(
+                    scope.token(),
+                    registry.clone(),
+                    wt_harness::claude_hooks::hook_state_dir(&fixture.ctx.config.paths.cache_root),
+                    SESSION_FILE_TICK,
+                )),
+            },
+            discoveries_publisher,
+            request_rx,
+        );
+        let rows = fixture
+            .ctx
+            .repository
+            .inventory_status(&fixture.ctx.cancellation)
+            .await
+            .unwrap();
+        let one = rows
+            .iter()
+            .find(|row| row.worktree.target.slug() == "one")
+            .unwrap()
+            .worktree
+            .target
+            .path
+            .clone();
+        git_publisher.publish_live(rows, Stamp::now());
+        inventory_publisher.publish_live(SessionInventory::default(), Stamp::now());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while discoveries.confirmed().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("discoveries never loaded");
+        tokio::time::sleep(SESSION_FILE_TICK * 3).await;
+        let before = discoveries.snapshot().revision();
+        let started = std::time::Instant::now();
+        std::fs::write(
+            registry.join(format!("{}.json", std::process::id())),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "sessionId": "00000000-0000-4000-8000-000000000001",
+                "cwd": one,
+                "status": "busy",
+                "updatedAt": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while discoveries.snapshot().revision() <= before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the registry write never reached discovery");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+        fixture.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn scheduler_waits_for_identical_live_git_before_confirming_empty_discoveries() {
         let mut fixture = wt_app_core::test_support::CommandFixture::new()
@@ -989,6 +1268,7 @@ mod tests {
             DiscoveryInputs {
                 git: git.clone(),
                 inventory: inventory.clone(),
+                files: None,
             },
             discoveries_publisher,
             request_rx,
@@ -1062,6 +1342,113 @@ mod tests {
 
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
         fixture.close().await.unwrap();
+    }
+
+    #[test]
+    fn a_changed_session_file_asks_for_just_its_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("sessions");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::create_dir_all(&hooks).unwrap();
+        let row = |slug: &str| WorktreeSnapshot {
+            worktree: wt_vcs::WorktreeRecord {
+                target: wt_core::local_worktree_target(
+                    slug,
+                    format!("b/{slug}"),
+                    format!("/w/{slug}"),
+                    "",
+                ),
+                is_main: false,
+                head_sha: None,
+                detached: false,
+                kind: wt_vcs::RepositoryKind::LinkedWorktree,
+                locked: false,
+                prunable: false,
+                git_dir: None,
+                common_dir: None,
+            },
+            status: None,
+            error: None,
+        };
+        let worktrees = [row("one"), row("two")];
+        let entry = registry.join("42.json");
+        std::fs::write(&entry, r#"{"pid":42,"cwd":"/w/two","status":"idle"}"#).unwrap();
+        let snapshot = hooks.join("conv-1.json");
+        let discovered = vec![DiscoveredSession {
+            key: SessionKey {
+                slug: "one".into(),
+                harness: HarnessId::Claude,
+                session_id: "conv-1".into(),
+            },
+            session: HarnessSession {
+                display_name: "one".into(),
+                session_id: "conv-1".into(),
+                tmux_session_name: "one".into(),
+                last_active_ms: None,
+                is_live: true,
+                extras: Default::default(),
+            },
+        }];
+        let mut remembered = BTreeMap::new();
+        let slots = changed_slots(
+            &[entry.clone(), snapshot, hooks.join("stranger.json")].into(),
+            &registry,
+            &worktrees,
+            &discovered,
+            &mut remembered,
+        );
+        assert_eq!(slots, ["one".to_owned(), "two".to_owned()].into());
+        // The process exited and its entry is gone: the slot it named.
+        std::fs::remove_file(&entry).unwrap();
+        let slots = changed_slots(
+            &[entry].into(),
+            &registry,
+            &worktrees,
+            &discovered,
+            &mut remembered,
+        );
+        assert_eq!(slots, ["two".to_owned()].into());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_burst_of_session_file_writes_is_seen_once_and_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("sessions");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(registry.join("1.json"), "{}").unwrap();
+        let cancel = CancellationToken::new();
+        let files = SessionFiles::watch(
+            cancel.clone(),
+            registry.clone(),
+            hooks.clone(),
+            SESSION_FILE_TICK,
+        );
+        // The first look is the baseline: what was there reports nothing.
+        tokio::time::sleep(SESSION_FILE_TICK * 3).await;
+        assert!(files.take().is_empty());
+        let started = std::time::Instant::now();
+        for write in 0..200 {
+            std::fs::write(registry.join("1.json"), format!("{{\"n\":{write}}}")).unwrap();
+            std::fs::write(hooks.join("conv.json"), format!("{{\"n\":{write}}}")).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), files.notify.notified())
+            .await
+            .expect("a write was not seen within the bound");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        tokio::time::sleep(SESSION_FILE_TICK * 2).await;
+        // Two hundred writes to each of two files are two changed paths.
+        assert_eq!(
+            files.take(),
+            [registry.join("1.json"), hooks.join("conv.json")].into()
+        );
+        cancel.cancel();
     }
 
     #[test]

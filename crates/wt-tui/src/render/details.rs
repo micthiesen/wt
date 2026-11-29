@@ -755,27 +755,15 @@ fn session_values(row: &BoardRow, policy: &DisplayPolicy) -> Vec<Spans> {
 }
 
 fn session_spans(session: &SessionView) -> Spans {
-    let known = !session.state.is_empty() && session.state != "unknown";
-    let state = if known {
-        session.state.clone()
-    } else if session.live {
-        "live".into()
-    } else {
-        "dead".into()
-    };
-    let color = if known {
-        badges::session_state_color(&session.harness, &session.state)
-    } else if session.live {
-        badges::harness_color(&session.harness)
-    } else {
-        theme::FG_DIM
-    };
+    let state = session.session();
+    let color = badges::session_color(&session.harness, &state);
+    let now = i64::try_from(now_ms()).ok();
     let mut spans = vec![
         Span::styled(
             format!("{}  ", badges::harness_glyph(&session.harness)),
             theme::fg(color),
         ),
-        Span::styled(state, theme::fg(color)),
+        Span::styled(crate::session_state::words(&state, now), theme::fg(color)),
     ];
     if !session.name.is_empty() {
         spans.push(Span::styled(" · ", theme::dim()));
@@ -929,7 +917,7 @@ fn hanging_header(badge: badges::Badge, text: &str, width: usize) -> Vec<Line<'s
 /// that will not rebase cleanly onto its base (with the clashing files).
 fn rebase_block(row: &BoardRow, policy: &DisplayPolicy, width: usize) -> Vec<Line<'static>> {
     let session_state = badges::row_session_activity(row, policy).map(|(_, state)| state);
-    let Some(badge) = badges::rebase_badge(row, session_state) else {
+    let Some(badge) = badges::rebase_badge(row, session_state.as_ref()) else {
         return Vec::new();
     };
     let header = |text: String| hanging_header(badge, &text, width);
@@ -2339,6 +2327,14 @@ pub(crate) struct RowNote {
 /// owes with where. A row with none of these adds nothing; its own pane has
 /// the rest (its work note, sessions, history).
 pub(crate) fn row_notes(row: &BoardRow, times: &Times) -> Vec<RowNote> {
+    let asked = row.work.as_ref().is_some_and(|work| {
+        work.effective_state == Some(WorkState::NeedsHuman)
+            && work
+                .record
+                .as_ref()
+                .and_then(|record| record.note.as_deref())
+                .is_some_and(|note| !note.trim().is_empty())
+    });
     let mut notes = Vec::new();
     let mut note = |label: &str, color, text: &str| {
         let text = one_spaced(text);
@@ -2374,6 +2370,22 @@ pub(crate) fn row_notes(row: &BoardRow, times: &Times) -> Vec<RowNote> {
         && !pr.failed_checks.is_empty()
     {
         note("failing", theme::ERR, &pr.failed_checks.join(", "));
+    }
+    // Why a live agent is not simply done: an open prompt the work note does
+    // not already ask, an error it stopped on, or background work that will
+    // start another turn by itself.
+    for session in row.sessions.iter().filter(|session| session.live) {
+        use wt_core::session_state::ListState;
+        let state = session.session();
+        let shows = match state.list_state() {
+            ListState::AwaitingUser => !asked,
+            ListState::Errored | ListState::Pending => true,
+            _ => false,
+        };
+        if shows {
+            let color = badges::session_color(&session.harness, &state);
+            note("agent", color, &crate::session_state::words(&state, None));
+        }
     }
     if row.owed_phase.is_some() {
         for item in &row.owes {

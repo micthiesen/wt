@@ -1,0 +1,18 @@
+{"t":497,"hook":{"hook_event_name":"UserPromptSubmit"}}
+{"t":680,"registry":{"op":"change","status":"busy"}}
+{"t":682,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":1714,"hook":{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}}
+{"t":1753,"hook":{"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion"}}
+{"t":1764,"registry":{"op":"change","status":"waiting","waitingFor":"input needed"}}
+{"t":1979,"transcript":{"type":"assistant","stop_reason":"tool_use","isSidechain":false,"blocks":["tool_use:AskUserQuestion"]}}
+{"t":7760,"hook":{"hook_event_name":"Notification","notification_type":"permission_prompt"}}
+{"t":18344,"hook":{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion"}}
+{"t":18374,"hook":{"hook_event_name":"PostToolBatch"}}
+{"t":18401,"registry":{"op":"change","status":"busy","waitingFor":null}}
+{"t":18668,"transcript":{"type":"user","isSidechain":false,"blocks":["tool_result"]}}
+{"t":19065,"hook":{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}}
+{"t":19065,"hook":{"hook_event_name":"MessageDisplay"}}
+{"t":19090,"registry":{"op":"change","status":"idle"}}
+{"t":19302,"transcript":{"type":"assistant","stop_reason":"end_turn","isSidechain":false,"blocks":["text"]}}
+{"t":19302,"transcript":{"type":"system","subtype":"stop_hook_summary","isSidechain":false}}
+{"t":19302,"transcript":{"type":"system","subtype":"turn_duration","isSidechain":false,"isMeta":false}}

@@ -1,0 +1,9 @@
+{"t":506,"hook":{"hook_event_name":"UserPromptSubmit"}}
+{"t":611,"registry":{"op":"change","status":"busy"}}
+{"t":852,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":2604,"hook":{"hook_event_name":"PreToolUse","tool_name":"Bash"}}
+{"t":4767,"registry":{"op":"change","status":"idle"}}
+{"t":4980,"transcript":{"type":"assistant","stop_reason":"tool_use","isSidechain":false,"blocks":["thinking"]}}
+{"t":4980,"transcript":{"type":"assistant","stop_reason":"tool_use","isSidechain":false,"blocks":["tool_use:Bash"]}}
+{"t":4980,"transcript":{"type":"user","isSidechain":false,"blocks":["tool_result:err"]}}
+{"t":4980,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}

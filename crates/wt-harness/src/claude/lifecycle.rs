@@ -491,13 +491,12 @@ impl ClaudeSessionManager {
         Ok(true)
     }
 
-    /// Close the slot's live session only on current evidence that it has
-    /// no turn in progress: the live process's own registry entry, for the
-    /// conversation the slot was launched on, says `idle` (finished its
-    /// turn). One at a question or approval prompt (`waiting`) is mid-turn
-    /// and kept. A missing or ambiguous entry, or one for another
-    /// conversation after `/clear` or `/resume` (which `;` would not
-    /// resume), keeps the session.
+    /// Close the slot's live session only on current evidence that its turn
+    /// is finished with nothing pending (`SessionState::closable`): no
+    /// question, approval or plan prompt, no error, no background work, no
+    /// scheduled wake, nothing queued. A missing or ambiguous entry, or one
+    /// for another conversation after `/clear` or `/resume` (which `;`
+    /// would not resume), keeps the session.
     ///
     /// Holds the session lock that start and stop take for the whole check
     /// and kill, and keeps the session while a sender holds its send lock,
@@ -543,33 +542,40 @@ impl ClaudeSessionManager {
         if live.attached_clients > 0 {
             return kept("a terminal is attached");
         }
-        let asking = match self.idle_evidence(target, live, runner, cancel).await? {
-            Ok(asking) => asking,
-            Err(why) => return Ok(Outcome::Kept(why)),
-        };
-        if asking {
-            return kept("waiting on a question or approval");
+        if let Err(why) = self
+            .live_decision(
+                target,
+                live,
+                wt_core::SessionState::close_kept,
+                runner,
+                cancel,
+            )
+            .await?
+        {
+            return Ok(Outcome::Kept(why));
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
-            Outcome::Closed { asking }
+            Outcome::Closed { asking: false }
         } else {
             Outcome::Gone
         })
     }
 
-    /// Whether the slot's live session `live` has no turn in progress, on
-    /// the evidence closing it as idle needs: the live process's registry
-    /// entry for the launch conversation says idle (`Ok(false)`) or waiting
-    /// on a person (`Ok(true)`), and nothing but its allowed helpers runs in
-    /// its pane and no background agent of it runs. Anything else is
-    /// `Err(why)`. The caller holds the slot's session and send locks.
-    async fn idle_evidence(
+    /// Whether the slot's live session `live` may be closed (`C`) or
+    /// restacked under (`S`): a fresh classification of its live process
+    /// (`super::state::classify`, from its registry entry, wt's hook
+    /// snapshot and its live conversation) passes `decide`, nothing but its
+    /// allowed helpers runs in its pane, and, for a session without wt's
+    /// hooks, no background agent of it runs. Anything else is `Err(why)`.
+    /// The caller holds the slot's session and send locks.
+    async fn live_decision(
         &self,
         target: &ClaudeSessionTarget,
         live: &wt_tmux::SessionInfo,
+        decide: fn(&wt_core::SessionState) -> Option<wt_core::session_state::KeptReason>,
         runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
-    ) -> Result<Result<bool, String>, ClaudeSessionManagerError> {
+    ) -> Result<Result<(), String>, ClaudeSessionManagerError> {
         if self.slot_is_own(target, cancel).await? == Some(false) {
             return Ok(Err("its tmux name belongs to another slot".to_owned()));
         }
@@ -589,15 +595,44 @@ impl ClaudeSessionManager {
                 "state unknown: it holds another conversation since /clear or /resume".to_owned(),
             ));
         }
-        let asking = match found.status {
-            RegistryStatus::Idle => false,
-            RegistryStatus::Waiting => true,
-            RegistryStatus::Busy => return Ok(Err("working now".to_owned())),
-            RegistryStatus::Shell => return Ok(Err("running a command now".to_owned())),
-            RegistryStatus::Unknown => return Ok(Err("state unknown".to_owned())),
+        let Some(entry) = read_registry(&self.paths.sessions_dir())
+            .into_iter()
+            .find(|entry| entry.pid == found.pid && entry.session_id == found.session_id)
+        else {
+            return Ok(Err(
+                "state unknown: Claude Code has not registered it".to_owned()
+            ));
         };
-        // A turn that ended on a background command (`wt wait`) waits for
-        // it; the registry still says idle.
+        let hooks = super::hooks::read_snapshot(
+            &super::hooks::hook_state_dir(&self.paths.cache_dir),
+            &entry.session_id,
+        );
+        let hooked = super::state::has_hooks(Some(&entry), hooks.as_ref());
+        let transcript =
+            super::identity::session_jsonl_path(&self.paths.home, &target.cwd, &entry.session_id);
+        let scan = !hooked && entry.status == RegistryStatus::Idle;
+        let (state, entry) = tokio::task::spawn_blocking(move || {
+            let mut tail = super::transcript::read_session_tail(&transcript, None);
+            if scan {
+                tail.scheduling = Some(super::transcript::scan_scheduling(&transcript));
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+                });
+            (
+                super::state::classify(Some(&entry), hooks.as_ref(), true, &tail, now),
+                entry,
+            )
+        })
+        .await
+        .map_err(|error| operation("classify", error.to_string()))?;
+        if let Some(kept) = decide(&state) {
+            return Ok(Err(kept.text().to_owned()));
+        }
+        // Backstop for work the registry and hooks do not report: a command
+        // the agent left running in its pane (`wt wait` and the like).
         let panes = self.tmux.list_panes(&live.id, cancel).await?;
         let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
         let Some(processes) = crate::process_tree::list_processes(runner, cancel).await else {
@@ -613,7 +648,7 @@ impl ClaudeSessionManager {
             &processes,
             &pids,
             wt_core::HarnessId::Claude,
-            Some(found.pid),
+            Some(entry.pid),
             &allow,
         ) {
             crate::process_tree::PaneWork::Idle => {}
@@ -622,24 +657,27 @@ impl ClaudeSessionManager {
             }
             crate::process_tree::PaneWork::Unknown(why) => return Ok(Err(why)),
         }
-        // An in-process background agent has no process and leaves the
-        // registry idle; its transcript says it has not finished.
-        // Under the same configuration root the registry is read from.
-        let project = self
-            .paths
-            .config_dir
-            .join("projects")
-            .join(super::identity::project_slug(&canonical(&target.cwd)));
-        let conversation = launched.clone();
-        let agent_running =
-            tokio::task::spawn_blocking(move || background_agent_running(&project, &conversation))
-                .await
-                // A scan that could not finish proves nothing: keep the session.
-                .unwrap_or(true);
-        if agent_running {
-            return Ok(Err("a background agent is running".to_owned()));
+        // Builds that keep the registry `busy` while a background subagent
+        // runs say so above, and so do wt's hooks. Without hooks, an older
+        // build's in-process agent shows only in its transcript.
+        if !hooked {
+            let project = self
+                .paths
+                .config_dir
+                .join("projects")
+                .join(super::identity::project_slug(&canonical(&target.cwd)));
+            let conversation = launched.clone();
+            let agent_running = tokio::task::spawn_blocking(move || {
+                background_agent_running(&project, &conversation)
+            })
+            .await
+            // A scan that could not finish proves nothing: keep the session.
+            .unwrap_or(true);
+            if agent_running {
+                return Ok(Err("a background agent is running".to_owned()));
+            }
         }
-        Ok(Ok(asking))
+        Ok(Ok(()))
     }
 
     /// For a restack of this slot's checkout: what its live session is
@@ -669,9 +707,18 @@ impl ClaudeSessionManager {
         Ok(Ok(
             match sessions.iter().find(|session| session.name == name) {
                 None => crate::IdleCheck::default(),
-                Some(live) => match self.idle_evidence(target, live, runner, cancel).await? {
-                    Ok(asking) => crate::IdleCheck {
-                        asking,
+                Some(live) => match self
+                    .live_decision(
+                        target,
+                        live,
+                        wt_core::SessionState::restack_blocks,
+                        runner,
+                        cancel,
+                    )
+                    .await?
+                {
+                    Ok(()) => crate::IdleCheck {
+                        asking: false,
                         attached: live.attached_clients > 0,
                     },
                     Err(why) => return Ok(Err(why)),
@@ -998,6 +1045,15 @@ impl ClaudeSessionManager {
         }
         command.push(spawn.program.to_string_lossy().into_owned());
         command.extend(spawn.args);
+        // wt's hook recorder, on every launch and resume: the settings file
+        // is wt's own, and `--settings` adds it above the user's and the
+        // project's settings without touching either.
+        if let Some(settings) = self.hook_settings() {
+            command.extend([
+                "--settings".to_owned(),
+                settings.to_string_lossy().into_owned(),
+            ]);
+        }
         for extra in self
             .launch_args
             .iter()
@@ -1022,6 +1078,17 @@ impl ClaudeSessionManager {
             .create_session_with_options(&create, &options, cancel)
             .await?;
         Ok(())
+    }
+
+    /// The hook settings file for this manager's sessions, when there is a
+    /// stable `wt` to run: the installed launcher, or a build outside a
+    /// release's versions directory. Writing it is best-effort; a session
+    /// without it is classified from the registry alone.
+    fn hook_settings(&self) -> Option<PathBuf> {
+        let launcher = crate::shims::stable_launcher(&self.tmux);
+        let current = std::env::current_exe().ok();
+        let wt = super::hooks::hook_executable(launcher.as_deref(), current.as_deref())?;
+        super::hooks::ensure_hook_settings(&self.paths.cache_dir, &wt).ok()
     }
 
     fn prepare_inspector(&self, tmux_name: &str) -> Result<(), ClaudeSessionManagerError> {

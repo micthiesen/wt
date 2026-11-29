@@ -4,6 +4,7 @@
 //! caches, and tmux servers. This crate does not read wt's global configuration.
 
 mod claude;
+pub use claude::{hooks as claude_hooks, state as claude_state};
 mod codex;
 pub mod locks;
 mod opencode;
@@ -49,7 +50,7 @@ pub use opencode::{
 pub use output::{HarnessOutputKind, HarnessOutputLine, HarnessOutputTarget, HarnessOutputUpdate};
 pub use pi::{PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome, PiStatus};
 pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, HarnessTarget};
-pub use status::{DerivedState, derive_session_state, registry_status_to_state};
+pub use status::{DerivedState, derive_session_state, registry_status_to_state, session_state_of};
 pub use types::{
     DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCheck,
     IdleCloseOutcome, LiveWitness, SessionSummary, SessionSummarySource, SpawnCommand,

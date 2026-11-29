@@ -715,6 +715,22 @@ impl IdleKind {
     pub fn kept_reason(self) -> &'static str {
         "waiting on a question or approval"
     }
+
+    /// The idle kind of a typed state, during the migration to
+    /// `SessionState`: `Finished` exactly when its activity and pending
+    /// work let `C` close it (`SessionState::closable`, attention aside),
+    /// `Asking` at a prompt on live status, else not idle.
+    pub fn of(state: &wt_core::SessionState) -> Option<Self> {
+        use wt_core::session_state::{Activity, StateSource};
+        if state.source != StateSource::Live {
+            return None;
+        }
+        match state.activity {
+            Activity::Finished if state.pending.is_known_empty() => Some(Self::Finished),
+            Activity::AwaitingUser { .. } => Some(Self::Asking),
+            _ => None,
+        }
+    }
 }
 
 /// One session an idle-close confirmation showed. The selection carries the
@@ -1214,4 +1230,79 @@ pub fn action_channel() -> (UiActions, ActionController) {
             replies,
         },
     )
+}
+
+#[cfg(test)]
+mod idle_kind_tests {
+    use super::IdleKind;
+    use wt_core::SessionState;
+    use wt_core::session_state::{
+        Activity, AskKind, Attention, ErrorKind, Pending, PendingUnknown, PendingWork, StateSource,
+        UnknownWhy, WorkKind,
+    };
+
+    /// `IdleKind::is_idle` and `SessionState::closable` are one rule, so
+    /// a menu still on idle kinds closes exactly what the typed state does.
+    #[test]
+    fn idle_kind_agrees_with_closable() {
+        let activities = [
+            Activity::Starting,
+            Activity::Working {
+                work: WorkKind::Turn,
+            },
+            Activity::AwaitingUser {
+                ask: AskKind::Question,
+            },
+            Activity::Finished,
+            Activity::Errored {
+                error: ErrorKind::Server,
+            },
+            Activity::Unknown {
+                why: UnknownWhy::Unproven,
+            },
+            Activity::Exited { mid_turn: false },
+        ];
+        let pendings = [
+            Pending::NONE,
+            Pending::Known(PendingWork {
+                shells: 1,
+                ..PendingWork::NONE
+            }),
+            Pending::Unknown {
+                why: PendingUnknown::NoHooks,
+            },
+        ];
+        let sources = [
+            StateSource::Live,
+            StateSource::Process,
+            StateSource::Transcript,
+            StateSource::Restored,
+        ];
+        for activity in &activities {
+            for pending in &pendings {
+                for source in sources {
+                    let state = SessionState {
+                        activity: activity.clone(),
+                        pending: pending.clone(),
+                        attention: Attention::default(),
+                        source,
+                        as_of: None,
+                    };
+                    assert_eq!(
+                        IdleKind::of(&state).is_some_and(IdleKind::is_idle),
+                        state.closable(),
+                        "{state:?}"
+                    );
+                }
+            }
+        }
+        let asking = SessionState {
+            activity: Activity::AwaitingUser { ask: AskKind::Plan },
+            pending: Pending::NONE,
+            attention: Attention::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        assert_eq!(IdleKind::of(&asking), Some(IdleKind::Asking));
+    }
 }

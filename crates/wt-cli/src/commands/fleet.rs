@@ -403,11 +403,20 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
                         || entry.name.is_none())
             })
             .max_by_key(|entry| entry.updated_at);
-        let busy = if !live_claude {
-            None
+        // The live Claude primary's typed state, from the same classifier
+        // the board and the automations read: `busy` is its predicate.
+        let session_state = if live_claude {
+            primary_session_state(
+                &claude_paths,
+                &slug,
+                &row.worktree.target.path,
+                session_names,
+            )
+            .await
         } else {
-            claude_activity.map(|entry| matches!(entry.status.as_str(), "busy" | "shell"))
+            None
         };
+        let (busy, state_word, pending) = session_fields(session_state.as_ref());
         let last_activity = claude_activity.and_then(|entry| format_timestamp_ms(entry.updated_at));
         let removal =
             wt_ops::commands::_destroy::removal_display(ctx, &state, &row.worktree.target).await;
@@ -502,7 +511,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             "landing":owed.landing.word(),
             "dirty":row.status.as_ref().map(|status| status.dirty),
             "facts":sources.get(&row.worktree.target.path),
-            "session":{"alive":alive,"busy":busy,"last_activity":last_activity}, "session_note":session_note,
+            "session":{"alive":alive,"busy":busy,"state":state_word,"pending":pending,"last_activity":last_activity}, "session_note":session_note,
             "operation":operation,"operation_note":operation_note,
             "removing":removal == Some("removing"),"removal":removal,
             "dev":{"status":dev_status,"error":dev_error,"note":dev_note,"slots":dev.as_ref().map(|snapshot| &snapshot.slots)},
@@ -760,8 +769,53 @@ struct ClaudeActivity {
     pid: u32,
     cwd: String,
     name: Option<String>,
-    status: String,
     updated_at: i64,
+}
+
+/// `session.busy`, `session.state` and `session.pending` of a fleet row:
+/// the busy predicate, the list state's word (`working`, `awaiting-user`,
+/// `pending`, `finished`, `errored`, `starting`, `unknown`,
+/// `exited`) and the pending work as typed. All `null` when the state is
+/// not known.
+fn session_fields(state: Option<&wt_core::SessionState>) -> (Option<bool>, Value, Value) {
+    let Some(state) = state else {
+        return (None, Value::Null, Value::Null);
+    };
+    let word = serde_json::to_value(state.list_state())
+        .ok()
+        .and_then(|value| value.get("state").cloned())
+        .unwrap_or(Value::Null);
+    let pending = serde_json::to_value(&state.pending).unwrap_or(Value::Null);
+    (Some(state.busy()), word, pending)
+}
+
+/// The typed state of a worktree's live Claude primary (the tmux session
+/// named for the slug), as Claude discovery classifies it. `None` when
+/// discovery fails or finds no live primary.
+async fn primary_session_state(
+    paths: &ClaudePaths,
+    slug: &str,
+    worktree_path: &str,
+    live: Option<&std::collections::HashSet<String>>,
+) -> Option<wt_core::SessionState> {
+    let live: Vec<String> = live?.iter().cloned().collect();
+    let harness = wt_harness::ClaudeHarness::new(paths.clone());
+    let request = wt_harness::DiscoveryRequest {
+        slug: slug.to_owned(),
+        worktree_path: worktree_path.into(),
+        live_session_id: None,
+    };
+    let slug = slug.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let sessions = harness.discover(&request, &live).ok()?;
+        sessions
+            .into_iter()
+            .find(|session| session.tmux_session_name == slug && live.contains(&slug))
+            .map(|session| wt_harness::session_state_of(&session.extras))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn read_claude_registry(directory: &Path) -> Vec<ClaudeActivity> {
@@ -805,6 +859,56 @@ fn process_is_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rows_session_says_busy_state_and_pending_from_the_typed_state() {
+        use wt_core::session_state::{
+            Activity, Pending, PendingUnknown, PendingWork, StateSource, Wake,
+        };
+        let state = |activity, pending| wt_core::SessionState {
+            activity,
+            pending,
+            attention: Default::default(),
+            source: StateSource::Live,
+            as_of: None,
+        };
+        assert_eq!(session_fields(None), (None, Value::Null, Value::Null));
+        let (busy, word, pending) = session_fields(Some(&state(Activity::Finished, Pending::NONE)));
+        assert_eq!((busy, word), (Some(false), json!("finished")));
+        assert_eq!(
+            pending,
+            json!({"state": "known", "shells": 0, "agents": 0, "monitors": 0})
+        );
+        // A scheduled wake: its turn is over, yet it is busy and teal.
+        let (busy, word, pending) = session_fields(Some(&state(
+            Activity::Finished,
+            Pending::Known(PendingWork {
+                wakes: vec![Wake {
+                    next_at: Some(5),
+                    recurring: true,
+                }],
+                ..PendingWork::NONE
+            }),
+        )));
+        assert_eq!((busy, word), (Some(true), json!("pending")));
+        assert_eq!(pending["wakes"][0]["recurring"], json!(true));
+        // Launched without wt's hooks: may have a wake, so busy.
+        let (busy, word, pending) = session_fields(Some(&state(
+            Activity::Finished,
+            Pending::Unknown {
+                why: PendingUnknown::NoHooks,
+            },
+        )));
+        assert_eq!((busy, word), (Some(true), json!("finished")));
+        assert_eq!(pending, json!({"state": "unknown", "why": "no-hooks"}));
+        let (busy, word, _) = session_fields(Some(&state(
+            Activity::AwaitingUser {
+                ask: wt_core::session_state::AskKind::Question,
+            },
+            Pending::NONE,
+        )));
+        assert_eq!((busy, word), (Some(true), json!("awaiting-user")));
+    }
 
     #[test]
     fn a_removal_is_shown_only_while_nothing_holds_the_merge() {

@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
+use wt_core::session_state::{
+    Activity, Attention, Pending, SessionState, StateSource, UnknownWhy, WorkKind,
+};
 use wt_platform::process::{CommandSpec, ProcessRunner};
 use wt_tmux::{CreateSession, OptionScope, TmuxClient, TmuxError};
 
@@ -284,6 +287,13 @@ impl PiHarness {
                     } else {
                         DerivedState::Idle
                     }),
+                    session_state: Some(process_state(if live {
+                        Activity::Unknown {
+                            why: UnknownWhy::NotRead,
+                        }
+                    } else {
+                        Activity::Exited { mid_turn: false }
+                    })),
                     ..HarnessExtras::default()
                 },
             });
@@ -308,36 +318,92 @@ impl PiHarness {
             let current = self
                 .status_for(&request.slug, &request.worktree_path, expected, cancel)
                 .await;
-            if let Ok(status) = current {
-                if let Some(row) = sessions.iter_mut().find(|row| row.session_id == *expected) {
-                    row.extras.derived_state = Some(live_state(&status.state));
-                    row.extras.queued = status.queued;
-                    row.extras.status_since = Some(status.status_since);
-                    row.extras.context_percent =
-                        status.context_percent.map(|v| v.clamp(0.0, 100.0) as u8);
-                    // A compaction is a turn of its own.
-                    row.extras.live_status = !status.compacting;
-                } else {
-                    sessions.insert(
-                        0,
-                        HarnessSession {
-                            display_name: expected.chars().take(8).collect(),
-                            session_id: expected.clone(),
-                            tmux_session_name: self.tmux_session_name(&request.slug),
-                            last_active_ms: Some(status.status_since),
-                            is_live: true,
-                            extras: HarnessExtras {
-                                derived_state: Some(live_state(&status.state)),
-                                queued: status.queued,
-                                live_status: !status.compacting,
-                                ..HarnessExtras::default()
+            match current {
+                Ok(status) => {
+                    if let Some(row) = sessions.iter_mut().find(|row| row.session_id == *expected) {
+                        row.extras.session_state = Some(live_session_state(&status));
+                        row.extras.derived_state = Some(live_state(&status.state));
+                        row.extras.queued = status.queued;
+                        row.extras.status_since = Some(status.status_since);
+                        row.extras.context_percent =
+                            status.context_percent.map(|v| v.clamp(0.0, 100.0) as u8);
+                        // A compaction is a turn of its own.
+                        row.extras.live_status = !status.compacting;
+                    } else {
+                        sessions.insert(
+                            0,
+                            HarnessSession {
+                                display_name: expected.chars().take(8).collect(),
+                                session_id: expected.clone(),
+                                tmux_session_name: self.tmux_session_name(&request.slug),
+                                last_active_ms: Some(status.status_since),
+                                is_live: true,
+                                extras: HarnessExtras {
+                                    derived_state: Some(live_state(&status.state)),
+                                    queued: status.queued,
+                                    live_status: !status.compacting,
+                                    session_state: Some(live_session_state(&status)),
+                                    ..HarnessExtras::default()
+                                },
                             },
-                        },
-                    );
+                        );
+                    }
+                }
+                Err(error) => {
+                    let activity = self.unread_activity(&request.slug, &error, cancel).await;
+                    if let Some(row) = sessions.iter_mut().find(|row| row.session_id == *expected) {
+                        row.extras.session_state = Some(process_state(activity));
+                    }
                 }
             }
         }
         Ok(sessions)
+    }
+
+    /// What a live slot whose control socket did not answer with its status
+    /// is doing: starting while a slot this young has not bound the socket
+    /// yet, otherwise unknown.
+    async fn unread_activity(
+        &self,
+        slug: &str,
+        error: &PiError,
+        cancel: &CancellationToken,
+    ) -> Activity {
+        let why = match error {
+            PiError::Io(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                match self.slot_age(&self.tmux_session_name(slug), cancel).await {
+                    Ok(Some(age)) if age < COLD_START_READY => return Activity::Starting,
+                    _ => UnknownWhy::NotRead,
+                }
+            }
+            // The socket answered for another checkout or conversation.
+            PiError::Operation(_) => UnknownWhy::Unproven,
+            _ => UnknownWhy::NotRead,
+        };
+        Activity::Unknown { why }
+    }
+
+    /// How long ago tmux created the slot `name`, `None` when it has none.
+    async fn slot_age(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Duration>, TmuxError> {
+        let sessions = self.tmux.list_sessions(cancel).await?;
+        Ok(sessions
+            .iter()
+            .find(|session| session.name == name)
+            .and_then(|session| u64::try_from(session.created_at).ok())
+            .map(|created| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH + Duration::from_secs(created))
+                    .unwrap_or_default()
+            }))
     }
 
     pub async fn start(
@@ -468,17 +534,9 @@ impl PiHarness {
             let deadline = match deadline {
                 Some(deadline) => deadline,
                 None => {
-                    let sessions = self.tmux.list_sessions(cancel).await?;
-                    let Some(created) = sessions
-                        .iter()
-                        .find(|session| session.name == name)
-                        .and_then(|session| u64::try_from(session.created_at).ok())
-                    else {
+                    let Some(age) = self.slot_age(name, cancel).await? else {
                         return Err(PiError::Io(error));
                     };
-                    let age = SystemTime::now()
-                        .duration_since(UNIX_EPOCH + Duration::from_secs(created))
-                        .unwrap_or_default();
                     *deadline
                         .insert(tokio::time::Instant::now() + COLD_START_READY.saturating_sub(age))
                 }
@@ -775,6 +833,51 @@ async fn socket_request(
 fn digest(data: &[u8]) -> String {
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, data).to_string()
 }
+/// Pi's state from its control socket's own status for this conversation.
+/// Pi has no scheduler (no loops, crons or wakes), so nothing is pending of
+/// its own; a command left running in the pane is the host's process-tree
+/// check at the decision. `status_since` is when the extension started or
+/// its last compaction began, so it dates only a compaction.
+fn live_session_state(status: &PiStatus) -> SessionState {
+    let activity = if status.compacting {
+        Activity::Working {
+            work: WorkKind::Compacting,
+        }
+    } else {
+        match status.state.as_str() {
+            "working" => Activity::Working {
+                work: WorkKind::Turn,
+            },
+            "waiting" => Activity::Finished,
+            _ => Activity::Unknown {
+                why: UnknownWhy::Unrecognized,
+            },
+        }
+    };
+    SessionState {
+        activity,
+        pending: Pending::NONE,
+        attention: Attention {
+            queued: status.queued,
+            ..Attention::default()
+        },
+        source: StateSource::Live,
+        as_of: status.compacting.then_some(status.status_since),
+    }
+}
+
+/// A state tmux alone gives: the slot is starting or not known, or the
+/// conversation has no process.
+fn process_state(activity: Activity) -> SessionState {
+    SessionState {
+        activity,
+        pending: Pending::NONE,
+        attention: Attention::default(),
+        source: StateSource::Process,
+        as_of: None,
+    }
+}
+
 fn live_state(state: &str) -> DerivedState {
     match state {
         "working" => DerivedState::Working,
@@ -1187,6 +1290,12 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].is_live);
         assert_eq!(rows[0].extras.derived_state, Some(DerivedState::Waiting));
+        let state = crate::session_state_of(&rows[0].extras);
+        assert_eq!(
+            (state.activity.clone(), state.source),
+            (Activity::Finished, StateSource::Live)
+        );
+        assert!(state.closable());
         server.await.unwrap();
         fs::remove_file(socket).unwrap();
     }
@@ -1384,6 +1493,131 @@ mod tests {
         let reported = created.map(|_| fixture::await_report(&report));
         let _ = tmux.kill_server(&cancel).await;
         assert_eq!(reported.unwrap(), fixture::REPORT);
+    }
+
+    #[test]
+    fn the_control_sockets_status_is_the_live_state() {
+        use wt_core::session_state::KeptReason;
+        let status = |state: &str, compacting: bool, queued: u32| {
+            live_session_state(&PiStatus {
+                state: state.into(),
+                compacting,
+                queued,
+                status_since: 42,
+                ..PiStatus::default()
+            })
+        };
+        let finished = status("waiting", false, 0);
+        assert_eq!(finished.activity, Activity::Finished);
+        assert_eq!(finished.source, StateSource::Live);
+        assert_eq!(finished.pending, Pending::NONE);
+        // The extension's start time is not when the turn ended.
+        assert_eq!(finished.as_of, None);
+        assert!(finished.closable() && finished.restackable() && !finished.busy());
+        let working = status("working", false, 0);
+        assert_eq!(
+            working.activity,
+            Activity::Working {
+                work: WorkKind::Turn
+            }
+        );
+        assert_eq!(working.close_kept(), Some(KeptReason::Working));
+        // A compaction is work of its own, read live rather than hidden.
+        let compacting = status("working", true, 0);
+        assert_eq!(
+            compacting.activity,
+            Activity::Working {
+                work: WorkKind::Compacting
+            }
+        );
+        assert_eq!(compacting.source, StateSource::Live);
+        assert_eq!(compacting.as_of, Some(42));
+        assert!(!compacting.closable() && !compacting.restackable());
+        let queued = status("waiting", false, 1);
+        assert_eq!(queued.attention.queued, 1);
+        assert_eq!(queued.close_kept(), Some(KeptReason::Queued));
+        assert!(queued.busy());
+        assert_eq!(
+            status("paused", false, 0).activity,
+            Activity::Unknown {
+                why: UnknownWhy::Unrecognized
+            }
+        );
+    }
+
+    /// A live slot whose extension has not bound its socket yet is starting
+    /// while the slot is young; without tmux to date it, it is not known.
+    /// A conversation the slot does not hold has no process.
+    #[tokio::test]
+    async fn an_unbound_socket_reads_starting_in_a_young_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        fs::create_dir_all(&checkout).unwrap();
+        let cwd = checkout.to_str().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        transcript(&sessions, "thread", cwd, "live conversation");
+        transcript(&sessions, "older", cwd, "older conversation");
+        let runner = ProcessRunner::default();
+        let paths = PiPaths::new(dir.path(), dir.path()).with_sessions(&sessions);
+        let request = DiscoveryRequest {
+            slug: "fixture".into(),
+            worktree_path: checkout.clone(),
+            live_session_id: Some("thread".into()),
+        };
+        let cancel = CancellationToken::new();
+        let state_of = |rows: &[HarnessSession], id: &str| {
+            crate::session_state_of(&rows.iter().find(|row| row.session_id == id).unwrap().extras)
+        };
+        let unserved = PiHarness::new(
+            paths.clone(),
+            runner.clone(),
+            TmuxClient::new(
+                runner.clone(),
+                wt_tmux::TmuxServer::at(dir.path().join("missing")),
+            ),
+        );
+        let rows = unserved.discover(&request, &cancel).await.unwrap();
+        assert_eq!(
+            state_of(&rows, "thread").activity,
+            Activity::Unknown {
+                why: UnknownWhy::NotRead
+            }
+        );
+        let older = state_of(&rows, "older");
+        assert_eq!(
+            (older.activity, older.source),
+            (Activity::Exited { mid_turn: false }, StateSource::Process)
+        );
+        let tmux = TmuxClient::new(
+            runner.clone(),
+            wt_tmux::TmuxServer::at(dir.path().join("tmux.sock"))
+                .with_cwd(dir.path())
+                .with_config_file("/dev/null"),
+        );
+        tmux.create_session_with_options(
+            &CreateSession {
+                name: "fixture-pi".into(),
+                cwd: dir.path().into(),
+                command: vec!["cat".into()],
+                width: Some(80),
+                height: Some(24),
+            },
+            &[("@wt-harness-session-id", "thread")],
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let rows = PiHarness::new(paths, runner, tmux.clone())
+            .discover(&request, &cancel)
+            .await;
+        tmux.kill_server(&cancel).await.unwrap();
+        let live = state_of(&rows.unwrap(), "thread");
+        assert_eq!(
+            (live.activity.clone(), live.source),
+            (Activity::Starting, StateSource::Process)
+        );
+        assert!(!live.closable() && !live.restackable() && !live.deliverable());
     }
 
     fn transcript(root: &Path, id: &str, cwd: &str, name: &str) -> PathBuf {

@@ -1,0 +1,11 @@
+{"t":498,"hook":{"hook_event_name":"PreCompact"}}
+{"t":632,"registry":{"op":"change","status":"busy"}}
+{"t":13846,"hook":{"hook_event_name":"SubagentStop","background_tasks":[],"session_crons":[]}}
+{"t":13914,"hook":{"hook_event_name":"SessionStart","source":"compact"}}
+{"t":13940,"hook":{"hook_event_name":"PostCompact"}}
+{"t":14055,"registry":{"op":"change","status":"idle"}}
+{"t":14270,"transcript":{"type":"system","subtype":"compact_boundary","isSidechain":false}}
+{"t":14270,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":14270,"transcript":{"type":"user","isSidechain":false,"isMeta":true,"blocks":["text"]}}
+{"t":14270,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}
+{"t":14270,"transcript":{"type":"user","isSidechain":false,"blocks":["text"]}}

@@ -300,7 +300,7 @@ pub(crate) fn session_activity<'a>(
     physical: &'a [crate::LiveSlotView],
     transcripts: &'a [SessionView],
     primary: &str,
-) -> Option<(&'a str, &'a str)> {
+) -> Option<(&'a str, wt_core::SessionState)> {
     let slot = physical
         .iter()
         .min_by_key(|slot| !slot.harness.eq_ignore_ascii_case(primary));
@@ -311,16 +311,21 @@ pub(crate) fn session_activity<'a>(
             slot.is_none_or(|slot| slot.harness.eq_ignore_ascii_case(&session.harness))
         })
         .min_by_key(|session| !session.harness.eq_ignore_ascii_case(primary));
+    // A physical slot reports a word from its terminal; it shows activity,
+    // never decides.
+    let slot_state = |slot: &crate::LiveSlotView| {
+        crate::session_state::legacy(Some(&slot.state), false, true, 0)
+    };
     slot.filter(|slot| slot.state != "unknown")
-        .map(|slot| (slot.harness.as_str(), slot.state.as_str()))
-        .or_else(|| transcript.map(|session| (session.harness.as_str(), session.state.as_str())))
-        .or_else(|| slot.map(|slot| (slot.harness.as_str(), slot.state.as_str())))
+        .map(|slot| (slot.harness.as_str(), slot_state(slot)))
+        .or_else(|| transcript.map(|session| (session.harness.as_str(), session.session())))
+        .or_else(|| slot.map(|slot| (slot.harness.as_str(), slot_state(slot))))
 }
 
 pub(crate) fn row_session_activity<'a>(
     row: &'a BoardRow,
     policy: &DisplayPolicy,
-) -> Option<(&'a str, &'a str)> {
+) -> Option<(&'a str, wt_core::SessionState)> {
     session_activity(&row.live_sessions, &row.sessions, &policy.primary_harness)
 }
 
@@ -342,24 +347,39 @@ pub(crate) fn harness_color(harness: &str) -> Color {
     }
 }
 
-/// Session state color, per harness for the two brand states. `waiting`
-/// ("your turn") wears the brand color; `working` wears its complement.
-pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
+/// The colour of a session's list state, one hue each, the same for every
+/// harness except the two brand states: a finished turn ("your turn")
+/// wears the harness's brand colour, working its complement. Cyan works,
+/// purple needs you, teal will wake by itself, yellow stopped on an error,
+/// light grey is starting, steel is unknown, red or dim is not running.
+pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Color {
+    use wt_core::session_state::PaletteKey;
     let harness = harness.to_ascii_lowercase();
-    match state {
-        "working" => match harness.as_str() {
+    match state.list_state().palette() {
+        PaletteKey::Active => match harness.as_str() {
             "codex" => theme::CODEX_ALT,
             "opencode" => theme::OPENCODE_ALT,
             "pi" => theme::PI_ALT,
             _ => theme::ACCENT,
         },
-        "waiting" => harness_color(&harness),
-        "asking" => theme::INFO,
-        "polling" => theme::TEAL,
-        "abandoned" => theme::ERR,
-        "idle" => theme::FG_DIM,
-        _ => theme::ACCENT_ALT,
+        PaletteKey::Brand => harness_color(&harness),
+        PaletteKey::Info => theme::INFO,
+        PaletteKey::Teal => theme::TEAL,
+        PaletteKey::Warn => theme::WARN,
+        PaletteKey::FgMid => theme::FG_MID,
+        PaletteKey::AccentAlt => theme::ACCENT_ALT,
+        PaletteKey::Err => theme::ERR,
+        PaletteKey::FgDim => theme::FG_DIM,
     }
+}
+
+/// [`session_color`] of a legacy state word, for tests and older hosts.
+#[cfg(test)]
+pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
+    session_color(
+        harness,
+        &crate::session_state::legacy(Some(state), true, true, 0),
+    )
 }
 
 /// The SSH-host glyph in its one hue. Callers dim it on archived rows.
@@ -484,7 +504,10 @@ pub(crate) fn merge_queue_state(state: &str) -> (String, Color) {
 /// branch conflicts with its base but its session is engaged, so it is being
 /// resolved (warn sync); or it conflicts and nothing is working on it (red
 /// triangle).
-pub(crate) fn rebase_badge(row: &BoardRow, session_state: Option<&str>) -> Option<Badge> {
+pub(crate) fn rebase_badge(
+    row: &BoardRow,
+    session_state: Option<&wt_core::SessionState>,
+) -> Option<Badge> {
     if row.busy.as_ref().is_some_and(|busy| busy.op == "restack") {
         return Some(badge(glyphs::RESTACK, theme::ACCENT));
     }
@@ -497,7 +520,15 @@ pub(crate) fn rebase_badge(row: &BoardRow, session_state: Option<&str>) -> Optio
         .as_ref()
         .is_some_and(|files| !files.is_empty())
     {
-        if session_state.is_some_and(|state| matches!(state, "working" | "polling" | "asking")) {
+        // An agent at work on it (or with background work, or at a prompt
+        // mid-turn) is resolving it.
+        if session_state.is_some_and(|state| {
+            use wt_core::session_state::ListState;
+            matches!(
+                state.list_state(),
+                ListState::Working | ListState::Pending | ListState::AwaitingUser
+            )
+        }) {
             return Some(badge(glyphs::RESTACK, theme::WARN));
         }
         return Some(badge(glyphs::CONFLICT, theme::ERR));
@@ -757,20 +788,15 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
         push(3, glyphs::PENCIL, dim.unwrap_or(theme::WARN), 2);
     }
     if shows(policy, "rebase")
-        && let Some(rebase) = rebase_badge(row, session.map(|(_, state)| state))
+        && let Some(rebase) = rebase_badge(row, session.as_ref().map(|(_, state)| state))
     {
         push(4, rebase.glyph, dim.unwrap_or(rebase.color), 2);
     }
     if row.environment_live && shows(policy, "deploy") {
         push(5, glyphs::BOLT, dim.unwrap_or(theme::WARN), 2);
     }
-    if let Some((harness, state)) = session.filter(|_| shows(policy, "session")) {
-        push(
-            6,
-            harness_glyph(harness),
-            session_state_color(harness, state),
-            2,
-        );
+    if let Some((harness, state)) = session.as_ref().filter(|_| shows(policy, "session")) {
+        push(6, harness_glyph(harness), session_color(harness, state), 2);
     }
     if let Some(pr) = row.pr.as_ref().filter(|pr| pr.number.is_some()) {
         if shows(policy, "review_bot")
@@ -848,7 +874,7 @@ fn rebase_glyph(row: &BoardRow, policy: &DisplayPolicy) -> Option<&'static str> 
         return None;
     }
     let session = row_session_activity(row, policy);
-    rebase_badge(row, session.map(|(_, state)| state)).map(|badge| badge.glyph)
+    rebase_badge(row, session.as_ref().map(|(_, state)| state)).map(|badge| badge.glyph)
 }
 
 /// Cells the cluster occupies including its two-cell lead gap; zero when
@@ -962,9 +988,14 @@ mod tests {
             ..Default::default()
         });
         assert!(active_session(&row, &policy).is_none());
+        let activity = |row: &BoardRow| {
+            row_session_activity(row, &policy)
+                .map(|(harness, state)| (harness.to_owned(), state.list_state()))
+        };
+        use wt_core::session_state::ListState;
         assert_eq!(
-            row_session_activity(&row, &policy),
-            Some(("Codex", "working"))
+            activity(&row),
+            Some(("Codex".to_owned(), ListState::Working))
         );
         assert!(
             cluster(&row, &policy)
@@ -980,14 +1011,14 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            row_session_activity(&row, &policy),
-            Some(("Codex", "unknown")),
+            activity(&row),
+            Some(("Codex".to_owned(), ListState::Unknown)),
             "another harness cannot supply the primary slot's state"
         );
         row.sessions[0].live = true;
         assert_eq!(
-            row_session_activity(&row, &policy),
-            Some(("Codex", "asking"))
+            activity(&row),
+            Some(("Codex".to_owned(), ListState::AwaitingUser))
         );
     }
 
@@ -1361,14 +1392,21 @@ mod tests {
             rebase_badge(&conflicted, None),
             Some(badge(glyphs::CONFLICT, theme::ERR))
         );
-        assert_eq!(
-            rebase_badge(&conflicted, Some("working")),
-            Some(badge(glyphs::RESTACK, theme::WARN))
-        );
-        assert_eq!(
-            rebase_badge(&conflicted, Some("idle")),
-            Some(badge(glyphs::CONFLICT, theme::ERR))
-        );
+        let state = |word| crate::session_state::legacy(Some(word), true, true, 0);
+        for engaged in ["working", "polling", "asking"] {
+            assert_eq!(
+                rebase_badge(&conflicted, Some(&state(engaged))),
+                Some(badge(glyphs::RESTACK, theme::WARN)),
+                "{engaged}"
+            );
+        }
+        for quiet in ["waiting", "idle"] {
+            assert_eq!(
+                rebase_badge(&conflicted, Some(&state(quiet))),
+                Some(badge(glyphs::CONFLICT, theme::ERR)),
+                "{quiet}"
+            );
+        }
     }
 
     #[test]
@@ -1535,5 +1573,40 @@ mod tests {
         };
         assert_eq!(pr_slot_badge(&pr).glyph, glyphs::MERGE_QUEUE);
         assert_eq!(pr_state_badge(&pr).glyph, glyphs::PR_OPEN);
+    }
+
+    /// One hue per list state, the decided palette, for every harness: only
+    /// working and finished wear the harness's own pair.
+    #[test]
+    fn each_session_state_wears_its_palette_colour_for_every_harness() {
+        use wt_core::session_state::ListState;
+        for (harness, active, brand) in [
+            ("Claude", theme::ACCENT, theme::CLAUDE),
+            ("Codex", theme::CODEX_ALT, theme::CODEX),
+            ("Pi", theme::PI_ALT, theme::PI),
+            ("OpenCode", theme::OPENCODE_ALT, theme::OPENCODE),
+        ] {
+            for (state, meaning) in crate::session_state::legend() {
+                let expected = match state.list_state() {
+                    ListState::Working => active,
+                    ListState::Finished => brand,
+                    ListState::AwaitingUser => theme::INFO,
+                    ListState::Pending => theme::TEAL,
+                    ListState::Errored => theme::WARN,
+                    ListState::Starting => theme::FG_MID,
+                    ListState::Unknown => theme::ACCENT_ALT,
+                    ListState::Exited { mid_turn: true } => theme::ERR,
+                    ListState::Exited { mid_turn: false } => theme::FG_DIM,
+                };
+                assert_eq!(
+                    session_color(harness, &state),
+                    expected,
+                    "{harness}: {meaning}"
+                );
+            }
+        }
+        // Claude Code's `shell` is background work after the turn: teal, the
+        // colour of what will wake by itself.
+        assert_eq!(session_state_color("Claude", "polling"), theme::TEAL);
     }
 }

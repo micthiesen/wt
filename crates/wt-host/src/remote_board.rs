@@ -892,6 +892,7 @@ mod tests {
             last_active_ms: None,
             attached: false,
             live_status: false,
+            session_state: None,
         };
         let harness = wt_tui::SessionTarget::Harness;
         let manager = wt_tui::SessionTarget::Manager;
