@@ -240,5 +240,7 @@ section and history. Then `wt status working`, commit,
 `git push -u origin HEAD`, open the PR and run this loop. Never create the
 next branch in place or reset the merged branch onto the base by hand: wt
 refuses a PR from a branch it did not record, and after a reset the merged PR
-stays attached and the row can read as landed. Work that must stack on this PR
-before it merges goes to a new worktree (`handoff`), never a second PR here.
+stays attached and the row can read as landed. A fix for a check that failed
+after the merge starts here the same way; the check stays owed until it passes
+on a deploy with the fix. Work that must stack on this PR before it merges
+goes to a new worktree (`handoff`), never a second PR here.

@@ -174,7 +174,9 @@ tracker's title, or the bare id if the tracker has none. With neither it exits
 2 and changes nothing. This is the one write that replaces a person's title.
 
 The slug, directory, sessions, section, status history and any owed
-`--verify-in-*` steps stay with the worktree; only the branch changes.
+`--verify-in-*` steps stay with the worktree; only the branch changes. A
+review stamp, earned or pending, is cleared (`cleared the <skill> stamp`): it
+vouched for the landed work.
 Each check still owed, and not already marked by an earlier `wt next`, is
 marked as the landed work's and listed (`still owed for #<n>, the <stage>
 check: ...`), so the next PR's check

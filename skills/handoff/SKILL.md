@@ -15,8 +15,9 @@ user_invocable: true
 Move one well-defined follow-up into a fresh worktree and start its agent. That
 agent runs the `start` skill: it reads `prompt.txt`, deletes it, and owns the
 task through testing and status. This is also the route for a follow-up PR
-that must wait or stack on the current one: a worktree carries one PR, so
-never open the second from another branch here.
+needed before the current one merges: a worktree carries one PR, so never
+open the second from another branch here. After the merge, the same thread
+continues in its own worktree with `wt next`, not a handoff.
 
 An explicit request with a clear task authorizes creating one worktree and
 starting its agent. Ask one short question only when the task or its base is

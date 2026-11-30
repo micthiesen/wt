@@ -160,6 +160,21 @@ impl Store {
         })
     }
 
+    /// Forget the worktree's stamp and any pending one, keeping its status:
+    /// the work they were for has landed and the worktree moves on (`wt next`).
+    /// Returns the stamp it carried.
+    pub fn clear_stamp(&mut self, slug: &str) -> Result<Option<Stamp>, StoreError> {
+        self.mutate_wt_state(|state| {
+            let earned = stored_stamp(state, slug);
+            let pending = clear_pending(state, slug);
+            let removed = slug_object(state, slug)
+                .and_then(|entry| entry.get_mut("work"))
+                .and_then(Value::as_object_mut)
+                .is_some_and(|work| work.remove(STAMP_KEY).is_some());
+            Ok((earned, pending || removed))
+        })
+    }
+
     /// Stamp the worktree now, at `sha`, in place of any stamp it has. A
     /// worktree with no status has nothing to carry a stamp: it is left
     /// pending, for its next status to earn, and `None` comes back.

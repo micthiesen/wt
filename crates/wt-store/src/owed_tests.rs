@@ -1482,7 +1482,22 @@ fn a_stamp_is_earned_by_the_status_that_ends_the_round_and_then_stays() {
             .is_none()
     );
 
+    // Moving on to the next PR clears both and keeps the status.
+    store.set_pending_stamp("one", "check", None).unwrap();
+    assert_eq!(
+        store.clear_stamp("one").unwrap().unwrap().skill,
+        "fable-review"
+    );
+    assert_eq!(stamp(&mut store), None);
+    assert_eq!(pending(&mut store), None);
+    assert!(store.read_wt_state().unwrap()["slugs"]["one"]["work"].is_object());
+    assert_eq!(store.clear_stamp("one").unwrap(), None);
+
     // Clearing the status clears the stamp, and one not yet earned.
+    store
+        .stamp_now("one", "fable-review", Some("fff"), None)
+        .unwrap()
+        .unwrap();
     store.set_pending_stamp("one", "check", None).unwrap();
     store.clear_slug_work_status("one", None).unwrap();
     assert_eq!(stamp(&mut store), None);

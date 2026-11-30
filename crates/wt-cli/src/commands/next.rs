@@ -340,6 +340,25 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
         );
         return Ok(1);
     }
+    // As `wt new` does: a bare `gh pr create` otherwise targets the
+    // repository's default branch, which need not be this trunk.
+    let merge_base_key = format!("branch.{branch}.gh-merge-base");
+    let merge_base_note = match run_git(
+        ctx,
+        &path,
+        ["config", merge_base_key.as_str(), trunk.as_str()],
+    )
+    .await
+    {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(output.stderr_text().trim().to_owned()),
+        Err(error) => Some(format!("{error:#}")),
+    }
+    .map(|error| {
+        format!(
+            "  warning: {merge_base_key} was not set ({error}); pass --base {trunk} to gh pr create"
+        )
+    });
     // The worktree is for the new branch now; the landed one was left on
     // purpose and is not one of its other branches.
     let record = (slug.clone(), branch.clone());
@@ -350,6 +369,22 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
     {
         eprintln!("warning: {branch} was not recorded as {slug}'s branch ({error:#})");
     }
+    // A review stamp vouches for the landed work, not the next PR's.
+    let write_slug = slug.clone();
+    let stamp_note = match ctx
+        .database
+        .call(move |store| Ok(store.clear_stamp(&write_slug)?))
+        .await
+    {
+        Ok(Some(stamp)) => Some(format!(
+            "  cleared the {} stamp: it was for the landed work",
+            stamp.skill
+        )),
+        Ok(None) => None,
+        Err(error) => Some(format!(
+            "  warning: the review stamp was not cleared ({error:#}); `wt status --clear` removes it"
+        )),
+    };
     // A check still owed belongs to the work being left: mark it, so the
     // next pull request's check cannot replace it unseen.
     let mut left_notes = Vec::new();
@@ -434,6 +469,12 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
     }
     println!("{title_note}");
     if let Some(note) = issue_note {
+        println!("{note}");
+    }
+    if let Some(note) = stamp_note {
+        println!("{note}");
+    }
+    if let Some(note) = merge_base_note {
         println!("{note}");
     }
     for note in left_notes {

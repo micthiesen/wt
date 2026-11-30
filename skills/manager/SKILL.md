@@ -33,7 +33,9 @@ message is about; a row you notice in passing is not a reason to act on it.
   worktree, a draft "on top" included. A follow-up that must wait or stack
   gets its own worktree with a brief:
   `wt new <slug> --base <branch> --brief <file> --start`, gated with
-  `--blocked-on` and `--until` (below) when it must not merge yet.
+  `--blocked-on` and `--until` (below) when it must not merge yet. After a
+  PR merged, more work on the same thread, a fix for a check that failed
+  after the merge included, is `wt next` in that worktree, not a new one.
 - **Never stop another worktree's dev server** or remove a worktree that still
   owes anything (`wt owed --slug <slug>`).
 

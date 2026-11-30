@@ -6,9 +6,9 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
   lists the states): `working` when work begins, `review` when review begins.
 - Set the title on purpose: `wt title "<outcome>"` when work begins and again if
   the outcome changes (sentence case, about the PR title). A person's is final.
-- One worktree, one branch, one PR; wt refuses a `gh pr create` from another
-  branch. Next PR after the merge: `wt next --title "<outcome>"`; one that must
-  wait or stack: `wt new <slug> --base <this branch>` (the `handoff` skill).
+- One worktree, one PR. More work: commit it here unless it must land alone. Its
+  own PR before this merges: `wt new <slug> [--base <this branch>]` (`handoff`);
+  after the merge: `wt next --title "<outcome>"`, also to fix a failed check.
 - Testing is yours: `needs-testing` means you owe verification, not the human.
 - `needs-human` is only for an action outside the repository with no defensible
   default (interactive auth, a human-only call). Keep doing independent work.

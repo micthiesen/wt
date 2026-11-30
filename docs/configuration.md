@@ -344,7 +344,7 @@ whose state is not `working` or `review` earns it, at the HEAD of that
 assertion, so a round that is interrupted never stamps. A stamped row's
 status marker is a star, solid while HEAD is the stamped commit and hollow
 once it has moved (`✦` and `✧` in CLI output). The stamp stays when the head moves or the status is asserted
-again; a new round replaces it and `wt status --clear` removes it.
+again; a new round replaces it, and `wt status --clear` and `wt next` remove it.
 [`wt mark --stamp <name>`](cli.md#wt-mark-text---slug-slug--wt-mark---claude-hook)
 stamps by hand.
 

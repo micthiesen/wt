@@ -118,11 +118,14 @@ wt archive <slug> / wt restore <slug>  # file a row under Archived, or return it
   for, cannot be removed until that branch has its own worktree
   (`wt new <branch>` adopts an existing branch). `wt status --json`,
   `wt ls --json` and `wt fleet` list such branches as `other_prs`.
-- **The next PR.** After this one merged, run `wt next --title "<outcome>"`
-  there instead of a new worktree or a hand reset, then push as below.
-  `--issue <ID>` alone takes the tracker's title. A follow-up that must wait
-  or stack on this PR is a new worktree, `wt new <slug> --base <this branch>`
-  (the `handoff` skill writes its brief and starts its agent). When it must
+- **More work.** Commit it to this PR unless it must land as its own. Before
+  this PR merges, its own PR is a new worktree, `wt new <slug>`, with
+  `--base <this branch>` only when it needs this branch's commits (the
+  `handoff` skill writes its brief and starts its agent). After the merge, run
+  `wt next --title "<outcome>"` here instead of a new worktree or a hand reset,
+  then push as below; a fix for a check that failed after the merge goes there
+  too, the check kept owed until it passes on a deploy with the fix.
+  `--issue <ID>` alone takes the tracker's title. When a new worktree must
   not merge yet, such as a removal that waits a release, gate it there:
   `wt status <state> --blocked-on "<gate>" --until <condition>`. A status
   change keeps a merge gate; `--unblock`, its `--until` watch, `verified` or
