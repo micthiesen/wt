@@ -57,8 +57,6 @@ pub struct WorktreeSnapshot {
     pub branch: String,
     pub base: String,
     pub path: String,
-    pub stage: String,
-    pub deployed: bool,
     pub exists: bool,
     pub status: WorktreeStatus,
     #[serde(deserialize_with = "required_nullable")]
@@ -1256,7 +1254,7 @@ mod tests {
     #[test]
     fn parses_strict_snapshot_and_accepts_login_banner() {
         let raw = r#"banner
-{"protocol":3,"worktrees":[{"slug":"one","branch":"a/one","base":"main","path":"/tmp/one","stage":"one","deployed":false,"exists":true,"status":{"kind":"clean","label":"clean"},"dev":null,"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":1,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":null}]}
+{"protocol":3,"worktrees":[{"slug":"one","branch":"a/one","base":"main","path":"/tmp/one","exists":true,"status":{"kind":"clean","label":"clean"},"dev":null,"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":1,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":null}]}
 "#;
         let parsed = parse_worker_snapshot(raw).unwrap();
         assert_eq!(parsed.worktrees.len(), 1);
@@ -1274,9 +1272,9 @@ mod tests {
         );
         let future_field = r#"{"protocol":3,"worktrees":[],"newField":true}"#;
         assert!(parse_worker_snapshot(future_field).is_ok());
-        let missing_nullable = r#"{"protocol":3,"worktrees":[{"slug":"x","branch":"x","base":"main","path":"/tmp/x","stage":"x","deployed":false,"exists":true,"status":{"kind":"clean","label":"clean"},"dev":{"running":false,"starting":false,"crashed":false,"url":null,"since":null,"waiting":null,"rebasedSince":null,"restarts":null},"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":null,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":null}]}"#;
+        let missing_nullable = r#"{"protocol":3,"worktrees":[{"slug":"x","branch":"x","base":"main","path":"/tmp/x","exists":true,"status":{"kind":"clean","label":"clean"},"dev":{"running":false,"starting":false,"crashed":false,"url":null,"since":null,"waiting":null,"rebasedSince":null,"restarts":null},"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":null,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":null}]}"#;
         assert!(parse_worker_snapshot(missing_nullable).is_err());
-        let invalid_work = r#"{"protocol":3,"worktrees":[{"slug":"x","branch":"x","base":"main","path":"/tmp/x","stage":"x","deployed":false,"exists":true,"status":{"kind":"clean","label":"clean"},"dev":null,"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":null,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":{"bad":true}}]}"#;
+        let invalid_work = r#"{"protocol":3,"worktrees":[{"slug":"x","branch":"x","base":"main","path":"/tmp/x","exists":true,"status":{"kind":"clean","label":"clean"},"dev":null,"dirty":false,"unpushed":0,"pushed":true,"aheadOfBase":null,"issueId":null,"issueUrl":null,"githubIssue":null,"githubIssueUrl":null,"work":{"bad":true}}]}"#;
         assert!(
             parse_worker_snapshot(invalid_work)
                 .unwrap_err()

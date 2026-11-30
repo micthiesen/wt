@@ -50,7 +50,7 @@ async fn validate(
     else {
         bail!("selected worktree is no longer visible; refresh and try again")
     };
-    if row_view.archived || row_view.host.is_some() {
+    if row_view.removal.is_some() || row_view.host.is_some() {
         bail!("restack requires a live local worktree")
     }
     let rows = context.repository.inventory(&context.cancellation).await?;
@@ -90,16 +90,16 @@ async fn validate(
 
     let state = context
         .database
-        .call(|store| Ok((store.read_wt_state()?, store.read_archived_keys()?)))
+        .call(|store| Ok(store.read_wt_state()?))
         .await?;
-    if state.1.contains(row.target.slug()) {
+    if state["removals"].get(key).is_some() {
         bail!(
             "{} is being cleaned up; not starting a restack",
             row.target.slug()
         )
     }
     let plan =
-        crate::lifecycle_ops::plan_with_facts(context, vec![row.clone()], &state.0, github, None)
+        crate::lifecycle_ops::plan_with_facts(context, vec![row.clone()], &state, github, None)
             .await?;
     if plan
         .rows
@@ -783,11 +783,12 @@ async fn handoff(context: &AppContext, branch: &str, found: &Found<'_>) -> Resul
         bail!("the failing local worktree is no longer present")
     };
     let slug = record.target.slug();
-    let archived = context
+    let state = context
         .database
-        .call(|store| Ok(store.read_archived_keys()?))
+        .call(|store| Ok(store.read_wt_state()?))
         .await?;
-    if archived.contains(slug) || !std::path::Path::new(&record.target.path).is_dir() {
+    if state["removals"].get(slug).is_some() || !std::path::Path::new(&record.target.path).is_dir()
+    {
         bail!("the failing worktree is gone or being cleaned")
     }
     let lock = FileLock::try_acquire(

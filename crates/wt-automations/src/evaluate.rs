@@ -271,7 +271,7 @@ fn evaluate_own_checks(
     let rule = check_rule(context.check_settle_seconds);
     let mut fires = Vec::new();
     for row in rows {
-        if row.archived || context.pauses.slugs.contains(&row.slug) {
+        if row.removing || context.pauses.slugs.contains(&row.slug) {
             continue;
         }
         // A rule that tells the person or the manager, or whose action does
@@ -322,7 +322,7 @@ fn evaluate_watches(
             .any(|(action, _)| *action == WatchAction::Unblock);
         let owner = rows
             .iter()
-            .find(|row| row.slug == watch.slug && !row.archived);
+            .find(|row| row.slug == watch.slug && !row.removing);
         for (action, text) in &watch.actions {
             let wake = *action == WatchAction::Wake;
             if wake && (owes_unblock || owner.is_none()) {
@@ -511,7 +511,7 @@ pub fn fire_identity(fire: &AutomationFire) -> String {
 }
 
 pub fn eligible(row: &AutomationRow, context: &AutomationEvalContext) -> bool {
-    !row.archived && !row.busy && !context.pauses.slugs.contains(&row.slug)
+    !row.removing && !row.busy && !context.pauses.slugs.contains(&row.slug)
 }
 
 fn evaluate_row(
@@ -982,7 +982,7 @@ fn evaluate_stack(
             {
                 None if parent.slug.is_none() => external_gone.push(parent.branch.clone()),
                 Some(parent_row)
-                    if !parent_row.archived
+                    if !parent_row.removing
                         && !parent_row.busy
                         && !context.pauses.slugs.contains(&parent_row.slug)
                         && parent_row.clean_candidate =>
@@ -1146,7 +1146,7 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
 
 /// One fire per pending event. An event about an artifact a live worktree
 /// recorded as its guide goes to that worktree; it waits while the worktree
-/// is paused, archived or busy. Any other event goes to the manager.
+/// is paused, being removed or busy. Any other event goes to the manager.
 fn evaluate_mcp(
     rule: &AutomationDef,
     rows: &[AutomationRow],
@@ -1780,13 +1780,13 @@ mod tests {
         context.unmet_requirements.clear();
         context.actions.clear();
 
-        // A paused or archived worktree is not prompted.
+        // A paused worktree, or one being removed, is not prompted.
         context.pauses.slugs.insert("feature-1".into());
         assert!(own_checks(&[], std::slice::from_ref(&row), &context).is_empty());
         context.pauses.slugs.clear();
-        row.archived = true;
+        row.removing = true;
         assert!(own_checks(&[], std::slice::from_ref(&row), &context).is_empty());
-        row.archived = false;
+        row.removing = false;
         // A later worktree of the same name owes its own check.
         let first = own_checks(&[], std::slice::from_ref(&row), &context)[0]
             .fire_keys
@@ -2912,12 +2912,12 @@ mod tests {
         let fires = evaluate(&[], std::slice::from_ref(&live), &context);
         assert_eq!(fires[1].fire_keys, ["wt.watch:aaaaaa:wake"]);
         assert_eq!(fires[1].quiesce_slugs, ["one"]);
-        let archived = AutomationRow {
-            archived: true,
+        let removing = AutomationRow {
+            removing: true,
             ..live.clone()
         };
         assert!(
-            !seen(&evaluate(&[], &[archived], &context))
+            !seen(&evaluate(&[], &[removing], &context))
                 .contains(&"wt.watch:aaaaaa:wake".to_owned())
         );
 

@@ -800,7 +800,7 @@ impl GithubLane {
         let Some(state) = self.metadata.confirmed() else {
             return Ok(None);
         };
-        let branches = inventory_branches(&inventory, &state.0);
+        let branches = inventory_branches(&inventory, &state);
         if !self.enabled || branches.is_empty() {
             let mut clock = self.clock();
             if clock.published.as_ref() == Some(&branches) {
@@ -827,7 +827,7 @@ impl GithubLane {
                 }
             }
             BranchRead::Read(named) => {
-                let rows = rows_showing(&inventory, &state.0, &named);
+                let rows = rows_showing(&inventory, &state, &named);
                 let read = self.read_branches(named, rows, now, cancel).await;
                 // This fetch read the named branches only: what was asked
                 // of every branch with them is asked again.
@@ -1059,7 +1059,7 @@ fn spawn_github_driver(
             let (Some(inventory), Some(state)) = (git.confirmed(), metadata.confirmed()) else {
                 continue;
             };
-            let next = inventory_branches(&inventory, &state.0);
+            let next = inventory_branches(&inventory, &state);
             if previous.as_ref() != Some(&next) {
                 previous = Some(next);
                 github.refresh();
@@ -1155,7 +1155,7 @@ fn spawn_other_branch_recorder(
                 .map(|snapshot| &snapshot.worktree)
                 .filter(|row| {
                     !row.is_main
-                        && wt_core::stored_other_branches(&state.0["slugs"][row.target.slug()])
+                        && wt_core::stored_other_branches(&state["slugs"][row.target.slug()])
                             .iter()
                             .any(|other| data.covered_branches.contains(&other.branch))
                 })
@@ -1167,7 +1167,7 @@ fn spawn_other_branch_recorder(
             wt_ops::other_branches::observe(
                 &context,
                 &rows,
-                &state.0,
+                &state,
                 Some(&data),
                 wt_ops::other_branches::Ask::Nothing,
             )
@@ -1200,7 +1200,7 @@ mod tests {
     }
 
     fn worktree(slug: &str, branch: &str, is_main: bool) -> WorktreeSnapshot {
-        let target = wt_core::local_worktree_target(slug, branch, format!("/tmp/{slug}"), "");
+        let target = wt_core::local_worktree_target(slug, branch, format!("/tmp/{slug}"));
         WorktreeSnapshot {
             worktree: wt_vcs::WorktreeRecord {
                 target,
@@ -1255,10 +1255,7 @@ mod tests {
                 .is_none()
         );
         metadata_publisher.publish_live(
-            (
-                serde_json::json!({"slugs": {"one": {"otherBranches": {"feature/extra": {}}}}}),
-                Default::default(),
-            ),
+            serde_json::json!({"slugs": {"one": {"otherBranches": {"feature/extra": {}}}}}),
             Stamp::now(),
         );
         let fetched = lane

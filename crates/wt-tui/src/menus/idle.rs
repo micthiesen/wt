@@ -47,7 +47,7 @@ pub enum Idleness {
 }
 
 /// Whether an entry is a live worktree agent session `C` and `S` read.
-pub(super) fn eligible(entry: &SessionMenuEntry) -> bool {
+pub(crate) fn eligible(entry: &SessionMenuEntry) -> bool {
     let selection = &entry.selection;
     entry.is_live
         && selection.live_slot.is_some()

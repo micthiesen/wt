@@ -16,7 +16,6 @@ use wt_core::{ChainMember, WorkStatusRecord, build_stack_index};
 use wt_github::{GithubData, PrChecks, PrReview};
 use wt_platform::lock::FileLock;
 use wt_runtime::Confirmed;
-use wt_tui::Board;
 use wt_vcs::{WorktreeRecord, WorktreeSnapshot};
 
 use crate::{
@@ -93,8 +92,6 @@ pub struct AutomationInputs<'a> {
     pub discoveries: Option<&'a Confirmed<SessionDiscoveries>>,
     pub inventory: Option<&'a Confirmed<SessionInventory>>,
     pub activity: Option<&'a SessionActivitySnapshot>,
-    /// Display board, used only for the presentation-level `deployed` hint.
-    pub board: Option<&'a Board>,
     pub last_edit_at_ms: &'a BTreeMap<String, i64>,
     pub rules: &'a [AutomationDef],
     pub lifecycle: &'a BTreeMap<String, LifecycleFacts>,
@@ -130,7 +127,7 @@ pub async fn lifecycle_facts(
     let (Some(snapshots), Some(metadata)) = (git, metadata) else {
         return Ok(PreparedLifecycleFacts::default());
     };
-    let (state, _) = &**metadata;
+    let state = &**metadata;
     // Without such a rule, only the worktrees a pending watch depends on
     // are worth the Git calls.
     let watched = wt_ops::lifecycle_ops::watch_wants(state);
@@ -229,7 +226,7 @@ pub async fn prepare(
     let Some(metadata) = input.metadata else {
         return Ok(PreparedAutomationFacts::default());
     };
-    let (state, archived_keys) = &**metadata;
+    let state = &**metadata;
     // A failed, stale or restored GitHub source is never allowed to prove a
     // PR merge.
     let github_fresh = input.github.is_some();
@@ -401,7 +398,9 @@ pub async fn prepare(
         let row = AutomationRow {
             slug: slug.clone(),
             branch: branch.clone(),
-            archived: archived_keys.contains(&wt_core::worktree_target_key(&record.target)),
+            removing: state["removals"]
+                .get(wt_core::worktree_target_key(&record.target))
+                .is_some(),
             busy: locked,
             created_at: stored["createdAt"].as_str().map(str::to_owned),
             local_merged,
@@ -476,7 +475,6 @@ pub async fn prepare(
         &ctx.config.actions,
         ctx.config.issue_tracker.as_ref(),
         &rows,
-        input.board,
         github_fresh,
         &github_covered_branches,
     );
@@ -497,11 +495,6 @@ pub async fn prepare(
                     .find(|record| record.target.slug() == row.slug)
                     .map(|record| record.target.path.clone())
                     .unwrap_or_default();
-                let stage = records
-                    .iter()
-                    .find(|record| record.target.slug() == row.slug)
-                    .map(|record| record.target.stage.clone())
-                    .unwrap_or_default();
                 let vars = BTreeMap::from([
                     ("base".into(), base.to_owned()),
                     ("base_branch".into(), base.to_owned()),
@@ -509,7 +502,6 @@ pub async fn prepare(
                     ("slug".into(), row.slug.clone()),
                     ("cwd".into(), path),
                     ("issue_id".into(), row.issue_id.clone().unwrap_or_default()),
-                    ("stage".into(), stage),
                     ("skill_prefix".into(), primary_skill_prefix(ctx)),
                     (
                         "pr".into(),
@@ -564,16 +556,11 @@ pub async fn prepare(
     let requirements = fires
         .iter()
         .map(|fire| {
-            let deployed = input
-                .board
-                .and_then(|board| board.rows.iter().find(|row| row.slug == fire.slug))
-                .is_some_and(|row| row.stage_url.is_some());
             let result = requirement_state(
                 &ctx.config.actions,
                 ctx.config.issue_tracker.as_ref(),
                 fire,
                 &rows,
-                deployed,
                 github_fresh,
                 &github_covered_branches,
             );
@@ -732,13 +719,11 @@ fn latest_session_activity_ms(
         .max()
 }
 
-/// Refresh only row-backed action requirements when presentation deployment
-/// facts change. This avoids repeating lifecycle Git and GitHub probes for a
-/// board-only update.
+/// Decide the requirements of queued fires the last preparation did not
+/// cover, without repeating its lifecycle Git and GitHub probes.
 pub fn refresh_requirements(
     ctx: &AppContext,
     facts: &mut PreparedAutomationFacts,
-    board: Option<&Board>,
     queued: &[AutomationFire],
 ) {
     let mut fires = evaluate(&ctx.config.automations, &facts.rows, &facts.context);
@@ -755,9 +740,6 @@ pub fn refresh_requirements(
     facts.requirements = fires
         .iter()
         .map(|fire| {
-            let deployed = board
-                .and_then(|board| board.rows.iter().find(|row| row.slug == fire.slug))
-                .is_some_and(|row| row.stage_url.is_some());
             (
                 fire_identity(fire),
                 requirement_state(
@@ -765,7 +747,6 @@ pub fn refresh_requirements(
                     ctx.config.issue_tracker.as_ref(),
                     fire,
                     &facts.rows,
-                    deployed,
                     facts.github_fresh,
                     &facts.github_covered_branches,
                 ),
@@ -938,7 +919,6 @@ fn requirement_state(
     issue_tracker: Option<&wt_config::IssueTrackerConfig>,
     fire: &AutomationFire,
     rows: &[AutomationRow],
-    deployed: bool,
     github_confirmed: bool,
     github_covered_branches: &BTreeSet<String>,
 ) -> RequirementState {
@@ -991,7 +971,6 @@ fn requirement_state(
         definition,
         issue_tracker,
         row,
-        deployed,
         github_confirmed,
         github_covered_branches,
     );
@@ -1012,7 +991,6 @@ fn unmet_requirements(
     actions: &[wt_config::ActionDef],
     issue_tracker: Option<&wt_config::IssueTrackerConfig>,
     rows: &[AutomationRow],
-    board: Option<&wt_tui::Board>,
     github_fresh: bool,
     github_covered_branches: &BTreeSet<String>,
 ) -> BTreeSet<(String, String)> {
@@ -1026,14 +1004,10 @@ fn unmet_requirements(
         })
         .flat_map(|definition| {
             rows.iter().filter_map(|row| {
-                let deployed = board
-                    .and_then(|board| board.rows.iter().find(|shown| shown.slug == row.slug))
-                    .is_some_and(|shown| shown.stage_url.is_some());
                 let (unmet, pr_unknown) = row_requirements(
                     definition,
                     issue_tracker,
                     row,
-                    deployed,
                     github_fresh,
                     github_covered_branches,
                 );
@@ -1049,7 +1023,6 @@ fn row_requirements(
     definition: &wt_config::ActionDef,
     issue_tracker: Option<&wt_config::IssueTrackerConfig>,
     row: &AutomationRow,
-    deployed: bool,
     github_confirmed: bool,
     github_covered_branches: &BTreeSet<String>,
 ) -> (Option<String>, bool) {
@@ -1069,7 +1042,6 @@ fn row_requirements(
             }),
         },
         pr_number: row.pr.as_ref().map(|pr| pr.number.to_string()),
-        deployed,
     };
     // GitHub not yet confirming this row says nothing about its PR, so a
     // PR requirement waits for the next fetch instead of skipping the fire.
@@ -1302,14 +1274,14 @@ mod tests {
         ] {
             fire.rule.run = run.into();
             assert_eq!(
-                requirement_state(&[], None, &fire, &[], false, false, &BTreeSet::new()),
+                requirement_state(&[], None, &fire, &[], false, &BTreeSet::new()),
                 RequirementState::Ready,
                 "{run} must reach its own execution-time safety checks",
             );
         }
         fire.rule.run = "unknown-custom-action".into();
         assert!(matches!(
-            requirement_state(&[], None, &fire, &[], false, false, &BTreeSet::new()),
+            requirement_state(&[], None, &fire, &[], false, &BTreeSet::new()),
             RequirementState::FrozenUnmet(reason) if reason.contains("not configured")
         ));
 
@@ -1323,12 +1295,12 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(
-            requirement_state(&actions, None, &fire, &rows, false, false, &BTreeSet::new(),),
+            requirement_state(&actions, None, &fire, &rows, false, &BTreeSet::new(),),
             RequirementState::Waiting,
         );
         fire.frozen_vars = Some(BTreeMap::new());
         assert!(matches!(
-            requirement_state(&actions, None, &fire, &rows, false, false, &BTreeSet::new(),),
+            requirement_state(&actions, None, &fire, &rows, false, &BTreeSet::new(),),
             RequirementState::FrozenUnmet(_)
         ));
         // A merge seen before GitHub confirms the row's PR waits for it; the
@@ -1339,22 +1311,22 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(
-            requirement_state(&actions, None, &fire, &rows, false, false, &BTreeSet::new()),
+            requirement_state(&actions, None, &fire, &rows, false, &BTreeSet::new()),
             RequirementState::Waiting,
         );
         let covered = BTreeSet::from([rows[0].branch.clone()]);
         assert!(matches!(
-            requirement_state(&actions, None, &fire, &rows, false, true, &covered),
+            requirement_state(&actions, None, &fire, &rows, true, &covered),
             RequirementState::FrozenUnmet(_)
         ));
         // Once the worktree is gone, only a captured PR number lets it run.
         assert!(matches!(
-            requirement_state(&actions, None, &fire, &[], false, false, &BTreeSet::new()),
+            requirement_state(&actions, None, &fire, &[], false, &BTreeSet::new()),
             RequirementState::FrozenUnmet(_)
         ));
         fire.frozen_vars = Some(BTreeMap::from([("pr".into(), "3056".into())]));
         assert_eq!(
-            requirement_state(&actions, None, &fire, &[], false, false, &BTreeSet::new()),
+            requirement_state(&actions, None, &fire, &[], false, &BTreeSet::new()),
             RequirementState::Ready,
         );
     }
@@ -1376,7 +1348,7 @@ mod tests {
             rule(
                 "ready",
                 wt_config::AutomationTrigger::StatusReady,
-                "needs-deploy",
+                "needs-tracker",
             ),
         ];
         let action = |id: &str, requires: Vec<wt_config::RequireTag>| wt_config::ActionDef {
@@ -1387,7 +1359,7 @@ mod tests {
         let actions = [
             action("needs-pr", vec![wt_config::RequireTag::Pr]),
             action("no-requirements", Vec::new()),
-            action("needs-deploy", vec![wt_config::RequireTag::Deployed]),
+            action("needs-tracker", vec![wt_config::RequireTag::IssueTracker]),
         ];
         let row = |slug: &str, pr: bool| AutomationRow {
             slug: slug.into(),
@@ -1402,7 +1374,7 @@ mod tests {
         let rows = [row("with-pr", true), row("without-pr", false)];
         let covered: BTreeSet<String> = rows.iter().map(|row| row.branch.clone()).collect();
         let unmet = |fresh: bool, covered: &BTreeSet<String>| {
-            unmet_requirements(&automations, &actions, None, &rows, None, fresh, covered)
+            unmet_requirements(&automations, &actions, None, &rows, fresh, covered)
         };
         // GitHub confirms one row has no PR: only there does the rule's
         // action refuse, so only there wt's own wake prompts the session.
@@ -1453,9 +1425,9 @@ mod tests {
             check: None,
         };
         let mut facts = PreparedAutomationFacts::default();
-        refresh_requirements(&fixture.ctx, &mut facts, None, &[]);
+        refresh_requirements(&fixture.ctx, &mut facts, &[]);
         assert!(!facts.requirements.contains_key(&fire_identity(&fire)));
-        refresh_requirements(&fixture.ctx, &mut facts, None, std::slice::from_ref(&fire));
+        refresh_requirements(&fixture.ctx, &mut facts, std::slice::from_ref(&fire));
         assert_eq!(
             facts.requirements.get(&fire_identity(&fire)),
             Some(&RequirementState::Ready)
@@ -1497,13 +1469,13 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(
-            requirement_state(&actions, None, &fire, &[], false, false, &BTreeSet::new()),
+            requirement_state(&actions, None, &fire, &[], false, &BTreeSet::new()),
             RequirementState::Ready,
         );
         // A row requirement can never hold for the fleet: skip, do not wait.
         actions[0].requires = vec![wt_config::RequireTag::IssueTracker];
         assert!(matches!(
-            requirement_state(&actions, None, &fire, &[], false, false, &BTreeSet::new()),
+            requirement_state(&actions, None, &fire, &[], false, &BTreeSet::new()),
             RequirementState::FrozenUnmet(_)
         ));
     }
@@ -1575,7 +1547,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let metadata = Confirmed::for_test((state, BTreeSet::new()));
+        let metadata = Confirmed::for_test(state);
         let evidence = lifecycle_facts(
             ctx,
             Some(&git),
@@ -1631,7 +1603,6 @@ mod tests {
                 discoveries: None,
                 inventory: None,
                 activity: None,
-                board: None,
                 last_edit_at_ms: &edits,
                 rules: &ctx.config.automations,
                 lifecycle: &evidence.rows,
@@ -1654,7 +1625,7 @@ mod tests {
             .map(|snapshot| snapshot.worktree.clone())
             .collect();
         assert!(
-            wt_ops::lifecycle_ops::plan_with_facts(ctx, rows, &metadata.0, None, None)
+            wt_ops::lifecycle_ops::plan_with_facts(ctx, rows, &metadata, None, None)
                 .await
                 .is_err()
         );
@@ -1686,7 +1657,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let metadata = Confirmed::for_test((state, BTreeSet::new()));
+        let metadata = Confirmed::for_test(state);
         let (edits, no_evidence) = (BTreeMap::new(), BTreeMap::new());
         let prepared = prepare(
             ctx,
@@ -1699,7 +1670,6 @@ mod tests {
                 discoveries: None,
                 inventory: None,
                 activity: None,
-                board: None,
                 last_edit_at_ms: &edits,
                 rules: &ctx.config.automations,
                 lifecycle: &no_evidence,
@@ -1781,7 +1751,7 @@ mod tests {
         lifecycle_facts(
             ctx,
             Some(&Confirmed::for_test(snapshots)),
-            Some(&Confirmed::for_test((state, BTreeSet::new()))),
+            Some(&Confirmed::for_test(state)),
             None,
             &ctx.config.automations,
         )
@@ -1846,7 +1816,7 @@ mod tests {
             .await
             .unwrap();
         let git = Confirmed::for_test(snapshots.clone());
-        let metadata = Confirmed::for_test((state, BTreeSet::new()));
+        let metadata = Confirmed::for_test(state);
         let edits = BTreeMap::new();
         let fires = |fresh: Option<Confirmed<GithubData>>,
                      settled: Option<Confirmed<GithubData>>| {
@@ -1872,7 +1842,6 @@ mod tests {
                         discoveries: None,
                         inventory: None,
                         activity: None,
-                        board: None,
                         last_edit_at_ms: edits,
                         rules: &ctx.config.automations,
                         lifecycle: &evidence.rows,

@@ -197,7 +197,6 @@ pub(crate) fn begin_removal_entry(
     path: &str,
     branch: &str,
     landed: bool,
-    was_archived: bool,
 ) -> bool {
     let removals = object_mut(state, "removals");
     if removals
@@ -212,27 +211,21 @@ pub(crate) fn begin_removal_entry(
         .cloned()
         .unwrap_or_default();
     // A retry of a failed attempt keeps where the board drew the row
-    // before the first one. That attempt archived the row itself, so
-    // the archive set no longer says where it was, and a row drawn
-    // as landed stays there whatever this attempt can prove. Read
-    // before this attempt writes its own job id into the entry.
+    // before the first one: a row drawn as landed stays there whatever
+    // this attempt can prove. Read before this attempt writes its own job
+    // id into the entry.
     let retried = entry.contains_key("jobId");
     entry.insert("jobId".into(), json!(job_id));
     entry.insert("path".into(), json!(path));
     entry.insert("branch".into(), json!(branch));
-    let was_archived = if retried {
-        entry.get("wasArchived") == Some(&json!(true))
-    } else {
-        was_archived
-    };
     let landed = landed || (retried && entry.get("landed") == Some(&json!(true)));
     entry.insert("error".into(), Value::Null);
-    for (name, set) in [("landed", landed), ("wasArchived", was_archived)] {
-        if set {
-            entry.insert(name.into(), json!(true));
-        } else {
-            entry.remove(name);
-        }
+    // Written by builds that archived a row while removing it.
+    entry.remove("wasArchived");
+    if landed {
+        entry.insert("landed".into(), json!(true));
+    } else {
+        entry.remove("landed");
     }
     removals.insert(key.into(), Value::Object(entry));
     true
@@ -247,13 +240,13 @@ impl Store {
         path: &str,
         branch: &str,
     ) -> Result<bool, StoreError> {
-        self.begin_removal_of(key, job_id, path, branch, false, false)
+        self.begin_removal_of(key, job_id, path, branch, false)
     }
 
-    /// [`Self::begin_removal`], recording where the board drew the row: whether
-    /// its work had landed and whether it was archived. A removal archives
-    /// its row and deletes the checkout, and every Git fact with it, before
-    /// the row goes, so the board could not tell otherwise.
+    /// [`Self::begin_removal`], recording whether the row's work had landed,
+    /// which decides where the board draws it. A removal deletes the
+    /// checkout, and every Git fact with it, before the row goes, so the
+    /// board could not tell otherwise.
     pub fn begin_removal_of(
         &mut self,
         key: &str,
@@ -261,10 +254,9 @@ impl Store {
         path: &str,
         branch: &str,
         landed: bool,
-        was_archived: bool,
     ) -> Result<bool, StoreError> {
         self.mutate_wt_state(|state| {
-            let begun = begin_removal_entry(state, key, job_id, path, branch, landed, was_archived);
+            let begun = begin_removal_entry(state, key, job_id, path, branch, landed);
             Ok((begun, begun))
         })
     }
@@ -3214,7 +3206,7 @@ fn restate_anchors(state: &mut Value, drawn: &[&ShownUnit]) {
 
 /// `sequence` with the other rows of the section that have a stored order
 /// put where that order places them: rows filed in it that the caller was
-/// not shown, because the board draws them elsewhere (landed, archived) or
+/// not shown, because the board draws them elsewhere (landed) or
 /// they were filed since. Numbering the result keeps each of them on the
 /// side of every shown unit it was on.
 fn with_unlisted(

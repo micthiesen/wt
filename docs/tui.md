@@ -25,8 +25,7 @@ running, dirty, rebase or conflict, deploy, AI session
 state, review bot, review decision, PR state or merge-queue position, and CI
 checks. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
-Archived rows render dimmed. Review requests and the archive sit at the bottom
-of the list. The cursor keeps three rows of context while scrolling and the
+Review requests sit at the bottom of the list. The cursor keeps three rows of context while scrolling and the
 list border carries a scrollbar when rows overflow. When the board changes on
 its own (a refresh adds, removes or moves rows), the cursor's row stays on the
 same screen line, and a viewport scrolled with the wheel keeps its top row.
@@ -57,24 +56,25 @@ Sections are explicit: one lasts from creation (`l n`) until you delete it with
 alone. That rule is the section's cursor stop, so an empty section
 can be renamed, deleted, moved with `J`/`K`, or filled (`n` creates into it).
 Deleting a section that still has worktrees asks first and moves them to the
-Inbox. The Inbox and the archive appear only when they have rows.
+Inbox. The Inbox and the Landed block appear only when they have rows.
 
 Sections fold with `Tab`. Only folded and empty sections are cursor stops; an
 expanded section is just its rows. A folded header reads `[×NN] Name` with a
 right-aligned count of each marker its rows wear, most urgent first, so it
 shows exactly the glyphs you would see expanded (dim markers such as todo,
-finished and archived are left out), plus conflicts and failing checks. Selecting it shows the
-[section's pane](#a-section-headers-pane) in the details pane. `[ui].sort = "status"` orders rows by work status; manual section
-placement remains separate. Within a section, rows without a manual order sort
-first, and the rows of a stack drawn in the same section sort as one unit,
+finished and being removed are left out), plus conflicts and failing checks. Selecting it shows the
+[section's pane](#a-section-headers-pane) in the details pane. Rows in a
+section are ordered by work-status urgency (`ready`, `needs-human`,
+`needs-testing`, `review`, `working`, statusless, `todo`, then merged or gone
+last), with the manual order as the tie-break; manual section placement
+remains separate. Within a status, rows without a manual order sort first, and the rows of a stack drawn in the same section sort as one unit,
 placed by the shallowest of them. A stack member
 whose own work has landed is drawn as a single row and its children as roots,
 so moving a merged head (`l`, `J`/`K`) moves only that row.
 
-With `[ui] owed_sections = true` (off by default) every landed, unarchived
-local row is drawn in one derived block, **Landed**, instead of its section.
-The block sits after the manual sections and the Inbox and before the
-archive, is hidden while empty, and folds like a section. Its header counts its rows by where they stand, leaving out a count
+Every landed local row is drawn in one derived block, **Landed**, instead of
+its section. The block sits after the manual sections and the Inbox, is
+hidden while empty, and folds like a section. Its header counts its rows by where they stand, leaving out a count
 of zero, open or folded; only `N due` is coloured, as its rows' own `due`
 labels are (red once anything is overdue). Folded, the name is on the left
 and the counts are at the right edge (`[×29] Landed      3 due · 24 waiting ·
@@ -115,10 +115,10 @@ and the glyph cluster outrank the title: a long title is cut with an
 ellipsis to make room for them, and the label goes only in a pane too narrow
 for it and eight cells of title.
 
-With the option on there is no **Removing** section. A row being removed
-stays where it was drawn: in the Landed block, in its own section, or in
-Archived if it was archived before the removal. Its title is struck through
-while the removal runs. In the Landed block its label says `checking removal`
+A row being removed stays where it was drawn, in the Landed block or in its
+own section; there is no separate group for removals. Its title is struck
+through while the removal runs, and stays struck through if the removal
+fails. In the Landed block its label says `checking removal`
 until the worker has recorded the removal, then `removing`, or `removal
 failed` in the error colour, in place of what the row waited for, and the
 header stops counting the row.
@@ -186,9 +186,8 @@ keys add `c cleans up` while a row owes nothing.
 
 The block cannot be renamed, deleted or used as a move target, and a row in
 it cannot be moved or reordered: the notice reads `Landed is derived from
-what landed rows owe; set [ui] owed_sections = false to file rows by hand`.
-The row's stored section is untouched, so turning the option off restores
-the layout. A section whose rows are all drawn in the block keeps its
+what landed rows owe; its rows cannot be moved by hand`. The row's stored
+section is untouched. A section whose rows are all drawn in the block keeps its
 header, which says so: `Shipped · 1 landed, shown below`.
 
 The details pane's border names the slug. One blank row always separates the
@@ -237,17 +236,13 @@ Creation uses the section where the name prompt opened, including Inbox.
 The new row appears below the selected row or stack. A folded section opens
 and receives the new row at the top. This position is stored on the controller,
 including for a remote checkout. An unstarted row keeps this position across
-restarts. Under status sorting, its work status takes precedence once
-assigned. Until then the row keeps its place behind the row it was created
-after through `J`/`K` presses, its own and its neighbours', and takes a
-stored order only when it crosses into another section. Under manual sorting
-the first reorder in a section stores an order for every row drawn there, in
-the order drawn, so rows still at their creation position stay where they
-are. A new row also keeps its drawn place when the row it was created after
-is moved, archived, lands, is being removed or is gone, and removing a row
-does not change the order of the rows that remain in its section. A row created
-after a remote row keeps its place under manual sorting when the remote row
-goes. One limit under status sorting: when the followed row moved to another
+restarts. Its work status takes precedence once assigned. Until then the
+row keeps its place behind the row it was created after through `J`/`K`
+presses, its own and its neighbours', and takes a stored order only when it
+crosses into another section. A new row also keeps its drawn place when the
+row it was created after is moved, lands, is being removed or is gone, and
+removing a row does not change the order of the rows that remain in its
+section. One limit: when the followed row moved to another
 section, or was a remote row that is gone, the new row is placed by that
 row's stored order, which need not be where it was drawn; it does not jump
 to the top. Deleting a section moves its rows
@@ -266,15 +261,15 @@ hourglass until that action ends, whatever its outcome. Its details git line
 reads `waiting to install` while the install is queued for one of the three
 install slots, then `installing dependencies`. A removal request
 keeps the row in place with a dim gray, struck-through name while safety
-checks run. When the worker accepts removal, the row moves to **Removing**, directly
-above **Archived**, and file cleanup continues in the background. With
-`[ui] owed_sections` there is no Removing section and the row stays where it
-is drawn ([the Landed block](#the-landed-blocks-pane) describes its label);
-what follows about Removing rows applies to such a row in place. Active
+checks run. When the worker accepts removal, the row stays where it is drawn,
+still struck through, and file cleanup continues in the background
+([the Landed block](#the-landed-blocks-pane) describes the label a landed row
+wears meanwhile). A row being removed does not reorder, cannot be filed in
+another section, and is never the row a new worktree is created after. Active
 removals reject duplicate requests, and session entry on that row (F10, F11,
 F12, Shift+F12, `;` and their pickers) says **removal is already in progress**
-instead of queuing behind the teardown. Failed rows stay in Removing with an
-alert marker in place of the trash marker; the details git line wears the same
+instead of queuing behind the teardown. A failed removal stays in place,
+struck through, with an alert marker in place of the trash marker; the details git line wears the same
 marker and reads `removal failed`, and the details and attention panels show
 the error.
 Press `d` to inspect the failure and review a retry; the host repeats all
@@ -284,7 +279,7 @@ instead offers **Dismiss failed removal**, showing the error. Dismissal
 forgets only that record: it deletes no files or branches, so delete any
 leftover directory by hand. The host refuses it as stale unless the record
 is still the same failed job, path and branch, and the checkout path is
-absent and unlisted. Removing rows survive restart, even after partial deletion. A row leaves
+absent and unlisted. Rows being removed survive restart, even after partial deletion. A row leaves
 the list only after the worker confirms success and inventory drops it. A request
 cancelled before worker startup restores the normal name style. Delayed hazard reviews are queued separately for each checkout
 and host. They appear one at a time after the current menu closes; navigation
@@ -380,7 +375,7 @@ mouse wheel scroll the output pane. Selecting an output with `'` pins it until
 it ends; `[`/`]` cycle outputs, `"` toggles attention/all activity, and `Esc`
 returns to the default. The feed is restored from the app log on startup.
 
-The header shows worktree and archive counts, refresh motion, paused or queued
+The header shows worktree and removal counts, refresh motion, paused or queued
 automations, a dim `↑` notice when a newer wt release is available or installed
 and awaiting a restart ([updates.md](updates.md)), GitHub's GraphQL budget once
 less than a quarter is left (`gh 12% left (23m)`, warn-colored; see
@@ -579,8 +574,8 @@ configured. Pausing holds deliveries; conditions keep being evaluated.
 
 ### Row history
 
-`H` opens the selected row's history as a modal, for an archived row and, in
-the `h` view, a removed one too. Its header is the row's
+`H` opens the selected row's history as a modal, for a live row and, in the
+`h` view, a removed one too. Its header is the row's
 marker, title and slug, then one summary line built from the events, such as
 `created 3d ago · ready for 2h · 4 review rounds · 2 automations` (a landed
 row leads with its phase instead of its asserted state: `due · merged 3m
@@ -698,9 +693,6 @@ that same row once creation finishes; progress stays until then. Its group
 opens while the pending row remains selected. Navigating elsewhere prevents
 the later creation result from changing selection.
 
-The Archived group sits at the bottom of the worktree pane when all visible
-items fit. When the list is taller than the pane, it scrolls with the list.
-
 Clean and delete use the host's existing GitHub data. They do not refetch PRs
 when you press the key or confirm. A merged PR must match the current worktree
 commit, or the checkout must hold only copies of the head it merged from
@@ -712,23 +704,22 @@ WT still checks the published base. Missing evidence does not mean merged.
 |---|---|
 | `n` / `N` | Create a worktree on the last chosen host (this machine by default) / create from the selected branch on its host |
 | `Tab` (create prompt) | Cycle the new worktree's host |
-| `Ctrl+N` | Create on a chosen host; toasts when `[remote]` is not configured. Managed hosts that owe a sign-in say so |
+| `Ctrl+N` | Create on a chosen host; toasts when `[[remotes]]` is not configured. Managed hosts that owe a sign-in say so |
 | `o` | Open the selected worktree in the configured editor |
 | `d` | Remove the selected worktree after confirmation |
-| `c` | Open cleanup review from background results, including archived rows. A landed row that still owes something is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
-| `a` | Archive / restore the selected row; restore returns it to Inbox. A locked row is refused |
+| `c` | Open cleanup review from background results. A landed row that still owes something, or whose agent is not idle or closed (or has a terminal attached), is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
 | `t` | Rename the worktree. A rename is final: no agent or tracker title replaces it, until `wt next` starts new work there |
 | `#` | Set or clear the worktree's issue identity |
 | `i` / `I` | Open the preferred issue / primary tracker issue |
-| `s` | Open the deployed stage or dev URL when available |
+| `s` | Open the dev server URL when one is running |
 | `z` | Open the row's change guide. Only with `[guides] enabled`; without it the footer says guides are not configured. See [configuration.md](configuration.md#guides--change-guides) |
 | `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Work status updated; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
 | `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
-| `y` | Copy a worktree field: `b` branch, `s` stage name, `S` stage URL, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
+| `y` | Copy a worktree field: `b` branch, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
 | `l` / `L` | Move to a section (`l l` confirms, `l n` creates a new section; `Esc` returns to the picker) / rename the section. The picker lists every section in board order with its size |
 | `D` | Delete the current section; its worktrees move to the Inbox (confirmation when it has any) |
-| `J` / `K` | Reorder the selected row, stack, or folded or empty section. The move shows at the keypress; the cursor follows the row across sections, including into an empty one on screen, never into a hidden group. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows in **Removing**, the archive and the Landed block do not reorder, and nothing moves into them. Under `[ui] sort = "status"` a row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
-| `b` | Record a fork base without rebasing: another worktree's branch (never the row or its descendants) or none; `b b` confirms |
+| `J` / `K` | Reorder the selected row, stack, or folded or empty section. The move shows at the keypress; the cursor follows the row across sections, including into an empty one on screen, never into a hidden group. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
+| `b` | Record a fork base without rebasing: another worktree's branch (never the row, its descendants or a row being removed) or none; `b b` confirms |
 | `R` | Restack or rebase the selected branch |
 | `S` | Restack every stack that needs it (behind or off its base, or with commits origin lacks) and no agent is working in, after confirmation; up-to-date stacks are counted, not restacked: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `S S` takes the section and never widens to the board. See [stacked-prs.md](stacked-prs.md#restacking-idle-stacks) |
 | `H` | Open the selected row's history: a timeline of how it got here. `j`/`k`, arrows, page keys and `g`/`G` scroll; `H`, `Esc` or `q` closes |
@@ -802,7 +793,8 @@ A kept row's reason is short phrases, most blocking first, joined by commas:
 `staging check due`, `production check after deploy`, `staging check at
 12:30`, `step waiting on other work`, `2 files changed + 1 untracked`,
 `rebase in progress`, `dropped (not on main)`, `PR #123 closed unmerged`,
-`landing not proven`, `restacking`, `Git state unknown`, `host
+`landing not proven`, `restacking`, `agent working`, `terminal attached`,
+`agent state unknown`, `Git state unknown`, `host
 unavailable`, `PR #45 open on other-branch`, `2 commits ahead of upstream`,
 then `removal failed: <first line>` when an earlier removal failed. A gate
 whose `--then` wake holds cleanup reads `wake waiting`. `wt clean` words
@@ -822,9 +814,12 @@ that something still holds. In full (`V`), an owed item reads `<first line>
 (<when>)`, one line per item (a check, a pending wake or a due step, never a
 gate alone; the `d` menu and removal say `still owes: <first line> (<when>)`,
 with `(+N more)` when it owes more), and the other reasons are `uncommitted changes`, `rebase or merge is in progress`,
-`operation in progress`, the unknowns (`checkout is unavailable`, `Git state
-is unavailable`, `checkout changes are still loading`, `host is
-unavailable`). A branch that will never land is still never removed by
+`operation in progress`, `its agent is not idle (<why>)`, `a terminal is
+attached to its agent session`, the unknowns (`checkout is unavailable`, `Git state
+is unavailable`, `checkout changes are still loading`, `its agent state is
+unknown`, `host is unavailable`). Cleanup waits for the row's agents: every
+session closed or idle, with no terminal attached
+([owed.md](owed.md#what-holds-cleanup)); removal checks again under its lock. A branch that will never land is still never removed by
 cleanup, because its commits exist nowhere else, and its reason says how to
 remove it deliberately: `dropped, but its commits are not on <base>: remove
 it with d`, or `its PR was closed unmerged, and its commits are not on
@@ -851,17 +846,16 @@ Press `c` or `Esc` to close it. Reopen it to use newer
 background results. Confirmation checks only the displayed candidate identities
 against current landing evidence and removal hazards before queuing removal.
 
-Remote worktree names have a server icon in salmon before the name. Archived
-rows use the dim foreground color for this icon.
+Remote worktree names have a server icon in salmon before the name. Rows
+being removed use the dim foreground color for this icon.
 
 ### Pull requests
 
 | Key | Action |
 |---|---|
-| `p` | Open the selected pull request at the configured target (also `Enter` on a review request) |
-| `g p` / `l p` | Open the PR in GitHub / Linear Reviews |
+| `p` | Open the selected pull request (also `Enter` on a review request) |
 | `e` | Mark a draft PR ready after confirmation; toasts when it is already ready |
-| `E` | Ship after confirmation, listing only the steps still needed; toasts when already shipped |
+| `E` | Ship after confirmation (mark ready, arm auto-merge), listing only the steps still needed; toasts when already shipped |
 | `! m` | Toggle merge-when-ready |
 | `f` | View failing check logs |
 | `v` | Select requested reviewers |
@@ -1290,6 +1284,6 @@ terminal replaced since is not stopped, and the confirmation reopens.
 
 The `d` delete menu opens from cached worktree data, including dirty and remote
 rows. It shows current cached warnings. After confirmation, the host checks
-identity and removal hazards. Any hazards or stage destruction require a fresh
+identity and removal hazards. Any hazards require a fresh
 confirmation before removal. That confirmation waits until any open menu,
 overlay or prompt closes. A missing HEAD shows an information menu only.

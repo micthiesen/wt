@@ -228,7 +228,6 @@ mod tests {
                 slug.to_owned(),
                 branch.to_owned(),
                 format!("/fixture/{slug}"),
-                String::new(),
             ),
             is_main: false,
             head_sha: None,

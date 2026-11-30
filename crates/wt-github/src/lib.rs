@@ -20,28 +20,6 @@ pub use mutations::{
 pub use transport::set_user_agent_version;
 pub use types::*;
 
-/// Route an ordinary GitHub pull request URL to Linear Reviews when selected.
-pub fn pull_request_open_url(url: &str, target: wt_config::PullRequestTarget) -> String {
-    if target != wt_config::PullRequestTarget::Linear {
-        return url.into();
-    }
-    let Some(rest) = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("http://github.com/"))
-    else {
-        return url.into();
-    };
-    let path = rest.split(['?', '#']).next().unwrap_or("");
-    let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() < 4 || parts[2] != "pull" || parts[0].contains('@') {
-        return url.into();
-    }
-    format!(
-        "linear://review/{}/{}/pull/{}",
-        parts[0], parts[1], parts[3]
-    )
-}
-
 pub fn review_repository_is_ignored(repository: Option<&str>, ignored: &[String]) -> bool {
     let Some(repository) = repository else {
         return false;
@@ -97,32 +75,6 @@ pub fn pick_pr_for_worktree<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_config::PullRequestTarget;
-
-    #[test]
-    fn linear_review_link_rewrites_only_github_pull_requests() {
-        assert_eq!(
-            pull_request_open_url(
-                "https://github.com/acme/app/pull/42",
-                PullRequestTarget::Linear
-            ),
-            "linear://review/acme/app/pull/42"
-        );
-        assert_eq!(
-            pull_request_open_url(
-                "https://example.com/acme/app/pull/42",
-                PullRequestTarget::Linear
-            ),
-            "https://example.com/acme/app/pull/42"
-        );
-        assert_eq!(
-            pull_request_open_url(
-                "https://github.com/acme/app/issues/42",
-                PullRequestTarget::Linear
-            ),
-            "https://github.com/acme/app/issues/42"
-        );
-    }
 
     #[test]
     fn serialized_data_keeps_the_protocol_field_names_and_enum_values() {

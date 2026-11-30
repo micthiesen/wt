@@ -272,8 +272,6 @@ def main() -> None:
                     "[branch]",
                     'prefix = "fixture"',
                     'base = "main"',
-                    "[naming]",
-                    "auto_rename = false",
                     "",
                 ]
             )
@@ -290,9 +288,7 @@ def main() -> None:
                     "[branch]",
                     'prefix = "fixture"',
                     'base = "main"',
-                    "[naming]",
-                    "auto_rename = false",
-                    "[remote]",
+                    "[[remotes]]",
                     'host = "fixture-host"',
                     'label = "Fixture"',
                     f'wt_path = {json.dumps(str(binary))}',

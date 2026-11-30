@@ -634,9 +634,7 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::SetHistoryActive { .. } => "change history view",
         A::SetPerf { .. } => "change performance view",
         A::PerfInvestigate { .. } => "investigate performance",
-        A::OpenLink { .. } | A::OpenPrLink { .. } | A::OpenPrDefault { .. } | A::OpenUrl { .. } => {
-            "open link"
-        }
+        A::OpenLink { .. } | A::OpenUrl { .. } => "open link",
         A::OpenSlotEditor { .. } | A::OpenEditor { .. } => "open editor",
         A::Copy { .. } => "copy",
         A::FoldSection { .. } => "fold section",
@@ -644,7 +642,6 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::Reorder { .. } => "reorder",
         A::RenameSection { .. } => "rename section",
         A::DeleteSection { .. } => "delete section",
-        A::ToggleArchive { .. } => "toggle archive",
         A::Session { .. } | A::EnterHarness { .. } | A::SelectSession { .. } => "open session",
         A::StopTerminal { .. } | A::StopSession { .. } => "stop session",
         A::KillSession { .. } => "kill session",
@@ -711,7 +708,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::RestoreRemoved { key, .. }
         | A::PrepareRestoreRemoved { key }
         | A::ToggleRemovedAutomations { key, .. }
-        | A::ToggleArchive { key, .. }
         | A::MoveSection { key, .. }
         | A::OpenEditor { key }
         | A::OpenUrl { key, .. }
@@ -757,8 +753,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::SetHistoryActive { .. }
         | A::SetPerf { .. }
         | A::OpenLink { .. }
-        | A::OpenPrLink { .. }
-        | A::OpenPrDefault { .. }
         | A::PerfInvestigate { .. }
         | A::DismissReviewRequest { .. }
         | A::KillAction { .. }

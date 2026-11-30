@@ -62,7 +62,6 @@ for name in ('a', 'b'):
         'log_dir = ' + json.dumps(str(project / 'logs')),
         '[branch]', 'prefix = "fixture"', 'base = "main"',
         '[tmux]', 'socket = ' + json.dumps(socket),
-        '[naming]', 'auto_rename = false',
     ]) + '\n')
     configs[name] = str(config)
 run('tmux', '-L', socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'sentinel', 'sleep 300')

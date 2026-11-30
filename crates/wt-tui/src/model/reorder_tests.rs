@@ -376,9 +376,8 @@ fn a_member_whose_root_is_filed_elsewhere_is_a_unit_of_its_own() {
 }
 
 #[test]
-fn status_sort_only_exchanges_neighbours_of_one_status() {
+fn a_reorder_only_exchanges_neighbours_of_one_status() {
     let mut stored = board(&[("One", &["a", "b", "c"])]);
-    stored.display.status_sort = true;
     stored.rows[0].work_rank = 1;
     stored.rows[1].work_rank = 1;
     stored.rows[2].work_rank = 4;
@@ -390,29 +389,16 @@ fn status_sort_only_exchanges_neighbours_of_one_status() {
     assert_eq!(drawn(&model, "One"), ["a", "b", "c"]);
     press(&mut model, 'K', 1);
     assert_eq!(drawn(&model, "One"), ["b", "a", "c"]);
-    // Manual sort draws the stored order, so there the same press moves.
-    stored.display.status_sort = false;
-    let mut model = Model::default();
-    model.apply(read(stored));
-    model.select(model.row_position("b").unwrap());
-    press(&mut model, 'J', 1);
-    assert_eq!(drawn(&model, "One"), ["a", "c", "b"]);
 }
 
 #[test]
 fn rows_wt_places_itself_are_not_reordered_and_nothing_enters_their_groups() {
-    let stored = Board {
+    let mut stored = Board {
         sections: vec![
             BoardSection {
                 key: "One".into(),
                 title: "One".into(),
-                rows: vec![0],
-                ..Default::default()
-            },
-            BoardSection {
-                key: REMOVING_SECTION.into(),
-                title: "Removing".into(),
-                rows: vec![1],
+                rows: vec![0, 1],
                 ..Default::default()
             },
             BoardSection {
@@ -421,21 +407,16 @@ fn rows_wt_places_itself_are_not_reordered_and_nothing_enters_their_groups() {
                 rows: vec![2],
                 ..Default::default()
             },
-            BoardSection {
-                key: ARCHIVED_SECTION.into(),
-                title: "Archived".into(),
-                rows: vec![3],
-                ..Default::default()
-            },
         ],
-        rows: rows(&["a", "going", "landed", "old"]),
+        rows: rows(&["a", "going", "landed"]),
         ..Board::default()
     };
+    // A row being removed stays in its section, crossed out.
+    stored.rows[1].removal = Some(crate::RemovalView::default());
     let mut model = Model::default();
     model.apply(read(stored));
     // The last filed row has nowhere further down to go.
     model.select(model.row_position("a").unwrap());
-    assert_eq!(refused(&mut model, 'J'), "already at bottom");
     assert_eq!(refused(&mut model, 'K'), "already at top");
     model.select(model.row_position("going").unwrap());
     assert_eq!(
@@ -640,10 +621,9 @@ fn a_stack_that_crosses_twice_from_different_rows_is_one_claim() {
 }
 
 #[test]
-fn under_status_sort_a_crossing_is_shown_where_its_status_is_drawn() {
+fn a_crossing_is_shown_where_its_status_is_drawn() {
     let ranked = |sections: &[(&str, &[&str])]| {
         let mut board = board(sections);
-        board.display.status_sort = true;
         for row in &mut board.rows {
             // The second letter of a key is its status here.
             row.work_rank = row.key.as_bytes()[1] - b'0';
@@ -687,12 +667,4 @@ fn under_status_sort_a_crossing_is_shown_where_its_status_is_drawn() {
     model.select(model.row_position("b2").unwrap());
     press(&mut model, 'K', 1);
     assert_eq!(drawn(&model, "Two"), ["x1", "y2", "w9", "b2", "z3"]);
-    // Manual sort draws by stored order alone: the edge is the edge.
-    let mut manual = stored;
-    manual.display.status_sort = false;
-    let mut model = Model::default();
-    model.apply(read(manual));
-    model.select(model.row_position("a2").unwrap());
-    press(&mut model, 'J', 1);
-    assert_eq!(drawn(&model, "Two"), ["a2", "x1", "y2", "w9", "z3"]);
 }

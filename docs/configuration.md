@@ -35,7 +35,7 @@ For example, shared personal defaults can live in `~/.config/wt/config.toml`:
 prefix = "yourname"
 
 [ui]
-sort = "status"
+activity_pane = "full_width"
 ```
 
 Each repository can then provide the required paths and any project-specific settings in `.wt.toml`:
@@ -95,10 +95,9 @@ version warning so development snapshots can be synchronized deliberately.
 | `main_clone` | **yes** | — | The primary clone of the repo the worktrees belong to. |
 | `worktree_root` | **yes** | — | Directory where worktrees are created (`<worktree_root>/<slug>`). |
 | `log_dir` | no | `<cache root>/logs` | Per-worktree destroy logs live here; daily structured app logs go to the derived `<log_dir>/app` subdirectory. |
-| `lock_dir` | no | `<cache root>/locks` | Per-slug operation locks (what drives the "setting up…" busy state). Also holds the limits shared by every wt process that uses this directory, each a set of numbered lock files: `__process-heavy-<n>.lock` (heavy commands such as `git worktree add` and remove, Rift create and remove, the destroy hook), `__fleet-scan-<n>.lock` (reads of every checkout's Git status), `__dependency-install-<n>.lock` (3 dependency installs at a time, the main clone's included) and `__quarantine-delete-<n>.lock` (2 deletions of removed checkouts at a time). The heavy and fleet-scan counts follow the core count (2 to 4 and 1 to 4). Action runs lock here too: `action-<hash>.lock` (serializes starting, killing and reconciling one worktree's actions), `action-worker-<hash>.lock` (held by that worktree's running action worker), and `action-state-00.lock` to `action-state-3f.lock`, 64 shared names for run state. `action-run-<run id>.lock` and `action-state-<run id>.lock` files are leftovers of older builds: they are honored while they exist, never created, and never deleted. |
-| `cache_db` | no | repository with a `.wt.toml`: `~/.cache/wt/<repo-id>/cache.sqlite`; otherwise `~/.cache/wt/cache.sqlite` | Cache-root path setting. The native app uses its parent as the **cache root** for rebuildable/runtime files: session registries, automation delivery files, manager reports, logs, locks, generated `tmux.conf`, message sockets, shims, and the per-source query cache under `query/` (last known board data shown at launch; deleted and rebuilt whenever the repository, the configuration or the cache schema changes, and for a development build whenever the build changes). Durable section/status/archive state lives in the SQLite state database, not this cache root. |
+| `lock_dir` | no | `<cache root>/locks` | Per-slug operation locks (what drives the "setting up…" busy state). Also holds the limits shared by every wt process that uses this directory, each a set of numbered lock files: `__process-heavy-<n>.lock` (heavy commands such as `git worktree add` and remove, Rift create and remove, the destroy hook), `__fleet-scan-<n>.lock` (reads of every checkout's Git status), `__dependency-install-<n>.lock` (3 dependency installs at a time, the main clone's included) and `__quarantine-delete-<n>.lock` (2 deletions of removed checkouts at a time). The heavy and fleet-scan counts follow the core count (2 to 4 and 1 to 4). Action runs lock here too: `action-<hash>.lock` (serializes starting, killing and reconciling one worktree's actions), `action-worker-<hash>.lock` (held by that worktree's running action worker), and `action-state-00.lock` to `action-state-3f.lock`, 64 shared names for run state. |
+| `cache_db` | no | repository with a `.wt.toml`: `~/.cache/wt/<repo-id>/cache.sqlite`; otherwise `~/.cache/wt/cache.sqlite` | Cache-root path setting. The native app uses its parent as the **cache root** for rebuildable/runtime files: session registries, automation delivery files, manager reports, logs, locks, generated `tmux.conf`, message sockets, shims, and the per-source query cache under `query/` (last known board data shown at launch; deleted and rebuilt whenever the repository, the configuration or the cache schema changes, and for a development build whenever the build changes). Durable section and status state lives in the SQLite state database, not this cache root. |
 | `state_db` | no | repository with a `.wt.toml`: `~/.local/state/wt/wt.sqlite`; user-config-only compatibility mode: `<cache root>/wt.sqlite` | Authoritative SQLite state shared by local repositories and partitioned by `repo_id`. Normally leave this unset. The canonical repository path stored with each id is a collision guard. |
-| `wezterm_cli` | no | macOS: `/Applications/WezTerm.app/Contents/MacOS/wezterm`; elsewhere: `wezterm` from `PATH` | Accepted and resolved (with `~` expansion) but currently unused: nothing in wt runs the WezTerm CLI or sets a tab title. |
 | `wt_source` | no | absent | Optional wt source checkout for the `,` developer session and `<` palette. Supports `~`. Native installs do not require a checkout. When it is unset or the directory is missing, the footer still shows `[,]`, `,` answers that the wt source session is unavailable and names this key, and the `<` palette opens with every entry greyed and the reason beside it (`paths.wt_source not set`, `wt source checkout missing`). |
 | `dotfiles` | no | `~/.dotfiles` | Repo behind the general-purpose config session (`/` and its `\` palette). When the directory does not exist the footer shows no `[/]` button, `/` answers `dotfiles session is unavailable: configured path <path> does not exist` and starts nothing, and the `\` palette opens with every entry greyed (`dotfiles checkout missing`). |
 
@@ -119,8 +118,6 @@ id set in the TUI is invisible to the session it names.
 `wt` inside a linked worktree and in the main clone resolve the same repository
 configuration. From an unrelated directory, set `$WT_REPO_CONFIG` or supply
 `paths.main_clone` and `paths.worktree_root` in the user config.
-
-> **Upgrade note (Aug 2026):** `wt state migrate` imports the current repository's attributable records from the former shared `~/.cache/wt/state.json` and `archive.json`, writes timestamped backups, and prunes only records successfully imported. It also adopts records an earlier build filed under a per-worktree namespace or wrote into a second state database, and carries the non-rebuildable runtime files (the `automations.json` fire ledger, `harness.json`, and the harness session-name registries) into this repository's cache root. Stranded sources are read, never written or deleted, and current values win every conflict. It is idempotent; use `--keep-legacy` for a copy-only first pass or `--from <dir>` for a relocated legacy cache.
 
 ### Running a second isolated instance
 
@@ -150,14 +147,12 @@ Pick it with `WT_CONFIG=/path/to/config.toml` (or let a repo `.wt.toml` supply t
 wt does not pass Codex CLI configuration or feature overrides when launching
 or resuming a session. Set TUI preferences in Codex's own `~/.codex/config.toml`,
 for example `[tui] alternate_screen = "auto"` and `animations = true`.
-Legacy `[codex] animations` and `alternate_screen` entries in wt config are
-ignored and can be removed.
 
 ## `[branch]`
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `prefix` | **yes** | — | Branches you create become `<prefix>/<id>-<slug>`. Also seeds the `[stage]` defaults. |
+| `prefix` | **yes** | — | Branches you create become `<prefix>/<id>-<slug>`. |
 | `base` | no | `"main"` | Trunk branch name. Diff bases, sync counts, merge detection all resolve against `origin/<base>`. |
 | `id_pattern` | no | `"^[a-z]+-(\\d+)(?:-|$)"` | Regex (no flags) matching an issue ID at the start of a slug. The default matches Linear/Jira/Shortcut-style ids (`eng-1234`, `inf-99`). |
 | `slug_max_len` | no | `50` | Slugs generated from issue titles are truncated to this length. |
@@ -354,7 +349,7 @@ a Claude Code hook you add yourself; no other harness reports skill uses.
 Builds older than the one that added this table ignore it and skip the
 events it records.
 
-## `[remote]` and `[[remotes]]` — optional SSH worktree hosts
+## `[[remotes]]` — optional SSH worktree hosts
 
 Configure one or more machines whose clone, config, and worktree root remain
 authoritative for execution. Set `[instance] role =
@@ -392,14 +387,13 @@ remote adapters therefore produce the same nested application state; SSH
 location changes execution routing and adds the server glyph, not feature or
 badge behavior.
 
-Section assignment, ordering, fold state, and archiving all belong to the
+Section assignment, ordering and fold state all belong to the
 controller. A worker-reported section is ignored; a newly discovered remote row
 starts in the controller's Inbox. Moving it records a host-qualified (`host` +
 `slug`) layout entry in the controller's SQLite state and never mutates the
-worker checkout or database. Archiving uses the same location-aware identity.
+worker checkout or database.
 Filesystem, Git, tmux, and destructive operations continue to execute remotely.
-Use repeated `[[remotes]]` tables to configure multiple hosts. The legacy
-single `[remote]` table remains supported and is normalized into the same list.
+Use repeated `[[remotes]]` tables to configure multiple hosts.
 Each SSH host may be configured once; remote row identity includes the host
 and selected worker config, so same-named worktrees on different hosts remain
 distinct even when their display labels match.
@@ -504,16 +498,6 @@ launcher's directory at the front of `PATH`, so the skill can call
 diagnostic/admin escape hatch, but normal work happens from the unified local
 Inbox.
 
-## `[stage]`
-
-Preview-stage naming, used by the SST integration and stage URLs.
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `prefix` | no | `"<branch.prefix>-"` | Every per-worktree stage is `<prefix><slug-derived-name>`; the prefix guard is what keeps `wt` from ever touching stages it doesn't own. |
-| `default_personal` | no | `branch.prefix` | Stage name reserved for your personal environment; excluded from orphan cleanup. |
-| `domain` | no | *(unset)* | Public domain for building per-stage preview URLs (`https://<stage>.<domain>`). Unset ⇒ no stage URLs are constructed. |
-
 ## `[lifecycle]`
 
 | key | required | default | meaning |
@@ -580,17 +564,6 @@ working after a backend change because ownership is detected from disk (a
 `.rift` marker), not stored in configuration. Under `rift`, files arrive
 through the copy-on-write clone, so wt skips its install step and
 `--no-install` has no effect.
-
-## `[deploy.sst]` — optional integration
-
-Omit the whole section to disable SST awareness entirely — the stage row, `wt stages`, deploy detection, and the per-worktree stage pinning during `wt new` (no `.sst/stage` file is written, and the create output drops its stage line). When present, all three keys are required.
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `state_bucket` | **yes** | — | S3 bucket holding SST's Pulumi state. |
-| `state_prefix` | **yes** | — | Key prefix within the bucket (SST v3 convention: `<state_prefix><stage>.json`). |
-| `aws_profile` | **yes** | — | AWS CLI profile with read access to the state bucket. |
-| `auto_regen_paths` | no | `["sst-env.d.ts"]` | Tracked generated paths in the main clone, restored before fast-forwarding. Paths are literal and relative to the clone; staged edits are preserved and prevent the fast-forward. |
 
 ## `[resources.linux]` — optional CPU and memory limits
 
@@ -680,7 +653,7 @@ These limits control cooperative workloads; they are not a security boundary.
 
 ## `[dev_server]` — optional per-worktree dev server
 
-Omit to disable. When configured, each worktree can run one supervised dev server: started/stopped from the `!` picker (pinned "dev server" group below the always-present "agent" pair `u`/`g` — `d` starts/restarts, `s` stops, `l` opens a live scrollable log overlay; pinned-builtin quick-pick letters are claimed before user `[[actions]]` keys, which fall back to auto-derivation) or `wt dev`, shown in the `dev` row and the bolt badge (the local twin of the SST deploy bolt), opened with `s` (when no SST stage is deployed) and yanked with `y d`.
+Omit to disable. When configured, each worktree can run one supervised dev server: started/stopped from the `!` picker (pinned "dev server" group below the always-present "agent" pair `u`/`g` — `d` starts/restarts, `s` stops, `l` opens a live scrollable log overlay; pinned-builtin quick-pick letters are claimed before user `[[actions]]` keys, which fall back to auto-derivation) or `wt dev`, shown in the `dev` row and the bolt badge, opened with `s` and yanked with `y d`.
 
 ```toml
 [dev_server]
@@ -847,7 +820,7 @@ original status text is always retained. Details show `#ENG-123 · In Review`,
 or `#ENG-123 ← #456 · In Review` with an attached GitHub notes issue. The
 status applies only to the tracker task. Full URLs remain the open/copy targets.
 
-Omit the section entirely to hide the `issue` row. The section's mere presence surfaces the issue id parsed from the branch slug (`yourname/eng-1883-fix` → `ENG-1883`) as an unlinked value — useful when your tracker has no per-task URLs. Add `url_template` (or the Linear preset) to turn the id into a deep link, which also powers the `i` open-issue key and the `y i` yank.
+Omit the section entirely to hide the `issue` row. The section's mere presence surfaces the issue id parsed from the branch slug (`yourname/eng-1883-fix` → `ENG-1883`) as an unlinked value — useful when your tracker has no per-task URLs. Add `url_template` to turn the id into a deep link, which also powers the `i` open-issue key and the `y i` yank.
 
 ```toml
 # Bare id display only — no per-task URLs exist:
@@ -857,16 +830,15 @@ Omit the section entirely to hide the `issue` row. The section's mere presence s
 [issue_tracker]
 url_template = "https://tracker.example.com/browse/{id}"
 
-# Linear preset (derives url_template = "linear://<workspace>/issue/{id}"):
-[issue_tracker.linear]
-workspace = "acme"
+# Linear desktop app:
+[issue_tracker]
+url_template = "linear://acme/issue/{id}"
 ```
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `url_template` | no | *(unset)* | URL with an `{id}` placeholder, substituted with the uppercased issue id parsed from the slug (no API calls, no token). Wins over the Linear preset when both are set. |
+| `url_template` | no | *(unset)* | URL with an `{id}` placeholder, substituted with the uppercased issue id parsed from the slug (no API calls, no token). |
 | `prefix` | no | *(unset)* | Required id prefix (lowercase, e.g. `"coz"`) for **new** worktree branches. When set, `wt new GH-970 …` (or any other prefix) fails with guidance instead of minting the branch — a GitHub issue attaches as the *secondary* id (`wt new … --gh <n>` / `wt issue <slug> --gh <n>`), never as the worktree's identity. Attaching to existing branches is exempt. |
-| `linear.workspace` | `[issue_tracker.linear]` present: **yes** | — | Linear preset: derives `url_template = "linear://<workspace>/issue/{id}"` (the desktop-app deep-link scheme). |
 
 Id parsing itself is driven by the slug shape, independent of `[branch] id_pattern`: an id (`[a-z]+-\d+`) must lead the slug or follow a `/` or `+` separator, so `eng-12-fix` and `yourname/eng-12-fix` carry `ENG-12` while a trailing word-number such as `meeting-bugs-2` is not an issue.
 
@@ -1021,22 +993,13 @@ agent has; wt only records where it lives. With `enabled = true`:
 enabled = true
 ```
 
-## `[browser]` — legacy settings
-
-wt opens links directly through macOS (`open <url>`), letting the default
-browser choose its active profile. Custom schemes such as `linear://` use
-their registered application. `browser.chrome_profile` is still accepted for
-compatibility with existing configs, but is ignored and can be removed.
-
 ## `[github]`
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `reviewers` | no | `true` | Human-reviewer workflow. Set `false` in a repository `.wt.toml` when the repo does not use human code review: hides the human-review badge and PR metadata, removes the review-requests section, disables the `v` reviewer picker and the reviewer leg of `E`, and suppresses `review.changes_requested` automations. The separate `[review_bot]` track is unaffected. |
+| `reviewers` | no | `false` | Human-reviewer workflow. Set `true` when the repository uses human code review: shows the human-review badge and PR metadata, enables the `v` reviewer picker, and fires `review.changes_requested` automations. The separate `[review_bot]` track is unaffected. |
 | `ignored_review_repositories` | no | `[]` | Exact GitHub `"owner/repository"` names to omit from the pinned review-request section. Matching is case-insensitive and applies to every open PR in the named repositories. |
 | `ignored_checks` | no | `[]` | Glob patterns (case-insensitive, `*` wildcard only) matched against check names; matching contexts are dropped from the PR checks rollup so non-CI checks don't flip the badge. The configured `[review_bot]`'s `check_contexts` are always excluded automatically — no need to repeat them here. |
-| `default_reviewer` | no | *(unset)* | GitHub login requested by the `E` ("ship it") chord (mark ready + request reviewer + arm auto-merge). Unset disables the reviewer leg. |
-| `pr_target` | no | `"github"` | Where `p` opens PRs: `"github"` keeps GitHub URLs, `"linear"` rewrites them to Linear Reviews deep-links. `g p` / `l p` always open GitHub / Linear explicitly. |
 
 ## `[review_bot]` — the bot-review track
 
@@ -1115,7 +1078,7 @@ Omit for classic poll-only behavior. When present, the `wt events` daemon accept
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `command` | no | `"revdiff --vim-motion --compact {{base}}"` | Shell command F11 launches inside the selected worktree (via `$SHELL -lc`, so pipes and aliases work). `{{base}}` substitutes the worktree's resolved diff base: `origin/<trunk>` normally, the parent branch for stacked worktrees. Swap in `gitu`, `lazygit`, `tig status`, a `delta` pipe, or any script. Commands using `{{base}}` get their session killed when the resolved base changes (PR base flip, stack reroot) so the next F11 reopens against the right ref. |
+| `command` | no | `'revdiff --vim-motion --compact "$(git merge-base {{base}} HEAD \|\| echo {{base}})"'` | Shell command F11 launches inside the selected worktree (via `/bin/sh -lc`, so pipes and command substitution work). `{{base}}` substitutes the worktree's resolved diff base, quoted: `origin/<trunk>` normally, the parent branch for stacked worktrees. The default diffs from the merge base with that base, so commits the base gained after the branch forked do not show as reversals; a command that diffs against `{{base}}` directly shows them. Swap in `gitu`, `lazygit`, `tig status`, a `delta` pipe, or any script. Commands using `{{base}}` get their session killed when the resolved base changes (PR base flip, stack reroot) so the next F11 reopens against the right ref. |
 
 ## `[editor]`
 
@@ -1154,11 +1117,11 @@ entry remains last.
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `rows` | no | `["branch", "issue", "stage", "dev", "pr", "claude", "git"]` | Detail-pane row order. Available ids: `branch` (renders `<branch> → <base>`; the branch gives up cells first when the line is tight, so the target is always readable), `issue` (legacy alias: `linear`), `stage`, `dev`, `pr`, `guide`, `claude`, `git`. `guide` shows only with `[guides] enabled`; unlisted, the guide rides the end of the `pr` line, or gets its own row when `pr` is not listed either. Unknown ids are ignored (including the retired `path` id, the retired `base` id, now merged into `branch`, and the retired `status` id — the asserted work status now renders as a fixed full-width banner at the top of the pane, so its note never truncates); omitted ones are hidden. A row also hides itself when its integration isn't configured (e.g. `issue` without `[issue_tracker]`, `dev` without `[dev_server]`). The rebase state (restacking / mid-rebase / conflict + files) isn't a row — it renders as a fixed block below the rows. |
-| `hidden_badges` | no | `[]` | Glyph slots to suppress from the **list-pane** badge cluster. Ids: `watch` (the mark for [what the row owes](owed.md), and the bell of a row with a notification pending; the id is kept from when the slot was only the bell), `action` (running action), `dirty` (uncommitted-changes pencil), `rebase` (restacking / conflict), `deploy` (SST-or-dev-server bolt), `session` (harness glyph), `review_bot`, `review` (human review), `pr` (PR state, doubling as the merge-queue slot), `checks` (CI rollup). Unknown ids fail the load. That includes `watch` on a build older than v0.1.73, which does not know the id and refuses the whole configuration, so add `"watch"` only once no session still runs an older build (sessions stay pinned to the build that started them). The rest of that release is safe to configure early: older builds ignore the `[environments]`, `[[checks]]` and `[notify]` tables and skip a rule whose trigger they do not know (`stage.deployed`, `pr.merge_dropped`) with a warning. Opt-out rather than an ordered allow-list like `rows`, because the cluster's left-to-right order is designed (`[bot] [review] [pr] [checks]` reads as one "state of this PR" run) and an allow-list would hide slots added in later versions. Details-pane segments are unaffected — hiding a badge declutters the list without losing the signal. |
+| `rows` | no | `["branch", "issue", "dev", "pr", "claude", "git"]` | Detail-pane row order. Available ids: `branch` (renders `<branch> → <base>`; the branch gives up cells first when the line is tight, so the target is always readable), `issue`, `dev`, `pr`, `guide`, `claude`, `git`. `path` is retired and ignored, like `base` and `status` before it: the slug in the pane's border already names the checkout. `guide` shows only with `[guides] enabled`; unlisted, the guide rides the end of the `pr` line, or gets its own row when `pr` is not listed either. Unknown ids are ignored; omitted ones are hidden. The asserted work status is not a row: it renders as a fixed full-width banner at the top of the pane, so its note never truncates. A row also hides itself when its integration isn't configured (e.g. `issue` without `[issue_tracker]`, `dev` without `[dev_server]`). The rebase state (restacking / mid-rebase / conflict + files) isn't a row — it renders as a fixed block below the rows. |
+| `hidden_badges` | no | `[]` | Glyph slots to suppress from the **list-pane** badge cluster. Ids: `watch` (the mark for [what the row owes](owed.md), and the bell of a row with a notification pending; the id is kept from when the slot was only the bell), `action` (running action), `dirty` (uncommitted-changes pencil), `rebase` (restacking / conflict), `deploy` (dev-server bolt), `session` (harness glyph), `review_bot`, `review` (human review), `pr` (PR state, doubling as the merge-queue slot), `checks` (CI rollup). Unknown ids fail the load. That includes `watch` on a build older than v0.1.73, which does not know the id and refuses the whole configuration, so add `"watch"` only once no session still runs an older build (sessions stay pinned to the build that started them). The rest of that release is safe to configure early: older builds ignore the `[environments]`, `[[checks]]` and `[notify]` tables and skip a rule whose trigger they do not know (`stage.deployed`, `pr.merge_dropped`) with a warning. Opt-out rather than an ordered allow-list like `rows`, because the cluster's left-to-right order is designed (`[bot] [review] [pr] [checks]` reads as one "state of this PR" run) and an allow-list would hide slots added in later versions. Details-pane segments are unaffected — hiding a badge declutters the list without losing the signal. |
 | `activity_pane` | no | `"column"` | Where the activity pane (harness sessions, action runs, the attention and firehose feeds) sits. `"column"` puts it in the right-hand column under the details pane, so the list pane gets the full TUI height — the better default when the board is long enough to scroll. `"full_width"` spans it across the bottom under both panes with at most 12 lines of content (at least 5); extra terminal height goes to the list and details above it. The trade is the one you'd expect: `full_width` buys the feed the whole terminal width before its word-wrap kicks in (attention lines are mostly word-wrapped status notes, so width is what they spend), and pays for it in list rows. Neither changes what renders, only the box it renders in. |
-| `sort` | no | `"status"` | Row ordering inside each list section. `"status"` ranks rows by work-status urgency — `ready` (the merge is yours to do), `needs-human`, `needs-testing`, `review`, `working`, statusless, `todo`, then merged/gone last — with the manual order as the stable tie-break, so same-status rows keep their hand order and `J`/`K` still reorders within a rank. A press that would exchange rows of different statuses moves nothing and says `status sort pins this row; reorder within the same status or use manual sort`, at the keypress and with no host request. A row that crosses a section edge enters first or last among the rows of its own status, not at the section's edge. A new row that has no status yet keeps its place behind the row it was created after through `J`/`K` presses, its own and its neighbours', and takes a stored order only when it crosses into another section. With no statuses asserted it's a pure no-op. `"manual"` restores the pure hand order; there the first reorder in a section stores an order for every row drawn in it, in the order drawn. A stack always keeps its spine order either way. The cursor tracks the worktree, not the position, so a re-sort never moves your selection. |
-| `owed_sections` | no | `false` | Show a landed row under what it still owes instead of in its section. When `true`, every landed, unarchived local row is drawn in one derived block, `Landed`, in landing order, each row labelled with what it waits for next (`due staging`, `production`, a time, `other work`, `done`). The block follows the manual sections and the Inbox, hides when empty, and folds like a section. With the option on the board has no `Removing` section: a row being removed stays where it is drawn and says so itself ([tui.md](tui.md)). The block cannot be renamed, deleted or used as a move target, and a row shown in it cannot be moved or reordered while the option is on (the notice names this option). The stored section is never changed, so turning the option off restores the layout exactly, and `wt section` keeps listing the stored sections. Only the landed row moves: a stack member that has landed is detached for display. Off by default because sections are otherwise asserted, never derived ([fleet.md](fleet.md#agency-levels)); the model is in [owed.md](owed.md). An older build ignores the key. |
+
+Rows inside each section are always ordered by work status, and landed rows are always drawn in the derived Landed block ([tui.md](tui.md#layout)). The retired keys `sort` and `owed_sections` are ignored if an older configuration still sets them.
 
 ## `[skills]`
 
@@ -1199,10 +1162,10 @@ Pre-built actions surfaced by the `!` picker (and available as automation target
 [[actions]]
 id       = "deploy"
 name     = "Deploy preview"
-shell    = "pnpm deploy:local --stage {{stage}}"
+shell    = "pnpm deploy:preview --branch {{branch}}"
 group    = "deploy"        # optional picker section header
 key      = "d"             # optional quick-pick letter (auto-derived when omitted)
-requires = ["deployed"]
+requires = ["pr"]
 
 [[actions]]
 id         = "fix-ci"
@@ -1224,7 +1187,7 @@ Fields:
 | `target` | prompt only | `"headless"` | `"headless"`, `"session"`, or `"manager"` (see above). |
 | `affects` | both | prompt: `["git", "github"]`, shell: `[]` | State domains refreshed when the run exits: `git`, `github`, `dev` (the worktree's `[dev_server]` state), `issue` (batched external tracker statuses). Explicit `[]` opts out. |
 | `issue_status` | shell only | *(unset)* | Expected external status, shown immediately with `(updating)` after a tracked run launches. Requires `affects` to include `issue`. Failure/cancellation drops the expectation; success holds it, marked pending, until a tracker read that started after the run finished agrees or 30 seconds elapse. Server cache stays authoritative and is never overwritten by the expectation. |
-| `requires` | both | `[]` | Preconditions; unmet entries gray out in the picker with the reason. Tags: `pr` (any PR exists), `pr.ready` (open non-draft PR), `deployed` (this worktree's SST stage is live), `issue.tracker` (a non-GitHub tracker ID matching the configured `prefix`, if any; settable with `#` / `wt issue --id` when the slug carries none). PR gates stay in a loading state until a live GitHub read covers the selected branch; restored board data cannot prove either presence or absence. |
+| `requires` | both | `[]` | Preconditions; unmet entries gray out in the picker with the reason. Tags: `pr` (any PR exists), `pr.ready` (open non-draft PR), `issue.tracker` (a non-GitHub tracker ID matching the configured `prefix`, if any; settable with `#` / `wt issue --id` when the slug carries none). PR gates stay in a loading state until a live GitHub read covers the selected branch; restored board data cannot prove either presence or absence. |
 | `key` | both | auto-derived | One lowercase letter or digit (`a-z`, `0-9`) in the `!` menu. Automatic assignment uses letters only; digits are explicit bindings. Uppercase and punctuation are rejected. The palettes keep some letters for their own rows. On the `!` palette: `c` (custom prompt), `j` and `k` (movement), `q` (close), `m` (merge when ready), `l` (dev log), `u` and `g` (the built-in agent actions), and `d` and `s` when `[dev_server]` is configured. A prompt action with `target = "manager"` is also listed on the `M` palette, which keeps `d t o n a s r m` as well. A reserved key, or one an earlier action already has, is a load warning that names the action, the key and what holds it (`key = "m" is not used. The `!` palette keeps m for merge when ready, so the action is listed under another letter. Choose a free key.`); the action still loads and is listed under another letter. |
 | `group` | both | ungrouped | Section label; same-group actions cluster under one header. |
 | `arg_prompt` | both | *(unset)* | Label for a per-launch value prompt. Picking the action first shows recent values (from `action-history.json` in the repository's cache root) plus a "new…" input; the value substitutes `{{arg}}`. |
@@ -1232,7 +1195,7 @@ Fields:
 | `retry_on_failure` | shell only | `false` | When an [automation](automations.md#failure-handling-and-the-breaker) runs this action and it exits non-zero, run the fire again after 1, 5 and 30 minutes before ending it as failed. Off by default: a failed run is reported once and never run again. Set it only on a command that is safe to run again after failing part-way. A load error on a prompt action. Runs started by hand are not retried. |
 | `external` | both | `false` | This action's effect **leaves the repository** — it moves a ticket, posts a message, calls someone else's API. For a shell action that an automation runs, this is what gives the run the [post-merge treatment](automations.md#post-merge-runs-that-leave-the-repository) `builtin:close-issue` has: it does not need the checkout, so it also fires for stack members and for a retained or removed worktree. It does not change what the attention feed shows. Every tracked action run that ends, external or not, narrates there once as `Action succeeded: <slug> / <name>`, `Action failed: …`, `Action killed: …` or `Action uncertain: …` (with the error when the run recorded one), or with the label the job reported (a bulk `S` restack that kept a stack because an agent is at work records the run as skipped, not succeeded or failed, and says `Action kept: …`); only a failed automation run that `retry_on_failure` will run again is kept off it. Deliberately not implied by `affects`, which says which of *wt's own* caches to invalidate. |
 
-**Template variables** (`{{var}}`, unknown vars pass through so typos are visible): `{{base}}` and `{{base_branch}}` both the bare name of the branch the worktree merges into (its recorded parent when stacked, else the trunk; never an `origin/` ref), `{{branch}}`, `{{slug}}`, `{{cwd}}` worktree path, `{{pr}}` PR number or empty, `{{issue_id}}` the worktree's tracker id — the `wt issue --id` / `#` override when set, else the id carried in the slug (`coz-2176-active-louse` → `COZ-2176`); empty when neither exists, empty rather than the slug, because an obviously-wrong request beats a plausible one against the wrong issue, `{{stage}}` the worktree's SST stage, `{{skill_prefix}}` the harness's skill-invocation prefix (`/` for Claude Code, `$` for Codex/OpenCode, `/skill:` for Pi; write `{{skill_prefix}}restack` to invoke a skill portably), and `{{arg}}` for the collected `arg_prompt` value. One var needs no subject worktree and so works in the row-less manager/slot palettes too: `{{today}}` renders the current weekday and date at dispatch time (`Tuesday, August 11, 2026`) — a long-lived session's weakest fact, since the model has a training cutoff and a compaction summary carries no timestamp. The built-in compact actions use it; an explicit var of the same name overrides it.
+**Template variables** (`{{var}}`, unknown vars pass through so typos are visible): `{{base}}` and `{{base_branch}}` both the bare name of the branch the worktree merges into (its recorded parent when stacked, else the trunk; never an `origin/` ref), `{{branch}}`, `{{slug}}`, `{{cwd}}` worktree path, `{{pr}}` PR number or empty, `{{issue_id}}` the worktree's tracker id — the `wt issue --id` / `#` override when set, else the id carried in the slug (`coz-2176-active-louse` → `COZ-2176`); empty when neither exists, empty rather than the slug, because an obviously-wrong request beats a plausible one against the wrong issue, `{{skill_prefix}}` the harness's skill-invocation prefix (`/` for Claude Code, `$` for Codex/OpenCode, `/skill:` for Pi; write `{{skill_prefix}}restack` to invoke a skill portably), and `{{arg}}` for the collected `arg_prompt` value. One var needs no subject worktree and so works in the row-less manager/slot palettes too: `{{today}}` renders the current weekday and date at dispatch time (`Tuesday, August 11, 2026`) — a long-lived session's weakest fact, since the model has a training cutoff and a compaction summary carries no timestamp. The built-in compact actions use it; an explicit var of the same name overrides it.
 
 ## `[mcp_servers]` — remote MCP servers for `mcp.event`
 
@@ -1271,7 +1234,7 @@ settle_seconds   = 300
 | key | required | default | meaning |
 |---|---|---|---|
 | `id` | **yes** | — | Unique rule id (used in fire-key bookkeeping and logs). `wt.watch` and `wt.check` are reserved for the rules wt runs itself (watches, and the wake for a due check) and fail the load. |
-| `on` | **yes** | — | Trigger: `mcp.event` (an event from a `[mcp_servers]` entry; see [automations.md](automations.md#mcp-events)), `pr.checks.failed`, `review_bot.unresolved` (the `[review_bot]`'s findings; `rabbit.unresolved` is a legacy alias), `review.changes_requested`, `pr.conflict`, `pr.merge_dropped` (a merge wt armed is no longer armed on a PR that is still open), `wt.merged` (a non-stacked worktree landed), `stack.parent_merged` (a stack member's parent landed), `status.needs_human` / `status.needs_testing` / `status.ready` / `status.verified` (the worktree's asserted work status is that state; hyphenated spellings are accepted aliases), `status.verification_due` (an owed post-merge check reached its stage; one fire per owed stage, and a rule here that prompts the worktree's own session replaces the built-in [`wt.check`](automations.md#the-built-in-check-wake) wake), `status.verification_overdue`, `branch.advanced`, `stage.deployed` (a stage's [deploy probe](#environmentsstaging-and-environmentsproduction-optional-deploy-probes) reported a new commit). A trigger this wt does not know skips the rule with a warning in the attention pane and `wt doctor` instead of rejecting the config, so an older wt (such as a session pinned to the build that started it) keeps working when a newer one adds triggers. |
+| `on` | **yes** | — | Trigger: `mcp.event` (an event from a `[mcp_servers]` entry; see [automations.md](automations.md#mcp-events)), `pr.checks.failed`, `review_bot.unresolved` (the `[review_bot]`'s findings), `review.changes_requested`, `pr.conflict`, `pr.merge_dropped` (a merge wt armed is no longer armed on a PR that is still open), `wt.merged` (a non-stacked worktree landed), `stack.parent_merged` (a stack member's parent landed), `status.needs_human` / `status.needs_testing` / `status.ready` / `status.verified` (the worktree's asserted work status is that state), `status.verification_due` (an owed post-merge check reached its stage; one fire per owed stage, and a rule here that prompts the worktree's own session replaces the built-in [`wt.check`](automations.md#the-built-in-check-wake) wake), `status.verification_overdue`, `branch.advanced`, `stage.deployed` (a stage's [deploy probe](#environmentsstaging-and-environmentsproduction-optional-deploy-probes) reported a new commit). A trigger this wt does not know skips the rule with a warning in the attention pane and `wt doctor` instead of rejecting the config, so an older wt (such as a session pinned to the build that started it) keeps working when a newer one adds triggers. |
 | `run` | **yes** | — | An `[[actions]]` id, or a builtin: `builtin:restack` (only valid with `stack.parent_merged`), `builtin:clean` (any single-worktree trigger), `builtin:notify` (any trigger; a macOS banner), `builtin:close-issue` (only valid with `wt.merged`; closes the worktree's attached GitHub issue as completed once the branch lands), `builtin:delete-branch` (only valid with `wt.merged`; deletes the branch's ref on the origin repo once it lands, the same effect as GitHub's "Automatically delete head branches" setting for repos that have not enabled it). |
 | `busy` | no | `"queue"` | When the worktree isn't quiescent at delivery time: `queue` holds the intent until it settles, `skip` drops it. |
 | `cooldown_minutes` | no | *(none)* | Minimum minutes between dispatches per (rule, worktree). |

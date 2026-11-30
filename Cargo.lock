@@ -2985,7 +2985,6 @@ dependencies = [
  "wt-runtime",
  "wt-skills",
  "wt-sources",
- "wt-sst",
  "wt-stack",
  "wt-store",
  "wt-tmux",
@@ -3012,7 +3011,6 @@ dependencies = [
 name = "wt-core"
 version = "0.0.0"
 dependencies = [
- "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -3165,7 +3163,6 @@ dependencies = [
  "wt-core",
  "wt-dev",
  "wt-platform",
- "wt-sst",
  "wt-store",
  "wt-vcs",
 ]
@@ -3205,7 +3202,6 @@ dependencies = [
  "wt-platform",
  "wt-remote",
  "wt-runtime",
- "wt-sst",
  "wt-stack",
  "wt-store",
  "wt-tmux",
@@ -3314,21 +3310,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wt-sst"
-version = "0.0.0"
-dependencies = [
- "futures-util",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "wt-config",
- "wt-platform",
-]
-
-[[package]]
 name = "wt-stack"
 version = "0.0.0"
 dependencies = [
@@ -3416,7 +3397,6 @@ name = "wt-vcs"
 version = "0.0.0"
 dependencies = [
  "futures-util",
- "regex",
  "serde",
  "tempfile",
  "thiserror",

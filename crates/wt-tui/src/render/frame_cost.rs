@@ -13,8 +13,7 @@ use crate::{
     ActivityLine, AttentionLine, Board, BoardRow, BoardSection, CheckState, DiffStat,
     DisplayPolicy, GitPresentation, LANDED_SECTION, Model, OwedView, PrCommentView, PrPresentation,
     PreparedDetailGroup, SessionView, WatchActionKind, WatchConditionView, WatchView,
-    WorkPresentation,
-    model::{ARCHIVED_SECTION, INBOX_SECTION},
+    WorkPresentation, model::INBOX_SECTION,
 };
 
 const NOTE: &str = "Session refresh renews once per tab instead of once per request, and the retry queue drains in order.\nREVERT:   safe\nIF WRONG: sign-in, users bounced to the login page after an expired token\nUNTESTED: the provider's real expiry on production";
@@ -146,7 +145,7 @@ fn busy_row(index: usize) -> BoardRow {
 }
 
 /// A fleet of `rows` worktrees in the inbox, two named sections, the
-/// Landed block and a folded archive, with full activity and attention feeds.
+/// Landed block and a folded named section, with full activity and attention feeds.
 pub(crate) fn busy_model(rows: usize) -> Model {
     let mut board = Board {
         rows: (0..rows).map(busy_row).collect(),
@@ -184,27 +183,18 @@ pub(crate) fn busy_model(rows: usize) -> Model {
         rows * 9 / 10,
         rows,
     ];
-    let keys = [
-        INBOX_SECTION,
-        "Auth",
-        "Importer",
-        LANDED_SECTION,
-        ARCHIVED_SECTION,
-    ];
+    let keys = [INBOX_SECTION, "Auth", "Importer", LANDED_SECTION, "Parked"];
     for (section, key) in keys.into_iter().enumerate() {
         board.sections.push(BoardSection {
             key: key.into(),
             title: key.trim_start_matches('\0').into(),
-            folded: key == ARCHIVED_SECTION,
+            folded: key == "Parked",
             rows: (cuts[section]..cuts[section + 1]).collect(),
         });
     }
     for &row in &board.sections[3].rows {
         board.rows[row].git.landed_on = Some(crate::LandingKind::Base);
         board.rows[row].owed_phase = Some(wt_core::OwedPhase::Waiting);
-    }
-    for &row in &board.sections[4].rows {
-        board.rows[row].archived = true;
     }
     let mut model = Model {
         board: Arc::new(board),

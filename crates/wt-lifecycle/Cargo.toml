@@ -22,7 +22,6 @@ wt-core.workspace = true
 wt-dev.workspace = true
 wt-platform.workspace = true
 wt-store.workspace = true
-wt-sst.workspace = true
 wt-vcs.workspace = true
 
 [dev-dependencies]

@@ -14,10 +14,9 @@ use super::landing::{self, RowLanding, Want};
 pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
     let moves_stacks = matches!(args.command, Some(SectionCommand::Mv { only: false, .. }))
         && ctx.config.instance.role != InstanceRole::Worker;
-    // With `[ui] owed_sections` on, a landed row is drawn by what it owes
-    // wherever it is filed: a move of one is told so.
+    // A landed row is drawn by what it owes wherever it is filed: a move of
+    // one is told so.
     let hints = matches!(args.command, Some(SectionCommand::Mv { .. }))
-        && ctx.config.ui.owed_sections
         && ctx.config.instance.role != InstanceRole::Worker;
     if !moves_stacks && !hints {
         return wt_ops::commands::section::run(ctx, args, &BTreeSet::new()).await;
@@ -49,15 +48,14 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
     Ok(code)
 }
 
-/// What a move of a landed row is told while `[ui] owed_sections` is on:
-/// the board draws every landed row in its one derived block. `None` for a
+/// What a move of a landed row is told: the board draws every landed row in
+/// its one derived block. `None` for a
 /// row that has not landed.
 fn block_hint(slug: &str, phase: Option<wt_core::OwedPhase>) -> Option<String> {
     phase?;
     Some(format!(
-        "  {slug} has landed: the board shows it under {} while {} is on, whatever section it is filed in",
+        "  {slug} has landed: the board shows it under {}, whatever section it is filed in",
         wt_tui::LANDED_TITLE,
-        wt_tui::OWED_SECTIONS_OPTION
     ))
 }
 
@@ -84,7 +82,7 @@ mod tests {
             assert_eq!(
                 block_hint("beta", Some(phase)).as_deref(),
                 Some(
-                    "  beta has landed: the board shows it under Landed while [ui] owed_sections is on, whatever section it is filed in"
+                    "  beta has landed: the board shows it under Landed, whatever section it is filed in"
                 )
             );
         }

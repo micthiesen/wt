@@ -8,7 +8,7 @@
 # attach sessions (F10/F11/F12, ; , . m /) — those hand the terminal to
 # wt's private tmux server and the probe pane will just look hung.
 # Also never press keys that mutate real state WITHOUT a confirm step:
-# a (archive/restore), J/K (move row), L (rename section), ! (actions —
+# J/K (move row), L (rename section), ! (actions —
 # even opening the picker risks a stray dispatch). A probe once archived
 # a real row and another cold-started a live agent session this way.
 #

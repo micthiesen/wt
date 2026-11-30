@@ -286,7 +286,7 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                 .collect(),
             None,
         ),
-        "issue" | "linear" => (
+        "issue" => (
             "issue",
             "Issue",
             nonempty_lines([
@@ -297,16 +297,6 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                     .or(row.github_issue_url.as_deref())
                     .map(sanitize_terminal_text),
             ]),
-            None,
-        ),
-        "stage" => (
-            "stage",
-            "Stage",
-            row.stage_url
-                .as_deref()
-                .map(sanitize_terminal_text)
-                .into_iter()
-                .collect(),
             None,
         ),
         "guide" if !config.guides.enabled => return None,
@@ -465,7 +455,6 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
     };
     let configured = match id {
         "issue" => config.issue_tracker.is_some(),
-        "stage" => config.sst.is_some(),
         "dev" => config.dev_server.is_some(),
         _ => true,
     };

@@ -19,7 +19,6 @@
     "cacheDb": "/tmp/wt-config-fixture/cache/cache.sqlite",
     "stateDb": "/tmp/wt-config-fixture/state.sqlite",
     "cacheRoot": "/tmp/wt-config-fixture/cache",
-    "weztermCli": "/tmp/bin/wezterm",
     "dotfiles": "/tmp/wt-config-fixture/dotfiles"
   },
   "tmux": {
@@ -37,11 +36,6 @@
     ],
     "production": "release"
   },
-  "stage": {
-    "prefix": "eng-stage-",
-    "defaultPersonal": "eng",
-    "domain": "example.test"
-  },
   "lifecycle": {
     "envFilesToCopy": [
       ".env",
@@ -55,15 +49,6 @@
   },
   "backend": {
     "kind": "rift"
-  },
-  "sst": {
-    "stateBucket": "fixture-state",
-    "statePrefix": "apps/",
-    "awsProfile": "fixture",
-    "autoRegenPaths": [
-      "sst-env.d.ts",
-      "types.d.ts"
-    ]
   },
   "issueTracker": {
     "urlTemplate": "https://linear.app/acme/issue/{id}",
@@ -119,9 +104,6 @@
   "editor": {
     "command": "code {{path}}"
   },
-  "browser": {
-    "chromeProfile": "fixture-profile"
-  },
   "github": {
     "reviewers": false,
     "ignoredReviewRepositories": [
@@ -130,8 +112,6 @@
     "ignoredChecks": [
       "advisory"
     ],
-    "defaultReviewer": "acme/reviewer",
-    "prTarget": "linear",
     "events": {
       "port": 9123,
       "host": "0.0.0.0",
@@ -208,7 +188,6 @@
       "dirty",
       "session"
     ],
-    "sort": "manual",
     "activityPane": "full_width",
     "hideTerminalApps": [
       "Terminal"

@@ -2100,7 +2100,7 @@ fn quiesce_block(
         let Some(row) = input.rows.iter().find(|row| row.slug == *slug) else {
             continue;
         };
-        if row.archived {
+        if row.removing {
             return resolved(format!("{slug} is being cleaned up"));
         }
         let state = input.quiescence.get(slug).copied().unwrap_or_default();

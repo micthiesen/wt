@@ -128,7 +128,7 @@ fn compose(
     }];
     let mut state = metadata
         .data()
-        .map(|m| m.0.clone())
+        .map(|m| (**m).clone())
         .unwrap_or_else(|| serde_json::json!({"slugs": {}}));
     if !state.is_object() {
         state = serde_json::json!({"slugs": {}});
@@ -151,7 +151,6 @@ fn compose(
         }
     }
     board.attention_seen_ms = state["attentionSeenTs"].as_u64().unwrap_or_default();
-    let archived = metadata.data().map(|m| &m.1);
     for (endpoint, source, managed) in hosts {
         let host = endpoint.key();
         let label = wt_core::sanitize_terminal_text(&endpoint.label);
@@ -220,7 +219,6 @@ fn compose(
                 let local_key = row.key.clone();
                 row.key = wt_core::remote_worktree_ledger_key(&host, &local_key);
                 row.host = Some(host.clone());
-                row.archived = archived.is_some_and(|keys| keys.contains(&row.key));
                 row.badge = format!("▣ {label} {}", row.badge);
                 row.details.insert(0, format!("Host: {label}"));
                 if let Some(error) = &error {
@@ -503,7 +501,7 @@ fn compose(
             .cmp(&a.removed_at)
             .then_with(|| a.key.cmp(&b.key))
     });
-    wt_sources::board_layout::prepare(&mut board, &state, &config.branch.base, config.ui.sort);
+    wt_sources::board_layout::prepare(&mut board, &state, &config.branch.base);
     wt_app_core::feeds::bound_feeds(&mut board);
     snapshot.derive(Some(Arc::new(board)))
 }
@@ -674,14 +672,11 @@ mod tests {
             ..Default::default()
         };
         let key = wt_core::remote_worktree_ledger_key(&endpoint.key(), "one");
-        let metadata = ready((
-            serde_json::json!({
-                "slugs": {"local": {"section": "Review", "order": 1}},
-                "remoteLayouts": { &key: { "section": "Review", "order": 9 } },
-                "sectionsOrder": ["Review"]
-            }),
-            Default::default(),
-        ));
+        let metadata = ready(serde_json::json!({
+            "slugs": {"local": {"section": "Review", "order": 1}},
+            "remoteLayouts": { &key: { "section": "Review", "order": 9 } },
+            "sectionsOrder": ["Review"]
+        }));
         let mut local_work =
             wt_core::WorkStatusRecord::new(wt_core::WorkState::Ready, "2026-10-09T00:00:00Z");
         local_work.risk = Some(wt_core::WorkRisk::High);
@@ -811,7 +806,7 @@ mod tests {
             &mut FailureClock::default(),
             &fixture.ctx.config,
             ready(board("local")),
-            ready((serde_json::json!({"slugs": {}}), Default::default())),
+            ready(serde_json::json!({"slugs": {}})),
             &[(&endpoint, source, None)],
         );
         let composed = result.data().cloned().unwrap();
@@ -944,7 +939,7 @@ mod tests {
             session_menus: [(wt_tui::session_menu_key(None, manager), Vec::new())].into(),
             ..Default::default()
         };
-        let metadata = || ready((serde_json::json!({"slugs": {}}), Default::default()));
+        let metadata = || ready(serde_json::json!({"slugs": {}}));
         let composed = compose(
             &mut FailureClock::default(),
             &fixture.ctx.config,
@@ -1045,7 +1040,7 @@ mod tests {
             rows: vec![row.clone()],
             ..Default::default()
         });
-        let metadata = ready((serde_json::json!({"slugs":{}}), Default::default()));
+        let metadata = ready(serde_json::json!({"slugs":{}}));
         let first = wt_config::RemoteConfig {
             host: "builder-a".into(),
             label: "A".into(),
@@ -1139,7 +1134,7 @@ mod tests {
             &mut FailureClock::default(),
             &fixture.ctx.config,
             ready(Board::default()),
-            ready((serde_json::json!({"slugs": {}}), Default::default())),
+            ready(serde_json::json!({"slugs": {}})),
             &[(&endpoint, empty, Some(status))],
         );
         let board = result.data().cloned().unwrap();
@@ -1205,7 +1200,7 @@ mod tests {
             &mut FailureClock::default(),
             &fixture.ctx.config,
             ready(Board::default()),
-            ready((serde_json::json!({"slugs": {}}), Default::default())),
+            ready(serde_json::json!({"slugs": {}})),
             &[(&endpoint, restored, None)],
         );
         // The fleet snapshot keeps the local board's provenance.
@@ -1238,7 +1233,7 @@ mod tests {
             &mut FailureClock::default(),
             &fixture.ctx.config,
             ready(Board::default()),
-            ready((serde_json::json!({"slugs": {}}), Default::default())),
+            ready(serde_json::json!({"slugs": {}})),
             &[(&endpoint, live, None)],
         );
         let board = result.data().cloned().unwrap();

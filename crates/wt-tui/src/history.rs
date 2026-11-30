@@ -143,7 +143,7 @@ impl Model {
                 seen: Some(crate::Seen(row.automations_paused)),
             },
             KeyCode::Char('p') => match &row.pr_url {
-                Some(url) => UiAction::OpenPrDefault { url: url.clone() },
+                Some(url) => UiAction::OpenLink { url: url.clone() },
                 None => return self.notify("no PR recorded"),
             },
             KeyCode::Char('i') => match &row.issue_url {

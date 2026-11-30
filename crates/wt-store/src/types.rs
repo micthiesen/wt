@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use wt_core::{Check, Checks, OwedRecord, VerifyStage};
@@ -481,16 +479,6 @@ impl RemovedWorktree {
         work.set_checks(checks.clone().clear());
         Some(work)
     }
-}
-
-/// A repository snapshot found in an arbitrary database during state repair.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ForeignRepositoryRow {
-    pub repo_id: String,
-    pub repo_path: String,
-    pub data: String,
-    pub updated_at: i64,
-    pub archived: BTreeSet<String>,
 }
 
 /// A worktree's change guide: a published walkthrough of the change, and the

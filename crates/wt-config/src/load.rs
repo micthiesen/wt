@@ -10,8 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_ROWS: &[&str] = &["branch", "issue", "stage", "dev", "pr", "claude", "git"];
-const DEFAULT_REGEN: &[&str] = &["sst-env.d.ts"];
+const DEFAULT_ROWS: &[&str] = &["branch", "issue", "dev", "pr", "claude", "git"];
 /// Variables a managed worker's environment file sets itself.
 pub const RESERVED_MANAGED_ENV: &[&str] = &[
     "WT_CONTROLLER_BRIDGE",
@@ -212,19 +211,6 @@ impl Config {
         let state_db = path_value(&paths_raw.state_db, default_state_db, &options.home);
         let log_dir = path_value(&paths_raw.log_dir, cache_root.join("logs"), &options.home);
         let lock_dir = path_value(&paths_raw.lock_dir, cache_root.join("locks"), &options.home);
-        let wezterm_default = if cfg!(target_os = "macos") {
-            Some(PathBuf::from(
-                "/Applications/WezTerm.app/Contents/MacOS/wezterm",
-            ))
-        } else {
-            None
-        };
-        let wezterm_cli = paths_raw
-            .wezterm_cli
-            .as_deref()
-            .and_then(nonempty_path)
-            .map(|path| expand_home(path, &options.home))
-            .or(wezterm_default);
         let paths = PathsConfig {
             main_clone,
             worktree_root,
@@ -234,7 +220,6 @@ impl Config {
             cache_root,
             cache_db,
             state_db,
-            wezterm_cli,
             wt_source: paths_raw
                 .wt_source
                 .as_deref()
@@ -350,14 +335,6 @@ impl Config {
         let notify = parse_notify(&raw, &mut errors);
         let history = parse_history(&raw, &mut errors);
 
-        let stage_raw: RawStage = section(&raw, "stage", &mut errors);
-        let stage = StageConfig {
-            prefix: nonempty(stage_raw.prefix).unwrap_or_else(|| format!("{}-", branch.prefix)),
-            default_personal: nonempty(stage_raw.default_personal)
-                .unwrap_or_else(|| branch.prefix.clone()),
-            domain: stage_raw.domain.filter(|value| !value.is_empty()),
-        };
-
         let mut lifecycle: LifecycleConfig = section(&raw, "lifecycle", &mut errors);
         lifecycle.install_command = lifecycle.install_command.filter(|value| !value.is_empty());
         lifecycle.destroy_command = lifecycle.destroy_command.filter(|value| !value.is_empty());
@@ -377,35 +354,9 @@ impl Config {
         }
         let backend_raw: BackendRaw = section(&raw, "backend", &mut errors);
 
-        let sst = optional_section::<RawSst>(&raw, "deploy", "sst", &mut errors).map(|raw_sst| {
-            required(
-                &raw_sst.state_bucket,
-                "deploy.sst.state_bucket",
-                &mut errors,
-            );
-            required(
-                &raw_sst.state_prefix,
-                "deploy.sst.state_prefix",
-                &mut errors,
-            );
-            required(&raw_sst.aws_profile, "deploy.sst.aws_profile", &mut errors);
-            let mut paths = raw_sst.auto_regen_paths;
-            if paths.is_empty() && !field_present_nested(&raw, "deploy", "sst", "auto_regen_paths")
-            {
-                paths = DEFAULT_REGEN.iter().map(|s| (*s).to_owned()).collect();
-            }
-            SstConfig {
-                state_bucket: raw_sst.state_bucket,
-                state_prefix: raw_sst.state_prefix,
-                aws_profile: raw_sst.aws_profile,
-                auto_regen_paths: paths,
-            }
-        });
-
         let issue_tracker_raw =
             optional_section::<RawIssueTracker>(&raw, "issue_tracker", "", &mut errors);
         let issue_tracker = issue_tracker_raw.map(|tracker| {
-            let linear = tracker.linear;
             let mut tracker = IssueTrackerConfig {
                 status_styles: tracker.status_styles,
                 status_command: tracker.status_command,
@@ -417,12 +368,6 @@ impl Config {
             if tracker.read_command.as_ref().is_some_and(Vec::is_empty) { tracker.read_command = None; }
             tracker.url_template = tracker.url_template.filter(|value| !value.is_empty());
             tracker.prefix = tracker.prefix.filter(|value| !value.is_empty());
-            if tracker.url_template.is_none()
-                && let Some(linear) = linear
-            {
-                required(&linear.workspace, "issue_tracker.linear.workspace", &mut errors);
-                tracker.url_template = Some(format!("linear://{}/issue/{{id}}", linear.workspace));
-            }
             if let Some(template) = tracker.url_template.as_ref()
                 && !template.contains("{id}")
             {
@@ -553,9 +498,6 @@ impl Config {
             });
 
         let mut remote_entries = Vec::new();
-        if let Some(remote) = optional_section::<RawRemote>(&raw, "remote", "", &mut errors) {
-            remote_entries.push(("remote".to_owned(), remote));
-        }
         if let Some(value) = raw.get("remotes") {
             match value.clone().try_into::<Vec<RawRemote>>() {
                 Ok(entries) => remote_entries.extend(
@@ -704,21 +646,13 @@ impl Config {
             }
         }
 
-        // wt no longer generates titles or summaries; a leftover `[naming]`
-        // is ignored like any unknown table, so older configs still load.
-        if raw.get("ai").is_some() {
-            errors.push("[ai] is no longer supported; wt does not generate titles".into());
-        }
-
         let mut diff: DiffConfig = section(&raw, "diff", &mut errors);
         if diff.command.is_empty() {
-            diff.command = "revdiff --vim-motion --compact {{base}}".into();
+            diff.command = DiffConfig::default().command;
         }
         let mut editor: EditorConfig = section(&raw, "editor", &mut errors);
         editor.command = editor.command.filter(|value| !value.is_empty());
-        let mut browser: BrowserConfig = section(&raw, "browser", &mut errors);
         let guides: GuidesConfig = section(&raw, "guides", &mut errors);
-        browser.chrome_profile = browser.chrome_profile.filter(|value| !value.is_empty());
         let mut tmux: TmuxConfig = section(&raw, "tmux", &mut errors);
         if let Some(socket) =
             env(&options.env, "WT_TMUX_SOCKET").filter(|value| !value.trim().is_empty())
@@ -745,10 +679,6 @@ impl Config {
             }
         }
         let mut github: GithubConfig = section(&raw, "github", &mut errors);
-        github.default_reviewer = github
-            .default_reviewer
-            .take()
-            .filter(|value| !value.is_empty());
         if let Some(events) = github.events.as_mut() {
             if events.port == 0 {
                 errors.push("github.events.port must be a port number (1-65535)".into());
@@ -781,6 +711,7 @@ impl Config {
             &mut warnings,
         );
         warnings.extend(action_key_warnings(&actions, dev_server.is_some()));
+        warnings.extend(retired_key_warnings(&raw));
         let skills_raw: SkillsSection = section(&raw, "skills", &mut errors);
         let manager_raw: ManagerSection = section(&raw, "manager", &mut errors);
         let update_raw: StartupCheckSection = section(&raw, "update", &mut errors);
@@ -804,12 +735,10 @@ impl Config {
             checks,
             notify,
             history,
-            stage,
             lifecycle,
             backend: BackendConfig {
                 kind: backend_raw.kind,
             },
-            sst,
             issue_tracker,
             review_bot,
             dev_server,
@@ -825,7 +754,6 @@ impl Config {
             },
             diff,
             editor,
-            browser,
             guides,
             github,
             actions,
@@ -959,13 +887,6 @@ fn field_present(raw: &toml::Value, section: &str, field: &str) -> bool {
         .and_then(toml::Value::as_table)
         .is_some_and(|table| table.contains_key(field))
 }
-fn field_present_nested(raw: &toml::Value, a: &str, b: &str, field: &str) -> bool {
-    raw.get(a)
-        .and_then(toml::Value::as_table)
-        .and_then(|t| t.get(b))
-        .and_then(toml::Value::as_table)
-        .is_some_and(|table| table.contains_key(field))
-}
 fn table_string(raw: &toml::Value, section: &str, field: &str) -> Option<String> {
     raw.get(section)?.get(field)?.as_str().map(str::to_owned)
 }
@@ -975,9 +896,6 @@ fn required(value: &str, label: &str, errors: &mut Vec<String>) {
     }
 }
 fn nonempty(value: String) -> Option<String> {
-    (!value.is_empty()).then_some(value)
-}
-fn nonempty_path(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 fn path_value(value: &Option<String>, default: PathBuf, home: &Path) -> PathBuf {
@@ -1484,6 +1402,38 @@ pub fn reserved_action_key(
 /// letter for a row of its own, or an earlier action already has it. The
 /// palette then lists the action under another letter, which the person
 /// who wrote the key must be told rather than find out.
+/// Keys that used to change behaviour and are now ignored. Unknown keys load
+/// silently, so without a warning a configuration that relied on one would
+/// change meaning unnoticed.
+const RETIRED_KEYS: [(&str, &str); 8] = [
+    ("remote", ""),
+    ("issue_tracker", "linear"),
+    ("deploy", "sst"),
+    ("stage", ""),
+    ("github", "default_reviewer"),
+    ("github", "pr_target"),
+    ("ui", "owed_sections"),
+    ("ui", "sort"),
+];
+
+fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
+    RETIRED_KEYS
+        .iter()
+        .filter(|(section, field)| {
+            raw.get(section)
+                .is_some_and(|value| field.is_empty() || value.get(field).is_some())
+        })
+        .map(|(section, field)| {
+            let key = if field.is_empty() {
+                format!("[{section}]")
+            } else {
+                format!("{section}.{field}")
+            };
+            format!("{key} is ignored since wt v0.1.89: the feature it configured was removed; delete it from the configuration")
+        })
+        .collect()
+}
+
 fn action_key_warnings(actions: &[ActionDef], dev_server: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut taken = BTreeMap::<char, &str>::new();
@@ -1826,12 +1776,6 @@ pub const CHECK_RULE_ID: &str = "wt.check";
 const RESERVED_AUTOMATION_IDS: [&str; 2] = [WATCH_RULE_ID, CHECK_RULE_ID];
 
 fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
-    let value = match value {
-        "rabbit.unresolved" => "review_bot.unresolved",
-        "status.needs-human" => "status.needs_human",
-        "status.needs-testing" => "status.needs_testing",
-        other => other,
-    };
     Some(match value {
         "pr.checks.failed" => AutomationTrigger::PrChecksFailed,
         "review_bot.unresolved" => AutomationTrigger::ReviewBotUnresolved,
@@ -1918,7 +1862,6 @@ struct RawPaths {
     lock_dir: Option<String>,
     cache_db: Option<String>,
     state_db: Option<String>,
-    wezterm_cli: Option<String>,
     dotfiles: Option<String>,
     wt_source: Option<String>,
 }
@@ -1991,23 +1934,8 @@ const RESERVED_CLAUDE_FLAGS: &[&str] = &[
 ];
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct RawStage {
-    prefix: String,
-    default_personal: String,
-    domain: Option<String>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
 struct BackendRaw {
     kind: BackendKind,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawSst {
-    state_bucket: String,
-    state_prefix: String,
-    aws_profile: String,
-    auto_regen_paths: Vec<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -2058,12 +1986,6 @@ struct RawIssueTracker {
     read_command: Option<Vec<String>>,
     url_template: Option<String>,
     prefix: Option<String>,
-    linear: Option<RawLinear>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawLinear {
-    workspace: String,
 }
 #[derive(Deserialize)]
 #[serde(default)]

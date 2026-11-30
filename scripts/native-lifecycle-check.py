@@ -227,7 +227,7 @@ def main() -> int:
         record = next(item["worktree"] for item in inventory if item["worktree"]["target"]["slug"] == "ENG-502-stale-head")
         stale_job_id = "stale-head-check"
         stale_job = {
-            "version": 1,
+            "version": 2,
             "id": stale_job_id,
             "target": {
                 "key": record["target"]["slug"],
@@ -243,8 +243,7 @@ def main() -> int:
                 },
             },
             "operation": "remove",
-            "wasArchived": False,
-            "options": {"force": True, "deleteBranch": True, "landed": False, "destroyStage": False},
+            "options": {"force": True, "deleteBranch": True, "landed": False, "requireIdleAgents": False},
             "createdAt": "fixture",
             "workerPid": None,
             "workerStartIdentity": None,
@@ -262,7 +261,8 @@ def main() -> int:
         failed_job = json.loads((stale_dir / f"{stale_job_id}.json").read_text())
         assert failed_job["state"] == "failed" and "HEAD changed" in failed_job["error"], failed_job
         with sqlite3.connect(scratch / "state.db") as state:
-            assert state.execute("SELECT 1 FROM archived_worktrees WHERE worktree_key = ?", ("ENG-502-stale-head",)).fetchone(), "failed removal returned the worktree to Inbox"
+            stored = json.loads(state.execute("SELECT data FROM repository_state LIMIT 1").fetchone()[0])
+            assert stored.get("removals", {}).get("ENG-502-stale-head", {}).get("error"), "failed removal left no failed record on its row"
         print(
             "native lifecycle smoke passed: ack, durable removal, no worker leak, path/head guards, "
             f"PTY picker SIGTERM exit in {picker_exit_seconds * 1000:.1f} ms"

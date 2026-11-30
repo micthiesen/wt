@@ -24,8 +24,7 @@ use super::text::{age, now_ms, truncate_end, truncate_start, wrap};
 use crate::{
     BoardRow, BoardSection, CheckState, DisplayPolicy, GuideView, LocalStamp, Model, OwedView,
     PrPresentation, PreparedDetailGroup, ReviewRequestRow, ReviewState, SessionView,
-    WatchActionKind, WatchConditionView, WatchTruth, WatchView, badges, glyphs,
-    model::ARCHIVED_SECTION, theme,
+    WatchActionKind, WatchConditionView, WatchTruth, WatchView, badges, glyphs, theme,
 };
 
 /// Conflicting files listed before collapsing into a `+N more` tail.
@@ -338,7 +337,7 @@ fn title_lines(title: &str, source: Option<&str>, width: usize) -> Vec<Line<'sta
 fn group_label(group: &PreparedDetailGroup) -> String {
     match group.id.as_str() {
         "claude" => "ai".into(),
-        "branch" | "issue" | "stage" | "dev" | "pr" | "guide" | "git" => group.id.clone(),
+        "branch" | "issue" | "dev" | "pr" | "guide" | "git" => group.id.clone(),
         _ => group.label.to_lowercase(),
     }
 }
@@ -374,7 +373,6 @@ fn definition(
     let mut values: Vec<Spans> = match group.id.as_str() {
         "branch" => vec![branch_value(row, group, value_width)],
         "issue" => vec![issue_value(row)],
-        "stage" => vec![stage_value(row)],
         "dev" => vec![dev_value(row)],
         "guide" => vec![guide_value(row)],
         "pr" => pr_value(row, policy, value_width),
@@ -536,19 +534,6 @@ fn find_text(buf: &ratatui::buffer::Buffer, area: Rect, text: &str) -> Option<Re
         }
     }
     None
-}
-
-fn stage_value(row: &BoardRow) -> Spans {
-    match row.stage_url.as_deref() {
-        Some(url) => vec![Span::styled(
-            format!("{}  {url}", glyphs::BOLT),
-            theme::fg(theme::WARN),
-        )],
-        None => vec![Span::styled(
-            format!("{}  not deployed", glyphs::BAN),
-            theme::dim(),
-        )],
-    }
 }
 
 /// Dev server: the prepared summary when the host provides one, else the
@@ -2491,8 +2476,6 @@ fn member_line(
     let pad = room.saturating_sub(label.width()) + gap;
     let title = if super::list::being_removed(row) {
         theme::dim().add_modifier(Modifier::CROSSED_OUT)
-    } else if row.archived {
-        theme::dim()
     } else {
         theme::fg(theme::FG)
     };
@@ -2914,8 +2897,8 @@ fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The keys a section header takes. The archived and Landed blocks are
-/// pinned and named by wt, so rename and move do nothing there.
+/// The keys a section header takes. The Landed block is pinned and named
+/// by wt, so rename and move do nothing there.
 /// `notes` is whether `V` has something to show, and if so whether it is
 /// showing it.
 fn section_keys(
@@ -2924,7 +2907,7 @@ fn section_keys(
     landed: bool,
     notes: Option<bool>,
 ) -> Vec<&'static str> {
-    let fixed = section.key == ARCHIVED_SECTION || section.owed_block();
+    let fixed = section.owed_block();
     let mut keys = Vec::new();
     if fixed || !section.rows.is_empty() {
         keys.push(if section.folded {
@@ -4663,9 +4646,6 @@ mod tests {
             "TAB expand · V notes · y yank · L rename · D delete · J/K move",
         );
 
-        let archived = section_screen(vec![row()], ARCHIVED_SECTION);
-        assert!(!archived.join("\n").contains("L rename"));
-        find(&archived, "TAB expand · V notes · y yank");
         // A block wt derives is named and ordered by wt too.
         let derived = section_screen(vec![row()], crate::LANDED_SECTION);
         assert!(!derived.join("\n").contains("J/K move"));

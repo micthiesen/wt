@@ -36,17 +36,17 @@ tied to `d9cd2f4`.
 
 The native statically linked dispatcher is in `crates/wt-app/src/main.rs` and
 `crates/wt-app/src/commands/`; `docs/cli.md` is the user-facing flag and output
-contract. Rust adds `archive`, `restore`, and `install`, and aliases `list`,
+contract. Rust adds `archive`, `restore` (both removed in v0.1.89), and `install`, and aliases `list`,
 `remove`, and `cleanup`. The old lazy TypeScript loader is deliberately
 replaced by explicit config-free dispatch for `version`, `init`, `install`,
 `update`, and `rollback`.
 
 | Commands and retained contracts | Evidence and known differences |
 |---|---|
-| `init [directory] [--primary]` plus native `--prefix`; `state migrate [--from] [--keep-legacy]`; `version`, `--version`, `-v`. | Config generation/parser tests, migration fixture preserving unknown values and backups idempotently, and config-free version fixture. Native version identifies build/target rather than the old source SHA. |
+| `init [directory] [--primary]` plus native `--prefix`; `state migrate [--from] [--keep-legacy]` (removed in v0.1.89); `version`, `--version`, `-v`. | Config generation/parser tests, migration fixture preserving unknown values and backups idempotently, and config-free version fixture. Native version identifies build/target rather than the old source SHA. |
 | `ls [--json]`, `fleet [--json]`; live/removed row `kind`, nullable Git/session/dev facts, PR/stage/issue/section, status and history; `status [slug] [state]` with `-m`, `--risk`, `--blocked-on`, `--verify-after-merge`, `--unblock`, `--clear`, `--all [--json]`, `--note-only`, `--append`, `--examined`. | Native command fixture and nine old/new representative comparisons pass. This is not an exhaustive output snapshot for every failure condition. `by: null` compatibility is fixed. |
-| `new <id/title/url/branch/slug>` with `--slug`, `--gh`, `--attach`, `--base`, `--any`, `--open`, `--no-open`, `--no-install`; `rm [slug]` with `--yes|-y`, `--force`, `--destroy-stage|--no-destroy-stage`, `--delete-branch|--keep-branch`, `--background|-b`; `clean` with `--yes|-y`, stage flags, `--foreground|--background`. | Parser, lifecycle, cleanup, and resource fixtures cover argument separation, create/remove safety, exact resource ownership, stale revision refusal, retention, archive/history, and idempotence. CLI output is allowed to differ where `docs/cli.md` states the native contract. |
-| `doctor [slug] [--all|-a] [--json]`; `stages [--clean] [--yes|-y] [--json]`; `logs [slug]`; `perf [--json]`; `open [slug-or-query]`; `base [show|set|clear]`; `merge [slug] [--cancel]`. | Doctor/stage/perf command fixtures and focused domain/service tests exist. Stage safety uses fake AWS/pnpm; GitHub mutation tests fail closed. Editor, log and CLI text edge cases have less direct fixture coverage, but no missing handler is known. |
+| `new <id/title/url/branch/slug>` with `--slug`, `--gh`, `--attach`, `--base`, `--any`, `--open`, `--no-open`, `--no-install`; `rm [slug]` with `--yes|-y`, `--force`, `--delete-branch|--keep-branch`, `--background|-b`; `clean` with `--yes|-y`, `--foreground|--background`. | Parser, lifecycle, cleanup, and resource fixtures cover argument separation, create/remove safety, exact resource ownership, stale revision refusal, retention, archive (removed in v0.1.89)/history, and idempotence. CLI output is allowed to differ where `docs/cli.md` states the native contract. |
+| `doctor [slug] [--all|-a] [--json]`; `logs [slug]`; `perf [--json]`; `open [slug-or-query]`; `base [show|set|clear]`; `merge [slug] [--cancel]`. | Doctor/perf command fixtures and focused domain/service tests exist. GitHub mutation tests fail closed. Editor, log and CLI text edge cases have less direct fixture coverage, but no missing handler is known. |
 | `edge [from kind to]` with `--blocks`, `--prefer`, `-m`, `--json`, `rm`, `prune`; `section [list|mv|rename|rm]` with `--only`, `--json`, `ls|move|remove`; `restack [branch] [--onto]`, `prune-backups [--days]`. | Domain and real-Git tests cover expiring edges, SHA anchors, sections, stack replay, conflicts, leases, backup pruning and cancellation. These additions and domain-focused evidence replace a requirement for exhaustive flag-by-flag output goldens. |
 | `manager`, `manager send [--hold <id>] <text...>`, `manager report [--info|--ok|--warn|--err] <text...>`; `hold [set|release|check]`; `issue [--id|--no-id|--clear-id|--gh|--clear-gh|--read]`. | Hold/report/state tests and issue CLI fixture cover durable semantics, output routing, reader stderr/exit propagation, and identity. |
 | `skills [status|sync|diff|reset]`; `sync [names...] [--yes|-y] [--force]`, `reset [--answers|--declines]`, legacy `install`; `update [log] [--check] [--head]`; `rollback [ref]`. | Current parser accepts multiple sync units and `-y`; skill sync protects modified copies. Native release fixtures cover update/install/rollback and recovery. `--head` is intentionally rejected because source-clone updates were retired. |
@@ -64,7 +64,7 @@ the actionable safety, state, exit-code, and machine-readable contracts.
 `docs/tui.md` and `crates/wt-tui` define the native UI. The feature surface
 covers list/details/activity; section and stack layout; remote rows; identity-
 anchored selection; folded summaries; navigation, sort, history and refresh;
-create/remove/archive/restore/clean; editor, issue/title, tracker and yank;
+create/remove/archive/restore/clean (archive and restore removed in v0.1.89); editor, issue/title, tracker and yank;
 PR actions; tmux/harness sessions; section/base/status/restack; automation
 controls; performance/error views; clipboard and help; picker/modal
 semantics; Unicode width, clipping, wrapping, scroll/follow, resize, mouse and
@@ -98,8 +98,8 @@ inflating the test checklist.
 `wt-config` preserves TOML merge/default/validation, aliases, required paths,
 and repository identity independent of caller cwd. Golden fixtures compare all
 supported blocks with the baseline schema. Blocks include `[instance]`,
-`[paths]`, `[tmux]`, `[branch]`, singular/plural `[remote]`, `[stage]`,
-`[lifecycle]`, `[backend]`, `[deploy.sst]`, `[dev_server]`, `[issue_tracker]`,
+`[paths]`, `[tmux]`, `[branch]`, singular/plural `[remote]`,
+`[lifecycle]`, `[backend]`, `[dev_server]`, `[issue_tracker]`,
 `[harness]`, `[naming]`, legacy `[browser]`, `[github]`, `[review_bot]`,
 `[github.events]`, `[diff]`, `[editor]`, `[ui]`, `[skills]`, `[manager]`,
 `[update]`, `[[actions]]`, and `[[automations]]`. Schema evidence does not
@@ -108,9 +108,9 @@ substitute for runtime integration fixtures.
 | Domain | Native ownership and proof scope | Intentional change or remaining evidence limit |
 |---|---|---|
 | Git and Rift backends, origin/ref freshness, inventory and stack replay | `wt-vcs`, `wt-lifecycle`, `wt-stack`; isolated real-Git create/remove, registry, replay, lease and cleanup fixtures. | Rift copies project files and does not synchronize package installs. Rift lookup checks process PATH then bounded login-shell PATH. |
-| SST, issue tracker, GitHub/merge queue, editor/diff, events daemon, dev server | `wt-sst`, `wt-app`, `wt-github`, `wt-events`, `wt-dev`; fake cloud tools, parser/error tests, batched/fail-closed API tests, signed loopback webhook, real temporary dev process. | No live AWS deletion was used. Hosted macOS service checks and real external account mutations are distinct from fixtures. |
+| Issue tracker, GitHub/merge queue, editor/diff, events daemon, dev server | `wt-app`, `wt-github`, `wt-events`, `wt-dev`; parser/error tests, batched/fail-closed API tests, signed loopback webhook, real temporary dev process. | Hosted macOS service checks and real external account mutations are distinct from fixtures. |
 | Claude, Codex, OpenCode and common session lifecycle | `wt-harness`; identity/discovery/usage/output, Claude inspector, Codex app-server receipts, OpenCode state, live-target routing and resource fixtures. Session env pins selected `WT_CONFIG` and launcher PATH. | Real Boris proves remote binary/session environment, not real message delivery for every agent. Claude inspector is provided by external Claude Code/Bun. |
-| SQLite, migrations, archives, status/title, sections, fork-base/base SHA, action history, automation ledger, harness registries and holds | `wt-store`, `wt-core`, `wt-actions`, `wt-automations`; lossless unknown-field/future-version tests and isolated migration/recovery fixtures. | SQLite is durable authority; derived source snapshots are rebuildable and cannot erase accepted writes or history. |
+| SQLite, migrations, archives (removed in v0.1.89), status/title, sections, fork-base/base SHA, action history, automation ledger, harness registries and holds | `wt-store`, `wt-core`, `wt-actions`, `wt-automations`; lossless unknown-field/future-version tests and isolated migration/recovery fixtures. | SQLite is durable authority; derived source snapshots are rebuildable and cannot erase accepted writes or history. |
 | Freshness, batching, last-good snapshots and whole-fetch failure | `wt-runtime` and source crates; tests preserve good state while exposing failed reads, batch API calls, and fail closed on incomplete GitHub chunks. | Replaces persisted TanStack query cache with source-owned prepared snapshots. |
 | Skills, managed instructions and remote provisioning | `wt-skills`, `wt-app`; tests protect modified files, managed-block boundaries, symlink/rulesync targets, templates and stamps; Boris remote setup. | `wt skills sync` parser compatibility is implemented; additional template-answer CLI tests are optional evidence, not a known code gap. |
 | Automations and manager | `wt-automations`, `wt-actions`, manager/app code; once-only claims, settle/dedupe, breaker, cancellation, durable ambiguity, hold, spool and action fixtures. | Durable guarantees are tested at domain/service boundaries; not every manager CLI rendering path has a bespoke test. |

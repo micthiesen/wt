@@ -19,12 +19,6 @@ pub struct CleanupArgs {
     /// Skip confirmation (required when not interactive).
     #[arg(short = 'y', long)]
     pub yes: bool,
-    /// Destroy the SST stage of every candidate (default: per worktree, iff its stage is live).
-    #[arg(long, conflicts_with = "no_destroy_stage")]
-    pub destroy_stage: bool,
-    /// Keep the SST stage of every candidate.
-    #[arg(long, conflicts_with = "destroy_stage")]
-    pub no_destroy_stage: bool,
     /// Run removals synchronously (background is the default).
     #[arg(long)]
     pub foreground: bool,
@@ -67,7 +61,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
     let landings = landing::read(ctx, &owing, &state, Want::ListsAndGit).await;
     let clock = clock();
     let mut candidates = Vec::new();
-    for mut plan in plans.rows {
+    for plan in plans.rows {
         let slug = plan.row.target.slug();
         let stored = &state["slugs"][slug];
         let kept = KeptRow {
@@ -91,8 +85,12 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
             Kept::Listed(line) => println!("{line}"),
             Kept::Unlisted => {}
             Kept::No => {
-                plan.destroy_stage =
-                    !args.no_destroy_stage && (args.destroy_stage || plan.destroy_stage);
+                // The removal checks this again under its lock; read here so
+                // a busy agent's worktree is not offered.
+                if let Err(why) = wt_ops::host_cleanup::hold_idle_agents(ctx, slug).await {
+                    println!("Keeping {slug}: {why}");
+                    continue;
+                }
                 let merged = (kept.pr_state == Some("MERGED")).then_some(pr).flatten();
                 let safe = phrase::safe(merged, false, base);
                 candidates.push((plan, safe));
@@ -138,9 +136,9 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                         force: false,
                         delete_branch: true,
                         landed: true,
-                        destroy_stage: plan.destroy_stage,
                         expected_revision: Some(plan.revision),
                         removed_snapshot: Some(plan.removed_snapshot),
+                        require_idle_agents: true,
                     },
                 )
             })
@@ -168,8 +166,8 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                         force: false,
                         delete_branch: true,
                         landed: true,
-                        destroy_stage: plan.destroy_stage,
                         removed_snapshot: Some(plan.removed_snapshot),
+                        require_idle_agents: true,
                     },
                     &plan.revision,
                     &ctx.cancellation,
@@ -188,9 +186,6 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                         {
                             eprintln!("warning: {warning}");
                         }
-                    }
-                    if result.destroyed_stage {
-                        println!("✓ destroyed stage {}", plan.row.target.stage);
                     }
                     for warning in result.warnings {
                         eprintln!("warning: {warning}");
@@ -430,16 +425,11 @@ mod tests {
     }
 
     #[test]
-    fn clean_rejects_force_and_conflicting_stage_flags() {
+    fn clean_rejects_force_and_conflicting_flags() {
         let command = || CleanupArgs::augment_args(clap::Command::new("clean"));
         assert!(
             command()
                 .try_get_matches_from(["clean", "--force"])
-                .is_err()
-        );
-        assert!(
-            command()
-                .try_get_matches_from(["clean", "--destroy-stage", "--no-destroy-stage"])
                 .is_err()
         );
         assert!(

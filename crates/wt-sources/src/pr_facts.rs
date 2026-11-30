@@ -97,7 +97,7 @@ fn compose(
         for row in &mut board.rows {
             let removal = crate::work_presentation::pick_pr(row, data).and_then(|pr| {
                 let arm = serde_json::from_value::<wt_core::MergeArm>(
-                    stored.0["slugs"][&row.key]["mergeArm"].clone(),
+                    stored["slugs"][&row.key]["mergeArm"].clone(),
                 )
                 .ok();
                 let queued = data
@@ -184,12 +184,9 @@ mod tests {
 
     fn armed(at_ms: i64) -> SourceSnapshot<Metadata> {
         SourceSnapshot::test_live(
-            Some((
-                serde_json::json!({"slugs": {"one": {"mergeArm": {
-                    "pr": 7, "armedAtMs": at_ms, "mechanism": "queue"
-                }}}}),
-                Default::default(),
-            )),
+            Some(serde_json::json!({"slugs": {"one": {"mergeArm": {
+                "pr": 7, "armedAtMs": at_ms, "mechanism": "queue"
+            }}}})),
             SourceState::Ready,
             Domain::Metadata,
         )
@@ -262,7 +259,7 @@ mod tests {
         );
         // No arming by wt: nothing to explain.
         let unarmed = SourceSnapshot::test_live(
-            Some((serde_json::json!({"slugs": {}}), Default::default())),
+            Some(serde_json::json!({"slugs": {}})),
             SourceState::Ready,
             Domain::Metadata,
         );

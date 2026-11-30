@@ -45,7 +45,6 @@ wt orphans                             # your open PRs no worktree row tracks, w
 wt issue [slug] [--gh <n> | --clear-gh | --read]
 wt title [title…] [-w slug]          # show, or set any but a person's title
 wt rm [slug] [--keep-branch]           # deletes the branch by default
-wt archive <slug> / wt restore <slug>  # file a row under Archived, or return it; checkout untouched
 ```
 
 ## Rules
@@ -153,12 +152,11 @@ wt archive <slug> / wt restore <slug>  # file a row under Archived, or return it
 - Status and coordination: `status`, `owed`, `done`, `wait`, `wake`, `notify`, `watch`, `history`, `mark`,
   `fleet`, `manager`, `hold`, `edge`, `guide`, `automations`
 - Worktrees: `new`, `next`, `orphans`, `restack`, `merge`, `ls`, `rm`,
-  `clean`, `archive`, `restore`, `open`, `doctor`, `logs`, `base`, `issue`,
+  `clean`, `open`, `doctor`, `logs`, `base`, `issue`,
   `section`
 - Agents and servers: `agent`, `dev`, `perf`, `claude`, `codex`, `remote`,
   `auth`, `controller`, `events`, `stages`
-- Setup: `init`, `state migrate`, `skills`, `install`, `update`, `rollback`,
-  `version`
+- Setup: `init`, `skills`, `install`, `update`, `rollback`, `version`
 
 ## User Instructions
 

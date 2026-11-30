@@ -1,4 +1,3 @@
-pub mod archive;
 pub mod auth;
 pub mod automations;
 pub mod base;
@@ -26,12 +25,9 @@ pub mod orphans;
 pub mod owed;
 pub mod remote;
 pub mod restack;
-pub mod restore;
 pub mod rollback;
 pub mod section;
 pub mod skills;
-pub mod stages;
-pub mod state;
 pub mod status;
 pub mod title;
 pub mod update;

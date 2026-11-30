@@ -16,7 +16,6 @@ pub struct ActionRow {
     pub issue_prefix: Option<String>,
     pub pr: ActionPrObservation,
     pub pr_number: Option<String>,
-    pub deployed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +53,6 @@ pub struct ActionContext {
     pub base_branch: String,
     pub branch: String,
     pub issue_id: String,
-    pub stage: String,
     pub skill_prefix: String,
     pub arg: Option<String>,
     /// Shell selected by the application for `kind = "shell"`; keeping it in
@@ -232,9 +230,6 @@ pub fn evaluate_requirements(requires: &[RequireTag], row: &ActionRow) -> Option
                 }
                 ActionPrObservation::Present(_) => {}
             },
-            RequireTag::Deployed if !row.deployed => {
-                return Some("no stage deployed".into());
-            }
             RequireTag::IssueTracker => {
                 let id = row
                     .issue_id
@@ -245,7 +240,6 @@ pub fn evaluate_requirements(requires: &[RequireTag], row: &ActionRow) -> Option
                     return Some("no tracker id (set one with `#`)".into());
                 }
             }
-            _ => {}
         }
     }
     None
@@ -307,7 +301,6 @@ impl ActionContext {
             ("slug".into(), self.slug.clone()),
             ("cwd".into(), self.cwd.to_string_lossy().into_owned()),
             ("issue_id".into(), self.issue_id.clone()),
-            ("stage".into(), self.stage.clone()),
             ("skill_prefix".into(), self.skill_prefix.clone()),
         ]);
         if let Some(arg) = &self.arg {
@@ -454,7 +447,6 @@ mod tests {
             base_branch: "origin/main".into(),
             branch: "feature/wk-1".into(),
             issue_id: "WK-1".into(),
-            stage: "preview".into(),
             skill_prefix: "wk".into(),
             today: Some("Friday, October 9, 2026".into()),
             row: ActionRow {
@@ -466,7 +458,6 @@ mod tests {
                     is_draft: false,
                 }),
                 pr_number: Some("73".into()),
-                deployed: true,
             },
             ..ActionContext::default()
         }
@@ -515,11 +506,7 @@ mod tests {
 
     #[test]
     fn requirements_fail_closed_and_issue_tracker_is_not_github() {
-        let requirements = [
-            RequireTag::PrReady,
-            RequireTag::IssueTracker,
-            RequireTag::Deployed,
-        ];
+        let requirements = [RequireTag::PrReady, RequireTag::IssueTracker];
         let mut row = context().row;
         row.pr = ActionPrObservation::Unknown;
         assert_eq!(

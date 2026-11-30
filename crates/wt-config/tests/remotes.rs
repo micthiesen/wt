@@ -25,12 +25,12 @@ fn a_process_loads_its_selected_remote_config_without_mutating_another_selection
     let second_path = temp.path().join("second.toml");
     fs::write(
         &first_path,
-        minimal_config("\n[remote]\nhost = 'buildbox'\nconfig = '/etc/wt/first.toml'\n"),
+        minimal_config("\n[[remotes]]\nhost = 'buildbox'\nconfig = '/etc/wt/first.toml'\n"),
     )
     .unwrap();
     fs::write(
         &second_path,
-        minimal_config("\n[remote]\nhost = 'buildbox'\nconfig = '/etc/wt/second.toml'\n"),
+        minimal_config("\n[[remotes]]\nhost = 'buildbox'\nconfig = '/etc/wt/second.toml'\n"),
     )
     .unwrap();
 
@@ -61,9 +61,9 @@ fn a_process_loads_its_selected_remote_config_without_mutating_another_selection
 }
 
 #[test]
-fn legacy_remote_key_and_defaults_are_preserved() {
+fn remote_key_and_defaults_are_preserved() {
     let root = tempfile::tempdir().unwrap();
-    let raw = toml::from_str(&minimal_config("\n[remote]\nhost = 'worker-alias'\n")).unwrap();
+    let raw = toml::from_str(&minimal_config("\n[[remotes]]\nhost = 'worker-alias'\n")).unwrap();
     let config = Config::from_raw(raw, &options(root.path(), root.path(), &[])).unwrap();
 
     let remote = &config.remotes[0];
@@ -74,11 +74,13 @@ fn legacy_remote_key_and_defaults_are_preserved() {
     assert_eq!(remote.key(), "worker-alias");
 }
 
+/// The singular `[remote]` table is no longer read; a leftover one is
+/// ignored like any unknown table rather than failing the load.
 #[test]
-fn mixed_legacy_and_plural_remote_tables_are_loaded_in_order() {
+fn a_leftover_singular_remote_table_is_ignored() {
     let root = tempfile::tempdir().unwrap();
     let raw = toml::from_str(&minimal_config(
-        "\n[remote]\nhost = 'legacy'\n\n[[remotes]]\nhost = 'one'\nconfig = '~/one.toml'\n\n[[remotes]]\nhost = 'two'\nconfig = '/etc/wt/two.toml'\n",
+        "\n[remote]\nhost = 'legacy'\n\n[[remotes]]\nhost = 'one'\nconfig = '~/one.toml'\n",
     ))
     .unwrap();
     let config = Config::from_raw(raw, &options(root.path(), root.path(), &[])).unwrap();
@@ -89,9 +91,8 @@ fn mixed_legacy_and_plural_remote_tables_are_loaded_in_order() {
             .iter()
             .map(|remote| remote.host.as_str())
             .collect::<Vec<_>>(),
-        ["legacy", "one", "two"]
+        ["one"]
     );
-    assert_eq!(config.remotes[1].config.as_deref(), Some("~/one.toml"));
 }
 
 #[test]
@@ -135,11 +136,11 @@ fn option_like_or_whitespace_hosts_and_relative_or_control_paths_are_rejected() 
                 )])),
             );
             table.insert(
-                "remote".into(),
-                toml::Value::Table(toml::map::Map::from_iter([
+                "remotes".into(),
+                toml::Value::Array(vec![toml::Value::Table(toml::map::Map::from_iter([
                     ("host".into(), toml::Value::String(host.into())),
                     ("config".into(), toml::Value::String(config.into())),
-                ])),
+                ]))]),
             );
             table
         });

@@ -2292,7 +2292,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
                 glyph: glyphs::BOLT,
                 color: theme::WARN,
             },
-            "stage deployed or dev server running",
+            "dev server running",
             "environment",
         ),
         glyph_item(

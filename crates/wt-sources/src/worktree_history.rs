@@ -85,7 +85,7 @@ pub fn start(
                 let Some((inventory, metadata)) = inputs else {
                     return Ok::<_, String>(None);
                 };
-                let slugs = history_slugs(&inventory, &metadata.0);
+                let slugs = history_slugs(&inventory, &metadata);
                 let observed = Stamp::now();
                 let known = published.lock().ok().and_then(|known| known.clone());
                 // An append that lands between the two statements only
@@ -355,7 +355,6 @@ pub fn observe(
                 for (slug, row) in &mut observed {
                     row.work = Some(
                         state
-                            .0
                             .get("slugs")
                             .and_then(|slugs| slugs.get(slug)?.get("work"))
                             .filter(|work| !work.is_null())
@@ -710,8 +709,7 @@ mod tests {
                 .call(|store| Ok(store.read_wt_state()?))
                 .await
                 .unwrap();
-            self.metadata
-                .publish_live((state, BTreeSet::new()), Stamp::now());
+            self.metadata.publish_live(state, Stamp::now());
         }
     }
 
@@ -903,10 +901,7 @@ mod tests {
         remote.host = Some("builder".into());
         board_publisher.publish(live_board(vec![row(None), remote]));
         let publish_metadata = || {
-            metadata_publisher.publish_live(
-                (serde_json::json!({"slugs": {}}), BTreeSet::new()),
-                Stamp::now(),
-            );
+            metadata_publisher.publish_live(serde_json::json!({"slugs": {}}), Stamp::now());
         };
         publish_metadata();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1243,8 +1238,7 @@ mod tests {
             .unwrap();
         let mut renoted = stale;
         renoted["slugs"]["one"]["work"]["note"] = "a snapshot from before the write".into();
-        host.metadata
-            .publish_live((renoted, BTreeSet::new()), Stamp::now());
+        host.metadata.publish_live(renoted, Stamp::now());
         tokio::time::sleep(Duration::from_millis(200)).await;
         host.read_state(context).await;
         tokio::time::sleep(Duration::from_millis(200)).await;

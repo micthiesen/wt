@@ -25,7 +25,7 @@ pub async fn accept(
             .rows
             .iter()
             .filter_map(|index| board.rows.get(*index))
-            .any(|row| row.key == *anchor && !row.archived && row.removal.is_none());
+            .any(|row| row.key == *anchor && row.removal.is_none());
         if !shown {
             return Err(wt_app_core::host_errors::stale(
                 "the creation row left its section",

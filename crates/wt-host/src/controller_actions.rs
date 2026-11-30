@@ -4,10 +4,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, FromArgMatches};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio_util::sync::CancellationToken;
-use wt_core::Domain;
 use wt_lifecycle::CreateOptions;
-use wt_platform::lock::FileLock;
-use wt_runtime::{Confirmed, Provenance, SourceState};
+use wt_runtime::Confirmed;
 use wt_tui::{
     Board, ConfirmAction, RemovalRevision as UiRemovalRevision, UiAction, UiModal, UiReply, UrlKind,
 };
@@ -183,24 +181,6 @@ pub async fn execute_with_shutdown(
         UiAction::OpenLink { url } => {
             wt_app_core::editor::open_url(ctx, &url).await?;
             Ok(message("Opened link"))
-        }
-        UiAction::OpenPrLink { url, linear } => {
-            let target = if linear {
-                wt_config::PullRequestTarget::Linear
-            } else {
-                wt_config::PullRequestTarget::Github
-            };
-            wt_app_core::editor::open_url(ctx, &wt_github::pull_request_open_url(&url, target))
-                .await?;
-            Ok(message("Opened pull request"))
-        }
-        UiAction::OpenPrDefault { url } => {
-            wt_app_core::editor::open_url(
-                ctx,
-                &wt_github::pull_request_open_url(&url, ctx.config.github.pr_target),
-            )
-            .await?;
-            Ok(message("Opened pull request"))
         }
         UiAction::OpenSlotEditor { target } => {
             let path = slot_path(ctx, target)?;
@@ -421,9 +401,6 @@ pub async fn execute_with_shutdown(
                 ));
                 lines.extend(forced_stop_hook_line(ctx));
             }
-            if plan.destroy_stage {
-                lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
-            }
             lines.extend(plan.branch_note.clone());
             if let Some(warning) = plans.warning {
                 lines.push(warning);
@@ -480,9 +457,9 @@ pub async fn execute_with_shutdown(
             let changed = revision
                 .as_ref()
                 .is_some_and(|revision| *revision != current_revision);
-            // The board authorizes no hazards. Any hazard, a deployed
-            // stage, or a warning goes back to the user before anything runs.
-            let review = !plan.hazards.is_empty() || plan.destroy_stage || warning.is_some();
+            // The board authorizes no hazards. Any hazard or a warning goes
+            // back to the user before anything runs.
+            let review = !plan.hazards.is_empty() || warning.is_some();
             if changed || (revision.is_none() && (force || review)) {
                 let next_force = !plan.hazards.is_empty();
                 let mut lines = vec![
@@ -500,9 +477,6 @@ pub async fn execute_with_shutdown(
                         dirty_file_count(board, &key),
                     ));
                     lines.extend(forced_stop_hook_line(ctx));
-                }
-                if plan.destroy_stage {
-                    lines.push(format!("Destroy deployed stage {}", plan.row.target.stage));
                 }
                 lines.extend(plan.branch_note.clone());
                 if let Some(warning) = warning {
@@ -532,9 +506,9 @@ pub async fn execute_with_shutdown(
                     force,
                     delete_branch: true,
                     landed: plan.landed,
-                    destroy_stage: plan.destroy_stage,
                     expected_revision: Some(plan.revision.clone()),
                     removed_snapshot: Some(plan.removed_snapshot.clone()),
+                    require_idle_agents: false,
                 },
             )
             .await?;
@@ -574,51 +548,6 @@ pub async fn execute_with_shutdown(
                 hold.durable();
             }
             Ok(message(starts.finish().await?))
-        }
-        UiAction::ToggleArchive { key, seen } => {
-            if wt_core::is_remote_worktree_ledger_key(&key) {
-                let row = board
-                    .and_then(|board| board.rows.iter().find(|row| row.key == key))
-                    .context("remote worktree metadata is still loading")?;
-                require_live_host(board, row.host.as_deref())?;
-            } else {
-                let slug = checkout(ctx, board, &key).await?.slug;
-                if FileLock::try_acquire(&ctx.config.paths.lock_dir, &slug, "archive probe")
-                    .await?
-                    .is_none()
-                {
-                    let op = board
-                        .and_then(|board| board.rows.iter().find(|row| row.key == key))
-                        .and_then(|row| row.busy.as_ref())
-                        .map_or("busy".to_owned(), |busy| busy.label.clone());
-                    bail!("{slug} is {op}; can't change archive state");
-                }
-            }
-            let slug = key;
-            let archived = ctx
-                .database
-                .call(move |store| {
-                    // Flip only the state the board showed; a changed marker
-                    // reopens the decision rather than undoing it. Restored
-                    // rows return to the Inbox, as in TS.
-                    let seen = seen.map(|wt_tui::Seen(seen)| seen);
-                    match store.toggle_archived_seen(
-                        &slug,
-                        seen,
-                        wt_sources::board_layout::ARCHIVED,
-                    )? {
-                        wt_store::SeenToggle::Set(archived) => Ok(archived),
-                        wt_store::SeenToggle::Stale { current } => {
-                            Err(wt_app_core::host_errors::stale(if current {
-                                "row is already archived"
-                            } else {
-                                "row is no longer archived"
-                            }))
-                        }
-                    }
-                })
-                .await?;
-            Ok(message(if archived { "Archived" } else { "Restored" }))
         }
         UiAction::SetStatus {
             key,
@@ -669,43 +598,15 @@ pub async fn execute_with_shutdown(
                 UrlKind::PullRequest => row.pr_url.as_deref(),
                 UrlKind::Issue => row.issue_url.as_deref().or(row.github_issue_url.as_deref()),
                 UrlKind::PrimaryIssue => row.issue_url.as_deref(),
-                UrlKind::StageOrDev => row.stage_url.as_deref().or(row.dev_url.as_deref()),
+                UrlKind::DevServer => row.dev_url.as_deref(),
                 UrlKind::Guide => row.guide.as_ref().map(|guide| guide.url.as_str()),
             }
             .context("no URL is available for this worktree")?;
-            let url = if kind == UrlKind::PullRequest {
-                wt_github::pull_request_open_url(url, ctx.config.github.pr_target)
-            } else {
-                url.to_owned()
-            };
-            wt_app_core::editor::open_url(ctx, &url).await?;
+            wt_app_core::editor::open_url(ctx, url).await?;
             Ok(message("Opened URL"))
         }
         UiAction::Session { .. } => unreachable!("session handoff is owned by the controller"),
     }
-}
-
-/// A remote row is only known to exist while its host's snapshot is live. A
-/// restored, failed or still-connecting host shows last known rows, which
-/// cannot justify a durable write keyed by them.
-fn require_live_host(board: Option<&Board>, host: Option<&str>) -> Result<()> {
-    let host = host.context("remote worktree has no host")?;
-    let domains = board
-        .and_then(|board| board.host_domains.get(host))
-        .filter(|domains| !domains.is_empty())
-        .with_context(|| format!("{host} is still connecting; try again once it is live"))?;
-    // The connection must be live and current, and the host's own worktree
-    // inventory must be live there too (not its restored cache).
-    let connected = domains.get(&Domain::Host).is_some_and(|meta| {
-        meta.provenance() == Provenance::Live && !matches!(meta.state(), SourceState::Failed(_))
-    });
-    let inventory = domains
-        .get(&Domain::Git)
-        .is_some_and(|meta| meta.provenance() == Provenance::Live);
-    if !connected || !inventory {
-        bail!("{host} is showing cached data; try again once it is live");
-    }
-    Ok(())
 }
 
 /// The checkout a special slot works in.
@@ -835,12 +736,7 @@ async fn create_resolved(ctx: &AppContext, plan: wt_tui::CreatePlan) -> Result<U
             .collect(),
         ..Default::default()
     };
-    wt_sources::board_layout::prepare(
-        &mut placement,
-        &state,
-        &ctx.config.branch.base,
-        ctx.config.ui.sort,
-    );
+    wt_sources::board_layout::prepare(&mut placement, &state, &ctx.config.branch.base);
     if let Some(section) =
         wt_sources::board_layout::section_for(&placement, &wt_core::worktree_target_key(&target))
     {
@@ -1862,44 +1758,6 @@ mod tests {
             .await
             .unwrap();
         let key = wt_core::worktree_target_key(&row.target);
-        let archive = |seen| UiAction::ToggleArchive {
-            key: key.clone(),
-            seen: Some(wt_tui::Seen(seen)),
-        };
-        let archived = |ctx: &AppContext| {
-            let key = key.clone();
-            let database = ctx.database.clone();
-            async move {
-                database
-                    .call(move |store| Ok(store.read_archived_keys()?.contains(&key)))
-                    .await
-                    .unwrap()
-            }
-        };
-        execute(&fixture.ctx, archive(false), None, None)
-            .await
-            .unwrap();
-        assert!(archived(&fixture.ctx).await);
-        // A second board that still showed it unarchived must not undo it.
-        let error = execute(&fixture.ctx, archive(false), None, None)
-            .await
-            .unwrap_err();
-        assert!(wt_app_core::host_errors::error_reply(&error).stale);
-        assert!(archived(&fixture.ctx).await);
-        assert!(
-            fixture
-                .ctx
-                .database
-                .call(|store| Ok(store.is_section_folded(wt_sources::board_layout::ARCHIVED)?))
-                .await
-                .unwrap(),
-            "archiving folds the archive section in the same write"
-        );
-        execute(&fixture.ctx, archive(true), None, None)
-            .await
-            .unwrap();
-        assert!(!archived(&fixture.ctx).await);
-
         let paused = |ctx: &AppContext| {
             let database = ctx.database.clone();
             async move {
@@ -2061,37 +1919,5 @@ mod tests {
             .unwrap();
         assert_eq!(gate(&fixture).await, None);
         fixture.close().await.unwrap();
-    }
-
-    #[test]
-    fn remote_archive_requires_the_hosts_live_data() {
-        use wt_runtime::{SourceSnapshot, merge_domains};
-        let live = |domain| {
-            SourceSnapshot::test_live(Some(()), SourceState::Ready, domain)
-                .domains()
-                .clone()
-        };
-        let mut board = Board::default();
-        assert!(require_live_host(Some(&board), Some("devbox")).is_err());
-        // Restored host cache: last known rows, never authority for a write.
-        let mut restored = SourceSnapshot::test_restored((), Domain::Host, 1)
-            .domains()
-            .clone();
-        merge_domains(&mut restored, &live(Domain::Git));
-        board.host_domains.insert("devbox".into(), restored);
-        assert!(require_live_host(Some(&board), Some("devbox")).is_err());
-        // Connected, but the host itself still shows its restored inventory.
-        let mut connected = live(Domain::Host);
-        merge_domains(
-            &mut connected,
-            SourceSnapshot::test_restored((), Domain::Git, 1).domains(),
-        );
-        board.host_domains.insert("devbox".into(), connected);
-        assert!(require_live_host(Some(&board), Some("devbox")).is_err());
-        let mut current = live(Domain::Host);
-        merge_domains(&mut current, &live(Domain::Git));
-        board.host_domains.insert("devbox".into(), current);
-        require_live_host(Some(&board), Some("devbox")).unwrap();
-        assert!(require_live_host(Some(&board), None).is_err());
     }
 }

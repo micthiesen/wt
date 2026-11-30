@@ -195,8 +195,7 @@ label = "Linux"
 config = "~/.config/wt/project.toml"
 ```
 
-The legacy single `[remote]` table remains supported and is normalized into the
-same list. An optional `wt_path` remains unchanged and is available to callers that
+An optional `wt_path` remains unchanged and is available to callers that
 explicitly use the stable worker launcher. Native remote operations bind to the
 verified runtime for the life of that client. Non-interactive SSH must connect
 without an interactive password prompt. Interactive remote TUI and session
@@ -252,8 +251,8 @@ it is separate from the human-facing `wt ls --json` output. The worker reads
 development-server state in one batch without running health checks. A per-row
 read failure is returned as `devError` with an unknown (`null`) status.
 
-Remote inventory identity is the SSH host, selected config, and worktree slug. Sections,
-ordering, and archive state remain in the controller's local database. A
+Remote inventory identity is the SSH host, selected config, and worktree slug. Sections
+and ordering remain in the controller's local database. A
 failed SSH request leaves the last successful inventory visible as unavailable;
 connection failure never means that remote worktrees were deleted.
 

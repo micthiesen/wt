@@ -14,7 +14,7 @@ use wt_runtime::CacheStore;
 /// cache at every update. Bump this whenever a field of a type a
 /// `Persistence::Disk` leaf publishes changes meaning, is removed or renamed;
 /// a shape the reader cannot parse is already rejected as corrupt.
-const QUERY_CACHE_SCHEMA: u32 = 1;
+const QUERY_CACHE_SCHEMA: u32 = 2;
 
 /// One store per configuration; its directory is inside the repository's
 /// cache root, and its scope fingerprints everything restored data depends on.
@@ -89,10 +89,8 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         branch,
         environments,
         history,
-        stage,
         lifecycle,
         backend,
-        sst,
         issue_tracker,
         review_bot,
         dev_server,
@@ -106,7 +104,6 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         notify: _,
         diff: _,
         editor: _,
-        browser: _,
         guides: _,
         actions: _,
         automations: _,
@@ -134,10 +131,8 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         "branch" => branch,
         "environments" => environments,
         "history" => history,
-        "stage" => stage,
         "lifecycle" => lifecycle,
         "backend" => backend,
-        "sst" => sst,
         "issue_tracker" => issue_tracker,
         "review_bot" => review_bot,
         "dev_server" => dev_server,
@@ -265,7 +260,7 @@ mod tests {
         );
 
         // A presentation setting leaves restored data valid.
-        write("base = \"main\"\n[ui]\nowed_sections = true\n");
+        write("base = \"main\"\n[ui]\nactivity_pane = \"full_width\"\n");
         assert_eq!(first.scope(), load(&repo, "TERM_SESSION").scope());
 
         write("base = \"develop\"\n");

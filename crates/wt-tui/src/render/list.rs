@@ -17,7 +17,7 @@ use crate::{
     BoardRow, BoardSection, Model, ReviewRequestRow, badges,
     cleanup::{CleanupMark, CleanupPreview},
     glyphs,
-    model::{ARCHIVED_SECTION, ListAnchor, REMOVING_SECTION, VisualItem},
+    model::{ListAnchor, VisualItem},
     theme,
 };
 
@@ -231,9 +231,6 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         return lines;
     }
     for (index, section) in board.sections.iter().enumerate() {
-        if matches!(section.key.as_str(), ARCHIVED_SECTION | REMOVING_SECTION) {
-            continue;
-        }
         context.section(&mut lines, index, section, &positions, true);
     }
     let active_lines = lines.len();
@@ -262,18 +259,9 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
             }
         }
     }
-    for (index, section) in board.sections.iter().enumerate().filter(|(_, section)| {
-        matches!(section.key.as_str(), REMOVING_SECTION | ARCHIVED_SECTION)
-            && !section.rows.is_empty()
-    }) {
-        if !bottom.is_empty() {
-            bottom.push(blank());
-        }
-        context.section(&mut bottom, index, section, &positions, false);
-    }
     if !bottom.is_empty() {
-        // The requested reviews and the archive sit at the bottom of a short
-        // list, and simply follow a long one after a one-line gap.
+        // The requested reviews sit at the bottom of a short list, and
+        // simply follow a long one after a one-line gap.
         let spare = height.saturating_sub(active_lines + bottom.len());
         let gap = if active_lines == 0 { 1 } else { spare.max(1) };
         lines.extend((0..gap).map(|_| blank()));
@@ -311,8 +299,8 @@ impl RowContext<'_> {
         }
         if rows.is_empty() {
             let item = positions.get(&VisualItem::Section(index)).copied();
-            // Rows filed here that `[ui] owed_sections` draws in the Landed
-            // block: the section is not empty, only shown elsewhere.
+            // Rows filed here that are drawn in the Landed block: the
+            // section is not empty, only shown elsewhere.
             let landed = if section.key.starts_with('\0') {
                 0
             } else {
@@ -441,19 +429,18 @@ impl RowContext<'_> {
         if remote {
             spans.push(Span::styled(
                 format!("{} ", badges::REMOTE_HOST.glyph),
-                style(if row.archived {
+                style(if being_removed(row) {
                     theme::FG_DIM
                 } else {
                     badges::REMOTE_HOST.color
                 }),
             ));
         }
-        let title_color = match (selected, row.archived) {
-            (true, false) => theme::FG_BRIGHT,
-            (true, true) | (false, false) => theme::FG,
-            (false, true) => theme::FG_DIM,
-        };
-        let mut title_style = style(title_color);
+        let mut title_style = style(if selected {
+            theme::FG_BRIGHT
+        } else {
+            theme::FG
+        });
         if being_removed(row) {
             title_style = title_style
                 .fg(theme::FG_DIM)
@@ -542,9 +529,10 @@ pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String,
     Some((block.waits_for(due_stage, at), color))
 }
 
-/// A worker holds the row's remove lock: its title is crossed out.
+/// The row is being removed, or its removal failed: it stays where it is
+/// drawn and its title is crossed out.
 pub(crate) fn being_removed(row: &BoardRow) -> bool {
-    row.busy.as_ref().is_some_and(|busy| busy.op == "remove")
+    row.removal.is_some() || row.busy.as_ref().is_some_and(|busy| busy.op == "remove")
 }
 
 /// How many rows of the Landed block have something due, wait, and are
@@ -1031,7 +1019,7 @@ mod tests {
                 "{span:?}"
             );
         }
-        // Rows filed in it that `[ui] owed_sections` draws in a derived
+        // Rows filed in it that are drawn in a derived
         // block: the header says they are there.
         let mut filed = Model::default();
         std::sync::Arc::make_mut(&mut filed.board).rows = vec![
@@ -1161,57 +1149,6 @@ mod tests {
     }
 
     #[test]
-    fn archive_uses_bottom_space_without_changing_selection() {
-        use ratatui::{Terminal, backend::TestBackend};
-        let mut model = Model::default();
-        model.apply(wt_runtime::SourceSnapshot::test_live(
-            Some(crate::Board {
-                rows: vec![
-                    BoardRow {
-                        key: "one".into(),
-                        title: "Active task".into(),
-                        ..Default::default()
-                    },
-                    BoardRow {
-                        key: "old".into(),
-                        title: "Old task".into(),
-                        archived: true,
-                        ..Default::default()
-                    },
-                ],
-                sections: vec![
-                    crate::BoardSection {
-                        key: "\0inbox".into(),
-                        title: "Inbox".into(),
-                        rows: vec![0],
-                        ..Default::default()
-                    },
-                    crate::BoardSection {
-                        key: ARCHIVED_SECTION.into(),
-                        title: "Archived".into(),
-                        rows: vec![1],
-                        folded: true,
-                    },
-                ],
-                ..Default::default()
-            }),
-            wt_runtime::SourceState::Ready,
-            wt_core::Domain::Git,
-        ));
-        let selected = model.selected;
-        for height in [14u16, 7] {
-            let mut terminal = Terminal::new(TestBackend::new(50, height)).unwrap();
-            terminal
-                .draw(|frame| render(frame, &mut model, frame.area()))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            let bottom: String = (0..50).map(|x| buffer[(x, height - 2)].symbol()).collect();
-            assert!(bottom.contains("Archived"), "{height}: {bottom:?}");
-            assert_eq!(model.selected, selected);
-        }
-    }
-
-    #[test]
     fn the_open_cleanup_menu_fills_candidates_and_colors_kept_rows_by_reason() {
         let landed = |key: &str| BoardRow {
             key: key.into(),
@@ -1239,10 +1176,10 @@ mod tests {
             effective_state: Some(wt_core::WorkState::Dropped),
             ..Default::default()
         });
-        let board = crate::Board {
+        let board = crate::cleanup::sessions_read(crate::Board {
             rows: vec![landed("done"), dirty, unlanded, dropped],
             ..Default::default()
-        };
+        });
         let model = Model {
             board: board.clone().into(),
             ..Default::default()
@@ -1285,8 +1222,10 @@ mod tests {
         );
     }
 
+    /// A row being removed, or whose removal failed, stays where it was drawn
+    /// in its section, crossed out, and keeps its cursor stop.
     #[test]
-    fn removing_and_failed_rows_render_above_archive_in_cursor_order() {
+    fn removing_and_failed_rows_stay_in_place_crossed_out() {
         let rows = vec![
             BoardRow {
                 key: "active".into(),
@@ -1309,32 +1248,17 @@ mod tests {
                 ..Default::default()
             },
             BoardRow {
-                key: "old".into(),
-                title: "Old task".into(),
-                archived: true,
+                key: "after".into(),
+                title: "After task".into(),
                 ..Default::default()
             },
         ];
-        let sections = vec![
-            BoardSection {
-                key: "\0inbox".into(),
-                title: "Inbox".into(),
-                rows: vec![0],
-                ..Default::default()
-            },
-            BoardSection {
-                key: REMOVING_SECTION.into(),
-                title: "Removing".into(),
-                rows: vec![1, 2],
-                ..Default::default()
-            },
-            BoardSection {
-                key: ARCHIVED_SECTION.into(),
-                title: "Archived".into(),
-                rows: vec![3],
-                ..Default::default()
-            },
-        ];
+        let sections = vec![BoardSection {
+            key: "Batch".into(),
+            title: "Batch".into(),
+            rows: vec![0, 1, 2, 3],
+            ..Default::default()
+        }];
         let mut model = Model::default();
         model.apply(wt_runtime::SourceSnapshot::test_live(
             Some(crate::Board {
@@ -1350,10 +1274,20 @@ mod tests {
         let position = |needle: &str| text.iter().position(|line| line.contains(needle)).unwrap();
         assert!(position("Active task") < position("Running task"));
         assert!(position("Running task") < position("Failed task"));
-        assert!(position("Failed task") < position("Archived"));
-        assert!(!text[position("Failed task")].contains("removal failed"));
+        assert!(position("Failed task") < position("After task"));
+        assert!(!text.iter().any(|line| line.contains("Removing")));
         assert!(text[position("Failed task")].contains(crate::glyphs::CONFLICT));
         assert!(text[position("Running task")].contains(crate::glyphs::TRASH));
+        let struck = |needle: &str| {
+            lines[position(needle)].line.spans.iter().any(|span| {
+                span.content.contains(needle)
+                    && span.style.add_modifier.contains(Modifier::CROSSED_OUT)
+            })
+        };
+        assert!(struck("Running task"));
+        assert!(struck("Failed task"));
+        assert!(!struck("Active task"));
+        assert!(!struck("After task"));
         let cursor_items: Vec<_> = lines.iter().filter_map(|line| line.item).collect();
         assert_eq!(cursor_items, [0, 1, 2, 3]);
     }
@@ -1511,7 +1445,7 @@ mod tests {
             ),
             landed_row("h", OwedBlock::Done, Vec::new()),
         ];
-        let mut board = crate::Board {
+        let mut board = crate::cleanup::sessions_read(crate::Board {
             sections: vec![BoardSection {
                 key: crate::LANDED_SECTION.into(),
                 title: crate::LANDED_TITLE.into(),
@@ -1520,8 +1454,7 @@ mod tests {
             }],
             rows,
             ..Default::default()
-        };
-        board.display.owed_sections = true;
+        });
         board.history_times.insert(
             2_000,
             crate::LocalStamp {
@@ -1691,7 +1624,7 @@ mod tests {
         for (line, label, color, struck) in [
             (&lines[1], "checking removal", theme::FG_DIM, true),
             (&lines[2], "removing", theme::FG_DIM, true),
-            (&lines[3], "removal failed", theme::ERR, false),
+            (&lines[3], "removal failed", theme::ERR, true),
         ] {
             let spans = &line.line.spans;
             let at = spans
@@ -1905,7 +1838,7 @@ mod tests {
                     }
                     4 => row.git.landed_on = Some(crate::LandingKind::Base),
                     5 => row.git.landed_on = Some(crate::LandingKind::Production),
-                    6 => row.archived = true,
+                    6 => row.removal = Some(crate::RemovalView::default()),
                     _ => {}
                 }
                 rows.push(row);

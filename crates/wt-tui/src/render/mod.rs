@@ -173,12 +173,7 @@ fn header(frame: &mut Frame<'_>, model: &Model, area: Rect) {
                 (removing + 1, failed)
             }
         });
-    let archived = board
-        .rows
-        .iter()
-        .filter(|row| row.archived && row.removal.is_none())
-        .count();
-    let active = board.rows.len() - archived - removing - failed;
+    let active = board.rows.len() - removing - failed;
     let mut title = format!(
         "wt · {active} worktree{}",
         if active == 1 { "" } else { "s" }
@@ -191,9 +186,6 @@ fn header(frame: &mut Frame<'_>, model: &Model, area: Rect) {
             " · {failed} removal{} failed",
             if failed == 1 { "" } else { "s" }
         ));
-    }
-    if archived > 0 {
-        title.push_str(&format!(" · {archived} archived"));
     }
     let mut left = vec![
         Span::raw(" "),

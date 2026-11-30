@@ -118,12 +118,10 @@ pub(crate) fn board() -> Board {
         draft: false,
     }];
     rows.push(other);
-    let mut archived = landed(
+    rows.push(landed(
         "old-spike",
         "Spike: try the new query planner on the reporting tables",
-    );
-    archived.archived = true;
-    rows.push(archived);
+    ));
     let mut remote = landed(
         "remote-done",
         "Worker pool drains before deploy on the build host",
@@ -278,7 +276,7 @@ pub(crate) fn board() -> Board {
     open.git.landed_on = None;
     open.pr = pr(4222, "OPEN");
     rows.push(open);
-    Board {
+    super::sessions_read(Board {
         rows,
         hosts: vec![
             crate::HostChoice {
@@ -307,7 +305,7 @@ pub(crate) fn board() -> Board {
         )]
         .into(),
         ..Default::default()
-    }
+    })
 }
 
 /// The screen after pressing `c` on \`board\`.
@@ -546,10 +544,10 @@ fn other_branch_prs_are_kept_and_unpushed_counts_are_left_to_the_host() {
         state: wt_core::OtherPrState::Merged,
         draft: false,
     }];
-    let board = Board {
+    let board = super::sessions_read(Board {
         rows: vec![unpushed, other, answered],
         ..Default::default()
-    };
+    });
     let (modal, review) = super::open(&board);
     let crate::UiModal::Confirm {
         action: crate::ConfirmAction::CleanupTargets { targets },
@@ -583,10 +581,10 @@ fn other_branch_prs_are_kept_and_unpushed_counts_are_left_to_the_host() {
 fn a_title_with_colons_is_never_split_into_a_reason() {
     let mut row = landed("colons", "Fix: auth: token refresh");
     row.git.untracked_files = Some(2);
-    let board = Board {
+    let board = super::sessions_read(Board {
         rows: vec![row],
         ..Default::default()
-    };
+    });
     let (_, review) = super::open(&board);
     let kept = &review.kept[0].1[0];
     assert_eq!(kept.title, "Fix: auth: token refresh");

@@ -242,7 +242,7 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
                 output.insert(id, intent.clone());
             }
             Some(row)
-                if !row.archived && !row.busy && !context.pauses.slugs.contains(&fire.slug) =>
+                if !row.removing && !row.busy && !context.pauses.slugs.contains(&fire.slug) =>
             {
                 let _ = row;
             }

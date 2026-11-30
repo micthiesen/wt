@@ -146,55 +146,6 @@ async fn every_mutation_kind_meets_the_contract() {
             board(),
         ),
         (
-            row(LayoutChange::Archive { archived: true }),
-            board(),
-            with(|b| {
-                b.rows[0].archived = true;
-                b.sections[0].rows.clear();
-                b.sections.push(BoardSection {
-                    key: ARCHIVED_SECTION.into(),
-                    title: "Archived".into(),
-                    rows: vec![0],
-                    ..Default::default()
-                });
-            }),
-        ),
-        // A landed row restored under `[ui] owed_sections` goes to the
-        // Landed block, not to the Inbox.
-        (
-            row(LayoutChange::Archive { archived: false }),
-            with(|b| {
-                b.display.owed_sections = true;
-                b.rows[0].git.landed_on = Some(crate::LandingKind::Base);
-                b.rows[0].owed_block = Some(crate::OwedBlock::Done);
-                b.rows[0].archived = true;
-                b.sections[0].rows.clear();
-                b.sections.push(BoardSection {
-                    key: ARCHIVED_SECTION.into(),
-                    title: "Archived".into(),
-                    rows: vec![0],
-                    ..Default::default()
-                });
-            }),
-            with(|b| {
-                b.display.owed_sections = true;
-                b.rows[0].git.landed_on = Some(crate::LandingKind::Base);
-                b.rows[0].owed_block = Some(crate::OwedBlock::Done);
-                b.sections[0].rows.clear();
-                b.sections.push(BoardSection {
-                    key: ARCHIVED_SECTION.into(),
-                    title: "Archived".into(),
-                    ..Default::default()
-                });
-                b.sections.push(BoardSection {
-                    key: crate::LANDED_SECTION.into(),
-                    title: "Landed".into(),
-                    rows: vec![0],
-                    ..Default::default()
-                });
-            }),
-        ),
-        (
             row(LayoutChange::MoveSection {
                 section: Some("batch".into()),
             }),
@@ -380,34 +331,7 @@ async fn every_mutation_kind_meets_the_contract() {
 fn every_action_declares_an_effect_and_toggles_use_the_shown_state() {
     let shown = with(|b| {
         pr(b).auto_merge_armed = true;
-        b.rows[0].archived = true;
     });
-    let effect = UiAction::ToggleArchive {
-        key: "a".into(),
-        seen: None,
-    }
-    .effect(&shown);
-    assert!(matches!(
-        effect,
-        Effect::Mutation(UiMutation {
-            kind: MutationKind::Layout(LayoutChange::Archive { archived: false }),
-            ..
-        })
-    ));
-    // A witnessed toggle keeps the direction the user saw, even when the
-    // board it is resolved against has since changed.
-    let effect = UiAction::ToggleArchive {
-        key: "a".into(),
-        seen: Some(crate::Seen(false)),
-    }
-    .effect(&shown);
-    assert!(matches!(
-        effect,
-        Effect::Mutation(UiMutation {
-            kind: MutationKind::Layout(LayoutChange::Archive { archived: true }),
-            ..
-        })
-    ));
     let paused = with(|b| {
         b.rows[0].automations_paused = true;
         b.automations_paused = true;
@@ -676,10 +600,6 @@ fn every_declared_domain_can_settle() {
             revision: Some(revision.clone()),
             seen: None,
         },
-        UiAction::ToggleArchive {
-            key: "a".into(),
-            seen: None,
-        },
         UiAction::SetStatus {
             key: "a".into(),
             state: Some("review".into()),
@@ -764,7 +684,6 @@ fn removal_stays_in_place_until_the_worker_accepts_it() {
     });
     let mut latest = with(|b| b.rows[0].title = "New title".into());
     removing.apply(&mut latest);
-    assert!(!latest.rows[0].archived);
     assert_eq!(latest.rows[0].title, "New title");
     assert_eq!(latest.rows[0].badge, "checking removal");
     assert!(latest.sections[0].rows.contains(&0));
@@ -778,7 +697,6 @@ fn removal_waits_for_inventory_after_worker_acceptance() {
     let target = Target::row(None, "a");
     let mut latest = board();
     assert!(!removal.observed(&target, &latest));
-    latest.rows[0].archived = true;
     latest.rows[0].removal = Some(crate::RemovalView::default());
     assert!(!removal.observed(&target, &latest));
     removal.apply(&target, &mut latest);

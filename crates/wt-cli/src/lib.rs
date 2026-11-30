@@ -16,7 +16,7 @@ use wt_config::{Config, LoadOptions};
 use wt_platform::lock::MachineSlots;
 use wt_platform::process::{ProcessBudget, ProcessClass, ProcessRunner};
 use wt_runtime::TaskScope;
-use wt_vcs::{GitRepository, RepositoryConfig, StageConfig};
+use wt_vcs::{GitRepository, RepositoryConfig};
 
 #[derive(Parser)]
 #[command(name = "wt", version = wt_app_core::build_info::native_version(), about = "Git worktree manager")]
@@ -97,12 +97,6 @@ mod cli_tests {
         "wt controller status",
         "wt controller exec",
         "wt controller exec <service>",
-        "wt stages <json>",
-        "wt stages <clean>",
-        "wt stages <yes>",
-        "wt state migrate",
-        "wt state migrate <from>",
-        "wt state migrate <keep_legacy>",
         "wt doctor <target>",
         "wt doctor <all>",
         "wt doctor <json>",
@@ -153,8 +147,6 @@ mod cli_tests {
         "wt hold status <resource>",
         "wt init <directory>",
         "wt init <primary>",
-        "wt archive <target>",
-        "wt restore <target>",
         "wt section <json>",
         "wt section list",
         "wt section list <json>",
@@ -262,10 +254,6 @@ enum Command {
     RestackWorker(commands::_restack_worker::RestackWorkerArgs),
     /// Manage the optional GitHub webhook daemon.
     Events(commands::events::EventsArgs),
-    /// Inspect SST stages and safely clean confirmed orphaned stages.
-    Stages(commands::stages::StagesArgs),
-    /// Migrate legacy state into the repository's durable native store.
-    State(commands::state::StateArgs),
     /// Inspect or change the task attached to a worktree.
     Issue(wt_ops::commands::issue::IssueArgs),
     /// Diagnose repository and coding-agent session health.
@@ -354,10 +342,6 @@ enum Command {
     /// List worktrees and retained removal records.
     #[command(name = "ls", alias = "list")]
     List(commands::list::ListArgs),
-    /// Put a worktree in the archive without removing its checkout.
-    Archive(commands::archive::ArchiveArgs),
-    /// Return an archived worktree to the active board.
-    Restore(commands::restore::RestoreArgs),
     /// Show or assert a worktree's work status.
     Status(commands::status::StatusArgs),
     /// Wake this worktree's session once conditions hold.
@@ -680,10 +664,6 @@ async fn run_application(
             main_clone: config.paths.main_clone.clone(),
             worktree_root: config.paths.worktree_root.clone(),
             trunk_branch: config.branch.base.clone(),
-            stage: StageConfig {
-                prefix: config.stage.prefix.clone(),
-                issue_id_pattern: config.branch.id_pattern.clone(),
-            },
         },
         processes.clone(),
     ));
@@ -787,8 +767,6 @@ async fn dispatch_command(
         Command::ActionWorker(args) => commands::_action_worker::run(context, args).await,
         Command::RestackWorker(args) => commands::_restack_worker::run(context, args).await,
         Command::Events(args) => commands::events::run(context, args).await,
-        Command::Stages(args) => commands::stages::run(context, args).await,
-        Command::State(args) => commands::state::run(context, args).await,
         Command::Issue(args) => wt_ops::commands::issue::run(context, args).await,
         Command::Doctor(args) => commands::doctor::run(context, args).await,
         Command::Fleet(args) => commands::fleet::run(context, args).await,
@@ -819,8 +797,6 @@ async fn dispatch_command(
         Command::Remove(args) => wt_ops::commands::remove::run(context, args).await,
         Command::Cleanup(args) => commands::cleanup::run(context, args).await,
         Command::List(args) => commands::list::run(context, args).await,
-        Command::Archive(args) => commands::archive::run(context, args).await,
-        Command::Restore(args) => commands::restore::run(context, args).await,
         Command::Status(args) => commands::status::run(context, args).await,
         Command::Wake(args) => commands::watch::run_wake(context, args).await,
         Command::Notify(args) => commands::watch::run_notify(context, args).await,

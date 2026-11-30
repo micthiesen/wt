@@ -74,8 +74,7 @@ pub(super) fn menu(board: &Board, key: &str, ship: bool) -> LocalMenu {
     if !pr.is_open() {
         return LocalMenu::Notice(format!("PR #{number} is not open"));
     }
-    let reviewer = row_display(board, row).default_reviewer.as_deref();
-    match github_prompt(pr, number, ship, reviewer) {
+    match github_prompt(pr, number, ship) {
         GithubPrompt::Done(text) => LocalMenu::Notice(text),
         GithubPrompt::Confirm(title) => LocalMenu::modal(UiModal::Confirm {
             // The write executes only against this same PR and head.
@@ -100,12 +99,7 @@ pub(super) fn menu(board: &Board, key: &str, ship: bool) -> LocalMenu {
 
 /// `e` / `E` pre-checks from the TS keymap: mark-ready refuses a PR that is
 /// already ready, and ship lists only the steps still needed.
-fn github_prompt(
-    pr: &PrPresentation,
-    number: u64,
-    ship: bool,
-    reviewer: Option<&str>,
-) -> GithubPrompt {
+fn github_prompt(pr: &PrPresentation, number: u64, ship: bool) -> GithubPrompt {
     if !ship {
         return if pr.draft {
             GithubPrompt::Confirm(format!("Mark #{number} ready for review?"))
@@ -116,11 +110,6 @@ fn github_prompt(
     let mut steps = Vec::new();
     if pr.draft {
         steps.push("mark ready".to_owned());
-    }
-    if let Some(reviewer) = reviewer
-        && !pr.reviewers.iter().any(|login| login == reviewer)
-    {
-        steps.push(format!("request {reviewer}"));
     }
     if !pr.auto_merge_armed {
         steps.push("arm auto-merge".to_owned());
@@ -269,7 +258,7 @@ mod tests {
         }
     }
 
-    fn board(pr: Option<PrPresentation>, reviewer: Option<&str>) -> Board {
+    fn board(pr: Option<PrPresentation>) -> Board {
         Board {
             rows: vec![BoardRow {
                 key: "one".into(),
@@ -278,7 +267,6 @@ mod tests {
                 ..Default::default()
             }],
             display: DisplayPolicy {
-                default_reviewer: reviewer.map(str::to_owned),
                 reviewers: true,
                 ..Default::default()
             },
@@ -328,30 +316,31 @@ mod tests {
     #[test]
     fn prompts_list_only_the_steps_still_needed() {
         assert_eq!(
-            github_prompt(&pr(false, &[], false), 7, false, None),
+            github_prompt(&pr(false, &[], false), 7, false),
             GithubPrompt::Done("PR #7 is already ready".into())
         );
         assert_eq!(
-            github_prompt(&pr(true, &[], false), 7, false, None),
+            github_prompt(&pr(true, &[], false), 7, false),
             GithubPrompt::Confirm("Mark #7 ready for review?".into())
         );
         assert_eq!(
-            github_prompt(&pr(true, &[], false), 7, true, Some("ana")),
-            GithubPrompt::Confirm("Ship #7? (mark ready, request ana, arm auto-merge)".into())
+            github_prompt(&pr(true, &[], false), 7, true),
+            GithubPrompt::Confirm("Ship #7? (mark ready, arm auto-merge)".into())
         );
+        // Ship never requests a reviewer, whoever is already requested.
         assert_eq!(
-            github_prompt(&pr(false, &["ana"], false), 7, true, Some("ana")),
+            github_prompt(&pr(false, &[], false), 7, true),
             GithubPrompt::Confirm("Ship #7? (arm auto-merge)".into())
         );
         assert_eq!(
-            github_prompt(&pr(false, &["ana"], true), 7, true, Some("ana")),
+            github_prompt(&pr(false, &[], true), 7, true),
             GithubPrompt::Done("#7 already shipped".into())
         );
     }
 
     #[test]
     fn confirmation_pins_the_pr_and_head_the_board_showed() {
-        let board = board(Some(pr(true, &[], false)), Some("ana"));
+        let board = board(Some(pr(true, &[], false)));
         let LocalMenu::Modal { modal, .. } = menu(&board, "one", true) else {
             panic!("expected a confirmation");
         };
@@ -364,7 +353,7 @@ mod tests {
         else {
             panic!("expected a confirmation");
         };
-        assert_eq!(title, "Ship #7? (mark ready, request ana, arm auto-merge)");
+        assert_eq!(title, "Ship #7? (mark ready, arm auto-merge)");
         assert_eq!(lines, vec!["feature/one: Title".to_owned()]);
         assert_eq!(cancel_key, Some('E'));
         assert_eq!(
@@ -387,15 +376,11 @@ mod tests {
             ..pr(false, &[], false)
         };
         assert_eq!(
-            notice(menu(&board(Some(merged), None), "one", false)),
+            notice(menu(&board(Some(merged)), "one", false)),
             "PR #7 is not open"
         );
         assert_eq!(
-            notice(menu(
-                &board(Some(pr(false, &[], false)), None),
-                "one",
-                false
-            )),
+            notice(menu(&board(Some(pr(false, &[], false))), "one", false)),
             "PR #7 is already ready"
         );
     }
@@ -408,18 +393,15 @@ mod tests {
             pr,
             ..Default::default()
         };
-        let mut absent = board(None, None);
+        let mut absent = board(None);
         absent.rows[0].action_facts = facts(PrFact::Absent);
-        let mut failed = board(
-            Some(PrPresentation {
-                error: Some("gh failed".into()),
-                ..Default::default()
-            }),
-            None,
-        );
+        let mut failed = board(Some(PrPresentation {
+            error: Some("gh failed".into()),
+            ..Default::default()
+        }));
         failed.rows[0].action_facts = facts(PrFact::Absent);
         // A live read that found a PR the display stage has not drawn yet.
-        let mut arriving = board(None, None);
+        let mut arriving = board(None);
         arriving.rows[0].action_facts = facts(PrFact::Present {
             open: true,
             draft: true,
@@ -434,7 +416,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                menu(&board(None, None), "one", ship),
+                menu(&board(None), "one", ship),
                 LocalMenu::NotYet(
                     "GitHub data is still loading for this branch".into(),
                     Some(wt_core::Domain::Github)
@@ -468,7 +450,7 @@ mod tests {
 
     #[test]
     fn reviewers_follow_suggestion_requested_contributor_tiers_and_skip_self() {
-        let mut board = board(Some(reviewed()), None);
+        let mut board = board(Some(reviewed()));
         board.reviewers = Some(pool());
         let LocalMenu::Modal { modal, host, .. } = reviewers(&board, "one") else {
             panic!("expected the picker");
@@ -512,26 +494,26 @@ mod tests {
             reviewers(&Board::default(), "one"),
             LocalMenu::Notice(ROW_GONE.into())
         );
-        let mut disabled = board(Some(reviewed()), None);
+        let mut disabled = board(Some(reviewed()));
         disabled.display.reviewers = false;
         assert_eq!(
             notice(reviewers(&disabled, "one")),
             "reviewers are disabled for this repository"
         );
         assert_eq!(
-            reviewers(&board(Some(reviewed()), None), "one"),
+            reviewers(&board(Some(reviewed())), "one"),
             LocalMenu::NotYet(
                 "reviewer list is still loading".into(),
                 Some(wt_core::Domain::Github)
             )
         );
-        let mut draft = board(Some(pr(true, &[], false)), None);
+        let mut draft = board(Some(pr(true, &[], false)));
         draft.reviewers = Some(pool());
         assert_eq!(
             notice(reviewers(&draft, "one")),
             "PR #7 is a draft (mark it ready first)"
         );
-        let mut alone = board(Some(pr(false, &[], false)), None);
+        let mut alone = board(Some(pr(false, &[], false)));
         alone.reviewers = Some(ReviewerPool {
             viewer: "viewer".into(),
             ..Default::default()
@@ -541,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_remote_rows_reviewers_come_from_its_own_host() {
-        let mut board = board(Some(reviewed()), None);
+        let mut board = board(Some(reviewed()));
         board.rows[0].host = Some("builder".into());
         // This machine's pool and policy say nothing about that host.
         board.reviewers = Some(pool());
@@ -593,14 +575,14 @@ mod tests {
             ..pr(false, &[], false)
         };
         assert_eq!(
-            failed_checks(&board(Some(failing.clone()), None), "one"),
+            failed_checks(&board(Some(failing.clone())), "one"),
             Menu::Overlay(LoadingOverlay {
                 title: "Failed checks: feature/one".into(),
                 close_key: Some('f'),
             })
         );
         assert_eq!(
-            failed_checks(&board(Some(pr(false, &[], false)), None), "one"),
+            failed_checks(&board(Some(pr(false, &[], false))), "one"),
             Menu::Local(LocalMenu::Notice("no failing checks".into()))
         );
         let merged = PrPresentation {
@@ -608,7 +590,7 @@ mod tests {
             ..failing
         };
         assert_eq!(
-            failed_checks(&board(Some(merged), None), "one"),
+            failed_checks(&board(Some(merged)), "one"),
             Menu::Local(LocalMenu::Notice("PR #7 is not open".into()))
         );
         // The host answers for a row this board does not list, so the

@@ -27,7 +27,7 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-actions`, `wt-automations` | Tracked action execution and typed automation evaluation/ledger |
 | `wt-remote` | Native worker protocol and runtime transfer primitives |
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
-| `wt-skills`, `wt-events`, `wt-dev`, `wt-sst` | Skills distribution, webhook daemon, dev supervision and deployment reads |
+| `wt-skills`, `wt-events`, `wt-dev` | Skills distribution, webhook daemon and dev supervision |
 | `wt-tmux` | Cancellable tmux transport for a caller-selected server and socket; never reads wt configuration or ambient `$TMUX` |
 | `xtask` | Repository tooling: `cargo xtask gate`, `deps-check`, `hygiene` (see [development.md](development.md)) |
 
@@ -99,8 +99,7 @@ only copies of that merged head (`wt_vcs::published_head_holds_everything`);
 local hazards and removal revisions remain authoritative. Git-only landing evidence retains the published-base
 check.
 
-The `c` cleanup menu opens directly from the prepared board, including archived
-rows. It does not enqueue a command, scan checkouts, or wait for SSH. If no row
+The `c` cleanup menu opens directly from the prepared board. It does not enqueue a command, scan checkouts, or wait for SSH. If no row
 is eligible, it shows the keep reasons in a persistent, scrollable overlay.
 Opening the menu also requests the ordinary background refresh. The existing
 source graph combines repeated requests and publishes updated facts without
@@ -254,11 +253,11 @@ menu opens without a removal action. No host scan runs before the menu opens.
 
 Accepted removals have repository-scoped SQLite records keyed by checkout and
 job ID. The metadata source reconciles interrupted result publication from the
-durable worker journal. Inventory projects active and failed records into the
-Removing section, including records whose checkout is absent. With
-`[ui] owed_sections` there is no Removing section: the row stays where it was
-drawn, and the record's `landed` and `wasArchived` fields say where that is
-once the checkout and its Git facts are gone. Only the current
+durable worker journal. Inventory projects active and failed records onto
+their rows, including records whose checkout is absent. There is no separate
+section for removals: the row stays where it was drawn, crossed out, and the
+record's `landed` field says where that is once the checkout and its Git
+facts are gone. Only the current
 job can publish its result. A failed attempt remains until a reviewed retry
 succeeds, or, once its checkout is absent from inventory and disk, until a
 dismissal witnessing its job, path and branch deletes only that record; no
@@ -283,8 +282,8 @@ newest default when it rebuilds; a moved cursor follows its option value and cho
 Every action palette (`!`, `M`, `<` `>` `\`) is built from the board, for
 local and remote rows. The catalog is `DisplayPolicy.actions`; a remote row
 reads its own host's policy from `Board.host_display`. The action source
-publishes `BoardRow.action_facts` (pull request fact, deployed stage, tracker
-id, active run) and `Board.actions` (recent argument values, active runs by
+publishes `BoardRow.action_facts` (pull request fact, tracker id, active
+run) and `Board.actions` (recent argument values, active runs by
 slot, unavailable slots), and remote hosts' state arrives as
 `Board.host_actions`. `wt_tui::blocker` is the one availability rule: the
 palette lists entries by it and the host applies it again. An active run
@@ -470,12 +469,8 @@ a probe and no ref yet is not deployed.
 
 **Palette, reviewer and queue facts.** The `action-facts` leaf (`Never`: the
 checkout and history files are the source) reads what the palettes need
-beyond run records: recent argument values from the action history file,
-which special slots are unavailable, and, only when some action requires
-`deployed`, each confirmed local checkout's deployed stage. The deployed
-probe runs on worktree and run changes, on a board refresh and every 60
-seconds, so a deploy made outside wt can read as not deployed for up to a
-minute. The `reviewer-pool` leaf (`Disk`, GitHub domain) holds the people
+beyond run records: recent argument values from the action history file
+and which special slots are unavailable. The `reviewer-pool` leaf (`Disk`, GitHub domain) holds the people
 the reviewer picker offers. It reads GitHub when the pool is missing or a day
 old, on hard refresh, and on a board refresh while there is no pool at all; a
 restart inside the day reads nothing, and a pool that never loaded reports on
@@ -592,8 +587,7 @@ An expiry while confirmed data still disagrees shows one notice.
   the controller records the new layout and sends its own acceptance stamp to
   the TUI before the final creation reply. Layout and remote checkout creation use separate pending mutations,
   so neither host's clock confirms the other write. The `creationAfter` layout
-  field applies while the row has no explicit order and, under status sorting,
-  no work status. When the followed row leaves its section or is forgotten
+  field applies while the row has no explicit order and no work status. When the followed row leaves its section or is forgotten
   (moved, placed, reaped, its state cleared), a row that followed it inherits
   what that row followed, or gets a `creationSlot` (also in `remoteLayouts`):
   one flat place the board drew the leaving row by (`key`, `order`, and
@@ -610,11 +604,11 @@ An expiry while confirmed data still disagrees shows one notice.
   cleared when the row is ordered by hand or given a new base. The fleet
   board hands the layout the placement of remote rows their host has stopped
   listing. Layout resolves an anchor through the stored record of the
-  row it names, whether or not the board lists that row (archived, landed,
-  being removed, removed): while the record is filed in the section the unit
+  row it names, whether or not the board lists that row (landed, being
+  removed, removed): while the record is filed in the section the unit
   stays where that row would be drawn. Otherwise it reads the slot like a
   stored record, and only then puts the unit at the top. The controller never
-  stores a remote row's status, so under status sort a follower of a remote
+  stores a remote row's status, so a follower of a remote
   row that is gone is placed by that row's stored order. The projection preserves stack
   units and handles missing or cyclic anchors without dropping rows.
   J/K is resolved at the keypress: `plan_reorder` turns the press into a
@@ -626,7 +620,7 @@ An expiry while confirmed data still disagrees shows one notice.
   so a later press on the same pair or unit replaces the earlier claim. The
   controller validates the step (every key is a row it lists, the pair is
   adjacent, `Cross.rows` are one stack, no derived section is involved) and
-  passes the store each listed unit's band (its status under status sort)
+  passes the store each listed unit's band (its status)
   and whether it is drawn at its creation position; the store counts a unit
   as anchored only while it also has no stored order. The store compares the
   pressed band's drawn order with the stored one inside the same transaction
@@ -636,15 +630,15 @@ An expiry while confirmed data still disagrees shows one notice.
   never-ordered units first. The TUI's projection applies the same rule to
   creation positions, so the next press of a burst resolves from the board
   the read will bring. A row filed in a section but not drawn there (removed,
-  archived, landed, or remembered in a `creationSlot`, which keeps a local
+  landed, or remembered in a `creationSlot`, which keeps a local
   row's status) stands in at the place it would be drawn for the rows created
   after it. A unit
   is the rows of a stack drawn together in one section, derived from
-  `BoardRow.stack_parent` and `stack_index`, which layout publishes;
-  `DisplayPolicy.status_sort` mirrors `[ui] sort`. J/K selection follows the
+  `BoardRow.stack_parent` and `stack_index`, which layout publishes. J/K
+  selection follows the
   pending reorder through unchanged snapshots and its confirming layout, and
-  a refused crossing leaves the cursor on the row that did not move. Filing through the section picker, archiving, or
-  removing a row keeps the cursor on a surviving neighbor in its old section.
+  a refused crossing leaves the cursor on the row that did not move. Filing through the section picker keeps the
+  cursor on a surviving neighbor in its old section.
 - The GitHub action worker keeps a private ledger of its own accepted and
   uncertain writes for its no-op guards (disarm is sent whenever the ledger
   shows the PR armed; enable is refused while an earlier enable is
@@ -734,7 +728,7 @@ oldest first, a twentieth of the fleet per step, or a quarter of the due
 rows when more are due, through `request_rows`, which reads named rows
 without listing again. A row a change was just routed to is skipped (for an
 unrouted change, rows count as asked for when the read of every checkout is
-requested, not when the change is seen), and an archived row waits 300 seconds. The
+requested, not when the change is seen). The
 checkout listing is re-read once per 60 seconds. A sweep of every row runs
 on `r`, on hard refresh, at start and for an unrouted change. A whole
 refresh within 2 seconds of the previous one or of a sweep's start, or
@@ -853,7 +847,7 @@ host. Pull-request and fork-base writes have two per host, session stops two,
 and read-only preparation, the session picker's background discovery,
 creation, metadata writes and host control one each. Three budgets are shared by all hosts. Attention
 acknowledgement has a reserved view-control slot. Layout writes (fold, move,
-reorder, rename or delete a section, archive) serialize with each other in
+reorder, rename or delete a section) serialize with each other in
 their own slot. Opening a link or an editor and copying exclude nothing and
 wait only for each other's bound of four. Long host operations therefore
 delay none of these. Terminal entry has no budget, only conflicts. History
@@ -1046,12 +1040,11 @@ are not moved. Separate service daemons require their own resource policy.
 ## Durable state, caches, and operation safety
 
 `wt-store` is the authority for repository-scoped status, sections, issue
-overrides, fork bases, archives, removed-worktree history, automation pause
+overrides, fork bases, removed-worktree history, automation pause
 state, and other user-authored records. It also holds each worktree's event
 log, which is a record and never an input to a safety decision. SQLite schema migrations and the
 versioned worktree-state payload migrations are distinct compatibility
-boundaries. `wt state migrate` imports legacy records; it does not run as an
-implicit cache clear. Opening the state database takes no write lock and
+boundaries. Opening the state database takes no write lock and
 writes nothing once the schema and the repository row exist, and the state
 payload is migrated at open. `Database::call` runs on the one writable
 connection. `Database::read` runs on a separate read-only connection that
@@ -1059,8 +1052,8 @@ refuses writes, never migrates, and sees every write whose `call` returned
 before the read started. It uses that connection only once the state payload
 migration has succeeded in this process; until then it runs on the write
 queue, which retries the migration first. The metadata leaf, row history and
-the removed-rows ledger read through it. The metadata leaf reads state and
-archived keys in one read transaction, and begins that read one stamp tick
+the removed-rows ledger read through it. The metadata leaf reads the state in
+one read transaction, and begins that read one stamp tick
 (a millisecond) after its fetch stamp, so a write accepted in the same
 millisecond as the stamp cannot fall after a read that counts as following
 it.
@@ -1072,8 +1065,8 @@ Action metadata and logs remain tracked on disk so a disconnected controller
 can re-read completion and output.
 
 Worktree removal and cleanup use the lifecycle service and per-worktree
-operation locks. A confirmed removal keeps its row on the board, in the
-Removing section or, with `[ui] owed_sections`, where it was drawn. Revision capture streams complete Git output and
+operation locks. A confirmed removal keeps its row on the board where it was
+drawn, crossed out. Revision capture streams complete Git output and
 untracked file contents into fingerprints with bounded memory, cancellation,
 and deadlines; evidence is never truncated to satisfy a capture limit. Its
 four Git reads (HEAD, status, and the unstaged and staged diffs) run
@@ -1082,14 +1075,13 @@ status output, and untracked hashing runs on the long-job pool.
 Untracked content that cannot be hashed (a nested repository, a socket or
 FIFO, a set past the path or time budget) is pinned by name and stat data and
 surfaced as a hazard the user confirms; it no longer makes removal impossible.
-The worker records the removal and archives the row in one transaction
-(`Store::begin_removal_archived`) before its startup reply, so no reader sees
-a removal whose row is not archived, and retains that state on failure. A removal start returns once the worker holds the worktree's
+The worker records the removal (`Store::begin_removal_of`) before its startup
+reply, and the record stays on failure. A removal start returns once the worker holds the worktree's
 lifecycle lock (`lockHeldAt` in the job record) or the job has ended; a
 worker that acknowledged but reports no lock within 75 seconds leaves the
 removal uncertain. TUI actions await the durable
 job's terminal outcome off the input path, so startup does not settle the pending
-removal. A later failure keeps it archived and reports an attention event.
+removal. A later failure keeps the row in place and reports an attention event.
 CLI background mode returns the startup acknowledgement. Removal errors and completion enter the
 attention feed. Cleanup does not force-remove dirty or unpushed work, and a
 landed branch with an outstanding verification gate remains protected. Missing

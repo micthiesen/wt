@@ -85,6 +85,13 @@ async fn clean(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecuti
             ),
         });
     }
+    // Its agent finishing a turn is worth waiting for; the removal checks
+    // again under its lock.
+    if let Err(why) = crate::host_cleanup::hold_idle_agents(ctx, &fire.slug).await {
+        return Ok(BuiltinExecution::Retry {
+            reason: format!("{}: {why}", fire.slug),
+        });
+    }
     let revision = wt_tui::RemovalRevision {
         key: plan.revision.key,
         path: plan.revision.path,
@@ -94,8 +101,20 @@ async fn clean(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecuti
         hazards: plan.revision.hazards,
         published_base: plan.revision.published_base,
     };
-    let message = lifecycle_ops::cleanup_confirmed(ctx, &[revision]).await?;
-    Ok(BuiltinExecution::Completed { message })
+    match lifecycle_ops::cleanup_confirmed(ctx, &[revision]).await {
+        Ok(message) => Ok(BuiltinExecution::Completed { message }),
+        // Its agent started a turn after the check above.
+        Err(error)
+            if error
+                .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                .is_some() =>
+        {
+            Ok(BuiltinExecution::Retry {
+                reason: format!("{error:#}"),
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn restack(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecution> {
@@ -182,10 +201,21 @@ async fn restack(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecu
             .collect::<Vec<_>>();
         if !eligible.is_empty() {
             let plans = lifecycle_ops::plan(ctx, eligible).await?;
-            let revisions = plans
-                .rows
+            let mut cleanable = Vec::new();
+            for plan in plans.rows {
+                // A row whose agent is not idle is kept, and the stack is
+                // restacked without it: its removal would be refused.
+                if plan.landed
+                    && plan.hazards.is_empty()
+                    && crate::host_cleanup::hold_idle_agents(ctx, plan.row.target.slug())
+                        .await
+                        .is_ok()
+                {
+                    cleanable.push(plan);
+                }
+            }
+            let revisions = cleanable
                 .into_iter()
-                .filter(|plan| plan.landed && plan.hazards.is_empty())
                 .map(|plan| wt_tui::RemovalRevision {
                     key: plan.revision.key,
                     path: plan.revision.path,
@@ -197,7 +227,19 @@ async fn restack(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecu
                 })
                 .collect::<Vec<_>>();
             if !revisions.is_empty() {
-                lifecycle_ops::cleanup_confirmed(ctx, &revisions).await?;
+                match lifecycle_ops::cleanup_confirmed(ctx, &revisions).await {
+                    Ok(_) => {}
+                    // An agent that started a turn after the check above
+                    // keeps its row like one that was busy before it.
+                    Err(error)
+                        if error
+                            .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                            .is_some() =>
+                    {
+                        tracing::info!(stack_id, error = %format!("{error:#}"), "restack pre-clean kept rows whose agent is not idle");
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
     }
@@ -908,7 +950,6 @@ mod tests {
                 review_bot_summary_markers: vec![],
                 review_bot_pending_marker: None,
                 ignored_review_repositories: vec![],
-                default_reviewer: None,
                 repo_has_ci: false,
             },
         )

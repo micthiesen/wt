@@ -144,6 +144,22 @@ ones the pushed branch has or that came from the base, so a branch rebased
 after its last push is not held for those. The board cannot count that way,
 so the `c` menu leaves unpushed commits to removal.
 
+Cleanup (`c`, `wt clean`, `builtin:clean` and the pre-clean of
+`builtin:restack`) also waits for the worktree's agents. It removes a landed
+worktree only when every agent session there is closed (no session, or its
+process exited) or idle: its turn is over with nothing pending, queued or
+scheduled, on the live process's own status
+(`SessionState::cleanup_kept`). A session that works, asks, starts, runs
+background work, has a wake, a queued message or an auto-resume after a rate
+limit, or whose state is unknown or restored keeps it, and so does a
+terminal attached to one and a running action. The board reads the rule from
+its session lists, and a row whose sessions are not loaded, here or on its
+host, reads `agent state unknown`. The removal checks it again where the
+agents run, under the remove lock and before it stops any session, and
+refuses with the reason (`<slug>: its agent is not idle (...); cleanup waits
+until its agent is idle or closed, so nothing was removed`). `wt rm` and
+`d` are a person's decision and do not wait.
+
 A removed worktree's checks and due steps move onto its removal record:
 `wt owed --slug <slug>` shows them, `wt done --slug <slug>` closes them
 there, and a restore carries back what is still open. Its deploys can no
@@ -178,14 +194,13 @@ pause, `stack.parent_merged` and `wt restack` keep reading the full chain.
 
 ## The Landed block
 
-Sections are asserted by people and agents. With `[ui] owed_sections = true`
-(off by default) the board instead draws every landed, unarchived local row
-in **one** derived block, **Landed** ([tui.md](tui.md)), in landing order.
+Sections are asserted by people and agents. Landed rows are the exception:
+the board draws every landed local row in **one** derived block, **Landed** ([tui.md](tui.md)), in landing order.
 The board has no block per stage: each row in Landed carries a label saying
 what it waits for next. A row being removed stays in the block, labelled
 `removing` in place of what it waited for, and the header stops counting it
-([tui.md](tui.md)); the removal record stores `landed` and `wasArchived` so
-the row keeps its place after its checkout is gone.
+([tui.md](tui.md)); the removal record stores `landed` so the row keeps its
+place after its checkout is gone.
 
 The headings below exist only in `wt owed --all`, which groups every
 worktree's items under them. One function, `wt_core::OwedBlock`, gives both

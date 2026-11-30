@@ -46,15 +46,6 @@ pub struct IssueStatusStyle {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SstConfig {
-    pub state_bucket: String,
-    pub state_prefix: String,
-    pub aws_profile: String,
-    pub auto_regen_paths: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct IssueTrackerConfig {
     pub status_styles: BTreeMap<String, IssueStatusStyle>,
     pub status_command: Option<Vec<String>>,
@@ -185,45 +176,14 @@ impl Default for GithubEventsConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PullRequestTarget {
-    #[default]
-    Github,
-    Linear,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GithubConfig {
+    /// Off unless the repository uses human code review.
     pub reviewers: bool,
     pub ignored_review_repositories: Vec<String>,
     pub ignored_checks: Vec<String>,
-    pub default_reviewer: Option<String>,
-    pub pr_target: PullRequestTarget,
     pub events: Option<GithubEventsConfig>,
-}
-
-impl GithubConfig {
-    pub fn default_with_reviewers() -> Self {
-        Self {
-            reviewers: true,
-            ..Self::default()
-        }
-    }
-}
-
-impl Default for GithubConfig {
-    fn default() -> Self {
-        Self {
-            reviewers: true,
-            ignored_review_repositories: Vec::new(),
-            ignored_checks: Vec::new(),
-            default_reviewer: None,
-            pr_target: PullRequestTarget::Github,
-            events: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,7 +195,9 @@ pub struct DiffConfig {
 impl Default for DiffConfig {
     fn default() -> Self {
         Self {
-            command: "revdiff --vim-motion --compact {{base}}".into(),
+            // From the merge base, so commits trunk gained since the branch
+            // forked do not show as reversals.
+            command: r#"revdiff --vim-motion --compact "$(git merge-base {{base}} HEAD || echo {{base}})""#.into(),
         }
     }
 }
@@ -254,12 +216,6 @@ pub struct GuidesConfig {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct BrowserConfig {
-    pub chrome_profile: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffectTag {
@@ -275,7 +231,6 @@ pub enum RequireTag {
     Pr,
     #[serde(rename = "pr.ready")]
     PrReady,
-    Deployed,
     #[serde(rename = "issue.tracker")]
     IssueTracker,
 }
@@ -347,7 +302,7 @@ impl Default for ActionDef {
 pub enum AutomationTrigger {
     #[serde(rename = "pr.checks.failed")]
     PrChecksFailed,
-    #[serde(rename = "review_bot.unresolved", alias = "rabbit.unresolved")]
+    #[serde(rename = "review_bot.unresolved")]
     ReviewBotUnresolved,
     #[serde(rename = "review.changes_requested")]
     ReviewChangesRequested,
@@ -363,9 +318,9 @@ pub enum AutomationTrigger {
     WtCreated,
     #[serde(rename = "stack.parent_merged")]
     StackParentMerged,
-    #[serde(rename = "status.needs_human", alias = "status.needs-human")]
+    #[serde(rename = "status.needs_human")]
     StatusNeedsHuman,
-    #[serde(rename = "status.needs_testing", alias = "status.needs-testing")]
+    #[serde(rename = "status.needs_testing")]
     StatusNeedsTesting,
     #[serde(rename = "status.ready")]
     StatusReady,
@@ -457,7 +412,6 @@ pub struct PathsConfig {
     pub cache_db: PathBuf,
     pub state_db: PathBuf,
     pub cache_root: PathBuf,
-    pub wezterm_cli: Option<PathBuf>,
     pub dotfiles: PathBuf,
     /// Optional source checkout behind the developer's `wt` session slot.
     pub wt_source: Option<PathBuf>,
@@ -636,13 +590,6 @@ impl EnvironmentsConfig {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct StageConfig {
-    pub prefix: String,
-    pub default_personal: String,
-    pub domain: Option<String>,
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct LifecycleConfig {
     pub env_files_to_copy: Vec<String>,
     pub copy_globs: Vec<String>,
@@ -701,13 +648,6 @@ impl Default for HarnessConfig {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum UiSort {
-    #[default]
-    Status,
-    Manual,
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ActivityPane {
     #[default]
     Column,
@@ -721,13 +661,7 @@ pub struct UiConfig {
     pub action_groups_last: Vec<String>,
     pub rows: Vec<String>,
     pub hidden_badges: BTreeSet<String>,
-    pub sort: UiSort,
     pub activity_pane: ActivityPane,
-    /// Show a landed row under what it still owes (due, waiting for a
-    /// stage, waiting, done) instead of its manual section. Off by default:
-    /// sections stay exactly as they were arranged. The stored section is
-    /// never changed, so turning this off restores the layout.
-    pub owed_sections: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -800,20 +734,17 @@ pub struct Config {
     pub notify: NotifyConfig,
     /// `[history]`: which skill uses a worktree's history records.
     pub history: HistoryConfig,
-    pub stage: StageConfig,
     pub lifecycle: LifecycleConfig,
     pub backend: BackendConfig,
-    pub sst: Option<SstConfig>,
     pub issue_tracker: Option<IssueTrackerConfig>,
     pub review_bot: ReviewBotConfig,
     pub dev_server: Option<DevServerConfig>,
-    /// All SSH hosts. The legacy `[remote]` table is normalized into this list.
+    /// All SSH hosts, from `[[remotes]]`.
     pub remotes: Vec<RemoteConfig>,
     pub managed: ManagedConfig,
     pub harness: HarnessConfig,
     pub diff: DiffConfig,
     pub editor: EditorConfig,
-    pub browser: BrowserConfig,
     pub guides: GuidesConfig,
     pub github: GithubConfig,
     pub actions: Vec<ActionDef>,

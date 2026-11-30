@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
-use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::fs;
@@ -22,18 +21,11 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
-pub struct StageConfig {
-    pub prefix: String,
-    pub issue_id_pattern: String,
-}
-
-#[derive(Clone, Debug)]
 pub struct RepositoryConfig {
     pub main_clone: PathBuf,
     pub worktree_root: PathBuf,
     /// Kept verbatim. Git branch names such as `origin/main` are meaningful.
     pub trunk_branch: String,
-    pub stage: StageConfig,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +107,6 @@ pub struct GitRepository {
     config: RepositoryConfig,
     runner: ProcessRunner,
     max_concurrent_status: NonZeroUsize,
-    stage_issue_pattern: Option<Regex>,
     pub(crate) fetch_flight: Arc<Mutex<Option<Arc<crate::origin::FetchFlight>>>>,
     /// The fleet-scan turn this process holds, shared by every handle on the
     /// repository.
@@ -147,15 +138,10 @@ struct PorcelainWorktree {
 
 impl GitRepository {
     pub fn new(config: RepositoryConfig, runner: ProcessRunner) -> Self {
-        let stage_issue_pattern = RegexBuilder::new(&config.stage.issue_id_pattern)
-            .case_insensitive(true)
-            .build()
-            .ok();
         Self {
             config,
             runner,
             max_concurrent_status: NonZeroUsize::new(4).expect("four is nonzero"),
-            stage_issue_pattern,
             fetch_flight: Arc::new(Mutex::new(None)),
             scan_turn: Arc::default(),
         }
@@ -257,10 +243,9 @@ impl GitRepository {
                         record.target.branch =
                             rebase_branch(git_dir.as_deref()).unwrap_or_default();
                     }
-                    let stage = read_stage_blocking(&canonical);
                     record.git_dir = git_dir;
                     record.common_dir = common_dir;
-                    Some((record, canonical, stage))
+                    Some((record, canonical))
                 })
                 .collect::<Vec<_>>()
         })
@@ -271,8 +256,7 @@ impl GitRepository {
             source: std::io::Error::other(source),
         })?;
         let mut records = Vec::with_capacity(located.len());
-        for (mut record, canonical, stage) in located {
-            let stage = stage.unwrap_or_else(|| self.derive_stage(record.target.slug()));
+        for (mut record, canonical) in located {
             let slug = if record.is_main {
                 "main".to_owned()
             } else {
@@ -282,7 +266,6 @@ impl GitRepository {
                 slug,
                 std::mem::take(&mut record.target.branch),
                 canonical.to_string_lossy(),
-                stage,
             );
             records.push(record);
         }
@@ -454,7 +437,7 @@ impl GitRepository {
             // first `wt new` creates it. One Git still lists worktrees under
             // is missing for another reason (an unmounted volume): an
             // inventory without its clones would read as complete and let
-            // their rows and archive markers go, so that stays an error.
+            // their rows go, so that stays an error.
             let entries = match std::fs::read_dir(&root) {
                 Err(source)
                     if source.kind() == std::io::ErrorKind::NotFound && {
@@ -594,10 +577,7 @@ impl GitRepository {
                 .unwrap_or_default()
         };
         let branch = branch.unwrap_or_default();
-        let stage = read_stage(&path)
-            .await
-            .unwrap_or_else(|| self.derive_stage(&slug));
-        let target = local_worktree_target(slug, branch, path.to_string_lossy(), stage);
+        let target = local_worktree_target(slug, branch, path.to_string_lossy());
         let (git_dir, common_dir) = git_metadata_paths(&path).await;
         Ok(WorktreeRecord {
             target,
@@ -610,14 +590,6 @@ impl GitRepository {
             git_dir,
             common_dir,
         })
-    }
-
-    fn derive_stage(&self, slug: &str) -> String {
-        wt_core::stage_name(
-            slug,
-            &self.config.stage.prefix,
-            self.stage_issue_pattern.as_ref(),
-        )
     }
 
     async fn run_git<const N: usize>(
@@ -711,7 +683,6 @@ fn parse_worktree_list(
             slug,
             item.branch.clone().unwrap_or_default(),
             path.to_string_lossy(),
-            String::new(),
         );
         records.push(WorktreeRecord {
             target,
@@ -765,21 +736,6 @@ fn os_path_from_git(bytes: &[u8], repository: &Path) -> Result<PathBuf, Reposito
         })?;
         Ok(PathBuf::from(path))
     }
-}
-
-async fn read_stage(path: &Path) -> Option<String> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || read_stage_blocking(&path))
-        .await
-        .ok()
-        .flatten()
-}
-
-fn read_stage_blocking(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path.join(".sst/stage"))
-        .ok()
-        .map(|stage| stage.trim().to_owned())
-        .filter(|stage| !stage.is_empty())
 }
 
 /// Count newlines in one untracked regular file. Git also lists symlinks and
@@ -953,10 +909,6 @@ mod tests {
                 main_clone: "/repo/main".into(),
                 worktree_root: "/repo/worktrees".into(),
                 trunk_branch: "main".into(),
-                stage: super::StageConfig {
-                    prefix: "stage-".into(),
-                    issue_id_pattern: String::new(),
-                },
             },
             runner,
         );

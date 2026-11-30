@@ -47,12 +47,12 @@ pub use model::{
     AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
     DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, Interaction, LANDED_SECTION,
     LANDED_TITLE, LandingKind, LiveSlotView, LocalStamp, LogView, MergeQueueView, Model,
-    OWED_BLOCK_PREFIX, OWED_SECTIONS_OPTION, OtherPrView, OwedBlock, OwedView, PerfGroupView,
-    PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation, PreparedDetailGroup,
-    RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView, ReviewRequestRow,
-    ReviewState, ReviewerPool, SectionRollup, SessionMenuEntry, SessionView, SuggestedReviewerView,
-    TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth,
-    WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
+    OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView, PerfGroupView, PerfProcessView, PerfTone,
+    PerfView, PrCommentView, PrPresentation, PreparedDetailGroup, RemovalView, RemovedHistoryRow,
+    RemovedHistorySnapshot, ReviewBotView, ReviewRequestRow, ReviewState, ReviewerPool,
+    SectionRollup, SessionMenuEntry, SessionView, SuggestedReviewerView, TerminalSlotView,
+    TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView,
+    WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 pub use mutations::{
     AUTO_MERGE_ACTION_ID, Effect, GithubChange, LayoutChange, LifecycleChange, MutationKind,

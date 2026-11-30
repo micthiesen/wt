@@ -164,9 +164,6 @@ app_log_dir   = "$FX/cache/app-logs"
 prefix = "$PREFIX"
 base   = "main"
 
-[naming]
-auto_rename = false
-
 # A real tracker, for the same reason [dev_server] is real below: the
 # issue row hides itself when this section is absent, so without it the
 # fixture cannot show the one shape it is most needed for — a slug that

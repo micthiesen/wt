@@ -10,7 +10,7 @@ use crate::{Board, BoardRow, BusyView};
 
 /// Label, badge and busy label of a removal.
 const REMOVING: &str = "removing";
-/// A checkout or a queued removal (stage teardown, a large tree) can take
+/// A checkout or a queued removal (teardown hooks, a large tree) can take
 /// minutes; the operation stays until inventory shows the result rather
 /// than flicking back at the usual deadline.
 const DEADLINE: Duration = Duration::from_secs(600);
@@ -137,8 +137,8 @@ impl Family for LifecycleChange {
                     .iter()
                     .any(|row| &row.key == key && row.host == target.host)
             }),
-            // The worker archives before acknowledging startup. That is
-            // progress, not removal: keep showing the operation until Git
+            // The worker records the removal before acknowledging startup.
+            // That is progress, not removal: keep showing the operation until Git
             // inventory no longer contains the checkout.
             Self::Remove { keys } => !keys
                 .iter()
@@ -148,8 +148,8 @@ impl Family for LifecycleChange {
 
     fn deadlines(&self) -> Option<Deadlines> {
         let deadline = match self {
-            // The host waits for durable completion, including SST teardown
-            // whose own timeout is twenty minutes.
+            // The host waits for durable completion, including the
+            // configured teardown hooks.
             Self::Remove { .. } => Duration::from_secs(30 * 60),
             Self::Create { .. } => DEADLINE,
         };

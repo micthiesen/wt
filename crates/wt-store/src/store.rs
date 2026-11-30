@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -10,7 +9,7 @@ use rusqlite::{
 };
 use thiserror::Error;
 
-use crate::{ForeignRepositoryRow, RepositoryIdentity, WtState};
+use crate::{RepositoryIdentity, WtState};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -238,359 +237,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn read_archived_keys(&self) -> Result<BTreeSet<String>, StoreError> {
-        let Some(db) = &self.db else {
-            return Ok(BTreeSet::new());
-        };
-        let mut statement = db.prepare(
-            "SELECT worktree_key FROM archived_worktrees WHERE repo_id = ?1 ORDER BY worktree_key",
-        )?;
-        let keys = statement
-            .query_map([&self.identity.id], |row| row.get::<_, String>(0))?
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        Ok(keys)
-    }
-
-    /// The repository state and the archived keys as of one moment: both
-    /// are read in one deferred transaction, so a write that lands between
-    /// the two statements (from another connection of this process, or
-    /// another process) shows in both or in neither.
-    pub fn read_wt_state_and_archived_keys(
-        &mut self,
-    ) -> Result<(WtState, BTreeSet<String>), StoreError> {
-        self.read_state_and_archived(|| {})
-    }
-
-    /// `between` runs after the state is read and before the keys are.
-    pub(crate) fn read_state_and_archived(
-        &mut self,
-        between: impl FnOnce(),
-    ) -> Result<(WtState, BTreeSet<String>), StoreError> {
-        // A writable store migrates an older payload in a transaction of
-        // its own, which cannot nest in the read below.
-        if !self.read_only {
-            self.read_repository_state_json_migrated()?;
-        }
-        let Some(db) = &self.db else {
-            return Ok((crate::mutations::empty_state(), BTreeSet::new()));
-        };
-        let snapshot = db.unchecked_transaction()?;
-        let state = match self.read_repository_state_json()? {
-            Some(raw) => crate::mutations::normalize_state(serde_json::from_str(&raw)?),
-            None => crate::mutations::empty_state(),
-        };
-        between();
-        let archived = self.read_archived_keys()?;
-        snapshot.commit()?;
-        Ok((state, archived))
-    }
-
-    pub fn replace_archived_keys(&mut self, keys: &BTreeSet<String>) -> Result<(), StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        replace_archived_keys_tx(&tx, &id, keys)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Atomically change one archive marker without replacing other keys.
-    /// Returns whether the persisted marker changed. Reassertions retain age.
-    pub fn set_archived(&mut self, key: &str, archived: bool) -> Result<bool, StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let changed = if archived {
-            db.execute(
-                "INSERT OR IGNORE INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-                params![id, key, now_ms()],
-            )?
-        } else {
-            db.execute(
-                "DELETE FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2",
-                params![id, key],
-            )?
-        };
-        Ok(changed != 0)
-    }
-
-    /// [`Self::begin_removal_of`] and the row's archive marker in one
-    /// transaction. A removal archives its row as it begins, and the board
-    /// draws a row being removed from both: written apart, a reader between
-    /// the two writes saw a removal with its row still unarchived and drew
-    /// it in the wrong place for a frame. Nothing is written, the marker
-    /// included, while another attempt for `key` is active.
-    #[allow(clippy::too_many_arguments)]
-    pub fn begin_removal_archived(
-        &mut self,
-        key: &str,
-        job_id: &str,
-        path: &str,
-        branch: &str,
-        landed: bool,
-        was_archived: bool,
-    ) -> Result<bool, StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let begun = mutate_wt_state_tx(&tx, &id, |state| {
-            let begun = crate::mutations::begin_removal_entry(
-                state,
-                key,
-                job_id,
-                path,
-                branch,
-                landed,
-                was_archived,
-            );
-            Ok((begun, begun))
-        })?;
-        if begun {
-            tx.execute(
-                "INSERT OR IGNORE INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-                params![id, key, now_ms()],
-            )?;
-        }
-        tx.commit()?;
-        Ok(begun)
-    }
-
     /// End a removal attempt that changed nothing (refused before any
-    /// teardown): its entry goes, and so does the archive marker it set
-    /// when the row was not archived before it began, so the row is as it
-    /// was. Only the attempt `job_id`, still unfailed, is ended.
+    /// teardown): its entry goes, so the row is as it was. Only the attempt
+    /// `job_id`, still unfailed, is ended.
     pub fn abandon_removal(&mut self, key: &str, job_id: &str) -> Result<bool, StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ended = mutate_wt_state_tx(&tx, &id, |state| {
+        self.mutate_wt_state(|state| {
             let removals = crate::mutations::object_mut(state, "removals");
             let Some(entry) = removals.get(key) else {
-                return Ok((None, false));
+                return Ok((false, false));
             };
             if entry["jobId"].as_str() != Some(job_id) || !entry["error"].is_null() {
-                return Ok((None, false));
+                return Ok((false, false));
             }
-            let was_archived = entry["wasArchived"] == true;
             removals.remove(key);
-            Ok((Some(was_archived), true))
-        })?;
-        if ended == Some(false) {
-            tx.execute(
-                "DELETE FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2",
-                params![id, key],
-            )?;
-        }
-        tx.commit()?;
-        Ok(ended.is_some())
-    }
-
-    /// Archive or restore `key` from the state the user saw. With `seen`, the
-    /// write is refused unless the marker still reads `seen`. Archiving folds
-    /// `archived_section`; restoring files the row back in the Inbox. The
-    /// compare, the marker and the layout share one transaction.
-    pub fn toggle_archived_seen(
-        &mut self,
-        key: &str,
-        seen: Option<bool>,
-        archived_section: &str,
-    ) -> Result<crate::SeenToggle, StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2)",
-            params![id, key],
-            |row| row.get(0),
-        )?;
-        if let Some(stale) = crate::SeenToggle::stale(current, seen) {
-            return Ok(stale);
-        }
-        let archived = !current;
-        if archived {
-            tx.execute(
-                "INSERT OR IGNORE INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-                params![id, key, now_ms()],
-            )?;
-        } else {
-            tx.execute(
-                "DELETE FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2",
-                params![id, key],
-            )?;
-        }
-        mutate_wt_state_tx(&tx, &id, |state| {
-            let changed = if archived {
-                crate::mutations::fold_section(state, archived_section, true)
-            } else {
-                !crate::mutations::move_to_section(state, &[key.to_owned()], None).is_empty()
-            };
-            Ok(((), changed))
-        })?;
-        tx.commit()?;
-        Ok(crate::SeenToggle::Set(archived))
-    }
-
-    /// Reconcile archive markers against a complete inventory under the
-    /// caller's inventory/lifecycle lock. Include remote ledger keys in `live`;
-    /// a failed or partial enumeration must never call this method.
-    pub fn reap_archived_keys(&mut self, live: &BTreeSet<String>) -> Result<usize, StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let keys = {
-            let mut query =
-                tx.prepare("SELECT worktree_key FROM archived_worktrees WHERE repo_id = ?1")?;
-            query
-                .query_map([&id], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let mut changed = 0;
-        for key in keys {
-            if !live.contains(&key) {
-                changed += tx.execute(
-                    "DELETE FROM archived_worktrees WHERE repo_id = ?1 AND worktree_key = ?2",
-                    params![id, key],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(changed)
-    }
-
-    /// Import a repository snapshot atomically. Existing archive markers are
-    /// retained, matching `importRepositorySnapshot`'s INSERT OR IGNORE
-    /// semantics; callers can use `replace_archived_keys` for replacement.
-    pub fn import_repository_snapshot(
-        &mut self,
-        state_json: &str,
-        archived: &BTreeSet<String>,
-    ) -> Result<(), StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = now_ms();
-        tx.execute(
-            "INSERT INTO repository_state (repo_id, data, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(repo_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            params![id, state_json, now],
-        )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-            )?;
-            for key in archived {
-                insert.execute(params![id, key, now])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Merge a legacy import with current repository data under one write
-    /// transaction. Reading before `import_repository_snapshot` would lose a
-    /// concurrent process's status/title write between the read and commit.
-    /// `None` distinguishes a repository with no prior state from defaults.
-    pub fn merge_repository_snapshot(
-        &mut self,
-        archived: &BTreeSet<String>,
-        merge: impl FnOnce(Option<WtState>) -> Result<WtState, StoreError>,
-    ) -> Result<(), StoreError> {
-        let id = self.identity.id.clone();
-        let db = self.writable_db()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let stored: Option<String> = tx
-            .query_row(
-                "SELECT data FROM repository_state WHERE repo_id = ?1 LIMIT 1",
-                [&id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let current = stored
-            .map(|text| {
-                let parsed: serde_json::Value = serde_json::from_str(&text)?;
-                Ok::<_, StoreError>(crate::mutations::normalize_state(
-                    crate::migrate_wt_state(parsed).value,
-                ))
-            })
-            .transpose()?;
-        let merged = merge(current)?;
-        let encoded = serde_json::to_string(&merged)?;
-        let now = now_ms();
-        tx.execute(
-            "INSERT INTO repository_state (repo_id, data, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(repo_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            params![id, encoded, now],
-        )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-            )?;
-            for key in archived {
-                insert.execute(params![id, key, now])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Inspect candidate state databases without mutating or requiring that
-    /// they belong to this store's repository.
-    pub fn read_foreign_repository_rows(
-        path: impl AsRef<Path>,
-    ) -> Result<Vec<ForeignRepositoryRow>, StoreError> {
-        let path = path.as_ref();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let db = match Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) {
-            Ok(db) => db,
-            Err(_) => return Ok(Vec::new()),
-        };
-        let rows = (|| {
-            let mut statement = db.prepare(
-                "SELECT r.repo_id, r.repo_path, s.data, s.updated_at \
-                 FROM repositories r JOIN repository_state s ON s.repo_id = r.repo_id",
-            )?;
-            let mut result = Vec::new();
-            let mapped = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?;
-            for row in mapped {
-                let (repo_id, repo_path, data, updated_at) = row?;
-                let mut archived = BTreeSet::new();
-                let mut archived_statement =
-                    db.prepare("SELECT worktree_key FROM archived_worktrees WHERE repo_id = ?1")?;
-                for key in
-                    archived_statement.query_map([&repo_id], |row| row.get::<_, String>(0))?
-                {
-                    archived.insert(key?);
-                }
-                result.push(ForeignRepositoryRow {
-                    repo_id,
-                    repo_path,
-                    data,
-                    updated_at,
-                    archived,
-                });
-            }
-            Ok::<_, rusqlite::Error>(result)
-        })();
-        match rows {
-            Ok(rows) => Ok(rows),
-            // Arbitrary files and older schemas are expected inputs here.
-            Err(rusqlite::Error::SqliteFailure(_, _))
-            | Err(rusqlite::Error::InvalidColumnType(_, _, _))
-            | Err(rusqlite::Error::InvalidColumnName(_))
-            | Err(rusqlite::Error::InvalidQuery) => Ok(Vec::new()),
-            Err(err) => Err(StoreError::Sqlite(err)),
-        }
+            Ok((true, true))
+        })
     }
 
     /// Move what the write-ahead log holds into the database without
@@ -660,7 +321,12 @@ mod wal_tests;
 /// Version 2 only adds a table. Builds that know version 1 alone check for
 /// `version >= 1` and never read the new table, so they keep opening and
 /// writing a migrated database.
-const MIGRATIONS: [&str; 2] = [
+///
+/// Version 3 empties `archived_worktrees`, whose archive feature is gone.
+/// The table stays so older builds still open the database; emptied, an
+/// older build run after a rollback does not show a recreated slug as
+/// archived.
+pub(crate) const MIGRATIONS: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS repositories (
          repo_id TEXT PRIMARY KEY,
          repo_path TEXT NOT NULL UNIQUE,
@@ -679,6 +345,7 @@ const MIGRATIONS: [&str; 2] = [
          PRIMARY KEY (repo_id, worktree_key)
      );",
     crate::events::EVENTS_SCHEMA,
+    "DELETE FROM archived_worktrees;",
 ];
 
 /// Whether every migration this build knows is applied, by plain reads that
@@ -879,25 +546,6 @@ fn mutate_wt_state_tx<R>(
     Ok(result)
 }
 
-fn replace_archived_keys_tx(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    keys: &BTreeSet<String>,
-) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        "DELETE FROM archived_worktrees WHERE repo_id = ?1",
-        [repo_id],
-    )?;
-    let mut insert = tx.prepare(
-        "INSERT INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES (?1, ?2, ?3)",
-    )?;
-    let now = now_ms();
-    for key in keys {
-        insert.execute(params![repo_id, key, now])?;
-    }
-    Ok(())
-}
-
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -981,6 +629,42 @@ mod open_tests {
             let store = Store::open(&path, identity()).unwrap();
             assert_eq!(versions(store.connection().unwrap()), all);
         }
+    }
+
+    #[test]
+    fn archive_markers_are_cleared_once_and_the_table_kept() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("wt.sqlite");
+        let identity = || RepositoryIdentity::new("repo", "/repo");
+        drop(Store::open(&path, identity()).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute("DELETE FROM schema_migrations WHERE version = 3", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES ('repo', 'one', 1)",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let markers = |db: &Connection| -> i64 {
+            db.query_row("SELECT COUNT(*) FROM archived_worktrees", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        let store = Store::open(&path, identity()).unwrap();
+        assert_eq!(markers(store.connection().unwrap()), 0);
+        drop(store);
+        // Once: a marker an older build writes later is its own business.
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO archived_worktrees (repo_id, worktree_key, archived_at) VALUES ('repo', 'two', 1)",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let store = Store::open(&path, identity()).unwrap();
+        assert_eq!(markers(store.connection().unwrap()), 1);
     }
 
     #[test]

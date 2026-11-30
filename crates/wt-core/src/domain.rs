@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub enum Domain {
     /// Worktree inventory and per-worktree Git status.
     Git,
-    /// Durable wt state: statuses, sections, bases, archive (SQLite).
+    /// Durable wt state: statuses, sections, bases (SQLite).
     Metadata,
     /// Pull requests and merge queue for board branches.
     Github,

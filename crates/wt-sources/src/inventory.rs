@@ -1,17 +1,10 @@
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 use wt_config::Config;
 use wt_core::parse_work_status;
 use wt_tui::{Board, BoardRow};
 use wt_vcs::WorktreeSnapshot;
 
-pub fn board(
-    config: &Config,
-    inventory: &[WorktreeSnapshot],
-    state: &Value,
-    archived: &BTreeSet<String>,
-) -> Board {
+pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> Board {
     let mut rows = Vec::with_capacity(inventory.len());
     for snapshot in inventory
         .iter()
@@ -47,7 +40,6 @@ pub fn board(
             title_source,
             branch: clean_text(&target.branch),
             path: clean_text(&target.path),
-            stage_name: Some(clean_text(&target.stage)).filter(|stage| !stage.is_empty()),
             badge,
             work_rank: wt_core::work_record_rank(work.as_ref()),
             work: work.as_ref().map(|record| {
@@ -116,7 +108,6 @@ pub fn board(
             // whether a landed row's owed check is due or still waiting.
             needs_attention: false,
             details,
-            archived: archived.contains(target.slug()),
             issue_id: issue_id(&stored["issueId"], target.slug()),
             issue_url: issue_id(&stored["issueId"], target.slug())
                 .filter(|id| !id.starts_with("GH-"))
@@ -140,7 +131,7 @@ pub fn board(
         rows,
         ..Board::default()
     };
-    crate::board_layout::prepare(&mut board, state, &config.branch.base, config.ui.sort);
+    crate::board_layout::prepare(&mut board, state, &config.branch.base);
     board
 }
 
@@ -169,7 +160,6 @@ fn apply_removals(rows: &mut Vec<BoardRow>, state: &Value) {
                 title: clean_text(&wt_app_core::issue_identity::slug_title(key)),
                 path: clean_text(path),
                 branch: clean_text(branch),
-                archived: true,
                 ..BoardRow::default()
             });
             rows.len() - 1
@@ -184,7 +174,6 @@ fn apply_removals(rows: &mut Vec<BoardRow>, state: &Value) {
                 .unwrap_or_default(),
             checkout_absent: listed.is_none(),
             landed: removal["landed"].as_bool().unwrap_or(false),
-            was_archived: removal["wasArchived"].as_bool().unwrap_or(false),
         });
         if let Some(error) = error {
             row.badge = "Removal failed".into();
@@ -224,13 +213,6 @@ pub fn display_policy(config: &Config) -> wt_tui::DisplayPolicy {
             .filter(|harness| !config.harness.hidden.contains(harness))
             .collect(),
         trunk: config.branch.base.clone(),
-        default_reviewer: config
-            .github
-            .reviewers
-            .then(|| config.github.default_reviewer.clone())
-            .flatten(),
-        owed_sections: config.ui.owed_sections,
-        status_sort: config.ui.sort == wt_config::UiSort::Status,
         guides: config.guides.enabled,
         staging_probe: config
             .environments
@@ -287,7 +269,6 @@ pub fn action_entry(definition: &wt_config::ActionDef) -> wt_tui::ActionEntry {
             .map(|requirement| match requirement {
                 wt_config::RequireTag::Pr => wt_tui::ActionRequirement::Pr,
                 wt_config::RequireTag::PrReady => wt_tui::ActionRequirement::PrReady,
-                wt_config::RequireTag::Deployed => wt_tui::ActionRequirement::Deployed,
                 wt_config::RequireTag::IssueTracker => wt_tui::ActionRequirement::IssueTracker,
             })
             .collect(),

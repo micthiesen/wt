@@ -182,16 +182,16 @@ async fn move_members(
     };
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
     let worktrees = records.iter().filter(|w| !w.is_main).collect::<Vec<_>>();
-    let archived = ctx
-        .database
-        .call(|store| Ok(store.read_archived_keys()?))
-        .await?;
     // The stacks as the board draws them, so a move here and one in the TUI
-    // take the same rows along: an archived row is in no stack, and a row
-    // whose own work has landed is a unit of its own.
+    // take the same rows along: a row being removed is in no stack, and a
+    // row whose own work has landed is a unit of its own.
     let members = worktrees
         .iter()
-        .filter(|w| !archived.contains(&wt_core::worktree_target_key(&w.target)))
+        .filter(|w| {
+            state["removals"]
+                .get(wt_core::worktree_target_key(&w.target))
+                .is_none()
+        })
         .map(|w| {
             ChainMember::new(
                 w.target.slug(),
@@ -431,10 +431,10 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// A move takes the rows the board draws as one unit: not an archived
-    /// row, and not what is stacked on a row whose own work has landed.
+    /// A move takes the rows the board draws as one unit: not a row being
+    /// removed, and not what is stacked on a row whose own work has landed.
     #[tokio::test]
-    async fn a_move_leaves_archived_rows_and_what_was_stacked_on_a_landed_row() {
+    async fn a_move_leaves_rows_being_removed_and_what_was_stacked_on_a_landed_row() {
         use wt_app_core::test_support::CommandFixture;
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
@@ -468,9 +468,9 @@ mod tests {
                 .clone()
         };
         base("feature/one").await;
-        let archived = two.clone();
+        let removing = two.clone();
         ctx.database
-            .call(move |store| Ok(store.toggle_archived_seen(&archived, None, "Archived")?))
+            .call(move |store| Ok(store.begin_removal(&removing, "1-a", "/two", "feature/two")?))
             .await
             .unwrap();
         let none = BTreeSet::new();
@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(section("one").await, "Release");
         assert!(section("two").await.is_null());
         ctx.database
-            .call(move |store| Ok(store.toggle_archived_seen(&two, None, "Archived")?))
+            .call(move |store| Ok(store.abandon_removal(&two, "1-a")?))
             .await
             .unwrap();
 

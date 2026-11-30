@@ -105,7 +105,7 @@ fn attach(
     if matches!(metadata.state(), SourceState::Failed(_)) && board.rows.is_empty() {
         return (base, None);
     }
-    let state = &state.0;
+    let state = &**state;
     let watches = wt_store::stored_watches(state);
     let due_steps = wt_store::stored_owed(state);
     let mut board = board.as_ref().clone();
@@ -419,11 +419,8 @@ mod tests {
             SourceState::Ready,
             wt_core::Domain::Git,
         );
-        let metadata = SourceSnapshot::test_live(
-            Some((state, Default::default())),
-            SourceState::Ready,
-            wt_core::Domain::Metadata,
-        );
+        let metadata =
+            SourceSnapshot::test_live(Some(state), SourceState::Ready, wt_core::Domain::Metadata);
         let (snapshot, next) = attach(board, &metadata, CLOCK, idle, false);
         assert!(snapshot.domains().contains_key(&wt_core::Domain::Metadata));
         (snapshot.data().unwrap().as_ref().clone(), next)
@@ -442,11 +439,8 @@ mod tests {
             SourceState::Ready,
             wt_core::Domain::Git,
         );
-        let metadata = SourceSnapshot::test_live(
-            Some((state, Default::default())),
-            SourceState::Ready,
-            wt_core::Domain::Metadata,
-        );
+        let metadata =
+            SourceSnapshot::test_live(Some(state), SourceState::Ready, wt_core::Domain::Metadata);
         let (snapshot, next) = attach(board, &metadata, CLOCK, None, separate_production);
         (snapshot.data().unwrap().as_ref().clone(), next)
     }

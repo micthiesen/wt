@@ -103,17 +103,10 @@ fn ended_label(meta: &wt_actions::ActionMeta) -> String {
 /// from the board offers what a commit will accept.
 pub const PR_EVIDENCE_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// How often the checkouts are probed again for a deployed stage when an
-/// action requires one: a deploy made outside wt writes files nothing here
-/// watches.
-const DEPLOY_BACKSTOP: Duration = Duration::from_secs(60);
-
 /// What the palettes need that is read from the checkouts and the action
 /// history file rather than from run records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CheckoutFacts {
-    /// Keys of the rows with a stage deployed from their checkout.
-    deployed: BTreeSet<String>,
     recent_args: BTreeMap<String, Vec<wt_tui::ArgValue>>,
     slots_blocked: BTreeMap<String, String>,
 }
@@ -151,7 +144,6 @@ pub fn action_facts(row: &wt_actions::ActionRow) -> wt_tui::ActionFacts {
                 draft: pr.is_draft,
             },
         },
-        deployed: row.deployed,
         tracker_id: wt_actions::evaluate_requirements(&[wt_config::RequireTag::IssueTracker], row)
             .is_none(),
         active_run: None,
@@ -169,38 +161,11 @@ fn action_slot(meta: &wt_actions::ActionMeta) -> &str {
 
 async fn checkout_facts(
     config: Arc<wt_config::Config>,
-    git: &LeafHandle<Vec<wt_vcs::WorktreeSnapshot>>,
     arg_actions: &[String],
-    probe_deployments: bool,
 ) -> anyhow::Result<CheckoutFacts> {
-    // A restored listing may name checkouts that are gone or reused.
-    let checkouts = git
-        .confirmed()
-        .filter(|_| probe_deployments)
-        .map(|inventory| {
-            inventory
-                .iter()
-                .filter(|snapshot| {
-                    !snapshot.worktree.is_main
-                        && !wt_core::is_remote_worktree_target(&snapshot.worktree.target)
-                })
-                .map(|snapshot| {
-                    (
-                        wt_core::worktree_target_key(&snapshot.worktree.target),
-                        PathBuf::from(&snapshot.worktree.target.path),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     let probed = config.clone();
-    let (deployed, slots_blocked) = tokio::task::spawn_blocking(move || {
-        let deployed = checkouts
-            .into_iter()
-            .filter(|(_, path)| wt_ops::action_dispatch::stage_deployed(path, &probed.stage.prefix))
-            .map(|(key, _)| key)
-            .collect();
-        let slots_blocked = [
+    let slots_blocked = tokio::task::spawn_blocking(move || {
+        [
             wt_tui::SessionTarget::WtSource,
             wt_tui::SessionTarget::Main,
             wt_tui::SessionTarget::Manager,
@@ -213,8 +178,7 @@ async fn checkout_facts(
                 slot_unavailable(&probed, target)?,
             ))
         })
-        .collect();
-        (deployed, slots_blocked)
+        .collect()
     })
     .await?;
     let history = config.paths.cache_root.join("action-history.json");
@@ -234,7 +198,6 @@ async fn checkout_facts(
         }
     }
     Ok(CheckoutFacts {
-        deployed,
         recent_args,
         slots_blocked,
     })
@@ -414,13 +377,7 @@ pub fn overlay(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let probe_deployments = definitions.iter().any(|definition| {
-        definition
-            .requires
-            .contains(&wt_config::RequireTag::Deployed)
-    });
     let facts_config = config.clone();
-    let facts_git = targets.git.clone();
     let checkouts = start_source(
         scope,
         SourceSpec {
@@ -434,9 +391,8 @@ pub fn overlay(
         },
         move |_| {
             let config = facts_config.clone();
-            let git = facts_git.clone();
             let arg_actions = arg_actions.clone();
-            async move { checkout_facts(config, &git, &arg_actions, probe_deployments).await }
+            async move { checkout_facts(config, &arg_actions).await }
         },
     );
     let leaves = ActionLeaves {
@@ -455,7 +411,6 @@ pub fn overlay(
             config,
             metadata,
             checkouts: checkouts.view(),
-            probe_deployments,
         },
     );
     (board, leaves)
@@ -466,7 +421,6 @@ struct Palettes {
     config: Arc<wt_config::Config>,
     metadata: SourceHandle<crate::local_source::Metadata>,
     checkouts: SourceHandle<CheckoutFacts>,
-    probe_deployments: bool,
 }
 
 fn watch(
@@ -724,8 +678,6 @@ fn project(
         let mut worktrees = targets.git.subscribe();
         boards.mark_changed(); updates.mark_changed(); log_updates.mark_changed(); statuses.mark_changed();
         palettes.checkouts.refresh();
-        let mut deploy_backstop = tokio::time::interval(DEPLOY_BACKSTOP);
-        deploy_backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tracker = Tracker::new(epoch_ms());
         tracker.retrying = retrying;
         let mut failures = wt_app_core::feeds::FailureClock::default();
@@ -794,10 +746,6 @@ fn project(
                     palettes.checkouts.refresh();
                     continue;
                 }
-                _ = deploy_backstop.tick(), if palettes.probe_deployments => {
-                    palettes.checkouts.refresh();
-                    continue;
-                }
                 _ = async { match evidence_expiry {
                     Some(at) => tokio::time::sleep_until(at).await,
                     None => std::future::pending::<()>().await,
@@ -834,7 +782,7 @@ fn project(
                 &mut failures,
                 Some(PaletteInputs {
                     config: &palettes.config,
-                    state: stored.data().map(|metadata| &metadata.0),
+                    state: stored.data().map(|metadata| metadata.as_ref()),
                     github: github.as_ref(),
                     checkouts: checkouts.borrow().clone(),
                 }),
@@ -1321,7 +1269,6 @@ fn palette_facts(data: &mut Board, history: Option<&ActionHistory>, inputs: &Pal
             row.issue_id.clone(),
             observation,
             pr.map(|pr| pr.number.to_string()),
-            facts.is_some_and(|facts| facts.deployed.contains(&row.key)),
         );
         row.action_facts = wt_tui::ActionFacts {
             // A local row's key is its slug, which is also its action slot.
@@ -1410,7 +1357,10 @@ mod tests {
             shell: Some("deploy {{arg}}".into()),
             group: Some("stage".into()),
             key: Some("p".into()),
-            requires: vec![wt_config::RequireTag::Pr, wt_config::RequireTag::Deployed],
+            requires: vec![
+                wt_config::RequireTag::Pr,
+                wt_config::RequireTag::IssueTracker,
+            ],
             arg_prompt: Some(wt_config::ActionArgPrompt {
                 label: "Stage".into(),
             }),
@@ -1430,7 +1380,7 @@ mod tests {
                 target: wt_tui::ActionDelivery::Headless,
                 requires: vec![
                     wt_tui::ActionRequirement::Pr,
-                    wt_tui::ActionRequirement::Deployed
+                    wt_tui::ActionRequirement::IssueTracker
                 ],
                 arg_prompt: Some("Stage".into()),
                 direct: false,
@@ -1481,7 +1431,7 @@ mod tests {
         };
         let remote_key = wt_core::remote_worktree_ledger_key("studio", "far");
         let prepared_elsewhere = wt_tui::ActionFacts {
-            deployed: true,
+            tracker_id: true,
             ..Default::default()
         };
         let board = Board {
@@ -1505,7 +1455,6 @@ mod tests {
         let state = serde_json::json!({"slugs": {"eng-13-two": {"issueId": ""}}});
         let (_root, config) = config();
         let checkouts = CheckoutFacts {
-            deployed: BTreeSet::from(["eng-13-two".to_owned()]),
             recent_args: BTreeMap::from([(
                 "deploy".to_owned(),
                 vec![wt_tui::ArgValue {
@@ -1564,7 +1513,6 @@ mod tests {
                     open: true,
                     draft: true,
                 },
-                deployed: false,
                 tracker_id: true,
                 active_run: Some(active("eng-12-one", "run-2")),
             }
@@ -1574,7 +1522,6 @@ mod tests {
             wt_tui::ActionFacts {
                 // The read did not cover this branch: unknown, not "no PR".
                 pr: wt_tui::PrFact::Unknown,
-                deployed: true,
                 tracker_id: false,
                 active_run: None,
             }

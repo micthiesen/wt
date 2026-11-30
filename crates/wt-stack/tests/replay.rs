@@ -19,7 +19,7 @@ use wt_stack::{
     StateConfig, StuckReason,
 };
 use wt_store::{RepositoryIdentity, Store};
-use wt_vcs::{GitRepository, RepositoryConfig, StageConfig};
+use wt_vcs::{GitRepository, RepositoryConfig};
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -100,7 +100,7 @@ impl Fixture {
         fs::write(
             main.join(".wt.toml"),
             format!(
-                "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\nstate_db = {:?}\ncache_db = {:?}\n[branch]\nprefix = \"feature/\"\nbase = \"main\"\n[stage]\nprefix = \"stage-\"\n",
+                "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\nstate_db = {:?}\ncache_db = {:?}\n[branch]\nprefix = \"feature/\"\nbase = \"main\"\n",
                 main.to_string_lossy(),
                 worktrees.to_string_lossy(),
                 state_path.to_string_lossy(),
@@ -114,10 +114,6 @@ impl Fixture {
                 main_clone: main.clone(),
                 worktree_root: worktrees.clone(),
                 trunk_branch: "main".into(),
-                stage: StageConfig {
-                    prefix: config.stage.prefix.clone(),
-                    issue_id_pattern: config.branch.id_pattern.clone(),
-                },
             },
             process.clone(),
         );

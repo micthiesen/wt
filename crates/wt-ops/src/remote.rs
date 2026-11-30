@@ -457,17 +457,9 @@ async fn build_snapshot_row(
     let git_status = snapshot.status.as_ref();
     let push = push_facts(&context, Path::new(&target.path), &target.branch, &base).await;
     let path = std::path::PathBuf::from(&target.path);
-    let stage_prefix = context.config.stage.prefix.clone();
-    let (exists, deployed) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-        let exists = path.try_exists()?;
-        let deployed = matches!(
-            wt_sst::observe_local_deployment(&path, &stage_prefix),
-            wt_sst::DeploymentObservation::Deployed { .. }
-        );
-        Ok((exists, deployed))
-    })
-    .await
-    .context("inspect remote snapshot stage")??;
+    let exists = tokio::task::spawn_blocking(move || path.try_exists())
+        .await
+        .context("inspect remote snapshot checkout")??;
     let issue_number = entry
         .as_ref()
         .and_then(|entry| entry.get("githubIssue"))
@@ -490,8 +482,6 @@ async fn build_snapshot_row(
         branch: target.branch.clone(),
         base,
         path: target.path.clone(),
-        stage: target.stage.clone(),
-        deployed,
         exists,
         status,
         // A row error stays explicit while a null status preserves unknown.
@@ -969,8 +959,6 @@ mod tests {
             branch: "fixture".to_owned(),
             base: "main".to_owned(),
             path: "/tmp/fixture".to_owned(),
-            stage: "fixture".to_owned(),
-            deployed: false,
             exists: true,
             status: WorktreeStatus {
                 kind: StatusKind::Clean,

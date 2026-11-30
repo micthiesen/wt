@@ -40,7 +40,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
             base: other.base_branch.as_deref(),
             is_main: other.is_main,
             detached: other.detached,
-            archived: other.archived,
+            removing: other.removal.is_some(),
         })
         .collect::<Vec<_>>();
     let choices = fork_base_choices(
@@ -193,9 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn excludes_descendants_archived_and_detached_rows() {
-        let mut archived = row("parked", "feature/parked", None);
-        archived.archived = true;
+    fn excludes_descendants_and_detached_rows() {
         let mut detached = row("loose", "", None);
         detached.detached = true;
         let board = board(vec![
@@ -204,11 +202,38 @@ mod tests {
             row("grandchild", "feature/grandchild", Some("feature/child")),
             row("sibling", "feature/sibling", Some("feature/grandchild")),
             row("other", "feature/other", None),
-            archived,
             detached,
         ]);
         let (_, labels, _) = picker(menu(&board, "one"));
         assert_eq!(labels, ["none (diff against main)", "feature/other"]);
+    }
+
+    #[test]
+    fn rows_being_removed_are_not_offered_but_still_link_their_stack() {
+        let mut leaving = row("leaving", "feature/leaving", Some("feature/one"));
+        leaving.removal = Some(crate::RemovalView::default());
+        let mut current = row("current", "feature/current", None);
+        current.removal = Some(crate::RemovalView::default());
+        let mut unrelated = row("unrelated", "feature/unrelated", None);
+        unrelated.removal = Some(crate::RemovalView::default());
+        let board = board(vec![
+            row("one", "feature/one", Some("feature/current")),
+            leaving,
+            row("above", "feature/above", Some("feature/leaving")),
+            row("other", "feature/other", None),
+            unrelated,
+            current,
+        ]);
+        let (_, labels, selected) = picker(menu(&board, "one"));
+        assert_eq!(
+            labels,
+            [
+                "none (diff against main)",
+                "feature/other",
+                "feature/current (current)",
+            ]
+        );
+        assert_eq!(selected, 2);
     }
 
     #[test]

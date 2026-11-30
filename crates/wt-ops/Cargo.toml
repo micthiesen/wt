@@ -38,7 +38,6 @@ wt-platform.workspace = true
 wt-runtime.workspace = true
 wt-remote.workspace = true
 wt-stack.workspace = true
-wt-sst.workspace = true
 wt-events.workspace = true
 wt-store.workspace = true
 wt-tui.workspace = true

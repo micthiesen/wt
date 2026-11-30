@@ -108,7 +108,7 @@ def main() -> None:
         (worktrees / "dirty/untracked.txt").write_text("keep this file\n")
         run(str(binary), "status", "verification", "ready", "--risk", "low",
             "--verify-in-staging", "Confirm fixture environment after deployment")
-        output = run(str(binary), "clean", "--yes", "--foreground", "--no-destroy-stage")
+        output = run(str(binary), "clean", "--yes", "--foreground")
         assert "removed landed" in output, output
         assert not (worktrees / "landed").exists(), output
         for slug in ["dirty", "verification", "empty", "unlanded"]:
@@ -117,7 +117,7 @@ def main() -> None:
         rows = json.loads(run(str(binary), "ls", "--json"))
         assert any(row["slug"] == "landed" and row["kind"] == "merged" for row in rows), rows
         assert "Confirm fixture environment" in run(str(binary), "status", "verification")
-        output = run(str(binary), "clean", "--yes", "--foreground", "--no-destroy-stage")
+        output = run(str(binary), "clean", "--yes", "--foreground")
         assert "Nothing is ready to clean." in output, output
         print(json.dumps({"merged_removed": True, "dirty_preserved": True,
                           "verification_preserved": True, "empty_branch_preserved": True,

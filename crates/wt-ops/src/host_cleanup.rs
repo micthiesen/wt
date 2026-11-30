@@ -27,6 +27,35 @@ pub struct RemovalCleanup {
     pub warnings: Vec<String>,
 }
 
+/// Cleanup's rule for one worktree's agents, read where they run, under
+/// the removal's slug lock (`docs/owed.md`, "What holds cleanup"). Every
+/// agent session is closed, or its turn is over with nothing pending,
+/// queued or scheduled (`wt_core::SessionState::cleanup_kept`, read by
+/// the restack check); no terminal is attached to one; no action runs.
+/// Whatever cannot be read keeps the worktree. The checkout's gate is taken
+/// first and returned, so no wt delivery or action start reaches the
+/// worktree until the removal ends.
+pub async fn hold_idle_agents(
+    context: &AppContext,
+    slug: &str,
+) -> std::result::Result<Box<dyn Send>, String> {
+    let hold = match wt_app_core::harness::hold_idle_agents(context, slug).await {
+        Ok(Ok(hold)) => hold,
+        Ok(Err(why)) => return Err(format!("its agent is not idle ({why})")),
+        Err(error) => return Err(format!("its agent state could not be read ({error:#})")),
+    };
+    if let Some(slot) = hold.attached.first() {
+        return Err(format!("a terminal is attached to {slot}"));
+    }
+    let actions = wt_app_core::actions::service(context)
+        .map_err(|error| format!("its action runs could not be read ({error:#})"))?;
+    match actions.has_live_run(slug, &context.cancellation).await {
+        Ok(false) => Ok(Box::new(hold.guards)),
+        Ok(true) => Err("an action is running in it".into()),
+        Err(error) => Err(format!("its action runs could not be read ({error})")),
+    }
+}
+
 pub async fn before_remove(
     context: &AppContext,
     slug: &str,

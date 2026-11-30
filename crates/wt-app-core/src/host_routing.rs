@@ -9,8 +9,6 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::SetHistoryActive { .. }
         | UiAction::SetAttentionSeen { .. }
         | UiAction::OpenLink { .. }
-        | UiAction::OpenPrLink { .. }
-        | UiAction::OpenPrDefault { .. }
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PerfInvestigate { .. }
         | UiAction::EnterHarness { .. }
@@ -26,7 +24,6 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::RenameSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::DeleteSection { .. }
-        | UiAction::ToggleArchive { .. }
         | UiAction::ManagedSignIn { .. } => true,
         UiAction::OnHost { action, .. } => controller_owned(action),
         UiAction::PrepareHardRefresh
@@ -138,7 +135,6 @@ fn visit_keys(
         | UiAction::OpenEditor { key }
         | UiAction::PrepareRemove { key }
         | UiAction::DismissFailedRemoval { key, .. }
-        | UiAction::ToggleArchive { key, .. }
         | UiAction::PrepareStatus { key }
         | UiAction::SetStatus { key, .. }
         | UiAction::PrepareBase { key }
@@ -225,8 +221,6 @@ fn visit_keys(
         | UiAction::SetHistoryActive { .. }
         | UiAction::SetAttentionSeen { .. }
         | UiAction::OpenLink { .. }
-        | UiAction::OpenPrLink { .. }
-        | UiAction::OpenPrDefault { .. }
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PerfInvestigate { .. }
         | UiAction::FoldSection { .. }

@@ -55,14 +55,11 @@ impl Model {
                 url: row.url.clone(),
                 updated_at: row.updated_at.clone(),
             },
-            // TS opens a review PR at the configured `pr_target`.
             KeyCode::Char('p') | KeyCode::Enter => {
-                return Some(InputResult::Action(UiAction::OpenPrDefault {
+                return Some(InputResult::Action(UiAction::OpenLink {
                     url: row.url.clone(),
                 }));
             }
-            // `l` only arms the `l p` chord (armed in `Model::input`).
-            KeyCode::Char('l') => return Some(InputResult::Unchanged),
             KeyCode::Char('i') => {
                 return Some(
                     row.issue_url

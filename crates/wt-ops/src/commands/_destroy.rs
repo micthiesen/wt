@@ -18,7 +18,10 @@ use wt_vcs::WorktreeRecord;
 use crate::commands::resolve::run_git;
 use wt_app_core::context::AppContext;
 
-const VERSION: u64 = 1;
+/// Version 2 made `options.requireIdleAgents` mandatory: a version 1 job
+/// has none, and running it would remove a cleanup row without checking
+/// its agent.
+const VERSION: u64 = 2;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a worker waits for its worktree's lifecycle lock before it fails
 /// the job with nothing changed. Whoever started it is still holding other
@@ -33,6 +36,9 @@ const LOCK_HELD_AT: &str = "lockHeldAt";
 /// Job field set when the removal failed before tearing anything down: its
 /// result publishes the row as it was, not a failed removal.
 const ABANDONED: &str = "abandoned";
+/// Job field naming a refusal its caller may act on: `AGENT_NOT_IDLE`.
+const REFUSAL: &str = "refusal";
+const AGENT_NOT_IDLE: &str = "agentNotIdle";
 
 #[derive(Debug, Clone, Args)]
 pub struct DestroyWorkerArgs {
@@ -45,9 +51,10 @@ pub struct DestroyOptions {
     pub force: bool,
     pub delete_branch: bool,
     pub landed: bool,
-    pub destroy_stage: bool,
     pub expected_revision: Option<RemovalRevision>,
     pub removed_snapshot: Option<wt_store::RemovedWorktree>,
+    /// `wt_lifecycle::RemoveOptions::require_idle_agents`, kept with the job.
+    pub require_idle_agents: bool,
 }
 
 /// Start a durable removal and return its job id.
@@ -134,7 +141,6 @@ pub async fn begin_foreground(
     let job_id = new_id();
     let job_path = job_dir(ctx).join(format!("{job_id}.json"));
     let key = worktree_target_key(&record.target);
-    let was_archived = was_archived_before_removal(ctx, key.clone()).await?;
     let pid = std::process::id();
     let mut job = json!({
         "version": VERSION,
@@ -147,7 +153,6 @@ pub async fn begin_foreground(
         },
         "operation": "remove",
         "foreground": true,
-        "wasArchived": was_archived,
         "options": {"landed": landed},
         "createdAt": now_string(),
         "workerPid": pid,
@@ -164,9 +169,7 @@ pub async fn begin_foreground(
     );
     let accepted = ctx
         .database
-        .call(move |store| {
-            Ok(store.begin_removal_archived(&key, &id, &path, &branch, landed, was_archived)?)
-        })
+        .call(move |store| Ok(store.begin_removal_of(&key, &id, &path, &branch, landed)?))
         .await?;
     if !accepted {
         job["state"] = json!("failed");
@@ -245,12 +248,7 @@ pub fn left_removals(state: &Value, inventory: &[WorktreeRecord]) -> Vec<LeftRem
 impl LeftRemoval {
     /// The target this record names, for [`removal_display`].
     pub fn target(&self) -> wt_core::WorktreeTarget {
-        wt_core::local_worktree_target(
-            self.key.clone(),
-            self.branch.clone(),
-            self.path.clone(),
-            String::new(),
-        )
+        wt_core::local_worktree_target(self.key.clone(), self.branch.clone(), self.path.clone())
     }
 }
 
@@ -425,23 +423,6 @@ pub async fn removal_display(
     Some("removing")
 }
 
-/// Whether the row was archived before any removal of it began. A failed
-/// attempt archived the row itself and recorded where it had been, so for a
-/// retry that record answers, not the archive set.
-async fn was_archived_before_removal(ctx: &AppContext, key: String) -> Result<bool> {
-    ctx.database
-        .call(move |store| {
-            let state = store.read_wt_state()?;
-            let failed = &state["removals"][&key];
-            Ok(if failed.is_object() {
-                failed["wasArchived"] == true
-            } else {
-                store.read_archived_keys()?.contains(&key)
-            })
-        })
-        .await
-}
-
 async fn start_remove_inner(
     ctx: &AppContext,
     record: &WorktreeRecord,
@@ -471,9 +452,6 @@ async fn start_remove_inner(
     let job_id = new_id();
     let log_path = jobs.join(format!("{job_id}.log"));
     let job_path = jobs.join(format!("{job_id}.json"));
-    let archive_key = worktree_target_key(&record.target);
-    let lookup = archive_key.clone();
-    let was_archived = was_archived_before_removal(ctx, lookup).await?;
     let record_json = json!({
         "version": VERSION,
         "id": job_id,
@@ -485,13 +463,12 @@ async fn start_remove_inner(
             "revision": revision,
         },
         "operation": "remove",
-        "wasArchived": was_archived,
         "options": {
             "force": options.force,
             "deleteBranch": options.delete_branch,
             "landed": options.landed,
-            "destroyStage": options.destroy_stage,
             "removedSnapshot": options.removed_snapshot,
+            "requireIdleAgents": options.require_idle_agents,
         },
         "createdAt": now_string(),
         "workerPid": null,
@@ -558,9 +535,9 @@ async fn start_remove_inner(
                 std::thread::spawn(move || child.wait());
                 return Ok(job_id);
             }
-            Handover::Failed(error) => {
+            Handover::Failed => {
                 std::thread::spawn(move || child.wait());
-                bail!("{error}; see {}", log_path.display());
+                return Err(job_error(&current, Some(&log_path)));
             }
             Handover::Starting | Handover::Acknowledged => {}
         }
@@ -583,7 +560,7 @@ async fn start_remove_inner(
             })?;
             match handover(&last, pid) {
                 Handover::Succeeded => return Ok(job_id),
-                Handover::Failed(error) => bail!("{error}; see {}", log_path.display()),
+                Handover::Failed => return Err(job_error(&last, Some(&log_path))),
                 _ => bail!(
                     "background worker exited before it took the worktree; see {}",
                     log_path.display()
@@ -593,7 +570,7 @@ async fn start_remove_inner(
         match seen {
             Handover::Starting if started.elapsed() >= STARTUP_TIMEOUT => {
                 // It has not written its process id, which is the first
-                // thing a worker does: no removal record, nothing archived.
+                // thing a worker does: no removal record yet.
                 let _ = child.kill();
                 let _ = child.wait();
                 bail!(
@@ -623,23 +600,19 @@ enum Handover {
     /// The worker has not written to the record yet.
     Starting,
     /// The worker has claimed the job, and has not yet locked the worktree.
-    /// It may already have recorded the removal and archived the row.
+    /// It may already have recorded the removal.
     Acknowledged,
     /// The worker holds the worktree's lifecycle lock.
     Locked,
     Succeeded,
-    Failed(String),
+    /// Its error is read from the record by `job_error`.
+    Failed,
 }
 
 fn handover(job: &Value, worker: u32) -> Handover {
     match job["state"].as_str() {
         Some("succeeded") => Handover::Succeeded,
-        Some("failed") => Handover::Failed(
-            job["error"]
-                .as_str()
-                .unwrap_or("background worker failed during startup")
-                .to_owned(),
-        ),
+        Some("failed") => Handover::Failed,
         Some("running") if job["workerPid"].as_u64() == Some(u64::from(worker)) => {
             if job[LOCK_HELD_AT].is_string() {
                 Handover::Locked
@@ -647,8 +620,8 @@ fn handover(job: &Value, worker: u32) -> Handover {
                 Handover::Acknowledged
             }
         }
-        // Its id is written before the removal is recorded and the row
-        // archived, and `running` only after: from here it is not killed.
+        // Its id is written before the removal is recorded, and `running`
+        // only after: from here it is not killed.
         Some("starting") if job["workerPid"].as_u64() == Some(u64::from(worker)) => {
             Handover::Acknowledged
         }
@@ -666,6 +639,50 @@ impl std::fmt::Display for RemovalUncertain {
     }
 }
 impl std::error::Error for RemovalUncertain {}
+
+/// A removal refused because the worktree's agent was not idle under the
+/// lock. Nothing was removed, and a later attempt may succeed.
+#[derive(Debug)]
+pub struct AgentNotIdle(pub String);
+
+impl std::fmt::Display for AgentNotIdle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for AgentNotIdle {}
+
+/// The error a failed job reports to whoever waits on it, keeping the
+/// refusals a caller acts on typed.
+fn job_error(job: &Value, log_path: Option<&Path>) -> anyhow::Error {
+    let error = job["error"].as_str().unwrap_or("removal failed");
+    let text = match log_path {
+        Some(log_path) => format!("{error}; see {}", log_path.display()),
+        None => error.to_owned(),
+    };
+    if job[REFUSAL] == AGENT_NOT_IDLE {
+        AgentNotIdle(text).into()
+    } else {
+        anyhow::anyhow!(text)
+    }
+}
+
+/// Fail a job written by another wt build before anything is recorded, so
+/// a mismatched worker never guesses at options it cannot read.
+fn refuse_other_version(job: &mut Value) -> Option<String> {
+    if job["version"].as_u64() == Some(VERSION) {
+        return None;
+    }
+    let error = format!(
+        "removal job format {} is from another wt build (this one reads {VERSION}); nothing was removed; run the removal again",
+        job["version"]
+    );
+    job[ABANDONED] = json!(true);
+    job["state"] = json!("failed");
+    job["error"] = json!(error);
+    job["completedAt"] = json!(now_string());
+    Some(error)
+}
 
 /// A TUI write finishes when its durable job does, not at startup. This wait
 /// belongs to the host's accepted-command drain and deliberately ignores UI
@@ -703,7 +720,7 @@ pub async fn wait_for_completion_or_shutdown(
         })?;
         match job["state"].as_str() {
             Some("succeeded") => return Ok(RemovalWait::Completed),
-            Some("failed") => bail!("{}", job["error"].as_str().unwrap_or("removal failed")),
+            Some("failed") => return Err(job_error(&job, None)),
             Some("starting" | "running") => {
                 if shutdown.is_some_and(CancellationToken::is_cancelled)
                     && job["state"].as_str() == Some("running")
@@ -745,7 +762,7 @@ pub async fn wait_for_completion_or_shutdown(
                 let actual = process_start_identity(pid, &ctx.processes).await;
                 if pid_is_gone(pid) || identities_conflict(expected, &actual) {
                     // An unrelated reused PID cannot own this job. Do not
-                    // rewrite archive state here: the durable record does
+                    // rewrite removal state here: the durable record does
                     // not prove where a crashed worker stopped.
                     let final_job = read_job(&path).await.map_err(|error| {
                         RemovalUncertain(format!(
@@ -791,8 +808,13 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
     validate_job_id(&args.job_id)?;
     let job_path = job_dir(ctx).join(format!("{}.json", args.job_id));
     let mut job = read_job(&job_path).await?;
-    if job["version"].as_u64() != Some(VERSION) || job["id"] != args.job_id {
-        bail!("job record identity or version mismatch");
+    if job["id"] != args.job_id {
+        bail!("job record identity mismatch");
+    }
+    if let Some(error) = refuse_other_version(&mut job) {
+        // Its starter is waiting on the record: say why there, not only here.
+        atomic_write(&job_path, &job).await?;
+        bail!("{error}");
     }
     if job["state"] != "starting" {
         bail!("destroy job is not awaiting a worker");
@@ -815,18 +837,9 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
         .context("job missing branch")?
         .to_owned();
     let landed = job["options"]["landed"].as_bool().unwrap_or(false);
-    let was_archived = job["wasArchived"].as_bool().unwrap_or(false);
-    // A job written before the field existed archives nothing.
-    let archives = job["wasArchived"].is_boolean();
     let accepted = ctx
         .database
-        .call(move |store| {
-            Ok(if archives {
-                store.begin_removal_archived(&key, &job_id, &path, &branch, landed, was_archived)?
-            } else {
-                store.begin_removal_of(&key, &job_id, &path, &branch, landed, was_archived)?
-            })
-        })
+        .call(move |store| Ok(store.begin_removal_of(&key, &job_id, &path, &branch, landed)?))
         .await?;
     if !accepted {
         job["state"] = json!("failed");
@@ -870,6 +883,12 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
                 .is_some_and(changed_nothing)
             {
                 job[ABANDONED] = json!(true);
+            }
+            if matches!(
+                error.downcast_ref::<wt_lifecycle::LifecycleError>(),
+                Some(wt_lifecycle::LifecycleError::AgentNotIdle(_))
+            ) {
+                job[REFUSAL] = json!(AGENT_NOT_IDLE);
             }
             job["state"] = json!("failed");
             job["error"] = json!(format!("{error:#}"));
@@ -935,6 +954,7 @@ fn changed_nothing(error: &wt_lifecycle::LifecycleError) -> bool {
         error,
         wt_lifecycle::LifecycleError::Refused(_)
             | wt_lifecycle::LifecycleError::CheckoutChanging(_)
+            | wt_lifecycle::LifecycleError::AgentNotIdle(_)
     )
 }
 
@@ -1099,13 +1119,15 @@ async fn execute_job(
                 force: options["force"].as_bool().unwrap_or(false),
                 delete_branch: options["deleteBranch"].as_bool().unwrap_or(true),
                 landed: options["landed"].as_bool().unwrap_or(false),
-                destroy_stage: options["destroyStage"].as_bool().unwrap_or(false),
                 removed_snapshot: options["removedSnapshot"]
                     .as_null()
                     .is_none()
                     .then(|| serde_json::from_value(options["removedSnapshot"].clone()))
                     .transpose()
                     .context("background job has invalid removed-history snapshot")?,
+                require_idle_agents: options["requireIdleAgents"]
+                    .as_bool()
+                    .context("removal job does not say whether its agent must be idle")?,
             },
             &revision,
             wt_lifecycle::RemovalHandover {
@@ -1421,8 +1443,8 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// What a person sees of a row: its section, place, status and archive
-    /// marker.
+    /// What a person sees of a row: its section, place, status and whether a
+    /// removal of it is recorded.
     async fn row_as_seen(ctx: &AppContext) -> (Value, Value, Value, bool) {
         ctx.database
             .call(|store| {
@@ -1432,7 +1454,7 @@ mod tests {
                     entry["section"].clone(),
                     entry["order"].clone(),
                     entry["work"].clone(),
-                    store.read_archived_keys()?.contains("one"),
+                    state["removals"]["one"].is_object(),
                 ))
             })
             .await
@@ -1595,7 +1617,7 @@ mod tests {
 
         // The CLI's own attempt.
         let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
-        assert!(row_as_seen(ctx).await.3, "archived while it runs");
+        assert!(row_as_seen(ctx).await.3, "recorded while it runs");
         let refused = wt_lifecycle::LifecycleError::Refused("one: 1 unpushed commit".into());
         finish_foreground(ctx, shown, Err(&refused)).await.unwrap();
         let state = ctx
@@ -1626,8 +1648,8 @@ mod tests {
         tokio::fs::create_dir_all(&jobs).await.unwrap();
         let job = json!({
             "version": VERSION, "id": "3-c", "state": "starting",
-            "wasArchived": false, "operation": "remove",
-            "options": {"force": false, "deleteBranch": true, "landed": false, "destroyStage": false},
+            "operation": "remove",
+            "options": {"force": false, "deleteBranch": true, "landed": false, "requireIdleAgents": false},
             "target": {
                 "key": "one", "path": row.target.path, "branch": row.target.branch,
                 "head": head.trim(), "revision": revision,
@@ -1669,7 +1691,7 @@ mod tests {
         let path = jobs.join("1-a.json");
         let job = json!({
             "version": VERSION, "id": "1-a", "state": "starting",
-            "wasArchived": false, "operation": "remove",
+            "operation": "remove",
             "target": {
                 "key": "one", "path": row.target.path, "branch": row.target.branch,
                 "head": "old-head", "revision": revision,
@@ -1808,7 +1830,6 @@ mod tests {
                 "state": "running",
                 "workerPid": pid,
                 "workerStartIdentity": "ps:an earlier start",
-                "wasArchived": false,
                 "target": {"key": "one"},
             })
         };
@@ -1824,7 +1845,6 @@ mod tests {
             .ctx
             .database
             .call(|store| {
-                store.set_archived("one", true)?;
                 store.begin_removal("one", "1-a", "/one", "feature/one")?;
                 store.begin_removal("two", "2-b", "/two", "feature/two")?;
                 Ok(())
@@ -1843,13 +1863,6 @@ mod tests {
         let job = read_job(&path).await.unwrap();
         assert_eq!(job["state"], "failed");
         assert_eq!(read_job(&live).await.unwrap()["state"], "running");
-        let archived = fixture
-            .ctx
-            .database
-            .call(|store| Ok(store.read_archived_keys()?))
-            .await
-            .unwrap();
-        assert!(archived.contains("one"));
         let state = fixture
             .ctx
             .database
@@ -1938,6 +1951,45 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
+    /// A job from a build that did not record whether the agent must be
+    /// idle fails loudly, with its starter told nothing was removed.
+    #[test]
+    fn a_job_from_another_build_fails_before_anything_is_recorded() {
+        let mut old = json!({"version": 1, "id": "1-a", "state": "starting", "options": {}});
+        let error = refuse_other_version(&mut old).expect("version 1 is refused");
+        assert!(error.contains("nothing was removed"), "{error}");
+        assert_eq!(old["state"], "failed");
+        assert_eq!(old[ABANDONED], true);
+        assert_eq!(old["error"], error.as_str());
+        assert_eq!(handover(&old, 7), Handover::Failed);
+
+        let mut current = json!({"version": VERSION, "id": "1-a", "state": "starting"});
+        assert_eq!(refuse_other_version(&mut current), None);
+        assert_eq!(current["state"], "starting");
+    }
+
+    #[test]
+    fn an_agent_refusal_reaches_the_waiter_typed() {
+        let refused = json!({
+            "state": "failed",
+            "error": "one: its agent is not idle (working)",
+            REFUSAL: AGENT_NOT_IDLE,
+        });
+        let error = job_error(&refused, None);
+        assert_eq!(
+            error
+                .downcast_ref::<AgentNotIdle>()
+                .map(|error| error.0.as_str()),
+            Some("one: its agent is not idle (working)")
+        );
+        let other = json!({"state": "failed", "error": "one: 1 unpushed commit"});
+        assert!(
+            job_error(&other, None)
+                .downcast_ref::<AgentNotIdle>()
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_start_is_handed_over_only_once_the_worker_holds_the_lock_or_is_done() {
         let job = |state: &str, pid: u64, held: bool| {
@@ -1970,10 +2022,7 @@ mod tests {
             handover(&job("succeeded", 7, false), 7),
             Handover::Succeeded
         );
-        assert_eq!(
-            handover(&job("failed", 7, false), 7),
-            Handover::Failed("revision changed".into())
-        );
+        assert_eq!(handover(&job("failed", 7, false), 7), Handover::Failed);
         // A record written by a build without the marker reads as not locked.
         assert_eq!(
             handover(&json!({"state": "running", "workerPid": 7}), 7),
@@ -2001,8 +2050,8 @@ mod tests {
             &path,
             &json!({
                 "version": VERSION, "id": "3-c", "state": "starting",
-                "wasArchived": false, "operation": "remove",
-                "options": {"force": false, "deleteBranch": true, "landed": false},
+                "operation": "remove",
+                "options": {"force": false, "deleteBranch": true, "landed": false, "requireIdleAgents": false},
                 "target": {
                     "key": "one", "path": row.target.path, "branch": row.target.branch,
                     "head": row.head_sha, "revision": revision,
@@ -2066,7 +2115,7 @@ mod tests {
     /// A dev `stop_command` that fails is a refusal like any other made
     /// before the checkout is touched: the job fails with the reason (its
     /// starter shows it), and the row is left as it was: no removal record,
-    /// not archived, the checkout in place.
+    /// the checkout in place.
     #[tokio::test]
     async fn a_failing_dev_stop_command_fails_the_job_and_leaves_the_checkout() {
         let mut fixture = CommandFixture::new().await.unwrap();
@@ -2094,8 +2143,8 @@ mod tests {
             &path,
             &json!({
                 "version": VERSION, "id": "4-d", "state": "starting",
-                "wasArchived": false, "operation": "remove",
-                "options": {"force": false, "deleteBranch": true, "landed": false},
+                "operation": "remove",
+                "options": {"force": false, "deleteBranch": true, "landed": false, "requireIdleAgents": false},
                 "target": {
                     "key": "one", "path": row.target.path, "branch": row.target.branch,
                     "head": row.head_sha, "revision": revision,
@@ -2127,10 +2176,8 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// Each attempt archives the row before it takes the lock. A retry after
-    /// one that failed (not a refusal, which leaves no record) must still
-    /// know the row was not archived before the first one, or the board would
-    /// draw a row being removed under Archived.
+    /// A retry after an attempt that failed (not a refusal, which leaves no
+    /// record) keeps where the first attempt drew the row.
     #[tokio::test]
     async fn a_retried_removal_remembers_where_the_row_was_before_the_first_attempt() {
         let fixture = CommandFixture::new().await.unwrap();
@@ -2143,25 +2190,13 @@ mod tests {
             .unwrap();
         let jobs = job_dir(ctx);
         tokio::fs::create_dir_all(&jobs).await.unwrap();
-        assert!(
-            !was_archived_before_removal(ctx, "one".into())
-                .await
-                .unwrap()
-        );
         for (id, landed) in [("5-e", true), ("6-f", false)] {
-            let was_archived = was_archived_before_removal(ctx, "one".into())
-                .await
-                .unwrap();
-            assert!(
-                !was_archived,
-                "attempt {id} read the archive its predecessor set"
-            );
             atomic_write(
                 &jobs.join(format!("{id}.json")),
                 &json!({
                     "version": VERSION, "id": id, "state": "starting",
-                    "wasArchived": was_archived, "operation": "remove",
-                    "options": {"force": false, "deleteBranch": true, "landed": landed},
+                    "operation": "remove",
+                    "options": {"force": false, "deleteBranch": true, "landed": landed, "requireIdleAgents": false},
                     // A head the checkout is no longer on fails the job
                     // after it began, as a failure past a refusal would.
                     "target": {
@@ -2175,41 +2210,16 @@ mod tests {
             run_worker(ctx, &DestroyWorkerArgs { job_id: id.into() })
                 .await
                 .unwrap_err();
-            let (state, archived) = ctx
+            let state = ctx
                 .database
-                .call(|store| Ok((store.read_wt_state()?, store.read_archived_keys()?)))
+                .call(|store| Ok(store.read_wt_state()?))
                 .await
                 .unwrap();
-            // The failed attempt left the row archived, as every attempt does.
-            assert!(archived.contains("one"));
             let record = &state["removals"]["one"];
             assert_eq!(record["jobId"], id);
-            assert!(record["wasArchived"].is_null(), "{record}");
             // Drawn as landed by the first attempt, it stays drawn there.
             assert_eq!(record["landed"], true, "{record}");
         }
-        // Even a job that claims the row was archived, as one written from
-        // the archive set alone would, does not move a retried row.
-        ctx.database
-            .call(|store| {
-                assert!(store.begin_removal_of(
-                    "one",
-                    "7-g",
-                    "/one",
-                    "feature/one",
-                    false,
-                    true
-                )?);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let state = ctx
-            .database
-            .call(|store| Ok(store.read_wt_state()?))
-            .await
-            .unwrap();
-        assert!(state["removals"]["one"]["wasArchived"].is_null());
         fixture.close().await.unwrap();
     }
 
@@ -2232,7 +2242,7 @@ mod tests {
             &json!({
                 "id": "8-h", "state": "starting", "workerPid": pid,
                 "workerStartIdentity": "ps:an earlier start",
-                "wasArchived": false, "target": {"key": "one"},
+                "target": {"key": "one"},
             }),
         )
         .await
@@ -2262,105 +2272,6 @@ mod tests {
             .await
             .unwrap();
         assert!(retry, "the worktree can be removed again");
-        fixture.close().await.unwrap();
-    }
-
-    /// A first attempt records what its caller saw: an archived row is
-    /// drawn under Archived and a landed one as landed. Only a retry takes
-    /// the earlier record's word over the caller's.
-    #[tokio::test]
-    async fn a_first_removal_attempt_records_where_the_row_was_and_a_retry_keeps_it() {
-        let fixture = CommandFixture::new().await.unwrap();
-        let ctx = &fixture.ctx;
-        let record = |key: &'static str| {
-            let database = ctx.database.clone();
-            async move {
-                database
-                    .call(|store| Ok(store.read_wt_state()?))
-                    .await
-                    .unwrap()["removals"][key]
-                    .clone()
-            }
-        };
-        ctx.database
-            .call(|store| {
-                // "one" was archived and had not landed; "two" the reverse.
-                store.set_archived("one", true)?;
-                assert!(store.begin_removal_of(
-                    "one",
-                    "1-a",
-                    "/one",
-                    "feature/one",
-                    false,
-                    true
-                )?);
-                assert!(store.begin_removal_of(
-                    "two",
-                    "2-b",
-                    "/two",
-                    "feature/two",
-                    true,
-                    false
-                )?);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let (one, two) = (record("one").await, record("two").await);
-        assert_eq!(one["wasArchived"], true, "{one}");
-        assert!(one["landed"].is_null(), "{one}");
-        assert_eq!(two["landed"], true, "{two}");
-        assert!(two["wasArchived"].is_null(), "{two}");
-
-        // Both fail. The retries are told the opposite, as a start reading
-        // only today's archive set and a weaker plan would tell them.
-        ctx.database
-            .call(|store| {
-                store.finish_removal("one", "1-a", Some("hook failed"))?;
-                store.finish_removal("two", "2-b", Some("hook failed"))?;
-                store.set_archived("two", true)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert!(
-            was_archived_before_removal(ctx, "one".into())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !was_archived_before_removal(ctx, "two".into())
-                .await
-                .unwrap()
-        );
-        ctx.database
-            .call(|store| {
-                assert!(store.begin_removal_of(
-                    "one",
-                    "3-c",
-                    "/one",
-                    "feature/one",
-                    false,
-                    false
-                )?);
-                assert!(store.begin_removal_of(
-                    "two",
-                    "4-d",
-                    "/two",
-                    "feature/two",
-                    false,
-                    true
-                )?);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let (one, two) = (record("one").await, record("two").await);
-        assert_eq!(one["jobId"], "3-c");
-        assert_eq!(one["wasArchived"], true, "{one}");
-        assert_eq!(two["jobId"], "4-d");
-        assert_eq!(two["landed"], true, "{two}");
-        assert!(two["wasArchived"].is_null(), "{two}");
         fixture.close().await.unwrap();
     }
 
@@ -2406,8 +2317,8 @@ mod tests {
             &jobs.join("11-k.json"),
             &json!({
                 "version": VERSION, "id": "11-k", "state": "starting",
-                "wasArchived": false, "operation": "remove",
-                "options": {"force": false, "deleteBranch": true, "landed": false},
+                "operation": "remove",
+                "options": {"force": false, "deleteBranch": true, "landed": false, "requireIdleAgents": false},
                 "target": {
                     "key": "one", "path": row.target.path, "branch": row.target.branch,
                     "head": row.head_sha, "revision": revision,

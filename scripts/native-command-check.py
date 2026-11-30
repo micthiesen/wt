@@ -26,22 +26,6 @@ def git(cwd: Path, *args: str, env: dict[str, str]) -> None:
     require(result.returncode == 0, f"git {' '.join(args)} failed: {result.stderr.strip()}")
 
 
-def create_stranded_database(path: Path, worktree: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as db:
-        db.executescript("""
-            CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
-            INSERT INTO schema_migrations(version, applied_at) VALUES(1, 1);
-            CREATE TABLE repositories(repo_id TEXT PRIMARY KEY, repo_path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-            CREATE TABLE repository_state(repo_id TEXT PRIMARY KEY REFERENCES repositories(repo_id) ON DELETE CASCADE, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
-            CREATE TABLE archived_worktrees(repo_id TEXT NOT NULL REFERENCES repositories(repo_id) ON DELETE CASCADE, worktree_key TEXT NOT NULL, archived_at INTEGER NOT NULL, PRIMARY KEY(repo_id, worktree_key));
-        """)
-        data = {"version": 17, "slugs": {"one": {"baseBranch": "main", "section": "Stranded"}}}
-        db.execute("INSERT INTO repositories VALUES(?,?,1,1)", ("stray-id", str(worktree)))
-        db.execute("INSERT INTO repository_state VALUES(?,?,1)", ("stray-id", json.dumps(data)))
-        db.execute("INSERT INTO archived_worktrees VALUES(?,?,1)", ("stray-id", "one"))
-
-
 def check_command(binary: str, worktree: Path, env: dict[str, str], name: str, *args: str) -> subprocess.CompletedProcess[str]:
     result = run(binary, worktree, env, name, *args)
     require(result.returncode == 0, f"wt {name} {' '.join(args)} failed ({result.returncode}): {result.stderr.strip()}\n{result.stdout}")
@@ -60,9 +44,8 @@ def main() -> int:
         worktree_root = root / "worktrees"
         worktree = worktree_root / "one"
         cache_root = home / ".cache/wt/current"
-        legacy = home / ".cache/wt/legacy"
         bin_dir = root / "bin"
-        for directory in (home, main_repo, worktree_root, bin_dir, legacy, cache_root):
+        for directory in (home, main_repo, worktree_root, bin_dir, cache_root):
             directory.mkdir(parents=True, exist_ok=True)
 
         # Block access to a real user's GitHub auth and tmux server. The command
@@ -113,9 +96,6 @@ def main() -> int:
         (worktree / "feature.txt").write_text("unpushed work\n", encoding="utf-8")
         git(worktree, "add", "feature.txt", env=env)
         git(worktree, "commit", "-m", "one unpushed commit", env=env)
-        (worktree / ".sst").mkdir()
-        (worktree / ".sst/stage").write_text("fixture-one\n", encoding="utf-8")
-        (worktree / ".sst/outputs.json").write_text('{"stage":"fixture-one"}\n', encoding="utf-8")
 
         config = "\n".join([
             "[paths]",
@@ -129,8 +109,6 @@ def main() -> int:
             f"app_log_dir = {json.dumps(str(home / 'logs/app'))}",
             f"dotfiles = {json.dumps(str(home / 'dotfiles'))}",
             "[branch]", 'prefix = "feature/"', 'base = "main"',
-            "[stage]", 'prefix = "fixture-"',
-            "[deploy.sst]", 'state_bucket = "native-fixture"', 'state_prefix = "wt/"', 'aws_profile = "fixture"',
             "[issue_tracker]", 'url_template = "https://tracker.invalid/{id}"',
             "read_command = [" + ", ".join(map(json.dumps, [sys.executable, "-c", "import sys; print('reader:'+sys.argv[1]); print('partial-error', file=sys.stderr); sys.exit(7)", "{id}"])) + "]",
             "[editor]", f"command = {json.dumps(str(fake_editor) + ' {{path}}')}",
@@ -176,46 +154,15 @@ def main() -> int:
                 and reports[0].get("text") == "isolated fixture report" and reports[0].get("at"),
                 f"wt manager report wrote an invalid structured report: {reports!r}")
 
-        # Legacy JSON, a stranded per-worktree namespace, and harness runtime
-        # files all migrate from temp-only sources. Unknown fields and current
-        # values survive, while foreign slug rows remain outside this repo.
-        legacy_state = {"version": 17, "futureRoot": {"kept": True}, "slugs": {"one": {"issueId": "OLD-1"}, "foreign": {"issueId": "FOREIGN-1"}}, "sectionsOrder": ["Stranded"]}
-        (legacy / "state.json").write_text(json.dumps(legacy_state), encoding="utf-8")
-        (legacy / "archive.json").write_text(json.dumps({"futureArchive": 9, "slugs": ["one", "foreign"]}), encoding="utf-8")
-        (legacy / "claude-sessions.json").write_text(json.dumps({"one": ["legacy-session"]}), encoding="utf-8")
-        (cache_root / "claude-sessions.json").write_text(json.dumps({"one": ["current-session"]}), encoding="utf-8")
-        (legacy / "automations.json").write_text('{"once":true}\n', encoding="utf-8")
-        create_stranded_database(home / ".cache/wt/stray/wt.sqlite", worktree)
-        migrate = check_command(binary, worktree, env, "state", "migrate", "--from", str(legacy))
-        require("migrated 1" in migrate.stdout and "adopted 1 stranded" in migrate.stdout, "state migration omitted live or stranded data")
-        state_db = sqlite3.connect(home / "state.sqlite")
-        state_text = state_db.execute("SELECT data FROM repository_state LIMIT 1").fetchone()[0]
-        state_db.close()
-        migrated = json.loads(state_text)
-        require(migrated["futureRoot"] == {"kept": True}, "migration dropped unknown root fields")
-        require(migrated["slugs"]["one"]["issueId"] == "LIVE-5", "migration overwrote the current issue id")
-        require(migrated["slugs"]["one"].get("baseBranch") == "main", f"migration missed stranded worktree fields: {migrated!r}")
-        require("foreign" not in migrated["slugs"], "migration adopted a foreign legacy slug")
-        legacy_after = json.loads((legacy / "state.json").read_text(encoding="utf-8"))
-        archive_after = json.loads((legacy / "archive.json").read_text(encoding="utf-8"))
-        require(legacy_after["futureRoot"] == {"kept": True} and "foreign" in legacy_after["slugs"], "legacy pruning dropped unknown or foreign state")
-        require(archive_after["futureArchive"] == 9 and archive_after["slugs"] == ["foreign"], "archive pruning dropped unknown or foreign archive keys")
-        require(any("bak-sqlite-" in path.name for path in legacy.iterdir()), "migration did not make durable source backups")
-        sessions = json.loads((cache_root / "claude-sessions.json").read_text(encoding="utf-8"))
-        require(sessions["one"] == ["current-session", "legacy-session"], f"migration failed to merge session registries: {sessions!r}; source={(legacy / 'claude-sessions.json').read_text(encoding='utf-8')!r}; destination={(cache_root / 'claude-sessions.json').read_text(encoding='utf-8')!r}")
-        require((cache_root / "automations.json").exists(), "migration did not carry the automation ledger")
-        check_command(binary, worktree, env, "state", "migrate", "--from", str(legacy))
-
-        # `wt ls` retains its stage/PR columns and JSON fact contract. The
+        # `wt ls` retains its PR column and JSON fact contract. The
         # fake gh executable makes PR unavailability explicit without using
         # the caller's authentication.
         listed = check_command(binary, worktree, env, "ls")
-        require("STAGE" in listed.stdout and "PR" in listed.stdout, "wt ls omitted the configured stage or PR column")
-        require("fixture-one" in listed.stdout and "unavailable" in listed.stdout, "wt ls omitted the pinned deployment or explicit unavailable PR state")
+        require("PR" in listed.stdout, "wt ls omitted the PR column")
+        require("unavailable" in listed.stdout, "wt ls omitted the explicit unavailable PR state")
         listed_json = json.loads(check_command(binary, worktree, env, "ls", "--json").stdout)
         live_row = next((row for row in listed_json if row.get("slug") == "one"), None)
         require(live_row is not None, "wt ls --json omitted the fixture worktree")
-        require(live_row.get("deployed") is True and live_row.get("stage") == "fixture-one", "wt ls --json omitted safe local deployment facts")
         require({"status_age", "status_op", "dev", "ahead_of_base", "pushed", "unpushed"}.issubset(live_row), "wt ls --json omitted status/dev/push facts")
         require(live_row.get("issue_id") == "LIVE-5", "wt ls --json omitted the explicit issue identity")
         require(live_row.get("pushed") is True and live_row.get("unpushed") == 1, "wt ls --json used configured upstream instead of origin/<branch> for push facts")
@@ -290,7 +237,7 @@ def main() -> int:
                 required = {"sampled_at_ms", "cpu_note", "system_cpu", "wt_cpu", "category_totals", "sessions", "orphans", "orphan_probe_available", "tmux_probe_available"}
                 require(required.issubset(parsed), f"perf snapshot omitted measurement/attribution fields: {required - set(parsed)}")
                 require(parsed["sampled_at_ms"] > 0 and parsed["cpu_note"], "perf snapshot omitted measurement window caveat")
-        print("native issue/state/list/doctor/fleet/perf command checks passed in isolated HOME and Git fixtures")
+        print("native issue/list/doctor/fleet/perf command checks passed in isolated HOME and Git fixtures")
     return 0
 
 

@@ -238,7 +238,8 @@ pub(crate) fn marker(row: &BoardRow, policy: &DisplayPolicy) -> Badge {
         (Some(LandingKind::Base), true) => badge(glyphs::MERGE, color),
         _ => owed.unwrap_or_else(|| loud_status_badge(row).unwrap_or(work)),
     };
-    if row.archived {
+    // A recorded removal recedes; its title is crossed out.
+    if row.removal.is_some() {
         Badge {
             color: theme::FG_DIM,
             ..base
@@ -251,7 +252,7 @@ pub(crate) fn marker(row: &BoardRow, policy: &DisplayPolicy) -> Badge {
 /// The markers a folded section's rows wear, counted, most urgent first.
 /// Each entry is exactly what `marker` draws for those rows, so a folded
 /// header cannot show a glyph its expanded section would not. Dim markers
-/// (queued, finished, unasserted, archived) are left out: quiet rows stay
+/// (queued, finished, unasserted, being removed) are left out: quiet rows stay
 /// quiet when folded.
 pub(crate) fn marker_tally(rows: &[&BoardRow], policy: &DisplayPolicy) -> Vec<(Badge, usize)> {
     let mut tally: Vec<(Badge, u8, usize)> = Vec::new();
@@ -436,7 +437,7 @@ pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
     )
 }
 
-/// The SSH-host glyph in its one hue. Callers dim it on archived rows.
+/// The SSH-host glyph in its one hue. Callers dim it on rows being removed.
 pub(crate) const REMOTE_HOST: Badge = badge(glyphs::REMOTE, theme::REMOTE);
 
 /// Tracker status glyph. Configured status styles are not part of the
@@ -795,7 +796,7 @@ pub(crate) struct ClusterSlot {
 /// or merge-queue position, checks.
 pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot> {
     let mut slots = Vec::new();
-    let dim = row.archived.then_some(theme::FG_DIM);
+    let dim = row.removal.is_some().then_some(theme::FG_DIM);
     let mut push = |kind: u8, glyph: &str, color: Color, width: usize| {
         slots.push(ClusterSlot {
             kind,
@@ -1179,7 +1180,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(marker(&busy, &policy), badge(glyphs::TRASH, theme::ERR));
-        busy.archived = true;
+        busy.removal = Some(crate::RemovalView::default());
         assert_eq!(marker(&busy, &policy).color, theme::FG_DIM);
         // A removal outranks a leftover install; other lock holders keep the rocket.
         let mut installing = row();
@@ -1407,7 +1408,7 @@ mod tests {
         ] {
             assert_eq!(watch_badge(&watches), Some(badge(glyphs::WATCH, color)));
         }
-        row.archived = true;
+        row.removal = Some(crate::RemovalView::default());
         assert_eq!(cluster(&row, &policy)[0].color, theme::FG_DIM);
         let hidden = DisplayPolicy {
             hidden_badges: vec!["watch".into()],

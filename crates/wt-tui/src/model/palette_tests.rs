@@ -52,7 +52,6 @@ fn ready() -> Board {
             open: true,
             draft: false,
         },
-        deployed: true,
         tracker_id: true,
         active_run: None,
     };
@@ -291,14 +290,14 @@ fn an_entry_that_takes_a_value_asks_for_it_from_the_boards_recent_values() {
 #[test]
 fn an_unavailable_entry_says_why_and_asks_the_sources_again() {
     let mut board = ready();
-    board.rows[0].action_facts.deployed = false;
+    board.rows[0].action_facts.tracker_id = false;
     let mut model = start(board);
     model.input(key(KeyCode::Char('!')), 20);
     assert_eq!(pick(&mut model, "teardown"), InputResult::Draw);
     assert_eq!(
         model.toast,
         Some((
-            "Tear down stage: no stage deployed".into(),
+            "Tear down stage: no tracker id (set one with `#`)".into(),
             ToastTone::Notice
         ))
     );
@@ -443,17 +442,20 @@ fn a_commit_the_host_finds_stale_reopens_the_palette_from_the_newer_board() {
     model.begin_action(7, &action);
     // The board catches up with what the host already knew.
     let mut newer = ready();
-    newer.rows[0].action_facts.deployed = false;
+    newer.rows[0].action_facts.tracker_id = false;
     model.apply(live(newer));
     model.reply(UiReply {
         operation_id: Some(7),
-        message: "Tear down stage: no stage deployed".into(),
+        message: "Tear down stage: no tracker id (set one with `#`)".into(),
         failed: true,
         stale: true,
         ..Default::default()
     });
     assert_eq!(open_palette(&model), Some(&row()));
-    assert_eq!(detail(&model, "teardown"), "(no stage deployed)");
+    assert_eq!(
+        detail(&model, "teardown"),
+        "(no tracker id (set one with `#`))"
+    );
     // A run is refused for what its witness carried (the pull request, the
     // checkout), not only for what it writes: GitHub and the row's Git
     // status are read again with the action and session lanes.
@@ -466,7 +468,7 @@ fn a_commit_the_host_finds_stale_reopens_the_palette_from_the_newer_board() {
     assert_eq!(
         model.toast,
         Some((
-            "Tear down stage: no stage deployed".into(),
+            "Tear down stage: no tracker id (set one with `#`)".into(),
             ToastTone::Failed
         ))
     );

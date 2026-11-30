@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use ratatui::style::Color;
 
 use wt_core::cleanup_review::phrase;
+use wt_core::session_state::KeptReason;
 
 use crate::{
     Board, BoardRow, BusyView, CleanupTarget, ConfirmAction, OtherPrView, OwedView, UiModal, theme,
@@ -18,6 +19,7 @@ const OPERATION_IN_PROGRESS: &str = "operation in progress";
 const GIT_UNAVAILABLE: &str = "Git state is unavailable";
 const CHANGES_LOADING: &str = "checkout changes are still loading";
 const WORK_IN_PROGRESS: &str = "work is still in progress";
+const AGENT_UNKNOWN: &str = "its agent state is unknown";
 const REBASING: &str = "rebase or merge is in progress";
 const UNCOMMITTED: &str = "uncommitted changes";
 /// What nothing to remove reads as.
@@ -50,7 +52,8 @@ impl CleanupMark {
             | CHECKOUT_UNAVAILABLE
             | OPERATION_IN_PROGRESS
             | GIT_UNAVAILABLE
-            | CHANGES_LOADING => Self::Unknown,
+            | CHANGES_LOADING
+            | AGENT_UNKNOWN => Self::Unknown,
             _ => Self::Held,
         }
     }
@@ -463,6 +466,9 @@ enum Hold<'a> {
     WorkInProgress {
         needs_human: bool,
     },
+    /// An agent session is not closed or idle, or a terminal is attached
+    /// to one, or the sessions are not read (`agent_hold`).
+    AgentActive(KeptReason),
     Owes(&'a OwedView),
     Rebasing {
         rebasing: bool,
@@ -487,9 +493,10 @@ impl Hold<'_> {
             Self::OtherPr(_) => KeptGroup::OtherPr,
             Self::Unlanded { never: true, .. } => KeptGroup::NeverLands,
             Self::Unlanded { never: false, .. } => KeptGroup::Unproven,
-            Self::Busy(_) | Self::WorkInProgress { .. } | Self::ChangesLoading => {
-                KeptGroup::InProgress
-            }
+            Self::Busy(_)
+            | Self::WorkInProgress { .. }
+            | Self::AgentActive(_)
+            | Self::ChangesLoading => KeptGroup::InProgress,
             Self::HostUnavailable | Self::CheckoutUnavailable | Self::GitUnavailable => {
                 KeptGroup::Unreadable
             }
@@ -507,6 +514,11 @@ impl Hold<'_> {
             Self::Unlanded { phrase, .. } => phrase.clone(),
             Self::WorkInProgress { needs_human: true } => "waiting on you".into(),
             Self::WorkInProgress { needs_human: false } => "agent working".into(),
+            Self::AgentActive(KeptReason::Attached) => "terminal attached".into(),
+            Self::AgentActive(KeptReason::Unknown | KeptReason::PendingUnknown(_)) => {
+                "agent state unknown".into()
+            }
+            Self::AgentActive(kept) => format!("agent {}", kept.text()),
             Self::Owes(item) => owed_phrase(item, board),
             Self::OtherPr(other) => phrase::other_pr(
                 &other.branch,
@@ -530,6 +542,11 @@ impl Hold<'_> {
             Self::GitUnavailable => GIT_UNAVAILABLE.into(),
             Self::Unlanded { reason, .. } => reason.clone(),
             Self::WorkInProgress { .. } => WORK_IN_PROGRESS.into(),
+            Self::AgentActive(KeptReason::Attached) => {
+                "a terminal is attached to its agent session".into()
+            }
+            Self::AgentActive(KeptReason::Unknown) => AGENT_UNKNOWN.into(),
+            Self::AgentActive(kept) => format!("its agent is not idle ({})", kept.text()),
             // The phrase already says it is owed; the detail says what, in
             // full (the headline stops at 80 characters).
             Self::Owes(item) => owed_in_full(item),
@@ -556,7 +573,43 @@ fn holds<'a>(board: &Board, row: &'a BoardRow, landing_required: bool) -> Vec<Ho
     {
         return vec![Hold::HostUnavailable];
     }
-    checkout_holds(row, landing_required)
+    let mut holds = checkout_holds(row, landing_required);
+    if landing_required
+        && !matches!(holds.as_slice(), [Hold::CheckoutUnavailable])
+        && let Some(kept) = agent_hold(board, row)
+    {
+        // With the rest of the work in progress, after what says whether
+        // the work is done.
+        let at = holds
+            .iter()
+            .rposition(|hold| {
+                matches!(
+                    hold,
+                    Hold::Busy(_)
+                        | Hold::GitUnavailable
+                        | Hold::Unlanded { .. }
+                        | Hold::WorkInProgress { .. }
+                )
+            })
+            .map_or(0, |at| at + 1);
+        holds.insert(at, Hold::AgentActive(kept));
+    }
+    holds
+}
+
+/// Why the row's agents keep it from cleanup, as the board shows them, or
+/// `None`: every agent session closed or idle with no terminal attached
+/// (`SessionState::cleanup_kept`). Sessions not read yet, here or on the
+/// row's host, keep it. Removal checks the same rule again under its lock.
+fn agent_hold(board: &Board, row: &BoardRow) -> Option<KeptReason> {
+    let key = crate::session_menu_key(Some(&row.key), crate::SessionTarget::Harness);
+    let Some(entries) = board.session_menus.get(&key) else {
+        return Some(KeptReason::Unknown);
+    };
+    entries
+        .iter()
+        .filter(|entry| crate::menus::idle::eligible(entry))
+        .find_map(|entry| entry.session().cleanup_kept())
 }
 
 fn checkout_holds(row: &BoardRow, landing_required: bool) -> Vec<Hold<'_>> {
@@ -646,6 +699,17 @@ fn reason(holds: &[Hold<'_>], row: &BoardRow) -> Option<String> {
 
 fn hold_reason(board: &Board, row: &BoardRow) -> Option<String> {
     reason(&holds(board, row, true), row)
+}
+
+/// The board with every row's agent sessions read and none running, as
+/// a fixture whose rows should be judged on everything else.
+#[cfg(test)]
+pub(crate) fn sessions_read(mut board: Board) -> Board {
+    let keys: Vec<String> = board.rows.iter().map(|row| row.key.clone()).collect();
+    for key in keys {
+        board.session_menus.entry(key).or_default();
+    }
+    board
 }
 
 #[cfg(test)]
@@ -859,6 +923,11 @@ mod tests {
         dropped.work = status(WorkState::Dropped);
         let board = Board {
             host_errors: [("builder".to_owned(), "down".to_owned())].into(),
+            session_menus: [
+                "dirty", "loading", "down", "target", "fresh", "creating", "dropped",
+            ]
+            .map(|key| (key.to_owned(), Vec::new()))
+            .into(),
             ..Default::default()
         };
         let preview = CleanupPreview::new(["target"]);
@@ -871,6 +940,89 @@ mod tests {
         assert_eq!(mark(&down), Some(CleanupMark::Unknown));
         assert_eq!(mark(&fresh), Some(CleanupMark::Unknown));
         assert_eq!(mark(&temporary), None);
+    }
+
+    #[test]
+    fn a_landed_row_is_kept_until_its_agents_are_idle_or_closed() {
+        let entry = |state: &str, attached| crate::SessionMenuEntry {
+            selection: crate::SessionSelection {
+                key: Some("done".into()),
+                target: crate::SessionTarget::Harness,
+                harness: wt_core::HarnessId::Claude,
+                session_id: Some("done-id".into()),
+                live_slot: Some(crate::LiveSessionIdentity {
+                    id: "tmux-done".into(),
+                    created_at: 1,
+                }),
+                managed_name: None,
+                mode: crate::SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            display_name: "primary".into(),
+            state: Some(state.into()),
+            is_live: true,
+            last_active_ms: None,
+            attached,
+            live_status: true,
+            session_state: None,
+        };
+        let board = |sessions: Option<Vec<crate::SessionMenuEntry>>| {
+            let mut board = Board {
+                rows: vec![landed("done")],
+                ..Default::default()
+            };
+            if let Some(sessions) = sessions {
+                board.session_menus.insert("done".into(), sessions);
+            }
+            board
+        };
+        let judged = |board: &Board| {
+            let row = &board.rows[0];
+            let reason = hold_reason(board, row);
+            let mark = CleanupPreview::new([]).mark(board, row);
+            (reason, mark)
+        };
+        let busy = board(Some(vec![entry("Working", false)]));
+        assert_eq!(
+            judged(&busy),
+            (
+                Some("its agent is not idle (working)".into()),
+                Some(CleanupMark::Held)
+            )
+        );
+        assert_eq!(
+            judged(&board(Some(vec![entry("Waiting", true)]))),
+            (
+                Some("a terminal is attached to its agent session".into()),
+                Some(CleanupMark::Held)
+            )
+        );
+        // Sessions not read yet, here or on the row's host.
+        assert_eq!(
+            judged(&board(None)),
+            (Some(AGENT_UNKNOWN.into()), Some(CleanupMark::Unknown))
+        );
+        // A finished turn, or no session at all, lets it go.
+        assert_eq!(judged(&board(Some(vec![entry("Waiting", false)]))).0, None);
+        assert_eq!(judged(&board(Some(Vec::new()))).0, None);
+        let UiModal::Log { lines, .. } = menu(&busy) else {
+            panic!("its agent is at work");
+        };
+        assert_eq!(
+            lines[0],
+            "Nothing is ready to clean · 1 kept: 1 in progress"
+        );
+        assert!(
+            lines.contains(&"  done: agent working".to_owned()),
+            "{lines:?}"
+        );
+        // `d` is a person's decision: the agent does not hold it there.
+        assert!(
+            holds(&busy, &busy.rows[0], false)
+                .iter()
+                .all(|hold| !matches!(hold, Hold::AgentActive(_)))
+        );
     }
 
     #[test]
@@ -904,10 +1056,10 @@ mod tests {
         let rows = vec![
             unstarted, working, open, busy, broken, dropped, closed, merged, owing,
         ];
-        let board = Board {
+        let board = sessions_read(Board {
             rows,
             ..Default::default()
-        };
+        });
         let UiModal::Log { lines, .. } = menu(&board) else {
             panic!("nothing here can be removed");
         };
@@ -978,10 +1130,10 @@ mod tests {
     fn a_board_of_unfinished_work_says_only_that_nothing_is_ready() {
         let mut working = unlanded("working");
         working.work = status(WorkState::Working);
-        let board = Board {
+        let board = sessions_read(Board {
             rows: vec![unlanded("unstarted"), working],
             ..Default::default()
-        };
+        });
         let UiModal::Log {
             lines,
             close_key,
@@ -995,10 +1147,10 @@ mod tests {
         assert_eq!(close_key, Some('c'));
         assert!(refresh.is_none());
         // With something to remove, the unfinished rows still stay out.
-        let board = Board {
+        let board = sessions_read(Board {
             rows: vec![unlanded("unstarted"), landed("done")],
             ..Default::default()
-        };
+        });
         let UiModal::Confirm { lines, .. } = menu(&board) else {
             panic!("one row is ready");
         };
@@ -1081,16 +1233,15 @@ mod tests {
     }
 
     #[test]
-    fn menu_uses_archived_and_remote_rows_from_the_board() {
-        let mut archived = landed("archived");
-        archived.archived = true;
+    fn menu_uses_local_and_remote_rows_from_the_board() {
+        let local = landed("local");
         let mut remote = landed("same");
         remote.host = Some("builder".into());
         remote.key = wt_core::remote_worktree_ledger_key("builder", "same");
-        let board = Board {
-            rows: vec![archived, remote],
+        let board = sessions_read(Board {
+            rows: vec![local, remote],
             ..Default::default()
-        };
+        });
         let UiModal::Confirm {
             action: ConfirmAction::CleanupTargets { targets },
             lines,
@@ -1100,7 +1251,7 @@ mod tests {
             panic!("prepared candidates must open confirmation");
         };
         assert_eq!(targets.len(), 2);
-        assert_eq!(targets[0].key, "archived");
+        assert_eq!(targets[0].key, "local");
         assert_eq!(
             targets[1].key,
             wt_core::remote_worktree_ledger_key("builder", "same")
@@ -1120,10 +1271,10 @@ mod tests {
         dirty.git.untracked_files = Some(1);
         let mut loading = landed("loading");
         loading.git.tracked_changes = None;
-        let board = Board {
+        let board = sessions_read(Board {
             rows: vec![debt, dirty, loading, unlanded("unlanded")],
             ..Default::default()
-        };
+        });
         let UiModal::Log {
             lines,
             close_key,
@@ -1150,11 +1301,11 @@ mod tests {
         let mut row = landed("one");
         row.host = Some("builder".into());
         row.key = wt_core::remote_worktree_ledger_key("builder", "one");
-        let board = Board {
+        let board = sessions_read(Board {
             rows: vec![row],
             host_errors: [("builder".into(), "Permission denied".into())].into(),
             ..Default::default()
-        };
+        });
         let UiModal::Log { lines, .. } = menu(&board) else {
             panic!("failed hosts cannot nominate removal");
         };
@@ -1170,7 +1321,7 @@ mod tests {
         row.host = Some(host.into());
         row.key = wt_core::remote_worktree_ledger_key(host, "done");
         let key = row.key.clone();
-        let board = Board {
+        let board = sessions_read(Board {
             hosts: vec![crate::HostChoice {
                 id: Some(host.into()),
                 label: "MaxBook".into(),
@@ -1178,7 +1329,7 @@ mod tests {
             }],
             rows: vec![row],
             ..Default::default()
-        };
+        });
         let UiModal::Confirm {
             lines,
             action: ConfirmAction::CleanupTargets { targets },

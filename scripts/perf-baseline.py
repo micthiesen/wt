@@ -87,7 +87,6 @@ def fixture(root, rows):
         f"cache_db = {json.dumps(str(root / 'cache/cache.sqlite'))}",
         f"state_db = {json.dumps(str(root / 'state/wt.sqlite'))}",
         '[branch]', 'prefix = "bench"', 'base = "main"',
-        '[naming]', 'auto_rename = false',
     ]) + "\n")
     return main, home, config
 

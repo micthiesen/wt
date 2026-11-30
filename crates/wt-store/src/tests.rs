@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, thread, time::Duration};
+use std::{collections::BTreeSet, thread, time::Duration};
 
 use rusqlite::Connection;
 use serde_json::{Map, json};
@@ -146,34 +146,6 @@ fn fork_base_write_checks_fresh_anchor_and_cycle_in_one_transaction() {
         "parent-tip"
     );
     assert!(second.read_slug_state("two").unwrap().is_none());
-}
-
-#[test]
-fn archive_changes_are_independent_idempotent_and_repository_scoped() {
-    let temp = tempdir().unwrap();
-    let path = temp.path().join("state.sqlite");
-    let mut first = Store::open(&path, identity("repo-a", "/a")).unwrap();
-    let mut second = Store::open(&path, identity("repo-a", "/a")).unwrap();
-    let mut foreign = Store::open(&path, identity("repo-b", "/b")).unwrap();
-    assert!(first.set_archived("one", true).unwrap());
-    assert!(second.set_archived("two", true).unwrap());
-    assert!(!first.set_archived("one", true).unwrap());
-    assert!(foreign.set_archived("one", true).unwrap());
-    assert!(first.set_archived("one", false).unwrap());
-    assert!(!first.set_archived("one", false).unwrap());
-    assert_eq!(
-        second.read_archived_keys().unwrap(),
-        BTreeSet::from(["two".into()])
-    );
-    assert_eq!(
-        foreign.read_archived_keys().unwrap(),
-        BTreeSet::from(["one".into()])
-    );
-    assert_eq!(first.reap_archived_keys(&BTreeSet::new()).unwrap(), 1);
-    assert_eq!(
-        foreign.read_archived_keys().unwrap(),
-        BTreeSet::from(["one".into()])
-    );
 }
 
 #[test]
@@ -332,137 +304,6 @@ fn current_state_migration_check_does_not_touch_repository_timestamps() {
 }
 
 #[test]
-fn archive_writes_replace_and_import_is_transactional() {
-    let temp = tempdir().unwrap();
-    let db_path = temp.path().join("wt.sqlite");
-    let mut store = Store::open(&db_path, identity("repo-a", "/repos/a")).unwrap();
-    let initial = BTreeSet::from(["old".to_owned()]);
-    store.replace_archived_keys(&initial).unwrap();
-    assert_eq!(store.read_archived_keys().unwrap(), initial);
-
-    let external = Connection::open(&db_path).unwrap();
-    external
-        .execute_batch(
-            "CREATE TRIGGER reject_archive BEFORE INSERT ON archived_worktrees \
-             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
-        )
-        .unwrap();
-    let new_archives = BTreeSet::from(["new".to_owned()]);
-    assert!(
-        store
-            .import_repository_snapshot(r#"{"replacement":true}"#, &new_archives)
-            .is_err()
-    );
-    assert_eq!(store.read_repository_state_json().unwrap(), None);
-    assert_eq!(store.read_archived_keys().unwrap(), initial);
-    assert!(
-        store
-            .merge_repository_snapshot(&new_archives, |current| {
-                assert!(current.is_none());
-                Ok(json!({"replacement": true}))
-            })
-            .is_err()
-    );
-    assert_eq!(store.read_repository_state_json().unwrap(), None);
-    assert_eq!(store.read_archived_keys().unwrap(), initial);
-}
-
-#[test]
-fn snapshot_merge_reads_under_the_write_lock_and_preserves_concurrent_imports() {
-    let temp = tempdir().unwrap();
-    let path = temp.path().join("wt.sqlite");
-    let mut reader = Store::open(&path, identity("repo", "/repos/one")).unwrap();
-    reader
-        .import_repository_snapshot(
-            &json!({"future": 42, "counter": 0}).to_string(),
-            &BTreeSet::new(),
-        )
-        .unwrap();
-    let writers = (0..4)
-        .map(|_| Store::open(&path, identity("repo", "/repos/one")).unwrap())
-        .collect::<Vec<_>>();
-    let start = std::sync::Arc::new(std::sync::Barrier::new(writers.len()));
-    let tasks = writers
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut store)| {
-            let start = start.clone();
-            thread::spawn(move || {
-                start.wait();
-                for revision in 0..20 {
-                    let key = format!("{index}-{revision}");
-                    store
-                        .merge_repository_snapshot(&BTreeSet::from([key.clone()]), |state| {
-                            let mut state = state.unwrap();
-                            state["counter"] = json!(state["counter"].as_u64().unwrap() + 1);
-                            state["slugs"][&key] = json!({"imported": true});
-                            Ok(state)
-                        })
-                        .unwrap();
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    for task in tasks {
-        task.join().unwrap();
-    }
-    let state = reader.read_wt_state().unwrap();
-    assert_eq!(state["counter"], 80);
-    assert_eq!(state["future"], 42);
-    assert_eq!(state["slugs"].as_object().unwrap().len(), 80);
-    assert_eq!(reader.read_archived_keys().unwrap().len(), 80);
-}
-
-#[test]
-fn concurrent_repository_updates_keep_each_snapshot_and_archive_atomic() {
-    let temp = tempdir().unwrap();
-    let db_path = temp.path().join("wt.sqlite");
-    let _seed = Store::open(&db_path, identity("seed", "/repos/seed")).unwrap();
-    let mut writers = Vec::new();
-    for index in 0..4 {
-        writers.push(
-            Store::open(
-                &db_path,
-                identity(&format!("repo-{index}"), &format!("/repos/{index}")),
-            )
-            .unwrap(),
-        );
-    }
-    let joins = writers
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut store)| {
-            thread::spawn(move || {
-                let mut keys = BTreeSet::new();
-                for revision in 0..20 {
-                    let key = format!("{index}-{revision}");
-                    keys.insert(key);
-                    let state = json!({"writer": index, "revision": revision});
-                    store
-                        .import_repository_snapshot(&state.to_string(), &keys)
-                        .unwrap();
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    for join in joins {
-        join.join().unwrap();
-    }
-    for index in 0..4 {
-        let store = Store::open_read_only(
-            &db_path,
-            identity(&format!("repo-{index}"), &format!("/repos/{index}")),
-        )
-        .unwrap();
-        let state: serde_json::Value =
-            serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
-        assert_eq!(state["writer"], index);
-        assert_eq!(state["revision"], 19);
-        assert_eq!(store.read_archived_keys().unwrap().len(), 20);
-    }
-}
-
-#[test]
 fn wtstate_migrations_preserve_unknown_fields_and_do_not_downgrade() {
     let migrated = migrate_wt_state(json!({
         "version": 15,
@@ -510,32 +351,6 @@ fn first_read_migrates_old_payload_once_but_preserves_newer_payloads() {
             .unwrap()
             .as_deref(),
         Some(newer)
-    );
-}
-
-#[test]
-fn foreign_repository_scan_is_read_only_and_ignores_non_wt_files() {
-    let temp = tempdir().unwrap();
-    let db_path = temp.path().join("source.sqlite");
-    let mut store = Store::open(&db_path, identity("foreign", "/old/repo")).unwrap();
-    store
-        .write_repository_state_json(r#"{"version":17}"#)
-        .unwrap();
-    store
-        .replace_archived_keys(&BTreeSet::from(["gone".to_owned()]))
-        .unwrap();
-    let rows = Store::read_foreign_repository_rows(&db_path).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].repo_id, "foreign");
-    assert_eq!(rows[0].repo_path, "/old/repo");
-    assert_eq!(rows[0].archived, BTreeSet::from(["gone".to_owned()]));
-
-    let junk = temp.path().join("not-a-db.sqlite");
-    fs::write(&junk, "not sqlite").unwrap();
-    assert!(
-        Store::read_foreign_repository_rows(junk)
-            .unwrap()
-            .is_empty()
     );
 }
 
@@ -2220,53 +2035,6 @@ fn witnessed_toggles_compare_and_write_in_one_transaction() {
 }
 
 #[test]
-fn witnessed_archive_moves_layout_with_the_marker() {
-    use crate::SeenToggle;
-    let temp = tempdir().unwrap();
-    let mut store = Store::open(
-        temp.path().join("wt.sqlite"),
-        identity("repo-a", "/repos/a"),
-    )
-    .unwrap();
-    store
-        .move_worktrees_to_section(&["one".to_owned()], Some("Later"))
-        .unwrap();
-    assert_eq!(
-        store
-            .toggle_archived_seen("one", Some(true), "\0archived")
-            .unwrap(),
-        SeenToggle::Stale { current: false }
-    );
-    assert!(!store.read_archived_keys().unwrap().contains("one"));
-    assert!(!store.is_section_folded("\0archived").unwrap());
-    assert_eq!(
-        store
-            .toggle_archived_seen("one", Some(false), "\0archived")
-            .unwrap(),
-        SeenToggle::Set(true)
-    );
-    assert!(store.read_archived_keys().unwrap().contains("one"));
-    assert!(store.is_section_folded("\0archived").unwrap());
-    assert_eq!(
-        store
-            .toggle_archived_seen("one", Some(false), "\0archived")
-            .unwrap(),
-        SeenToggle::Stale { current: true }
-    );
-    assert_eq!(
-        store
-            .toggle_archived_seen("one", None, "\0archived")
-            .unwrap(),
-        SeenToggle::Set(false)
-    );
-    assert!(store.read_archived_keys().unwrap().is_empty());
-    assert_eq!(
-        store.read_wt_state().unwrap()["slugs"]["one"]["section"],
-        serde_json::Value::Null
-    );
-}
-
-#[test]
 fn new_worktree_position_preserves_neighbors_and_survives_restart() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("state.sqlite");
@@ -2727,111 +2495,37 @@ fn an_armed_merge_is_one_record_per_slug_cleared_by_cancel_end_or_removal() {
     assert!(store.read_wt_state().unwrap()["slugs"]["one"].is_null());
 }
 
-/// The metadata reader takes the state and the archived keys together. A
-/// write that lands between its two statements must show in both or in
-/// neither, on the read-only connection and on a writable one.
+/// While an attempt is active a second one changes nothing, and a retry of
+/// a failed attempt keeps where the row was drawn.
 #[test]
-fn state_and_archived_keys_are_read_as_one_snapshot() {
+fn a_retried_removal_keeps_where_the_row_was_drawn() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("state.sqlite");
     let mut writer = Store::open(&path, identity("repo", "/repo")).unwrap();
-    let keys = |key: &str| BTreeSet::from([key.to_owned()]);
-    let mut seen = 1;
-    writer.set_attention_seen(seen).unwrap();
-    writer.replace_archived_keys(&keys("at-1")).unwrap();
-    for read_only in [true, false] {
-        let mut reader = if read_only {
-            Store::open_read_only(&path, identity("repo", "/repo")).unwrap()
-        } else {
-            Store::open(&path, identity("repo", "/repo")).unwrap()
-        };
-        let before = seen;
-        seen += 1;
-        let (state, archived) = reader
-            .read_state_and_archived(|| {
-                writer.set_attention_seen(seen).unwrap();
-                writer
-                    .replace_archived_keys(&keys(&format!("at-{seen}")))
-                    .unwrap();
-            })
-            .unwrap();
-        assert_eq!(state["attentionSeenTs"], before);
-        assert_eq!(archived, keys(&format!("at-{before}")), "a mixed pair");
-        let (state, archived) = reader.read_wt_state_and_archived_keys().unwrap();
-        assert_eq!(state["attentionSeenTs"], seen);
-        assert_eq!(archived, keys(&format!("at-{seen}")));
-    }
-}
-
-/// A removal archives its row as it begins. The board draws a row being
-/// removed from both facts, so no reader may see the record without the
-/// marker: that drew the row in the wrong place for a frame.
-#[test]
-fn a_removal_and_its_archive_marker_begin_in_one_write() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let temp = tempdir().unwrap();
-    let path = temp.path().join("state.sqlite");
-    let mut writer = Store::open(&path, identity("repo", "/repo")).unwrap();
-    let mut reader = Store::open(&path, identity("repo", "/repo")).unwrap();
-    let done = std::sync::Arc::new(AtomicBool::new(false));
-    let watcher = std::thread::spawn({
-        let done = done.clone();
-        move || {
-            let mut removals_seen = 0;
-            while !done.load(Ordering::Acquire) {
-                let (state, archived) = reader.read_wt_state_and_archived_keys().unwrap();
-                if !state["removals"]["one"].is_null() {
-                    assert!(
-                        archived.contains("one"),
-                        "a reader saw the removal before its row was archived"
-                    );
-                    removals_seen += 1;
-                }
-            }
-            removals_seen
-        }
-    });
-    for round in 0..400 {
-        let job = format!("job-{round}");
-        assert!(
-            writer
-                .begin_removal_archived("one", &job, "/one", "feature/one", false, false)
-                .unwrap()
-        );
-        // Undone record first, so "a record means archived" stays true of
-        // every state this loop itself leaves behind.
-        writer.finish_removal("one", &job, None).unwrap();
-        writer.set_archived("one", false).unwrap();
-    }
-    done.store(true, Ordering::Release);
-    watcher.join().unwrap();
-
-    // While an attempt is active a second one changes nothing, the marker
-    // of another row included.
     assert!(
         writer
-            .begin_removal_archived("one", "first", "/one", "feature/one", true, false)
+            .begin_removal_of("one", "first", "/one", "feature/one", true)
             .unwrap()
     );
     assert!(
         !writer
-            .begin_removal_archived("one", "second", "/one", "feature/one", false, true)
+            .begin_removal_of("one", "second", "/one", "feature/one", false)
             .unwrap()
     );
-    let (state, archived) = writer.read_wt_state_and_archived_keys().unwrap();
+    let state = writer.read_wt_state().unwrap();
     assert_eq!(state["removals"]["one"]["jobId"], "first");
     assert_eq!(state["removals"]["one"]["landed"], true);
-    assert!(archived.contains("one"));
-    // A retry of the failed attempt keeps where the row was drawn.
     writer
         .finish_removal("one", "first", Some("hook failed"))
         .unwrap();
     assert!(
         writer
-            .begin_removal_archived("one", "retry", "/one", "feature/one", false, true)
+            .begin_removal_of("one", "retry", "/one", "feature/one", false)
             .unwrap()
     );
     let state = writer.read_wt_state().unwrap();
     assert_eq!(state["removals"]["one"]["landed"], true);
-    assert!(state["removals"]["one"]["wasArchived"].is_null());
+    // An abandoned attempt leaves nothing behind.
+    assert!(writer.abandon_removal("one", "retry").unwrap());
+    assert!(writer.read_wt_state().unwrap()["removals"]["one"].is_null());
 }

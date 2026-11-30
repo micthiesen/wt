@@ -165,7 +165,7 @@ Application state and release state are separate:
 - **Repository state** lives in SQLite (`~/.local/state/wt/wt.sqlite` when the
   repository has its own `.wt.toml`; otherwise it is under that process's cache
   root). Rows are scoped by a repository-derived ID. It holds user-authored
-  worktree status, sections, issue overrides, fork bases, archives, removed
+  worktree status, sections, issue overrides, fork bases, removed
   history, and related state. `wt-store` maintains SQL schema migrations and a
   separate forward-only versioned payload migration. Unknown payload fields
   are retained. See [configuration](configuration.md#repository-identity-is-a-property-of-the-repository-not-of-your-shell).
@@ -178,12 +178,6 @@ Application state and release state are separate:
 - **User configuration** is hand-written TOML. wt reads and validates one
   merged configuration at process startup and never rewrites it. Configuration
   changes take effect in a new process.
-
-`wt state migrate` imports attributable legacy JSON records into the selected
-repository's SQLite state. It makes backups, uses a transaction, is safe to run
-again, and removes only successfully imported legacy rows. `--keep-legacy`
-performs a copy-only pass; `--from <dir>` selects a relocated legacy cache.
-Migration is explicit and separate from release updates.
 
 Do not roll back across a release that changed durable data and assume an older
 binary will merge writes made after the rollback. Older binaries may not know
@@ -219,7 +213,7 @@ cannot be read, the classes that depend on it are skipped, never guessed, and
 | What | Removed when |
 |---|---|
 | Installed versions (`<install root>/versions/<key>`) | not the current or last-good build, not part of a pending boot, not named by any running process (its executable or its environment) or by the environment of any session on wt's tmux server (a session stays pinned through its `PATH` to the build that started it, even while nothing runs in it), and not one of the three most recently installed of the rest. If `ps`, the session list or any session's environment cannot be read, no version is removed that pass. Done under the install state's lock; a busy lock removes nothing. `wt rollback` reaches only versions still installed |
-| Action runs (`<log dir>/actions/<run id>`) | finished, started over 30 days ago, not among the newest 500 runs, and no worker can be alive: the action worker lock of the run's worktree (`action-worker-<hash>`) is free, and so is an older build's per-run lock (`action-run-<run id>`). A run whose `meta.json` names no worktree is kept |
+| Action runs (`<log dir>/actions/<run id>`) | finished, started over 30 days ago, not among the newest 500 runs, and no worker can be alive: the action worker lock of the run's worktree (`action-worker-<hash>`) is free. A run whose `meta.json` names no worktree is kept |
 | Dev-server files (`<cache root>/dev/<slug>.state`, `.state.attempts`, `.crash.log`) | the slug has no worktree and the file is 7 days old |
 | Inspector sockets and session logs (`<cache root>/insp/<session>.sock`, `sessions/<session>.err`) | no tmux session has that name, no worktree's slug starts it, and the file is 7 days old |
 | Removed checkouts (`.wt-removing-*` in the worktree root) | a removal moved the checkout aside and its worker died before deleting it. The pass does not delete these itself: when any remains, it starts a detached `wt _delete-removed-checkouts` worker after releasing the maintenance lock. The worker skips a directory whose removal worker is alive (that worker holds a lock on it), deletes at most two at a time machine-wide at low priority, and logs what it deleted under `wt::maintenance`. Under the same `[maintenance] enabled` switch; not in the pass's or `wt doctor`'s counts |
@@ -238,8 +232,7 @@ Lock files are never removed. A lock is its file's inode, a locker keeps the
 file after release and does not look at it again once open, so unlinking one
 could let two processes hold "the same" lock. They are empty files. Action
 runs share fixed lock names (one worker lock per worktree, 64 state locks),
-so runs add no files; the per-run `action-run-*` and `action-state-<run id>`
-files older builds created stay.
+so runs add no files.
 
 A worktree's record in the repository state outlives the worktree on purpose:
 restoring its branch reads the recorded fork base, and a pause is remembered
@@ -275,38 +268,6 @@ Never removed, and sized once by `wt doctor`: the dated `wt-YYYY-MM-DD.log`
 files and `state.json.bak*` / `archive.json.bak*` backups from before the
 native rewrite, and the migration archive under `<install root>/migrations`.
 
-## Moving an existing source installation to native wt
-
-Close the old wt boards and stop their events service before importing state;
-leave tmux agents and worktrees running. Keep the old source checkout in place
-until the native installation is verified. Install the chosen published release
-with `scripts/install.sh --release <tag> --path`. This switches a recognized
-`~/.local/bin/wt` source link only after archiving the old checkout and recording
-the prior link under `<install-root>/migrations/`. Without `--path`, installation
-does not inspect or change that link. Unrelated PATH entries are refused.
-
-For each repository configuration, run the installed binary with that selector:
-
-```sh
-WT_CONFIG=/absolute/project.toml wt state migrate --keep-legacy
-WT_CONFIG=/absolute/project.toml wt ls --json
-WT_CONFIG=/absolute/project.toml wt status --all --json
-```
-
-The default legacy source is `~/.cache/wt`; use `--from /absolute/legacy-cache`
-when that configuration stored its JSON elsewhere. Check imported status,
-sections, issue identities, fork bases, and retained sessions before continuing.
-One process still selects one configuration. Remote worker state is migrated on
-its host with its worker configuration, using the matching provisioned runtime
-or an installed native launcher. Native and TypeScript processes do not share
-live writes between the old JSON and new SQLite stores.
-
-Reinstall an enabled events service with `wt events install` under its owning
-configuration so it pins the stable native launcher and absolute config paths.
-Keep the migration backups. Native `wt rollback` selects a previously installed
-native release; returning to TypeScript instead requires the preserved checkout
-and legacy data. It does not automatically export later SQLite edits to JSON.
-
 ## Remote workers
 
 The controller and worker speak a versioned native protocol. A controller
@@ -318,7 +279,7 @@ path and validates its SHA-256, boot-probe identity, and worker handshake before
 using it. Remote commands do not update, replace, or require a source checkout
 on the worker.
 
-See [configuration.md](configuration.md#remote--optional-ssh-worktree-host)
+See [configuration.md](configuration.md#remotes--optional-ssh-worktree-hosts)
 for worker setup and [backends.md](backends.md) for worktree storage behavior.
 
 A custom local build can lack a matching binary for a remote platform. If

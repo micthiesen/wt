@@ -175,9 +175,6 @@ pub async fn run_created(
     if let Some(number) = args.gh {
         println!("  gh:   #{number}");
     }
-    if ctx.config.sst.is_some() {
-        println!("  stage: {}", created.target.stage);
-    }
     if should_open(args) {
         match open_editor(ctx, Path::new(&created.target.path)).await {
             Err(error) if deferred => eprintln!("warning: could not open the editor: {error:#}"),

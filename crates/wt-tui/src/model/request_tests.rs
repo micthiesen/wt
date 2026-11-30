@@ -219,24 +219,25 @@ fn repeated_delete_closes_the_local_menu_without_enqueuing_work() {
 fn another_requests_failure_is_said_and_outlives_the_pending_requests_feedback() {
     let mut model = Model::default();
     model.apply(board(&["one"]));
-    let archive = |id: u64, model: &mut Model| {
+    let move_row = |id: u64, model: &mut Model| {
         model.begin_action(
             id,
-            &UiAction::ToggleArchive {
+            &UiAction::MoveSection {
                 key: "one".into(),
+                section: Some("Later".into()),
                 seen: None,
             },
         );
     };
-    archive(6, &mut model);
-    archive(7, &mut model);
+    move_row(6, &mut model);
+    move_row(7, &mut model);
     model.begin_action(8, &UiAction::OpenEditor { key: "one".into() });
     let working = Some(("working…".into(), ToastTone::Info));
     model.toast = working.clone();
     // An earlier request's success does not interrupt the one in flight.
     model.reply(UiReply {
         operation_id: Some(6),
-        ..UiReply::message("Archived")
+        ..UiReply::message("Moved")
     });
     assert_eq!(model.toast, working);
     // Nor does anything the terminal sent on its own: a failed prefetch

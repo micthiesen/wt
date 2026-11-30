@@ -194,8 +194,6 @@ impl UiAction {
             | A::RestoreRemoved { .. }
             | A::ToggleRemovedAutomations { .. }
             | A::OpenLink { .. }
-            | A::OpenPrLink { .. }
-            | A::OpenPrDefault { .. }
             | A::OpenSlotEditor { .. }
             | A::PerfInvestigate { .. }
             | A::Restack { .. }
@@ -220,7 +218,6 @@ impl UiAction {
             | A::Remove { .. }
             | A::DismissFailedRemoval { .. }
             | A::CleanupTargets { .. }
-            | A::ToggleArchive { .. }
             | A::SetStatus { .. }
             | A::SetBase { .. }
             | A::SetNotify { .. }

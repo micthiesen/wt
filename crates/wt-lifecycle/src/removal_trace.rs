@@ -46,7 +46,7 @@ impl RemovalPhase {
         self.finish(match result {
             Ok(_) => "success",
             Err(LifecycleError::Cancelled) => "cancelled",
-            Err(LifecycleError::Refused(_)) => "refused",
+            Err(LifecycleError::Refused(_) | LifecycleError::AgentNotIdle(_)) => "refused",
             Err(_) => "error",
         });
     }

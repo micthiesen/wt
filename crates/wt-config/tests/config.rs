@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use wt_config::{
     ActivityPane, BackendKind, Config, ConfigError, EffectTag, HarnessId, LoadOptions,
-    ReviewBotMode, UiSort,
+    ReviewBotMode,
 };
 
 fn options(cwd: &Path, home: &Path, env: &[(&str, &str)]) -> LoadOptions {
@@ -39,16 +39,14 @@ fn snapshot(config: &Config) -> serde_json::Value {
             "logDir": path(&config.paths.log_dir), "appLogDir": path(&config.paths.app_log_dir),
             "lockDir": path(&config.paths.lock_dir), "cacheDb": path(&config.paths.cache_db),
             "stateDb": path(&config.paths.state_db), "cacheRoot": path(&config.paths.cache_root),
-            "weztermCli": config.paths.wezterm_cli.as_deref().map(path), "dotfiles": path(&config.paths.dotfiles)
+            "dotfiles": path(&config.paths.dotfiles)
         },
         "tmux": { "socket": config.tmux.socket, "terminalConfig": config.tmux.terminal_config },
         "branch": { "prefix": config.branch.prefix, "base": config.branch.base, "idPattern": config.branch.id_pattern,
             "slugMaxLen": number(config.branch.slug_max_len), "keepFresh": config.branch.keep_fresh, "production": config.branch.production },
-        "stage": { "prefix": config.stage.prefix, "defaultPersonal": config.stage.default_personal, "domain": config.stage.domain },
         "lifecycle": { "envFilesToCopy": config.lifecycle.env_files_to_copy, "copyGlobs": config.lifecycle.copy_globs,
             "installCommand": config.lifecycle.install_command, "destroyCommand": config.lifecycle.destroy_command },
         "backend": { "kind": if config.backend.kind == BackendKind::Rift { "rift" } else { "git-worktree" } },
-        "sst": config.sst.as_ref().map(|sst| json!({ "stateBucket": sst.state_bucket, "statePrefix": sst.state_prefix, "awsProfile": sst.aws_profile, "autoRegenPaths": sst.auto_regen_paths })),
         "issueTracker": config.issue_tracker.as_ref().map(|tracker| json!({
             "urlTemplate": tracker.url_template, "prefix": tracker.prefix, "readCommand": tracker.read_command,
             "statusCommand": tracker.status_command, "statusStyles": tracker.status_styles.iter().map(|(name, style)|
@@ -64,17 +62,15 @@ fn snapshot(config: &Config) -> serde_json::Value {
         "remote": config.remotes.first().map(|remote| json!({ "host": remote.host, "label": remote.label, "wtPath": remote.wt_path })),
         "diff": { "command": config.diff.command },
         "editor": { "command": config.editor.command },
-        "browser": { "chromeProfile": config.browser.chrome_profile },
         "github": { "reviewers": config.github.reviewers, "ignoredReviewRepositories": config.github.ignored_review_repositories,
-            "ignoredChecks": config.github.ignored_checks, "defaultReviewer": config.github.default_reviewer,
-            "prTarget": if config.github.pr_target == wt_config::PullRequestTarget::Linear { "linear" } else { "github" },
+            "ignoredChecks": config.github.ignored_checks,
             "events": config.github.events.as_ref().map(|event| json!({ "port": event.port, "host": event.host,
                 "secret": event.secret, "secretFile": event.secret_file, "backstopPollMs": number(event.backstop_poll_ms) })) },
         "actions": config.actions.iter().map(|action| {
             let mut value = json!({ "kind": if action.kind == wt_config::ActionKind::Claude { "claude" } else { "shell" },
                 "id": action.id, "name": action.name, "target": if action.target == wt_config::ActionTarget::Headless { "headless" } else if action.target == wt_config::ActionTarget::Session { "session" } else { "manager" },
                 "affects": action.affects.as_ref().map(|tags| tags.iter().map(|tag| format!("{:?}", tag).to_lowercase()).collect::<Vec<_>>()),
-                "requires": action.requires.iter().map(|tag| match tag { wt_config::RequireTag::Pr => "pr", wt_config::RequireTag::PrReady => "pr.ready", wt_config::RequireTag::Deployed => "deployed", wt_config::RequireTag::IssueTracker => "issue.tracker" }).collect::<Vec<_>>(),
+                "requires": action.requires.iter().map(|tag| match tag { wt_config::RequireTag::Pr => "pr", wt_config::RequireTag::PrReady => "pr.ready", wt_config::RequireTag::IssueTracker => "issue.tracker" }).collect::<Vec<_>>(),
                 "argPrompt": action.arg_prompt.as_ref().map(|arg| json!({ "label": arg.label })), "labelExtract": action.label_extract });
             let object = value.as_object_mut().unwrap();
             if let Some(prompt) = &action.prompt { object.insert("prompt".into(), json!(prompt)); }
@@ -111,7 +107,6 @@ fn snapshot(config: &Config) -> serde_json::Value {
             "cooldownMinutes": automation.cooldown_minutes.map(number), "afterDays": number(automation.after_days),
             "settleSeconds": number(automation.settle_seconds), "branch": automation.branch } )).collect::<Vec<_>>(),
         "ui": { "rows": config.ui.rows, "hiddenBadges": config.ui.hidden_badges.iter().cloned().collect::<Vec<_>>(),
-            "sort": if config.ui.sort == wt_config::UiSort::Manual { "manual" } else { "status" },
             "activityPane": if config.ui.activity_pane == wt_config::ActivityPane::FullWidth { "full_width" } else { "column" },
             "hideTerminalApps": config.ui.hide_terminal_apps, "actionGroupsLast": config.ui.action_groups_last },
         "skills": { "startupCheck": config.skills.startup_check },
@@ -322,26 +317,18 @@ fn defaults_are_typed_and_repository_derived() {
 
     assert_eq!(config.branch.prefix, "m");
     assert_eq!(config.branch.base, "main");
-    assert_eq!(config.stage.prefix, "m-");
-    assert_eq!(config.stage.default_personal, "m");
     assert_eq!(config.harness.primary, HarnessId::Claude);
     assert!(config.paths.wt_source.is_none());
-    assert!(config.github.reviewers);
-    assert_eq!(
-        config.github.pr_target,
-        wt_config::PullRequestTarget::Github
-    );
-    assert_eq!(config.ui.sort, UiSort::Status);
+    assert!(!config.github.reviewers);
     assert_eq!(config.ui.activity_pane, ActivityPane::Column);
-    assert!(!config.ui.owed_sections);
     assert_eq!(
         config.ui.rows,
-        ["branch", "issue", "stage", "dev", "pr", "claude", "git"]
+        ["branch", "issue", "dev", "pr", "claude", "git"]
     );
     assert_eq!(config.lifecycle.env_files_to_copy, [".env"]);
     assert_eq!(
         config.diff.command,
-        "revdiff --vim-motion --compact {{base}}"
+        r#"revdiff --vim-motion --compact "$(git merge-base {{base}} HEAD || echo {{base}})""#
     );
     assert_eq!(config.actions.len(), 2);
     assert_eq!(
@@ -357,28 +344,6 @@ fn defaults_are_typed_and_repository_derived() {
         config.paths.state_db,
         config.paths.cache_root.join("wt.sqlite")
     );
-}
-
-#[test]
-fn owed_sections_are_opt_in_and_must_be_a_boolean() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    fs::create_dir_all(&home).unwrap();
-    let load = |ui: &str| {
-        let text = format!("{}\n[ui]\n{ui}\n", minimal_config(root.path()));
-        Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
-    };
-    assert!(!load("").unwrap().ui.owed_sections);
-    assert!(!load("owed_sections = false").unwrap().ui.owed_sections);
-    let on = load("owed_sections = true\nsort = 'manual'").unwrap();
-    assert!(on.ui.owed_sections);
-    // The option leaves every other ui default alone.
-    assert_eq!(on.ui.sort, UiSort::Manual);
-    assert_eq!(on.ui.rows, load("").unwrap().ui.rows);
-    let error = load("owed_sections = 'yes'").unwrap_err().to_string();
-    assert!(error.contains("ui"), "{error}");
-    let fixture = toml_value(include_str!("fixtures/all-options.toml"));
-    assert_eq!(fixture["ui"]["owed_sections"].as_bool(), Some(true));
 }
 
 #[test]
@@ -597,8 +562,8 @@ fn action_and_automation_aliases_normalize_with_defaults_and_constraints() {
          affects=['issue','issue']\nrequires=['issue.tracker','pr.ready']\n\
          issue_status='Doing'\nkey='t'\ngroup='Issues'\nexternal=true\nretry_on_failure=true\n\
          arg_prompt='Issue title'\nlabel_extract='^([A-Z]+-\\d+)'\n\
-         [[automations]]\nid='legacy-review'\non='rabbit.unresolved'\nrun='triage'\n\
-         [[automations]]\nid='needs-human'\non='status.needs-human'\nrun='builtin:notify'\n\
+         [[automations]]\nid='review'\non='review_bot.unresolved'\nrun='triage'\n\
+         [[automations]]\nid='needs-human'\non='status.needs_human'\nrun='builtin:notify'\n\
          [[automations]]\nid='advance-release'\non='branch.advanced'\nrun='builtin:notify'\nbranch=' release '\n\
          [[automations]]\nid='overdue'\non='status.verification_overdue'\nrun='builtin:notify'\nafter_days=4\n\
          [[automations]]\nid='dropped'\non='pr.merge_dropped'\nrun='builtin:notify'\n",
@@ -687,13 +652,93 @@ fn environment_wins_for_config_path_and_tmux_socket() {
     assert_eq!(config.tmux.socket, "custom-socket");
 }
 
+/// Retired settings are ignored like any unknown key, and retired trigger
+/// spellings skip their rule with a warning, so an old config still loads.
+#[test]
+fn retired_settings_load_as_unknown_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut text = minimal_config(root.path());
+    text.push_str(
+        "\n[ai]\nmodel = 'x'\n[codex]\nanimations = false\n[naming]\nharness = 'codex'\n\
+         [browser]\nchrome_profile = 'Default'\n[remote]\nhost = 'legacy'\n\
+         [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\n\
+         [issue_tracker]\n[issue_tracker.linear]\nworkspace = 'acme'\n\
+         [[automations]]\nid='old'\non='rabbit.unresolved'\nrun='builtin:notify'\n",
+    );
+    text = text.replace("[paths]\n", "[paths]\nwezterm_cli = '/bin/wezterm'\n");
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+
+    assert!(config.remotes.is_empty());
+    assert!(!config.github.reviewers);
+    assert_eq!(config.issue_tracker.unwrap().url_template, None);
+    assert!(config.automations.is_empty());
+    assert!(
+        config
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("rabbit.unresolved")),
+        "{:?}",
+        config.warnings
+    );
+    // Keys that changed behaviour say they are ignored; ones that never
+    // did (`[ai]`, `[codex]`) stay quiet.
+    for key in [
+        "[remote]",
+        "issue_tracker.linear",
+        "github.default_reviewer",
+        "github.pr_target",
+    ] {
+        assert!(
+            config
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with(&format!("{key} is ignored"))),
+            "{key}: {:?}",
+            config.warnings
+        );
+    }
+    assert!(
+        !config
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("[ai]") || warning.contains("[codex]")),
+        "{:?}",
+        config.warnings
+    );
+    let mut text = minimal_config(root.path());
+    text.push_str(
+        "
+[ui]
+sort = 'status'
+owed_sections = true
+[stage]
+prefix = 'm-'
+         [deploy.sst]
+state_bucket = 'b'
+",
+    );
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    for key in ["ui.sort", "ui.owed_sections", "[stage]", "deploy.sst"] {
+        assert!(
+            config
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with(&format!("{key} is ignored"))),
+            "{key}: {:?}",
+            config.warnings
+        );
+    }
+}
+
 #[test]
 fn optional_sections_keep_their_typed_values_and_defaults() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let text = format!(
-        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[deploy.sst]\nstate_bucket = 'state'\nstate_prefix = 'apps/'\naws_profile = 'dev'\n\n[issue_tracker]\nprefix = 'acme'\n[issue_tracker.linear]\nworkspace = 'acme'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[remote]\nhost = 'worker'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = false\npr_target = 'linear'\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[browser]\nchrome_profile = 'legacy'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\nwt_feedback = true\n[update]\nstartup_check = false\n",
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[[remotes]]\nhost = 'worker'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\nwt_feedback = true\n[update]\nstartup_check = false\n",
         root.path().join("main").display().to_string(),
         root.path().join("worktrees").display().to_string()
     );
@@ -701,17 +746,13 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
 
     assert_eq!(config.backend.kind, BackendKind::Rift);
     assert_eq!(
-        config.sst.as_ref().unwrap().auto_regen_paths,
-        ["sst-env.d.ts"]
-    );
-    assert_eq!(
         config
             .issue_tracker
             .as_ref()
             .unwrap()
             .url_template
             .as_deref(),
-        Some("linear://acme/issue/{id}")
+        Some("https://tracker.example/{id}")
     );
     assert_eq!(
         config.issue_tracker.as_ref().unwrap().prefix.as_deref(),
@@ -735,7 +776,7 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
         Some(home.join("secret").to_string_lossy().as_ref())
     );
     assert_eq!(config.editor.command.as_deref(), Some("code {{path}}"));
-    assert_eq!(config.browser.chrome_profile.as_deref(), Some("legacy"));
+    assert!(config.github.reviewers);
     assert_eq!(config.tmux.socket, "override");
     assert_eq!(config.tmux.terminal_config.as_deref(), Some(""));
     assert!(!config.skills.startup_check);

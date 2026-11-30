@@ -223,7 +223,7 @@ Merging alone brings you back for nothing. What does:
 - A step you set a wake for comes back as a due step: do it, then
   `wt done <id> -m "<what you did and saw>"`, or `--again <condition>` to
   come back for another part.
-- Do not remove the worktree; merge cleanup archives it.
+- Do not remove the worktree; merge cleanup removes it.
 
 Your part ends when the PR has merged and the steps in *Until it lands* are
 done, when a genuinely long wait was handed to a wake, or when blocked on a

@@ -1,6 +1,6 @@
 //! Git facts and durable presentation state have independent invalidation.
 //! Editing a title or status must not respawn Git across the whole fleet.
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -17,7 +17,7 @@ use wt_vcs::{GitRepository, GitStatus, WorktreeRecord, WorktreeSnapshot};
 use crate::{freshness, inventory};
 use wt_app_core::context::AppContext;
 
-pub type Metadata = (Value, BTreeSet<String>);
+pub type Metadata = Value;
 
 pub struct LocalSources {
     pub board: SourceHandle<Board>,
@@ -343,9 +343,7 @@ fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe
             let context = context.clone();
             async move {
                 fn read(store: &mut wt_store::Store) -> anyhow::Result<Metadata> {
-                    // One snapshot: beside the write queue, a write of this
-                    // process can land between two separate statements.
-                    Ok(store.read_wt_state_and_archived_keys()?)
+                    Ok(store.read_wt_state()?)
                 }
                 // On the read connection, so a refresh does not queue behind
                 // a write waiting for another process's lock. It sees every
@@ -357,13 +355,13 @@ fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe
                 // Reconciliation acts only on recorded removals. Without one
                 // it writes nothing, so what was just read is what a second
                 // read would return.
-                if metadata.0["removals"]
+                if metadata["removals"]
                     .as_object()
                     .is_none_or(serde_json::Map::is_empty)
                 {
                     return Ok(metadata);
                 }
-                wt_ops::commands::_destroy::reconcile_removals(&context, &metadata.0).await?;
+                wt_ops::commands::_destroy::reconcile_removals(&context, &metadata).await?;
                 context.database.read(read).await
             }
         }
@@ -517,7 +515,7 @@ fn compose(
     let data = git
         .data()
         .zip(metadata.data())
-        .map(|(git, metadata)| Arc::new(inventory::board(config, git, &metadata.0, &metadata.1)));
+        .map(|(git, metadata)| Arc::new(inventory::board(config, git, metadata)));
     git.derive(data).with_input(&metadata).with_state(state)
 }
 
@@ -542,7 +540,7 @@ mod tests {
             .unwrap();
         git_publisher.publish_live(facts.clone(), Stamp::now());
         let mut state = serde_json::json!({"slugs":{}});
-        metadata_publisher.publish_live((state.clone(), BTreeSet::new()), Stamp::now());
+        metadata_publisher.publish_live(state.clone(), Stamp::now());
         let source = project(
             &scope,
             fixture.ctx.config.clone(),
@@ -559,7 +557,7 @@ mod tests {
         .unwrap();
         git_publisher.set_state(SourceState::Refreshing);
         state["slugs"]["one"] = serde_json::json!({"manualTitle":"Edited during refresh"});
-        metadata_publisher.publish_live((state.clone(), BTreeSet::new()), Stamp::now());
+        metadata_publisher.publish_live(state.clone(), Stamp::now());
         tokio::time::timeout(
             Duration::from_secs(2),
             updates.wait_for(|s| {
@@ -577,7 +575,7 @@ mod tests {
         );
         git_publisher.set_state(SourceState::Failed("fixture Git failure".into()));
         state["slugs"]["one"]["manualTitle"] = "Edited after failure".into();
-        metadata_publisher.publish_live((state, BTreeSet::new()), Stamp::now());
+        metadata_publisher.publish_live(state, Stamp::now());
         tokio::time::timeout(
             Duration::from_secs(2),
             updates.wait_for(|s| {
@@ -665,10 +663,7 @@ mod tests {
         let scope = TaskScope::new();
         let (git, _git_publisher) = leaf_channel(&scope, git_spec(&fixture.ctx));
         let (metadata, metadata_publisher) = leaf_channel(&scope, metadata_spec());
-        metadata_publisher.publish_live(
-            (serde_json::json!({"slugs":{}}), BTreeSet::new()),
-            Stamp::now(),
-        );
+        metadata_publisher.publish_live(serde_json::json!({"slugs":{}}), Stamp::now());
         let source = project(
             &scope,
             fixture.ctx.config.clone(),
@@ -1393,7 +1388,7 @@ mod tests {
         .unwrap()
         .clone();
         let meta = local.git.snapshot().domains()[&Domain::Git].clone();
-        let published: BTreeSet<String> = meta
+        let published: std::collections::BTreeSet<String> = meta
             .keyed()
             .expect("the Git leaf stamps its rows")
             .keys()
@@ -1477,7 +1472,7 @@ mod tests {
                 .unwrap()
                 .clone();
             assert_eq!(
-                confirming.data().unwrap().0["attentionSeenTs"],
+                confirming.data().unwrap()["attentionSeenTs"],
                 write,
                 "a read that started after the write returned did not show it"
             );
@@ -1511,7 +1506,7 @@ mod tests {
             updates.wait_for(|snapshot| fresh(snapshot, &asked)),
         )
         .await
-        .map(|read| read.unwrap().data().unwrap().0["attentionSeenTs"].clone());
+        .map(|read| read.unwrap().data().unwrap()["attentionSeenTs"].clone());
         held.store(false, std::sync::atomic::Ordering::SeqCst);
         stuck.await.unwrap().unwrap();
         assert_eq!(

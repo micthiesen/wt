@@ -1541,7 +1541,6 @@ mod tests {
                     slug,
                     format!("b/{slug}"),
                     format!("/w/{slug}"),
-                    "",
                 ),
                 is_main: false,
                 head_sha: None,

@@ -127,7 +127,7 @@ fn a_version_one_database_gains_the_log_and_still_opens_for_an_older_build() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(versions, 2);
+    assert_eq!(versions, crate::store::MIGRATIONS.len() as i64);
 }
 
 #[test]

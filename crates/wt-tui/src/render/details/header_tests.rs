@@ -354,17 +354,6 @@ pub(super) fn section_rows() -> Vec<BoardRow> {
     ]
 }
 
-pub(super) fn archived_rows() -> Vec<BoardRow> {
-    section_rows()
-        .into_iter()
-        .take(4)
-        .map(|mut row| {
-            row.archived = true;
-            row
-        })
-        .collect()
-}
-
 /// The pane as drawn with only `section` on the board, its folded
 /// header selected; `width` and `height` are the pane's own.
 pub(super) fn header_pane(
@@ -457,10 +446,9 @@ pub(super) fn header_pane_full(
 #[ignore = "prints renders for review"]
 fn print_header_renders() {
     type Rows = fn() -> Vec<BoardRow>;
-    let kinds: [(&str, &str, Rows); 4] = [
+    let kinds: [(&str, &str, Rows); 3] = [
         (crate::LANDED_SECTION, crate::LANDED_TITLE, landed_rows),
         ("To Merge", "To Merge", section_rows),
-        (ARCHIVED_SECTION, "Archived", archived_rows),
         (crate::model::INBOX_SECTION, "Inbox", section_rows),
     ];
     let sizes = [
@@ -785,7 +773,7 @@ fn v_shows_each_rows_note_beneath_it_at_full_width() {
         assert!(line.width() <= 60, "{line}");
     }
     assert!(lines.last().unwrap().contains("V hide notes"), "{text}");
-    // A row with nothing to add adds nothing: one line each in Archived's
+    // A row with nothing to add adds nothing: one line each for the
     // ready rows, the ask beneath the needs-human row.
     let mixed = inner(&expanded_pane(
         "To Merge",
@@ -934,10 +922,9 @@ fn v_toggles_per_cursor_stop_and_says_when_there_is_nothing() {
 #[test]
 fn tiny_panes_draw_without_panicking() {
     type Rows = fn() -> Vec<BoardRow>;
-    let kinds: [(&str, &str, Rows); 3] = [
+    let kinds: [(&str, &str, Rows); 2] = [
         (crate::LANDED_SECTION, crate::LANDED_TITLE, landed_rows),
         ("To Merge", "To Merge", section_rows),
-        (ARCHIVED_SECTION, "Archived", archived_rows),
     ];
     for (key, title, rows) in kinds {
         for width in 0..=14u16 {

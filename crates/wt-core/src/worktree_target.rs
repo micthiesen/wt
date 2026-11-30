@@ -26,7 +26,6 @@ pub struct WorktreeTarget {
     slug: String,
     pub branch: String,
     pub path: String,
-    pub stage: String,
     location: WorktreeLocation,
 }
 
@@ -38,7 +37,6 @@ struct RawWorktreeTarget {
     slug: String,
     branch: String,
     path: String,
-    stage: String,
     location: WorktreeLocation,
 }
 
@@ -65,7 +63,6 @@ impl<'de> Deserialize<'de> for WorktreeTarget {
             slug: raw.slug,
             branch: raw.branch,
             path: raw.path,
-            stage: raw.stage,
             location: raw.location,
         })
     }
@@ -87,7 +84,6 @@ pub fn local_worktree_target(
     slug: impl Into<String>,
     branch: impl Into<String>,
     path: impl Into<String>,
-    stage: impl Into<String>,
 ) -> WorktreeTarget {
     let slug = slug.into();
     WorktreeTarget {
@@ -95,7 +91,6 @@ pub fn local_worktree_target(
         slug,
         branch: branch.into(),
         path: path.into(),
-        stage: stage.into(),
         location: WorktreeLocation::Local,
     }
 }
@@ -104,7 +99,6 @@ pub fn remote_worktree_target(
     slug: impl Into<String>,
     branch: impl Into<String>,
     path: impl Into<String>,
-    stage: impl Into<String>,
     endpoint: RemoteEndpoint,
 ) -> WorktreeTarget {
     let slug = slug.into();
@@ -116,7 +110,6 @@ pub fn remote_worktree_target(
         slug,
         branch: branch.into(),
         path: path.into(),
-        stage: stage.into(),
         location: WorktreeLocation::Remote { endpoint },
     }
 }
@@ -131,7 +124,7 @@ mod removal_tests {
 
     #[test]
     fn only_an_unfailed_record_for_this_checkout_is_a_removal_in_progress() {
-        let target = local_worktree_target("one", "feature/one", "/w/one", "stage-one");
+        let target = local_worktree_target("one", "feature/one", "/w/one");
         let state = |path: &str, error: serde_json::Value| serde_json::json!({"removals": {"one": {"path": path, "branch": "feature/one", "error": error}}});
         assert!(removal_in_progress(
             &state("/w/one", serde_json::Value::Null),
@@ -199,28 +192,12 @@ mod tests {
 
     #[test]
     fn local_and_remote_targets_share_metadata_and_keep_distinct_identity() {
-        let local = local_worktree_target("same", "team/same", "/work/same", "team-same");
-        let a = remote_worktree_target(
-            "same",
-            "team/same",
-            "/work/same",
-            "team-same",
-            endpoint("builder-a"),
-        );
-        let b = remote_worktree_target(
-            "same",
-            "team/same",
-            "/work/same",
-            "team-same",
-            endpoint("builder-b"),
-        );
+        let local = local_worktree_target("same", "team/same", "/work/same");
+        let a = remote_worktree_target("same", "team/same", "/work/same", endpoint("builder-a"));
+        let b = remote_worktree_target("same", "team/same", "/work/same", endpoint("builder-b"));
         assert_eq!(
-            (
-                local.branch.as_str(),
-                local.path.as_str(),
-                local.stage.as_str()
-            ),
-            (a.branch.as_str(), a.path.as_str(), a.stage.as_str())
+            (local.branch.as_str(), local.path.as_str()),
+            (a.branch.as_str(), a.path.as_str())
         );
         assert!(!is_remote_worktree_target(&local));
         assert!(is_remote_worktree_target(&a));
@@ -239,13 +216,8 @@ mod tests {
 
     #[test]
     fn target_serialization_round_trips_but_rejects_mismatched_identity() {
-        let target = remote_worktree_target(
-            "same",
-            "team/same",
-            "/work/same",
-            "team-same",
-            endpoint("builder-a"),
-        );
+        let target =
+            remote_worktree_target("same", "team/same", "/work/same", endpoint("builder-a"));
         let encoded = serde_json::to_value(&target).unwrap();
         assert_eq!(
             serde_json::from_value::<WorktreeTarget>(encoded.clone()).unwrap(),
@@ -253,9 +225,9 @@ mod tests {
         );
 
         for invalid in [
-            serde_json::json!({"ref":{"kind":"remote","host":"builder-b","slug":"same"}, "slug":"same", "branch":"b", "path":"p", "stage":"s", "location":{"kind":"remote","endpoint":{"host":"builder-a","label":"a","wtPath":"wt"}}}),
-            serde_json::json!({"ref":{"kind":"remote","host":"builder-a","slug":"other"}, "slug":"same", "branch":"b", "path":"p", "stage":"s", "location":{"kind":"remote","endpoint":{"host":"builder-a","label":"a","wtPath":"wt"}}}),
-            serde_json::json!({"ref":{"kind":"remote","host":"builder-a","slug":"same"}, "slug":"same", "branch":"b", "path":"p", "stage":"s", "location":{"kind":"local"}}),
+            serde_json::json!({"ref":{"kind":"remote","host":"builder-b","slug":"same"}, "slug":"same", "branch":"b", "path":"p", "location":{"kind":"remote","endpoint":{"host":"builder-a","label":"a","wtPath":"wt"}}}),
+            serde_json::json!({"ref":{"kind":"remote","host":"builder-a","slug":"other"}, "slug":"same", "branch":"b", "path":"p", "location":{"kind":"remote","endpoint":{"host":"builder-a","label":"a","wtPath":"wt"}}}),
+            serde_json::json!({"ref":{"kind":"remote","host":"builder-a","slug":"same"}, "slug":"same", "branch":"b", "path":"p", "location":{"kind":"local"}}),
         ] {
             assert!(serde_json::from_value::<WorktreeTarget>(invalid).is_err());
         }

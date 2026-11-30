@@ -68,15 +68,6 @@ pub enum UiAction {
     OpenLink {
         url: String,
     },
-    OpenPrLink {
-        url: String,
-        linear: bool,
-    },
-    /// Open a pull request URL at the configured `[github].pr_target`.
-    /// Used where the UI has only the URL, such as a requested review.
-    OpenPrDefault {
-        url: String,
-    },
     /// Open a special slot's checkout (`O` = main clone, slot palette `z`)
     /// in the editor. Always on this machine.
     OpenSlotEditor {
@@ -241,13 +232,6 @@ pub enum UiAction {
     },
     CleanupTargets {
         targets: Vec<CleanupTarget>,
-    },
-    ToggleArchive {
-        key: String,
-        /// Whether the board showed the row archived. A mismatch with the
-        /// stored marker refuses the toggle instead of flipping it back.
-        #[serde(default)]
-        seen: Option<Seen<bool>>,
     },
     PrepareStatus {
         key: String,
@@ -429,7 +413,7 @@ pub enum UrlKind {
     PullRequest,
     Issue,
     PrimaryIssue,
-    StageOrDev,
+    DevServer,
     /// The change guide recorded with `wt guide`.
     Guide,
 }

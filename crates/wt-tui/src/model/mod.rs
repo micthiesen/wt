@@ -29,18 +29,18 @@ use wt_runtime::SourceState;
 
 use crate::UiAction;
 
-pub(crate) use board::{ARCHIVED_SECTION, INBOX_SECTION, REMOVING_SECTION};
+pub(crate) use board::INBOX_SECTION;
 pub use board::{
     ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,
     AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
     DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE,
-    LandingKind, LiveSlotView, LocalStamp, LogView, MergeQueueView, OWED_BLOCK_PREFIX,
-    OWED_SECTIONS_OPTION, OtherPrView, OwedBlock, OwedView, PerfGroupView, PerfProcessView,
-    PerfTone, PerfView, PrCommentView, PrPresentation, PreparedDetailGroup, RemovalView,
-    RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView, ReviewRequestRow, ReviewState,
-    ReviewerPool, SectionRollup, SessionMenuEntry, SessionView, SuggestedReviewerView,
-    TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth,
-    WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
+    LandingKind, LiveSlotView, LocalStamp, LogView, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView,
+    OwedBlock, OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView,
+    PrPresentation, PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot,
+    ReviewBotView, ReviewRequestRow, ReviewState, ReviewerPool, SectionRollup, SessionMenuEntry,
+    SessionView, SuggestedReviewerView, TerminalSlotView, TitleSource, UsageItem, WatchActionKind,
+    WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount,
+    owed_block_refusal,
 };
 pub(crate) use input::REMOVAL_IN_PROGRESS;
 pub use interaction::{
@@ -212,7 +212,6 @@ pub struct Model {
     /// The failure of an earlier request, said while another was in flight
     /// and kept beside that request's feedback until the user acts again.
     pub(crate) earlier_failure: Option<String>,
-    pub(crate) pr_chord: Option<(std::time::Instant, String, bool)>,
     pub help: bool,
     pub(crate) help_scroll: usize,
     /// Furthest useful help scroll for the last drawn frame, published by
@@ -326,7 +325,6 @@ impl Default for Model {
             begun: Default::default(),
             begun_actions: Default::default(),
             earlier_failure: None,
-            pr_chord: None,
             help: false,
             help_scroll: 0,
             help_max_scroll: 0,

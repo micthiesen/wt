@@ -86,9 +86,9 @@ pub async fn set(
         )));
     }
     {
-        let (state, archived) = ctx
+        let state = ctx
             .database
-            .call(|store| Ok((store.read_wt_state()?, store.read_archived_keys()?)))
+            .call(|store| Ok(store.read_wt_state()?))
             .await?;
         let records = fresh
             .iter()
@@ -100,22 +100,22 @@ pub async fn set(
                     state["slugs"][other_slug]["baseBranch"].as_str(),
                     other.is_main,
                     other.detached,
-                    archived.contains(&wt_core::worktree_target_key(&other.target)),
+                    !state["removals"][wt_core::worktree_target_key(&other.target)].is_null(),
                 )
             })
             .collect::<Vec<_>>();
         let candidates = records
             .iter()
-            .map(|&(branch, slug, base, is_main, detached, is_archived)| {
-                wt_core::ForkBaseCandidate {
+            .map(
+                |&(branch, slug, base, is_main, detached, removing)| wt_core::ForkBaseCandidate {
                     slug,
                     branch,
                     base,
                     is_main,
                     detached,
-                    archived: is_archived,
-                }
-            })
+                    removing,
+                },
+            )
             .collect::<Vec<_>>();
         let chooser = wt_core::ForkBaseChooser {
             slug: &slug,
@@ -350,27 +350,65 @@ mod tests {
     #[tokio::test]
     async fn worktree_branches_must_be_eligible_fork_bases() {
         let fixture = CommandFixture::new().await.unwrap();
-        // An archived sibling is never offered, so it is never accepted.
-        let two = fixture
-            .ctx
-            .repository
-            .inventory(&fixture.ctx.cancellation)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|row| row.target.slug() == "two")
-            .unwrap();
-        let archived = wt_core::worktree_target_key(&two.target);
-        fixture
-            .ctx
-            .database
-            .call(move |store| Ok(store.set_archived(&archived, true)?))
+        // A row stacked on the chooser is never offered, so it is never
+        // accepted: it would close a cycle.
+        set(&fixture.ctx, "two", Some("feature/one".into()), None)
             .await
             .unwrap();
         let error = set(&fixture.ctx, "one", Some("feature/two".into()), None)
             .await
             .unwrap_err();
         assert!(!wt_app_core::host_errors::error_reply(&error).stale);
+        assert!(
+            error
+                .to_string()
+                .contains("not an eligible fork base for one"),
+            "{error:#}"
+        );
+        fixture.close().await.unwrap();
+    }
+
+    /// The host applies the picker's rule: a worktree being removed is no
+    /// new base, unless it already is the recorded one.
+    #[tokio::test]
+    async fn a_worktree_being_removed_is_refused_as_a_new_fork_base() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        set(ctx, "one", Some("feature/two".into()), None)
+            .await
+            .unwrap();
+        let two = ctx
+            .repository
+            .inventory(&ctx.cancellation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.target.slug() == "two")
+            .unwrap();
+        let key = wt_core::worktree_target_key(&two.target);
+        let (path, branch) = (two.target.path.clone(), two.target.branch.clone());
+        assert!(
+            ctx.database
+                .call(move |store| Ok(store.begin_removal_of(&key, "job", &path, &branch, false)?))
+                .await
+                .unwrap()
+        );
+
+        // Kept as the recorded base.
+        set(
+            ctx,
+            "one",
+            Some("feature/two".into()),
+            Some(Some("feature/two".into())),
+        )
+        .await
+        .unwrap();
+        set(ctx, "one", None, Some(Some("feature/two".into())))
+            .await
+            .unwrap();
+        let error = set(ctx, "one", Some("feature/two".into()), Some(None))
+            .await
+            .unwrap_err();
         assert!(
             error
                 .to_string()

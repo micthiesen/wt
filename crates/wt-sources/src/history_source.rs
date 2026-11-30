@@ -1319,7 +1319,7 @@ mod tests {
         let metadata_value = fixture
             .ctx
             .database
-            .call(|store| Ok((store.read_wt_state()?, store.read_archived_keys()?)))
+            .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
         let scope = TaskScope::new();

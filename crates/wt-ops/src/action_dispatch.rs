@@ -500,8 +500,7 @@ pub async fn prepare_dispatch(
         ),
         _ => None,
     };
-    let (slug, cwd, branch, stage, worktree_ref, action_key) = if let Some(snapshot) = &row_snapshot
-    {
+    let (slug, cwd, branch, worktree_ref, action_key) = if let Some(snapshot) = &row_snapshot {
         let target = &snapshot.target;
         if matches!(target.location(), wt_core::WorktreeLocation::Remote { .. }) {
             bail!(
@@ -512,7 +511,6 @@ pub async fn prepare_dispatch(
             target.slug().to_owned(),
             PathBuf::from(&target.path),
             target.branch.clone(),
-            target.stage.clone(),
             Some(target.reference().clone()),
             wt_core::worktree_action_key(target),
         )
@@ -523,7 +521,6 @@ pub async fn prepare_dispatch(
         (
             slug.clone(),
             context.config.paths.main_clone.clone(),
-            String::new(),
             String::new(),
             None,
             slug,
@@ -547,15 +544,6 @@ pub async fn prepare_dispatch(
     );
     let pr_number = pr.map(|pr| pr.number.to_string());
     let board_row = board.and_then(|board| board.rows.iter().find(|row| row.slug == slug));
-    let deployed = if let Some(snapshot) = &row_snapshot {
-        let path = PathBuf::from(&snapshot.target.path);
-        let prefix = context.config.stage.prefix.clone();
-        tokio::task::spawn_blocking(move || stage_deployed(&path, &prefix))
-            .await
-            .context("inspect local deployment facts")?
-    } else {
-        false
-    };
     let row = action_row(
         &context.config,
         &slug,
@@ -563,7 +551,6 @@ pub async fn prepare_dispatch(
         board_row.and_then(|row| row.issue_id.clone()),
         pr_observation,
         pr_number,
-        deployed,
     );
     let issue_id = row.issue_id.as_deref().unwrap_or_default().to_owned();
     // A slot whose harness is pinned renders its prompt for that harness.
@@ -588,7 +575,6 @@ pub async fn prepare_dispatch(
         base_branch,
         branch,
         issue_id,
-        stage,
         skill_prefix: skill_prefix(primary).into(),
         arg,
         shell: std::env::var("SHELL").ok(),
@@ -601,15 +587,6 @@ pub async fn prepare_dispatch(
         context: action,
         inventory,
     })
-}
-
-/// Whether a stage of the configured namespace is deployed from a checkout,
-/// as its files say. Reads the checkout: call it off the async threads.
-pub fn stage_deployed(path: &std::path::Path, prefix: &str) -> bool {
-    matches!(
-        wt_sst::observe_local_deployment(path, prefix),
-        wt_sst::DeploymentObservation::Deployed { .. }
-    )
 }
 
 /// What a confirmed GitHub read says about a branch's pull request. Without
@@ -644,7 +621,6 @@ pub fn action_row(
     board_issue_id: Option<String>,
     pr: ActionPrObservation,
     pr_number: Option<String>,
-    deployed: bool,
 ) -> ActionRow {
     let issue_override = state_entry
         .and_then(|entry| entry.get("issueId"))
@@ -661,7 +637,6 @@ pub fn action_row(
             .and_then(|issue| issue.prefix.clone()),
         pr,
         pr_number,
-        deployed,
     };
     // The rendered board's issue id is a presentation value; persisted explicit
     // empty string remains an explicit clear and takes precedence.
@@ -735,7 +710,6 @@ pub async fn dispatch_prepared(
         action_context.cwd = context.config.paths.main_clone.clone();
         action_context.worktree_ref = None;
         action_context.branch.clear();
-        action_context.stage.clear();
         action_context.issue_id.clear();
         action_context.row = ActionRow::default();
     }
@@ -1101,7 +1075,6 @@ fn resolve_slot(
     String,
     PathBuf,
     String,
-    String,
     Option<wt_core::WorktreeRef>,
     String,
 )> {
@@ -1126,14 +1099,7 @@ fn resolve_slot(
     if !path.is_dir() {
         bail!("action slot {slug:?} is unavailable at {}", path.display());
     }
-    Ok((
-        slug.into(),
-        path,
-        String::new(),
-        String::new(),
-        None,
-        slug.into(),
-    ))
+    Ok((slug.into(), path, String::new(), None, slug.into()))
 }
 
 fn slot_slug(target: SessionTarget) -> &'static str {

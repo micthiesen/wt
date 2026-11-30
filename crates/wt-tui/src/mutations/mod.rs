@@ -12,10 +12,7 @@ mod tests;
 use wt_core::Domain;
 use wt_runtime::{Deadlines, Mutation, Target};
 
-use crate::{
-    Board, BoardRow, BoardSection, UiReply,
-    model::{ARCHIVED_SECTION, INBOX_SECTION},
-};
+use crate::{Board, BoardRow, BoardSection, UiReply, model::INBOX_SECTION};
 
 pub use effect::Effect;
 pub use github::GithubChange;
@@ -281,7 +278,6 @@ fn section_index(board: &mut Board, key: &str, title: &str) -> usize {
     board.sections.push(BoardSection {
         key: key.into(),
         title: title.into(),
-        folded: key == ARCHIVED_SECTION,
         ..Default::default()
     });
     board.sections.len() - 1
@@ -311,4 +307,3 @@ fn place(board: &mut Board, index: usize, key: &str, title: &str) {
 }
 
 const INBOX_TITLE: &str = "Inbox";
-const ARCHIVED_TITLE: &str = "Archived";

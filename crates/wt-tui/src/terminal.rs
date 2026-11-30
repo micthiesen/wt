@@ -1434,33 +1434,33 @@ mod request_channel_tests {
 
     #[test]
     fn an_earlier_requests_refusal_is_said_while_a_later_request_is_pending() {
-        let archive = UiAction::ToggleArchive {
-            key: "a".into(),
-            seen: None,
+        let earlier = UiAction::FoldSection {
+            key: "other".into(),
+            folded: true,
         };
         let fold = UiAction::FoldSection {
             key: "inbox".into(),
             folded: true,
         };
         let mut model = Model::default();
-        model.begin_action(1, &archive);
+        model.begin_action(1, &earlier);
         model.begin_action(2, &fold);
         drop(model.reply(crate::UiReply {
             operation_id: Some(1),
-            ..crate::UiReply::stale("row is already archived")
+            ..crate::UiReply::stale("section is already folded")
         }));
         assert_eq!(
             model.toast,
-            Some(("row is already archived".into(), ToastTone::Failed))
+            Some(("section is already folded".into(), ToastTone::Failed))
         );
         // Its success would not interrupt the request the user now waits on.
         let mut model = Model::default();
-        model.begin_action(1, &archive);
+        model.begin_action(1, &earlier);
         model.begin_action(2, &fold);
         model.toast = Some(("working…".into(), ToastTone::Info));
         drop(model.reply(crate::UiReply {
             operation_id: Some(1),
-            ..crate::UiReply::message("Archived")
+            ..crate::UiReply::message("Folded")
         }));
         assert_eq!(model.toast, Some(("working…".into(), ToastTone::Info)));
     }

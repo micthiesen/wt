@@ -186,7 +186,6 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut lifecycle_errors = std::collections::BTreeMap::new();
         let mut lifecycle_retry = LifecycleRetry::default();
         let mut production_tip = ProductionTip::default();
-        let mut requirements_board_revision = None;
         let mut latest_error: Option<String> = None;
         // Whether `facts` reflects the current inputs. A failed preparation
         // keeps the last facts for cancelling pending fires, never for ticks.
@@ -345,7 +344,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             let lanes_ready = *git.state() == SourceState::Ready
                 && *metadata.state() == SourceState::Ready;
             let metadata_key = metadata_facts_key(confirmed_metadata.as_deref());
-            let watches_await_production = confirmed_metadata.as_deref().is_some_and(|(state, _)| {
+            let watches_await_production = confirmed_metadata.as_deref().is_some_and(|state| {
                 wt_ops::lifecycle_ops::watch_wants(state).values().any(|wants| wants.production)
                     || wt_ops::lifecycle_ops::check_wants(state).values().any(|wants| wants.production)
             });
@@ -434,7 +433,6 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     discoveries: confirmed_sessions.as_ref(),
                     inventory: confirmed_inventory.as_ref(),
                     activity: activity.data().map(|activity| &**activity),
-                    board: base_board.data().map(|board| &**board),
                     last_edit_at_ms: &pass_edits,
                     rules: &context.config.automations,
                     lifecycle: &lifecycle_cache,
@@ -514,9 +512,8 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 crate::github_source::keep_fresh(&sources.github);
             }
             let undecided = queued.iter().any(|fire| !facts.requirements.contains_key(&fire_identity(fire)));
-            if undecided || requirements_board_revision != Some(base_board.revision()) {
-                automation_facts::refresh_requirements(&context, facts, base_board.data().map(|board| &**board), &queued);
-                requirements_board_revision = Some(base_board.revision());
+            if undecided {
+                automation_facts::refresh_requirements(&context, facts, &queued);
             }
             facts.context.now_ms = now_ms();
             facts.context.github_fresh = fresh_github.is_some();
@@ -525,7 +522,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 .and_then(|github| github.age())
                 .map(|age| facts.context.now_ms.saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX)));
             facts.context.watches.clear();
-            if let Some((state, _)) = confirmed_metadata.as_deref() {
+            if let Some(state) = confirmed_metadata.as_deref() {
                 let watches = wt_store::stored_watches(state);
                 let now = facts.context.now_ms;
                 let revision = metadata.revision();
@@ -1591,7 +1588,7 @@ fn merged_edits(
 }
 
 fn metadata_facts_key(metadata: Option<&crate::local_source::Metadata>) -> serde_json::Value {
-    let Some((state, archived)) = metadata else {
+    let Some(state) = metadata else {
         return serde_json::Value::Null;
     };
     let mut slugs = serde_json::Map::new();
@@ -1625,7 +1622,8 @@ fn metadata_facts_key(metadata: Option<&crate::local_source::Metadata>) -> serde
         .collect::<Vec<_>>();
     serde_json::json!({
         "slugs": slugs,
-        "archived": archived,
+        // Which rows are being removed, which automations skip.
+        "removals": state["removals"].as_object().map(|removals| removals.keys().collect::<Vec<_>>()),
         "pausedStacks": state["pausedStacks"],
         "automationsPaused": state["automationsPaused"],
         "branchTips": state["branchTips"],
@@ -1640,7 +1638,7 @@ fn metadata_facts_key(metadata: Option<&crate::local_source::Metadata>) -> serde
 }
 
 fn lifecycle_metadata_key(metadata: Option<&crate::local_source::Metadata>) -> serde_json::Value {
-    let Some((state, _)) = metadata else {
+    let Some(state) = metadata else {
         return serde_json::Value::Null;
     };
     let mut slugs = serde_json::Map::new();
@@ -2348,7 +2346,7 @@ mod tests {
             (leaf, publisher)
         }
         let (git, _git) = leaf(&scope, Domain::Git, snapshots);
-        let (metadata, _metadata) = leaf(&scope, Domain::Metadata, (state, BTreeSet::new()));
+        let (metadata, _metadata) = leaf(&scope, Domain::Metadata, state);
         let (github, _github) = leaf(&scope, Domain::Github, wt_github::GithubData::default());
         let (sessions, _sessions) = leaf(&scope, Domain::Sessions, SessionDiscoveries::default());
         let (inventory, _inventory) = leaf(&scope, Domain::Sessions, SessionInventory::default());

@@ -50,9 +50,7 @@ pub async fn open(context: &AppContext, path: &Path) -> Result<()> {
 
 pub async fn open_url(context: &AppContext, url: &str) -> Result<()> {
     anyhow::ensure!(
-        url.starts_with("https://")
-            || url.starts_with("http://")
-            || url.starts_with("linear://review/"),
+        url.starts_with("https://") || url.starts_with("http://"),
         "refusing to open a URL with an unsupported scheme"
     );
     hide_terminal(context).await;

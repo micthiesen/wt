@@ -361,7 +361,7 @@ pub fn start(
                 publisher.set_state(git_snapshot.state().clone());
                 continue;
             };
-            let Some((state, _)) = metadata_snapshot.data().map(Arc::as_ref) else {
+            let Some(state) = metadata_snapshot.data().map(Arc::as_ref) else {
                 publisher.set_state(metadata_snapshot.state().clone());
                 continue;
             };
@@ -735,7 +735,7 @@ fn current_identities(
     github: &SourceSnapshot<GithubData>,
     configured_base: &str,
 ) -> HashMap<String, FactIdentity> {
-    let (Some(rows), Some((state, _))) = (git.data(), metadata.data().map(Arc::as_ref)) else {
+    let (Some(rows), Some(state)) = (git.data(), metadata.data().map(Arc::as_ref)) else {
         return HashMap::new();
     };
     // Without GitHub data the facts were computed with no PR, as here.
@@ -2042,7 +2042,7 @@ mod tests {
     fn linked(slug: &str) -> WorktreeSnapshot {
         WorktreeSnapshot {
             worktree: wt_vcs::WorktreeRecord {
-                target: wt_core::local_worktree_target(slug, slug, format!("/repo/{slug}"), ""),
+                target: wt_core::local_worktree_target(slug, slug, format!("/repo/{slug}")),
                 is_main: false,
                 head_sha: Some("head".into()),
                 detached: false,
@@ -2064,7 +2064,7 @@ mod tests {
         let git =
             SourceSnapshot::test_live(Some(vec![linked("alpha")]), SourceState::Ready, Domain::Git);
         let metadata = SourceSnapshot::test_live(
-            Some((serde_json::json!({}), Default::default())),
+            Some(serde_json::json!({})),
             SourceState::Ready,
             Domain::Metadata,
         );
@@ -2369,7 +2369,7 @@ mod tests {
             Domain::Git,
         ));
         metadata_pub.publish(SourceSnapshot::test_live(
-            Some((serde_json::json!({"slugs": {}}), Default::default())),
+            Some(serde_json::json!({"slugs": {}})),
             SourceState::Ready,
             Domain::Metadata,
         ));

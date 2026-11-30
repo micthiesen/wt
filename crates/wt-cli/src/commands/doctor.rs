@@ -194,7 +194,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
 struct LocalChecks {
     working_tree: Check,
     sync: Sync,
-    /// Dependencies, the operation lock, the stage pin and automation runs.
+    /// Dependencies, the operation lock and automation runs.
     checkout: Vec<Check>,
     /// The checks a row with a branch gets: `gh merge base` and `merged`.
     branch: Vec<Check>,
@@ -355,9 +355,6 @@ async fn local_checks(
         }
     }
     checkout.push(lock);
-    if ctx.config.sst.is_some() {
-        checkout.extend(check_stage(ctx, &path, slug));
-    }
     let mut branch = Vec::new();
     if has_branch {
         let expected = state["slugs"][slug]["baseBranch"]
@@ -800,57 +797,6 @@ fn check(name: &str, status: CheckStatus, message: String) -> Check {
     }
 }
 
-fn check_stage(ctx: &AppContext, worktree: &Path, slug: &str) -> Vec<Check> {
-    let path = worktree.join(".sst/stage");
-    let actual = match std::fs::read_to_string(&path) {
-        Ok(value) => value.trim().to_owned(),
-        Err(_) => {
-            return vec![
-                check(
-                    "sst stage",
-                    CheckStatus::Warn,
-                    "no readable .sst/stage pin".into(),
-                ),
-                check("sst deploy", CheckStatus::Info, "not deployed".into()),
-            ];
-        }
-    };
-    let pattern = regex::RegexBuilder::new(&ctx.config.branch.id_pattern)
-        .case_insensitive(true)
-        .build()
-        .ok();
-    let expected = wt_core::stage_name(slug, &ctx.config.stage.prefix, pattern.as_ref());
-    let stage_check = check(
-        "sst stage",
-        if actual == expected {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Warn
-        },
-        if actual == expected {
-            format!("pinned to {actual}")
-        } else {
-            format!("pinned to {actual}; expected {expected}")
-        },
-    );
-    let safe = !ctx.config.stage.prefix.is_empty() && actual.starts_with(&ctx.config.stage.prefix);
-    let outputs = worktree.join(".sst/outputs.json");
-    let deployed =
-        safe && std::fs::read_to_string(outputs).is_ok_and(|contents| contents.contains(&actual));
-    vec![
-        stage_check,
-        check(
-            "sst deploy",
-            CheckStatus::Info,
-            if deployed {
-                "deployed (outputs reference pinned stage)".into()
-            } else {
-                "not deployed".into()
-            },
-        ),
-    ]
-}
-
 /// An explicit target, else the linked worktree containing cwd, else every
 /// linked worktree. The main clone is never a diagnosis subject.
 fn select_rows(
@@ -924,7 +870,6 @@ fn common_cache_root_line(root: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     use wt_app_core::test_support::CommandFixture;
 
     #[test]
@@ -981,31 +926,6 @@ mod tests {
         );
         assert!(lines[1].starts_with("info 1 file(s) from before the native rewrite (2 KB)"));
         assert!(old.iter().all(|path| path.exists()));
-        fixture.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn sst_health_reports_owned_pins_and_outputs_as_deployed() {
-        let fixture = CommandFixture::new().await.unwrap();
-        let worktree = fixture.ctx.cwd.as_path();
-        let slug = "one";
-        let digest = Sha256::digest(slug.as_bytes());
-        let stage = format!("stage-{}", &format!("{digest:x}")[..10]);
-        std::fs::create_dir_all(worktree.join(".sst")).unwrap();
-        std::fs::write(worktree.join(".sst/stage"), &stage).unwrap();
-        std::fs::write(
-            worktree.join(".sst/outputs.json"),
-            format!("{{\"url\":\"https://{stage}.example.test\"}}"),
-        )
-        .unwrap();
-        let checks = check_stage(&fixture.ctx, worktree, slug);
-        assert!(matches!(checks[0].status, CheckStatus::Ok));
-        assert!(checks[1].message.starts_with("deployed"));
-        std::fs::write(worktree.join(".sst/outputs.json"), "{}").unwrap();
-        assert_eq!(
-            check_stage(&fixture.ctx, worktree, slug)[1].message,
-            "not deployed"
-        );
         fixture.close().await.unwrap();
     }
 

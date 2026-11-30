@@ -1707,6 +1707,52 @@ pub fn unavailable_source_message() -> &'static str {
 mod tests {
     use super::*;
 
+    /// The default diff starts at the merge base: a commit trunk gained after
+    /// the branch forked is not part of the branch's diff.
+    #[test]
+    fn default_diff_command_diffs_from_the_merge_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir.path())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "fork"]);
+        let fork = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "mine"]);
+        git(&["checkout", "-q", "trunk"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "trunk moved"]);
+        git(&["checkout", "-q", "feature"]);
+        let template = wt_config::DiffConfig::default().command.replacen(
+            "revdiff --vim-motion --compact",
+            "echo",
+            1,
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &resolve_diff_command(&template, "trunk")])
+            .current_dir(dir.path())
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), fork);
+    }
+
     #[test]
     fn only_the_wt_special_session_is_pinned_and_unset_keeps_live_selection() {
         let mut config = wt_config::HarnessConfig::default();

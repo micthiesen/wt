@@ -505,7 +505,7 @@ def check_active_action_survives_remote_runtime_upgrade(
                 "prefix = 'fixture'",
                 "base = 'main'",
                 "",
-                "[remote]",
+                "[[remotes]]",
                 "host = 'fixture-host'",
                 "label = 'Fixture worker'",
                 f"wt_path = {toml_string(str(binary))}",

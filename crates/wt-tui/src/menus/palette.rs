@@ -97,7 +97,6 @@ pub enum ActionDelivery {
 pub enum ActionRequirement {
     Pr,
     PrReady,
-    Deployed,
     IssueTracker,
 }
 
@@ -107,8 +106,6 @@ pub enum ActionRequirement {
 #[serde(default)]
 pub struct ActionFacts {
     pub pr: PrFact,
-    /// A stage of the configured namespace is deployed from the checkout.
-    pub deployed: bool,
     /// The row has an issue id the configured tracker accepts.
     pub tracker_id: bool,
     /// The tracked action running in the checkout, which the palette offers
@@ -192,7 +189,6 @@ pub enum Blocker {
     NoPr,
     PrDraft,
     PrNotOpen,
-    NotDeployed,
     NoTrackerId,
 }
 
@@ -207,7 +203,6 @@ impl Blocker {
                 Some(Some(Domain::Github))
             }
             Self::NoTrackerId => Some(Some(Domain::Metadata)),
-            Self::NotDeployed => Some(None),
         }
     }
 
@@ -218,7 +213,6 @@ impl Blocker {
             Self::NoPr => "no PR",
             Self::PrDraft => "PR is draft",
             Self::PrNotOpen => "PR not open",
-            Self::NotDeployed => "no stage deployed",
             Self::NoTrackerId => "no tracker id (set one with `#`)",
         }
     }
@@ -264,7 +258,6 @@ pub fn blocker(
                 PrFact::Present { open: false, .. } => Some(Blocker::PrNotOpen),
                 PrFact::Present { .. } => None,
             },
-            ActionRequirement::Deployed => (!facts.deployed).then_some(Blocker::NotDeployed),
             ActionRequirement::IssueTracker => (!facts.tracker_id).then_some(Blocker::NoTrackerId),
         })
 }
@@ -702,7 +695,7 @@ pub(crate) mod tests {
                 ActionEntry {
                     group: Some("stage".into()),
                     shell: true,
-                    requires: vec![ActionRequirement::Deployed],
+                    requires: vec![ActionRequirement::IssueTracker],
                     ..entry("teardown", "Tear down stage")
                 },
                 ActionEntry {
@@ -860,7 +853,10 @@ pub(crate) mod tests {
             detail(&options, "ask-review"),
             "(GitHub data is not confirmed)"
         );
-        assert_eq!(detail(&options, "teardown"), "(no stage deployed)");
+        assert_eq!(
+            detail(&options, "teardown"),
+            "(no tracker id (set one with `#`))"
+        );
         assert_eq!(
             detail(&options, "sync-issue"),
             "(no tracker id (set one with `#`))"
@@ -882,7 +878,6 @@ pub(crate) mod tests {
                 open: true,
                 draft: true,
             },
-            deployed: true,
             tracker_id: true,
             active_run: None,
         };

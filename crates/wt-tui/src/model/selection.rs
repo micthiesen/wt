@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{ARCHIVED_SECTION, Board, BoardRow, BoardSection, INBOX_SECTION, InputResult, Model};
+use super::{Board, BoardRow, BoardSection, INBOX_SECTION, InputResult, Model};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ItemId {
@@ -101,11 +101,10 @@ impl Model {
         let left_section = previous_key.is_some()
             && owed_block.is_none()
             && previous_section.as_deref().is_some_and(|old| {
-                old != ARCHIVED_SECTION
-                    // A named section that is gone was renamed or deleted:
-                    // the row did not leave it, so the cursor stays on the row.
-                    && (old.starts_with('\0')
-                        || self.board.sections.iter().any(|section| section.key == old))
+                // A named section that is gone was renamed or deleted:
+                // the row did not leave it, so the cursor stays on the row.
+                (old.starts_with('\0')
+                    || self.board.sections.iter().any(|section| section.key == old))
                     && !self.board.sections.iter().any(|section| {
                         section.key == old
                             && section.rows.iter().any(|&index| {
@@ -248,15 +247,31 @@ impl Model {
     pub(crate) fn creation_placement(&self) -> Option<crate::CreatePlacement> {
         let section = self.selected_section()?;
         // Nothing is filed in a block wt derives.
-        if section.key == super::ARCHIVED_SECTION
-            || section.key == super::REMOVING_SECTION
-            || section.owed_block()
-        {
+        if section.owed_block() {
             return None;
         }
+        // A row being removed is no anchor: it is about to leave. The new
+        // row follows the nearest row above it that stays.
+        let after = self.actionable_row().and_then(|row| {
+            if row.removal.is_none() {
+                return Some(row.key.clone());
+            }
+            let at = section.rows.iter().position(|&index| {
+                self.board
+                    .rows
+                    .get(index)
+                    .is_some_and(|other| other.key == row.key)
+            })?;
+            section.rows[..at]
+                .iter()
+                .rev()
+                .filter_map(|&index| self.board.rows.get(index))
+                .find(|other| other.removal.is_none())
+                .map(|other| other.key.clone())
+        });
         Some(crate::CreatePlacement {
             section: (section.key != super::INBOX_SECTION).then(|| section.key.clone()),
-            after: self.actionable_row().map(|row| row.key.clone()),
+            after,
         })
     }
 
@@ -296,24 +311,13 @@ impl Model {
     /// stop; a folded section collapses to one selectable header, and an empty
     /// named section is one stop, its rule; an empty derived group
     /// (`BoardSection::drawn`) is not drawn at all. Requested reviews
-    /// sit between the active board and the archived block.
+    /// follow the sections.
     pub(crate) fn rebuild_items(&mut self) {
         self.items.clear();
         if self.board.sections.is_empty() {
             self.items
                 .extend((0..self.board.rows.len()).map(VisualItem::Row));
         }
-        let (archived, active): (Vec<_>, Vec<_>) = self
-            .board
-            .sections
-            .iter()
-            .enumerate()
-            .partition(|(_, section)| {
-                matches!(
-                    section.key.as_str(),
-                    ARCHIVED_SECTION | super::REMOVING_SECTION
-                )
-            });
         let push_section = |items: &mut Vec<VisualItem>,
                             (index, section): (usize, &BoardSection)| {
             let rows: Vec<_> = section
@@ -336,7 +340,7 @@ impl Model {
             }
         };
         let mut items = Vec::new();
-        for entry in active {
+        for entry in self.board.sections.iter().enumerate() {
             push_section(&mut items, entry);
         }
         if !self.board.review_requests.is_empty() {
@@ -345,9 +349,6 @@ impl Model {
             } else {
                 items.extend((0..self.board.review_requests.len()).map(VisualItem::ReviewRequest));
             }
-        }
-        for entry in archived {
-            push_section(&mut items, entry);
         }
         self.items.extend(items);
     }

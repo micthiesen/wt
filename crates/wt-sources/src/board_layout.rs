@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use wt_config::UiSort;
 use wt_core::{
     ChainMember, SpineMember, build_display_stack_index, parse_work_status, spine_layout,
     work_record_rank,
@@ -43,16 +42,13 @@ fn apply_creation_positions(rows: &mut Vec<usize>, positions: &[(usize, Option<u
 }
 
 pub const INBOX: &str = "\0inbox";
-pub const REMOVING: &str = "\0removing";
-pub const ARCHIVED: &str = "\0archived";
 
-/// Whether `[ui] owed_sections` draws a row in the Landed block instead of
-/// its stored section: only a local row on the board whose own work has
-/// landed, whose only remaining meaning is what it owes. False before the
-/// owed overlay has prepared the row.
-fn in_landed_block(board: &Board, row: &BoardRow) -> bool {
-    board.display.owed_sections
-        && row.host.is_none()
+/// Whether a row is drawn in the Landed block instead of its stored
+/// section: only a local row on the board whose own work has landed, whose
+/// only remaining meaning is what it owes. False before the owed overlay
+/// has prepared the row.
+fn in_landed_block(row: &BoardRow) -> bool {
+    row.host.is_none()
         && !row.is_main
         && !row.pending_creation
         && ((row.git.landed_on.is_some() && row.owed_block.is_some())
@@ -88,11 +84,11 @@ fn landed_at_ms(board: &Board, row: &BoardRow) -> (u64, u64) {
     })
 }
 
-/// Lay the board out from the stored placement. With
-/// `board.display.owed_sections`, landed rows are drawn in the one Landed
-/// block, oldest landing first; nothing stored is read differently or
-/// written, so the option can be turned off again.
-pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
+/// Lay the board out from the stored placement. Landed rows are drawn in the
+/// one Landed block, oldest landing first; their stored section is neither
+/// read differently nor written. A row being removed stays where it is
+/// drawn, and says so itself.
+pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
     let members = board
         .rows
         .iter()
@@ -132,23 +128,10 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
         .rows
         .iter()
         .map(|row| {
-            let section = state["slugs"][&row.key]["section"]
+            state["slugs"][&row.key]["section"]
                 .as_str()
-                .filter(|name| !name.is_empty());
-            // With the Landed block a row being removed stays where it is
-            // drawn and says so itself; no section appears for it and goes.
-            if row.removal.is_some() && !board.display.owed_sections {
-                REMOVING.to_owned()
-            } else if row
-                .removal
-                .as_ref()
-                // A removal archives its row while it runs.
-                .map_or(row.archived, |removal| removal.was_archived)
-            {
-                ARCHIVED.to_owned()
-            } else {
-                section.map_or_else(|| INBOX.to_owned(), str::to_owned)
-            }
+                .filter(|name| !name.is_empty())
+                .map_or_else(|| INBOX.to_owned(), str::to_owned)
         })
         .collect();
     for (index, row) in board.rows.iter_mut().enumerate() {
@@ -180,7 +163,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
         .iter()
         .zip(stored_keys)
         .map(|(row, stored)| {
-            if stored != REMOVING && stored != ARCHIVED && in_landed_block(board, row) {
+            if in_landed_block(row) {
                 LANDED_SECTION.to_owned()
             } else {
                 stored
@@ -239,20 +222,16 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
     let unit = |index: usize| {
         let anchor = anchor_of(index);
         let slug = board.rows[anchor].key.as_str();
-        let status = if sort == UiSort::Status {
-            board
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|&(member, _)| {
-                    section_keys[member] == section_keys[index] && anchor_of(member) == anchor
-                })
-                .map(|(_, row)| rank(&row.key))
-                .min()
-                .unwrap_or(99)
-        } else {
-            0
-        };
+        let status = board
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|&(member, _)| {
+                section_keys[member] == section_keys[index] && anchor_of(member) == anchor
+            })
+            .map(|(_, row)| rank(&row.key))
+            .min()
+            .unwrap_or(99);
         // An unordered row sorts before ordered ones, as in the TS sorter;
         // the first reorder writes explicit orders for the whole bucket.
         let order = state["slugs"][slug]["order"]
@@ -313,8 +292,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
                 let started = members_by_unit[root].iter().any(|&member| {
                     parse_work_status(&state["slugs"][&board.rows[member].key]["work"]).is_some()
                 });
-                entry.get("creationAfter").is_some()
-                    && !(entry["order"].is_number() || (sort == UiSort::Status && started))
+                entry.get("creationAfter").is_some() && !(entry["order"].is_number() || started)
             })
             .collect();
         // Where a row that is not drawn here would be: behind the last unit
@@ -352,8 +330,8 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
             stored.is_object() && filed == key.as_str()
         };
         // What each anchored unit is drawn behind. The row it was created
-        // after may no longer be drawn here. Archived, landed, being removed
-        // or removed, it is still filed here; filed elsewhere or forgotten,
+        // after may no longer be drawn here. Landed, being removed or
+        // removed, it is still filed here; filed elsewhere or forgotten,
         // the store kept where it was (`creationSlot`). Such a row stands
         // in as a unit of no rows, where it would be drawn, so that the
         // units that followed it, and the ones that follow those, keep
@@ -414,9 +392,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
                     let name = gone["unitIdentity"].as_str().unwrap_or(key);
                     // A remote row's status is its host's to know: gone from
                     // there, it is not known here.
-                    let status = if sort != UiSort::Status {
-                        Some(0)
-                    } else if gone.get("work").is_none()
+                    let status = if gone.get("work").is_none()
                         && wt_core::is_remote_worktree_ledger_key(key)
                     {
                         None
@@ -425,7 +401,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
                     };
                     let anchored = gone.get("creationAfter").is_some()
                         && !gone["order"].is_number()
-                        && !(sort == UiSort::Status && work.is_some());
+                        && work.is_none();
                     if new && anchored {
                         let status = status.unwrap_or(work_record_rank(None));
                         unresolved.push((follows, gone, (status, name)));
@@ -491,13 +467,9 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
         .collect();
     board.sections.sort_by(|a, b| {
         let position = |section: &BoardSection| {
-            if section.key == ARCHIVED {
-                usize::MAX
-            } else if section.key == REMOVING {
-                usize::MAX - 1
-            } else if section.key == LANDED_SECTION {
+            if section.key == LANDED_SECTION {
                 // After every stored section and the Inbox.
-                usize::MAX - 2
+                usize::MAX
             } else {
                 order
                     .iter()
@@ -561,8 +533,6 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str, sort: UiSort) {
 fn section_title(key: &str) -> String {
     match key {
         INBOX => "Inbox".to_owned(),
-        ARCHIVED => "Archived".to_owned(),
-        REMOVING => "Removing".to_owned(),
         LANDED_SECTION => wt_tui::LANDED_TITLE.to_owned(),
         _ => wt_core::sanitize_terminal_text(key),
     }
@@ -633,15 +603,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        prepare(&mut board, &state, "main", UiSort::Status);
+        prepare(&mut board, &state, "main");
         assert_eq!(keys(&board), "root,child,new,other");
         state["slugs"]["new"]["work"] = json!({"state":"todo","at":"now"});
-        prepare(&mut board, &state, "main", UiSort::Status);
-        assert_eq!(keys(&board), "root,child,other,new");
-        prepare(&mut board, &state, "main", UiSort::Manual);
-        assert_eq!(keys(&board), "root,child,new,other");
-        state["slugs"]["new"]["order"] = json!(3);
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(keys(&board), "root,child,other,new");
     }
 
@@ -662,7 +627,7 @@ mod tests {
             "new-root":{"section":"Batch","order":null,"creationAfter":"anchor"},
             "new-child":{"section":"Batch","baseBranch":"new-root","order":null,"creationAfter":"new-root"}
         }});
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         let section = board
             .sections
             .iter()
@@ -675,7 +640,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(keys, ["anchor", "new-root", "new-child", "other"]);
         state["slugs"]["new-child"]["work"] = json!({"state":"working","at":"now"});
-        prepare(&mut board, &state, "main", UiSort::Status);
+        prepare(&mut board, &state, "main");
         let section = board
             .sections
             .iter()
@@ -717,7 +682,7 @@ mod tests {
             "other": {"section": "Batch", "order": 0},
             "split": {"baseBranch": "root"}
         }, "sectionsOrder": [INBOX, "Batch"], "foldedSections": ["Batch"]});
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         let batch = board
             .sections
             .iter()
@@ -738,7 +703,7 @@ mod tests {
         assert_eq!(board.rows[3].split_parent_section.as_deref(), Some("Batch"));
         assert_eq!(board.rows[0].split_parent_section, None);
         board.rows[1].title = "Renamed to sort first".into();
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(
             board
                 .sections
@@ -813,10 +778,8 @@ mod tests {
     }
 
     #[test]
-    fn owed_sections_show_landed_rows_by_what_they_owe_and_leave_the_stored_layout() {
+    fn landed_rows_are_drawn_by_what_they_owe_and_leave_the_stored_layout() {
         use wt_core::{OwedPhase, VerifyStage};
-        let mut archived = owing("archived", OwedPhase::Due, None);
-        archived.archived = true;
         let mut remote = owing("remote", OwedPhase::Due, None);
         remote.key = wt_core::remote_worktree_ledger_key("builder", "remote");
         remote.host = Some("builder".into());
@@ -842,7 +805,6 @@ mod tests {
                 owing("due", OwedPhase::Due, Some(VerifyStage::Staging)),
                 scheduled("later", 2_000),
                 scheduled("sooner", 1_000),
-                archived,
                 remote,
                 removing,
                 unprepared,
@@ -857,8 +819,6 @@ mod tests {
         }, "sectionsOrder": ["Batch", "Verify in Staging", "Empty"],
            "foldedSections": [LANDED_SECTION]});
         let before = state.clone();
-        prepare(&mut board, &state, "main", UiSort::Manual);
-        let stored = layout(&board);
         let keys = |shown: &[(String, String, Vec<String>, bool)]| -> Vec<(String, Vec<String>)> {
             shown
                 .iter()
@@ -876,32 +836,11 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(
-            keys(&stored),
-            named(&[
-                ("Batch", &["open", "done", "due"]),
-                ("Verify in Staging", &["wait-staging"]),
-                ("Empty", &[]),
-                (
-                    "Inbox",
-                    &[
-                        "@remote/builder/remote",
-                        "later",
-                        "sooner",
-                        "unprepared",
-                        "wait-other",
-                        "wait-prod"
-                    ]
-                ),
-                ("Removing", &["removing"]),
-                ("Archived", &["archived"]),
-            ])
-        );
-        // On: only landed local rows on the board move, into the one Landed
+        // Only landed local rows on the board move, into the one Landed
         // block after the stored sections and the Inbox. With no landing
-        // time known they are drawn by slug.
-        board.display.owed_sections = true;
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        // time known they are drawn by slug. A row being removed stays where
+        // it was drawn.
+        prepare(&mut board, &state, "main");
         let shown = layout(&board);
         assert_eq!(
             keys(&shown),
@@ -923,7 +862,6 @@ mod tests {
                         "wait-staging"
                     ]
                 ),
-                ("Archived", &["archived"]),
             ])
         );
         let landed = shown.iter().find(|section| section.1 == "Landed").unwrap();
@@ -943,17 +881,13 @@ mod tests {
         assert_eq!(board.section_members("Verify in Staging").len(), 1);
         let due = board.rows.iter().find(|row| row.key == "due").unwrap();
         assert_eq!(due.filed_in.as_deref(), Some("Batch"));
-        // Nothing was written, the manual sections are still what a move
-        // may target, and off again is the layout it was.
+        // Nothing was written, and the manual sections are still what a move
+        // may target.
         assert_eq!(state, before);
         assert_eq!(board.section_order, ["Batch", "Verify in Staging", "Empty"]);
-        board.display.owed_sections = false;
-        prepare(&mut board, &state, "main", UiSort::Manual);
-        assert_eq!(layout(&board), stored);
         // No landed row, no block.
-        board.display.owed_sections = true;
         board.rows.retain(|row| row.key == "open");
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(
             keys(&layout(&board)),
             named(&[
@@ -993,7 +927,6 @@ mod tests {
             ],
             ..Board::default()
         };
-        board.display.owed_sections = true;
         board.row_history = [
             ("newest", vec![landing(4_000, LandedOn::Base)]),
             ("a-tied", vec![landing(3_000, LandedOn::Base)]),
@@ -1023,7 +956,7 @@ mod tests {
                 .map(|&index| board.rows[index].key.clone())
                 .collect()
         };
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         let order = [
             "created",
             "oldest",
@@ -1048,13 +981,13 @@ mod tests {
                 item.due_at_ms = Some(index as u64);
             }
         }
-        prepare(&mut board, &state, "main", UiSort::Status);
+        prepare(&mut board, &state, "main");
         assert_eq!(drawn(&board), order);
         // A new landing appends at the bottom.
         let mut fresh = owing("a-fresh", OwedPhase::Due, None);
         fresh.git.last_commit_ms = Some(5_000);
         board.rows.insert(0, fresh);
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         let mut appended = vec![
             "created",
             "oldest",
@@ -1090,7 +1023,6 @@ mod tests {
                 .collect(),
             ..Board::default()
         };
-        board.display.owed_sections = true;
         let landing = |seen: u64, landed_at_ms: Option<u64>| {
             vec![WorktreeEvent {
                 at_ms: seen,
@@ -1117,7 +1049,7 @@ mod tests {
                 .collect()
         };
         let state = json!({"slugs": {}});
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(drawn(&board), merged.map(|(slug, _)| slug));
         // A later refresh, and a later landing in production, move nothing.
         board
@@ -1132,7 +1064,7 @@ mod tests {
                     landed_at_ms: Some(500),
                 },
             });
-        prepare(&mut board, &state, "main", UiSort::Status);
+        prepare(&mut board, &state, "main");
         assert_eq!(drawn(&board), merged.map(|(slug, _)| slug));
         // Old events have no merge time: the time seen orders them among
         // the rest, and then the slug, as before.
@@ -1141,7 +1073,7 @@ mod tests {
                 .row_history
                 .insert(slug.to_owned(), landing(3_500, None));
         }
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(
             drawn(&board),
             [
@@ -1155,7 +1087,7 @@ mod tests {
         board
             .row_history
             .insert("a-sixth".to_owned(), landing(SEEN, Some(6_000)));
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(drawn(&board)[4..], ["b-fifth", "a-sixth"]);
     }
 
@@ -1185,7 +1117,7 @@ mod tests {
             rows: vec![row("grandchild"), row("child"), row("head"), row("other")],
             ..Board::default()
         };
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         // Unlanded: one stack, sorted as a unit at its head's position.
         assert_eq!(
             section_rows(&board, "Batch"),
@@ -1195,7 +1127,7 @@ mod tests {
         // Landed: the head sorts by its own order with no rail; its
         // children are a stack of their own, at their own position.
         board.rows[2].git.landed_on = Some(wt_tui::LandingKind::Base);
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(
             section_rows(&board, "Batch"),
             ["child", "grandchild", "other", "head"]
@@ -1205,10 +1137,9 @@ mod tests {
         assert_eq!(board.rows[0].stack_prefix, "└");
         assert_eq!(board.rows[1].split_parent_section, None);
         // With the Landed block, only the landed head leaves the section.
-        board.display.owed_sections = true;
         board.rows[2].owed_phase = Some(wt_core::OwedPhase::Done);
         board.rows[2].owed_block = Some(wt_tui::OwedBlock::Done);
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        prepare(&mut board, &state, "main");
         assert_eq!(
             section_rows(&board, "Batch"),
             ["child", "grandchild", "other"]
@@ -1217,18 +1148,15 @@ mod tests {
     }
 
     #[test]
-    fn archived_rows_are_separate_and_a_trunk_fork_is_not_a_stack() {
-        let mut archived = row("old");
-        archived.archived = true;
+    fn a_trunk_fork_is_not_a_stack() {
         let mut board = Board {
-            rows: vec![archived, row("new")],
+            rows: vec![row("old"), row("new")],
             ..Board::default()
         };
         prepare(
             &mut board,
             &json!({"slugs":{"new":{"baseBranch":"main"}}}),
             "main",
-            UiSort::Status,
         );
         assert_eq!(
             board
@@ -1236,64 +1164,26 @@ mod tests {
                 .iter()
                 .map(|section| section.key.as_str())
                 .collect::<Vec<_>>(),
-            [INBOX, ARCHIVED]
+            [INBOX]
         );
-        assert_eq!(board.sections[0].rows, [1]);
-        assert_eq!(board.sections[1].rows, [0]);
+        assert!(board.rows.iter().all(|row| row.stack_parent.is_none()));
     }
 
+    /// There is no Removing section: a row being removed stays where it was
+    /// drawn, also once the removal has deleted its checkout, which takes
+    /// its Git facts with it. A failed removal stays there too.
     #[test]
-    fn removals_follow_manual_sections_and_precede_archived() {
-        let mut removing = row("removing");
-        removing.archived = true;
-        removing.removal = Some(wt_tui::RemovalView::default());
-        let mut failed = row("failed");
-        failed.removal = Some(wt_tui::RemovalView {
-            error: Some("denied".into()),
-            ..Default::default()
-        });
-        let mut archived = row("archived");
-        archived.archived = true;
-        let mut board = Board {
-            rows: vec![row("active"), removing, failed, archived],
-            ..Board::default()
-        };
-        let state = json!({"slugs": {"removing": {"section": "Batch"}}, "sectionsOrder": [ARCHIVED, REMOVING, "Batch"]});
-        prepare(&mut board, &state, "main", UiSort::Status);
-        let keys: Vec<_> = board
-            .sections
-            .iter()
-            .map(|section| section.key.as_str())
-            .collect();
-        assert_eq!(keys, ["Batch", INBOX, REMOVING, ARCHIVED]);
-        assert_eq!(board.sections[2].rows, [2, 1]);
-        assert!(!board.sections[2].folded);
-    }
-
-    /// With the Landed block there is no Removing section: a row being
-    /// removed stays where it was drawn, also once the removal has archived
-    /// it and deleted its checkout, which takes its Git facts with it.
-    #[test]
-    fn with_the_landed_block_a_row_being_removed_stays_where_it_was_drawn() {
+    fn a_row_being_removed_stays_where_it_was_drawn() {
         // Landed when the removal began; the checkout is gone already.
         let mut gone = row("gone");
-        gone.archived = true;
         gone.removal = Some(wt_tui::RemovalView {
             checkout_absent: true,
             landed: true,
             ..Default::default()
         });
-        // Not landed, filed in a section; the removal archived it.
+        // Not landed, filed in a section.
         let mut filed = row("filed");
-        filed.archived = true;
         filed.removal = Some(wt_tui::RemovalView::default());
-        // Archived before its removal.
-        let mut old = row("old");
-        old.archived = true;
-        old.removal = Some(wt_tui::RemovalView {
-            was_archived: true,
-            ..Default::default()
-        });
         let mut failed = row("failed");
         failed.removal = Some(wt_tui::RemovalView {
             error: Some("denied".into()),
@@ -1302,16 +1192,20 @@ mod tests {
         let mut board = Board {
             rows: vec![
                 gone,
+                row("first"),
                 filed,
-                old,
+                row("last"),
                 failed,
                 owing("kept", wt_core::OwedPhase::Done, None),
             ],
             ..Board::default()
         };
-        board.display.owed_sections = true;
-        let state = json!({"slugs": {"filed": {"section": "Batch"}}, "sectionsOrder": ["Batch"]});
-        prepare(&mut board, &state, "main", UiSort::Manual);
+        let state = json!({"slugs": {
+            "first": {"section": "Batch", "order": 1},
+            "filed": {"section": "Batch", "order": 2},
+            "last": {"section": "Batch", "order": 3},
+        }, "sectionsOrder": ["Batch"]});
+        prepare(&mut board, &state, "main");
         let shown: Vec<(String, Vec<String>)> = layout(&board)
             .into_iter()
             .map(|(_, title, rows, _)| (title, rows))
@@ -1325,10 +1219,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                named("Batch", &["filed"]),
+                named("Batch", &["first", "filed", "last"]),
                 named("Inbox", &["failed"]),
                 named("Landed", &["gone", "kept"]),
-                named("Archived", &["old"]),
             ]
         );
     }

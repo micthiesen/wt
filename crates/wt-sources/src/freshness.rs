@@ -49,9 +49,6 @@ const HOT_TICK: Duration = Duration::from_millis(125);
 /// How many steps the rolling backstop takes through the fleet per
 /// `BACKSTOP`.
 const BACKSTOP_STEPS: u32 = 20;
-/// A checkout nobody is working in (archived) is doubted this many times
-/// less often.
-const BACKSTOP_IDLE_FACTOR: u32 = 5;
 /// The least spacing between reads of every checkout caused by changes that
 /// cannot be routed. A burst of them is one doubt, not a sweep each.
 const UNROUTED_PACE: Duration = Duration::from_secs(5);
@@ -1163,7 +1160,7 @@ impl Router {
     /// (edits deep in a working tree), so a row a change was just routed to
     /// has nothing more to gain from it yet. A step reads a twentieth of the
     /// fleet, or more when that would leave the due rows waiting.
-    fn backstop(&self, idle: &BTreeSet<String>, now: std::time::Instant) -> Vec<String> {
+    fn backstop(&self, now: std::time::Instant) -> Vec<String> {
         let Ok(layout) = self.layout.read() else {
             return Vec::new();
         };
@@ -1175,12 +1172,7 @@ impl Router {
         for row in &layout.rows {
             // A row seen for the first time has just been read.
             let last = *asked.entry(row.key.clone()).or_insert(now);
-            let period = if idle.contains(&row.key) {
-                BACKSTOP * BACKSTOP_IDLE_FACTOR
-            } else {
-                BACKSTOP
-            };
-            if now.duration_since(last) >= period {
+            if now.duration_since(last) >= BACKSTOP {
                 due.push((last, row.key.clone()));
             }
         }
@@ -1530,8 +1522,6 @@ fn start_with_notifications(
         backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut backstop_step = tokio::time::interval(BACKSTOP / BACKSTOP_STEPS);
         backstop_step.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Checkouts nobody is working in, doubted less often.
-        let mut idle = BTreeSet::<String>::new();
         let mut scans_open = true;
         let mut scan_slow = false;
         let mut liveness = LivenessWriter::new(coverage.host_facts.clone());
@@ -1624,10 +1614,6 @@ fn start_with_notifications(
                                 .map(|row| (PathBuf::from(&row.path), row.key.clone()))
                                 .collect();
                         }
-                        idle = board.rows.iter()
-                            .filter(|row| row.host.is_none() && row.archived)
-                            .map(|row| row.key.clone())
-                            .collect();
                         let live_keys: BTreeSet<_> = board.rows.iter().map(|row| row.key.as_str()).collect();
                         latest_edits.retain(|slug, _| live_keys.contains(slug.as_str()));
                     }
@@ -1680,7 +1666,7 @@ fn start_with_notifications(
                         continue;
                     };
                     let state = metadata.snapshot();
-                    let state = state.data().map(|metadata| &metadata.0);
+                    let state = state.data().map(|metadata| metadata.as_ref());
                     let named = Stamp::now();
                     let mut records: Vec<WorktreeRecord> = inputs
                         .iter()
@@ -1838,7 +1824,7 @@ fn start_with_notifications(
                 // forty statuses in one burst every minute cost seconds of
                 // every core with nobody asking.
                 _ = backstop_step.tick() => {
-                    let due = router.backstop(&idle, std::time::Instant::now());
+                    let due = router.backstop(std::time::Instant::now());
                     if !due.is_empty() {
                         git.request_rows(Request::Recheck, due);
                     }
@@ -2254,7 +2240,7 @@ fn watch_inputs(
     git: &wt_runtime::SourceSnapshot<Vec<WorktreeSnapshot>>,
     metadata: &wt_runtime::SourceSnapshot<crate::local_source::Metadata>,
 ) -> Vec<WorktreeRecord> {
-    let state = metadata.data().map(|metadata| &metadata.0);
+    let state = metadata.data().map(|metadata| metadata.as_ref());
     git.data()
         .into_iter()
         .flat_map(|rows| rows.iter())
@@ -3165,7 +3151,7 @@ mod tests {
                 policy: RefreshPolicy::default(),
             },
         );
-        metadata_publisher.publish_live((serde_json::json!({}), BTreeSet::new()), Stamp::now());
+        metadata_publisher.publish_live(serde_json::json!({}), Stamp::now());
         let (board, _board_publisher) = wt_runtime::derived_channel(&scope, "test-board");
         let probe = WatchProbe::default();
         let _edits = start_with_notifications(
@@ -3194,12 +3180,9 @@ mod tests {
 
         // An accepted removal drops its checkout before any file disappears.
         metadata_publisher.publish_live(
-            (
-                serde_json::json!({"removals": {"one": {
-                    "path": one.to_string_lossy(), "branch": "feature/one", "error": null
-                }}}),
-                BTreeSet::new(),
-            ),
+            serde_json::json!({"removals": {"one": {
+                "path": one.to_string_lossy(), "branch": "feature/one", "error": null
+            }}}),
             Stamp::now(),
         );
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -4032,11 +4015,10 @@ mod tests {
         *router.layout.write().unwrap() = Layout {
             rows: ["a", "b", "c", "d", "e", "f"].map(row).to_vec(),
         };
-        let none = BTreeSet::new();
         let start = std::time::Instant::now();
         // Rows seen for the first time have just been read.
-        assert!(router.backstop(&none, start).is_empty());
-        assert!(router.backstop(&none, start + BACKSTOP / 2).is_empty());
+        assert!(router.backstop(start).is_empty());
+        assert!(router.backstop(start + BACKSTOP / 2).is_empty());
         // A change routed to a row is a read of it; the backstop has nothing
         // to add for a period.
         router.invalidate(&["/wt/c/src/lib.rs".into()]);
@@ -4048,25 +4030,16 @@ mod tests {
         // oldest first, more than the usual one a step while that many
         // wait, so the last of them is not left a further period.
         let due = start + BACKSTOP;
-        assert_eq!(router.backstop(&none, due), ["a", "b"]);
-        assert_eq!(router.backstop(&none, due), ["d"]);
-        assert_eq!(router.backstop(&none, due), ["e"]);
-        assert_eq!(router.backstop(&none, due), ["f"]);
-        assert!(router.backstop(&none, due).is_empty());
-        assert_eq!(router.backstop(&none, due + Duration::from_secs(1)), ["c"]);
-        // A checkout nobody is working in waits several periods.
-        let idle = BTreeSet::from(["a".to_owned()]);
+        assert_eq!(router.backstop(due), ["a", "b"]);
+        assert_eq!(router.backstop(due), ["d"]);
+        assert_eq!(router.backstop(due), ["e"]);
+        assert_eq!(router.backstop(due), ["f"]);
+        assert!(router.backstop(due).is_empty());
+        assert_eq!(router.backstop(due + Duration::from_secs(1)), ["c"]);
         let later = due + BACKSTOP;
-        assert_eq!(router.backstop(&idle, later), ["b"]);
-        assert_eq!(router.backstop(&idle, later), ["d"]);
-        assert_eq!(router.backstop(&idle, later), ["e"]);
-        assert_eq!(router.backstop(&idle, later), ["f"]);
-        assert!(router.backstop(&idle, later).is_empty());
-        let idle_due = due + BACKSTOP * BACKSTOP_IDLE_FACTOR;
-        assert_eq!(router.backstop(&idle, idle_due)[0], "a");
         // A row that left the fleet is forgotten.
         router.layout.write().unwrap().rows.truncate(1);
-        router.backstop(&none, later);
+        router.backstop(later);
         assert_eq!(router.asked.lock().unwrap().len(), 1);
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }

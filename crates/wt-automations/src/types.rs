@@ -11,7 +11,9 @@ use wt_core::{
 pub struct AutomationRow {
     pub slug: String,
     pub branch: String,
-    pub archived: bool,
+    /// A removal of this worktree has begun (or failed): it is on its way
+    /// out, so nothing is started on it.
+    pub removing: bool,
     pub busy: bool,
     pub created_at: Option<String>,
     pub local_merged: Option<bool>,

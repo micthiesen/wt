@@ -6,7 +6,7 @@ use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use wt_runtime::{SourceSnapshot, SourceState};
 
 use super::render;
-use crate::model::{ARCHIVED_SECTION, InputResult};
+use crate::model::InputResult;
 use crate::{Board, BoardRow, BoardSection, Model, ReviewRequestRow, theme};
 
 const INBOX: &str = "\0inbox";
@@ -27,13 +27,10 @@ fn board(spec: &[(&str, bool, Vec<String>)], reviews: usize) -> Board {
     for (key, folded, keys) in spec {
         let start = rows.len();
         for k in keys {
-            let mut r = row(k);
-            r.archived = *key == ARCHIVED_SECTION;
-            rows.push(r);
+            rows.push(row(k));
         }
         let title = match *key {
             INBOX => "Inbox".to_owned(),
-            ARCHIVED_SECTION => "Archived".to_owned(),
             crate::LANDED_SECTION => crate::LANDED_TITLE.to_owned(),
             other => other.to_owned(),
         };
@@ -70,7 +67,7 @@ fn big() -> Vec<(&'static str, bool, Vec<String>)> {
         ("Three", true, keys("c", 5)),
         (INBOX, false, keys("i", 3)),
         (crate::LANDED_SECTION, true, keys("l", 8)),
-        (ARCHIVED_SECTION, true, keys("z", 4)),
+        ("Zed", true, keys("z", 4)),
     ]
 }
 
@@ -314,7 +311,7 @@ fn an_acting_key_returns_a_scrolled_viewport_to_the_cursor() {
     // Scrolling another pane is not acting on the row.
     ctrl(&mut m, 'j');
     assert!(!cursor_visible(&mut m, 12));
-    assert!(matches!(ch(&mut m, 'a'), InputResult::Action(_)));
+    assert!(matches!(ch(&mut m, 'o'), InputResult::Action(_)));
     assert!(cursor_visible(&mut m, 12));
 }
 
@@ -354,11 +351,12 @@ fn section_jumps_visit_the_reviews_and_stop_at_the_start_of_the_current_block() 
     assert_eq!(trail[0], "b0");
     assert_eq!(trail[2], "i0");
     assert!(trail[3].contains("Landed"), "{trail:?}");
-    assert!(trail[4].contains("ReviewRequest(0)"), "{trail:?}");
-    assert!(trail[5].contains("Archived"), "{trail:?}");
+    assert!(trail[4].contains("Zed"), "{trail:?}");
+    assert!(trail[5].contains("ReviewRequest(0)"), "{trail:?}");
     assert_eq!(trail[6], trail[5]);
     ctrl(&mut m, 'u');
-    assert!(sel(&m).contains("ReviewRequest(0)"));
+    assert!(sel(&m).contains("Zed"), "{}", sel(&m));
+    ctrl(&mut m, 'd');
     ch(&mut m, 'j');
     ctrl(&mut m, 'u');
     assert!(sel(&m).contains("ReviewRequest(0)"));

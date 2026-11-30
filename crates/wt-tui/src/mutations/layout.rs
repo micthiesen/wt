@@ -1,21 +1,16 @@
-//! Where rows sit on the board: archive, sections, folding, and the
+//! Where rows sit on the board: sections, folding, and the
 //! attention feed's seen mark. All of it is durable wt metadata.
 use serde::{Deserialize, Serialize};
 use wt_core::Domain;
 use wt_runtime::Target;
 
 use super::{
-    ARCHIVED_SECTION, ARCHIVED_TITLE, Family, INBOX_SECTION, INBOX_TITLE, find_section, place,
-    row_section, target_index, target_row,
+    Family, INBOX_SECTION, INBOX_TITLE, find_section, place, row_section, target_index, target_row,
 };
-use crate::model::REMOVING_SECTION;
 use crate::{Board, BoardSection};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutChange {
-    Archive {
-        archived: bool,
-    },
     MoveSection {
         section: Option<String>,
     },
@@ -91,7 +86,6 @@ impl Family for LayoutChange {
     fn field(&self) -> String {
         match self {
             Self::Creation { .. } => "creation-position".into(),
-            Self::Archive { .. } => "archive".into(),
             Self::MoveSection { .. } => "section".into(),
             Self::FoldSection { section, .. } => format!("fold:{section}"),
             Self::RenameSection { old, .. } => format!("rename:{old}"),
@@ -137,8 +131,6 @@ impl Family for LayoutChange {
     fn label(&self) -> String {
         match self {
             Self::Creation { .. } => "placing new worktree".into(),
-            Self::Archive { archived: true } => "archiving".into(),
-            Self::Archive { archived: false } => "restoring".into(),
             Self::MoveSection { section } => {
                 format!("moving to {}", section.as_deref().unwrap_or(INBOX_TITLE))
             }
@@ -163,30 +155,6 @@ impl Family for LayoutChange {
             Self::Creation { placement } => {
                 if let Some(index) = target_index(board, target) {
                     place_creation(board, index, placement);
-                }
-            }
-            Self::Archive { archived } => {
-                if let Some(index) = target_index(board, target) {
-                    board.rows[index].archived = *archived;
-                    if *archived {
-                        place(board, index, ARCHIVED_SECTION, ARCHIVED_TITLE);
-                    } else if row_section(board, index)
-                        .is_some_and(|section| board.sections[section].key == ARCHIVED_SECTION)
-                    {
-                        // A restored row returns to the Inbox, unless it has
-                        // landed and `[ui] owed_sections` draws it in the
-                        // Landed block.
-                        let row = &board.rows[index];
-                        if board.display.owed_sections
-                            && row.host.is_none()
-                            && row.git.landed_on.is_some()
-                            && row.owed_block.is_some()
-                        {
-                            place(board, index, crate::LANDED_SECTION, crate::LANDED_TITLE);
-                        } else {
-                            place(board, index, INBOX_SECTION, INBOX_TITLE);
-                        }
-                    }
                 }
             }
             Self::MoveSection { section } => {
@@ -262,7 +230,7 @@ impl Family for LayoutChange {
                 };
                 // A row already drawn there keeps the place it has, which a
                 // later press may have given it. One that wt has since drawn
-                // in a derived block (archived, landed) stays there.
+                // in a derived block (landed) stays there.
                 let entering: Vec<usize> = rows
                     .iter()
                     .filter_map(|key| board.rows.iter().position(|row| row.key == *key))
@@ -296,31 +264,27 @@ impl Family for LayoutChange {
                 let mut block = joined.rows;
                 block.sort_by_key(|&row| board.rows[row].stack_index);
                 // A unit at its creation position that was created after a
-                // row of this unit is drawn behind all of it. Not when the
-                // rows enter at the top under manual sort: that gives every
-                // unit there an order, and it stays.
-                if board.display.status_sort || !*top {
-                    let mut following: Vec<usize> = Vec::new();
-                    for unit in before.iter().filter(|unit| !block.contains(&unit.rows[0])) {
-                        let created_after = board
-                            .rows
-                            .iter()
-                            .find(|row| row.key == unit.key)
-                            .and_then(|row| row.creation_placement.as_ref())
-                            .and_then(|placement| placement.after.as_deref());
-                        if unit.at_creation_position(board)
-                            && created_after.is_some_and(|after| {
-                                block
-                                    .iter()
-                                    .chain(&following)
-                                    .any(|&row| board.rows[row].key == after)
-                            })
-                        {
-                            following.extend(unit.rows.iter().copied());
-                        }
+                // row of this unit is drawn behind all of it.
+                let mut following: Vec<usize> = Vec::new();
+                for unit in before.iter().filter(|unit| !block.contains(&unit.rows[0])) {
+                    let created_after = board
+                        .rows
+                        .iter()
+                        .find(|row| row.key == unit.key)
+                        .and_then(|row| row.creation_placement.as_ref())
+                        .and_then(|placement| placement.after.as_deref());
+                    if unit.at_creation_position(board)
+                        && created_after.is_some_and(|after| {
+                            block
+                                .iter()
+                                .chain(&following)
+                                .any(|&row| board.rows[row].key == after)
+                        })
+                    {
+                        following.extend(unit.rows.iter().copied());
                     }
-                    block.extend(following);
                 }
+                block.extend(following);
                 let own_row = |row: &usize| board.rows[*row].key == joined.key;
                 let leads = entering.iter().any(own_row);
                 let drawn = &board.sections[destination].rows;
@@ -339,18 +303,15 @@ impl Family for LayoutChange {
                     _ => entry_point(board, &board.sections[destination], rank, *top),
                 };
                 board.sections[destination].rows.splice(at..at, block);
-                // The unit is given a stored order where it enters, and the
-                // section it left is written as a reorder writes one. So is
-                // the one it enters at the top under manual sort.
+                // The unit is given a stored order where it enters, and both
+                // sections are written as a reorder writes one.
                 if let Some(row) = board.rows.iter_mut().find(|row| row.key == *unit) {
                     row.creation_placement = None;
                 }
                 if let Some(source) = source {
                     stored_positions(board, source);
                 }
-                if *top || board.display.status_sort {
-                    stored_positions(board, destination);
-                }
+                stored_positions(board, destination);
             }
             Self::SectionPass {
                 section,
@@ -381,7 +342,6 @@ impl Family for LayoutChange {
             // move. Comparing positions would hold a moved row here until
             // the deadline.
             Self::Creation { .. } => true,
-            Self::Archive { archived } => row.is_none_or(|row| row.archived == *archived),
             Self::MoveSection { section } => row.is_none_or(|_| {
                 target_index(board, target)
                     .and_then(|index| row_section(board, index))
@@ -485,55 +445,47 @@ impl SectionUnit {
     }
 
     /// Whether the unit is still drawn behind the unit it was created
-    /// after: it has no stored order and, under status sort, none of its
-    /// rows has a status, which that sort would draw it by instead.
+    /// after: it has no stored order and none of its rows has a status,
+    /// which the board would draw it by instead.
     fn at_creation_position(&self, board: &Board) -> bool {
         board
             .rows
             .iter()
             .any(|row| row.key == self.key && row.creation_placement.is_some())
-            && !(board.display.status_sort
-                && self.rows.iter().any(|&row| {
-                    board.rows[row]
-                        .work
-                        .as_ref()
-                        .is_some_and(|work| work.record.is_some())
-                }))
+            && !self.rows.iter().any(|&row| {
+                board.rows[row]
+                    .work
+                    .as_ref()
+                    .is_some_and(|work| work.record.is_some())
+            })
     }
 }
 
 /// Show what the store does to the units at their creation position when a
 /// press writes a section, so that the next press is resolved from the
-/// board the read after it will bring. Manual sort gives every unit an
-/// order, and none is at its creation position after. Status sort leaves
-/// them there and restates which unit each follows.
+/// board the read after it will bring: the store leaves them there and
+/// restates which unit each follows.
 fn stored_positions(board: &mut Board, section: usize) {
     let units = section_units(board, &board.sections[section]);
     let mut before: Option<&str> = None;
     for unit in &units {
         let follows = unit.at_creation_position(board);
-        if let Some(row) = board.rows.iter_mut().find(|row| row.key == unit.key) {
-            if !board.display.status_sort {
-                row.creation_placement = None;
-            } else if let Some(placement) = row.creation_placement.as_mut().filter(|_| follows) {
-                placement.after = before.map(str::to_owned);
-            }
+        if let Some(row) = board.rows.iter_mut().find(|row| row.key == unit.key)
+            && let Some(placement) = row.creation_placement.as_mut().filter(|_| follows)
+        {
+            placement.after = before.map(str::to_owned);
         }
         before = Some(&unit.key);
     }
 }
 
 /// Where a unit of status `rank` that enters `section` at its edge is
-/// drawn, as an index into the section's rows. Manual sort draws by stored
-/// order alone and the unit is given the first or the last. Status sort
-/// draws by status before that, so the unit is first or last among the
-/// units of its own status; a unit still at its creation position stays
-/// behind the unit it follows.
+/// drawn, as an index into the section's rows. The board draws by status
+/// before stored order, so the unit is first or last among the units of
+/// its own status; a unit still at its creation position stays behind the
+/// unit it follows.
 fn entry_point(board: &Board, section: &BoardSection, rank: u8, top: bool) -> usize {
     let end = section.rows.len();
-    if !board.display.status_sort {
-        return if top { 0 } else { end };
-    }
     let units = section_units(board, section);
     let placed = |unit: &SectionUnit| !unit.at_creation_position(board);
     let starts = |unit: &SectionUnit| {
@@ -634,11 +586,7 @@ pub fn unit_rank(board: &Board, unit: &str) -> Option<u8> {
 /// derives it, so no order or placement is stored for it. `None` for a
 /// section rows are filed in. `title` names a derived block in its refusal.
 pub fn reorder_refusal(key: &str, title: &str) -> Option<String> {
-    if key == ARCHIVED_SECTION {
-        Some("Archived rows do not reorder; use a to restore".into())
-    } else if key == REMOVING_SECTION {
-        Some("Rows being removed do not reorder".into())
-    } else if key.starts_with(crate::OWED_BLOCK_PREFIX) {
+    if key.starts_with(crate::OWED_BLOCK_PREFIX) {
         // wt orders these blocks and the rows in them.
         Some(crate::owed_block_refusal(title))
     } else if key.starts_with('\0') && key != INBOX_SECTION {
@@ -682,6 +630,14 @@ pub fn plan_reorder(
                 .collect(),
         });
     };
+    // A row being removed stays where it was drawn until it is gone.
+    if board
+        .rows
+        .iter()
+        .any(|row| row.key == key && row.removal.is_some())
+    {
+        return Err("Rows being removed do not reorder".into());
+    }
     let units = section_units(board, here);
     let keys = |units: &[SectionUnit]| -> Vec<String> {
         units.iter().map(|unit| unit.key.clone()).collect()
@@ -697,9 +653,9 @@ pub fn plan_reorder(
         at.checked_sub(1).and_then(|before| units.get(before))
     };
     if let Some(past) = neighbor {
-        // Status sort draws a section by status first, so the stored order
-        // only decides among units of one status.
-        if board.display.status_sort && unit.rank(board) != past.rank(board) {
+        // A section is drawn by status first, so the stored order only
+        // decides among units of one status.
+        if unit.rank(board) != past.rank(board) {
             return Err(STATUS_SORT_PINS.into());
         }
         return Ok(ReorderStep::Pass {
@@ -723,15 +679,14 @@ pub fn plan_reorder(
 }
 
 /// Why status sort refuses to exchange two neighbours.
-pub const STATUS_SORT_PINS: &str =
-    "status sort pins this row; reorder within the same status or use manual sort";
+pub const STATUS_SORT_PINS: &str = "rows are drawn by status; reorder within the same status";
 
 fn section_at(board: &Board, key: &str) -> Option<usize> {
     board.sections.iter().position(|section| section.key == key)
 }
 
 /// Whether rows are filed in this section, as opposed to drawn in it by wt
-/// (the archive, removals, the Landed block).
+/// (the Landed block).
 fn filed_in(section: &BoardSection) -> bool {
     reorder_refusal(&section.key, &section.title).is_none()
 }

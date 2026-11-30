@@ -228,18 +228,10 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         }
         None => (None, None),
     };
-    let with_stage = ctx.config.sst.is_some();
-    if with_stage {
-        println!(
-            "{:<30}  {:<38}  {:<20}  {:<16}  STATUS  PATH",
-            "SLUG", "BRANCH", "STAGE", "PR"
-        );
-    } else {
-        println!(
-            "{:<30}  {:<38}  {:<16}  STATUS  PATH",
-            "SLUG", "BRANCH", "PR"
-        );
-    }
+    println!(
+        "{:<30}  {:<38}  {:<16}  STATUS  PATH",
+        "SLUG", "BRANCH", "PR"
+    );
     for snapshot in live {
         let row = &snapshot.worktree;
         let status = if let Some(removal) = removals.get(row.target.slug()) {
@@ -264,26 +256,14 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                 ))
             })
             .unwrap_or_else(|| "unavailable".into());
-        if with_stage {
-            println!(
-                "{:<30}  {:<38}  {:<20}  {:<16}  {}  {}",
-                row.target.slug(),
-                row.target.branch,
-                stage_cell(ctx, row.target.path.as_ref()),
-                pr,
-                status,
-                row.target.path
-            );
-        } else {
-            println!(
-                "{:<30}  {:<38}  {:<16}  {}  {}",
-                row.target.slug(),
-                row.target.branch,
-                pr,
-                status,
-                row.target.path
-            );
-        }
+        println!(
+            "{:<30}  {:<38}  {:<16}  {}  {}",
+            row.target.slug(),
+            row.target.branch,
+            pr,
+            status,
+            row.target.path
+        );
     }
     for (removal, shown) in &left {
         let status = if *shown == "removing" {
@@ -291,17 +271,10 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         } else {
             "removal failed"
         };
-        if with_stage {
-            println!(
-                "{:<30}  {:<38}  {:<20}  {:<16}  {}  {}",
-                removal.key, removal.branch, "—", "—", status, removal.path
-            );
-        } else {
-            println!(
-                "{:<30}  {:<38}  {:<16}  {}  {}",
-                removal.key, removal.branch, "—", status, removal.path
-            );
-        }
+        println!(
+            "{:<30}  {:<38}  {:<16}  {}  {}",
+            removal.key, removal.branch, "—", status, removal.path
+        );
     }
     let merged = removed
         .iter()
@@ -492,21 +465,6 @@ fn pr_cell(pr: Option<&PullRequest>) -> String {
     format!("#{}{state}", pr.number)
 }
 
-fn stage_cell(ctx: &AppContext, path: &str) -> String {
-    match wt_sst::observe_local_deployment(Path::new(path), &ctx.config.stage.prefix) {
-        wt_sst::DeploymentObservation::Deployed { stage } => stage,
-        wt_sst::DeploymentObservation::NotDeployed { .. } => "(not deployed)".into(),
-        wt_sst::DeploymentObservation::Unknown { .. } => "unknown".into(),
-    }
-}
-
-fn is_deployed(ctx: &AppContext, path: &str) -> bool {
-    matches!(
-        wt_sst::observe_local_deployment(Path::new(path), &ctx.config.stage.prefix),
-        wt_sst::DeploymentObservation::Deployed { .. }
-    )
-}
-
 struct LiveFacts<'a> {
     remote_url: Option<&'a str>,
     push: PushFacts,
@@ -558,7 +516,6 @@ fn live_json(
         (None, Some(_)) => ("clean", "clean".into()),
         (None, None) => ("missing", "missing".into()),
     };
-    let deployed = is_deployed(ctx, target.path.as_ref());
     // No configured service is a known stopped state. A configured service
     // whose observation failed stays null, with dev_error explaining why.
     let unconfigured_dev = DevServerStatus::default();
@@ -571,8 +528,6 @@ fn live_json(
         "slug": target.slug(),
         "branch": target.branch,
         "path": target.path,
-        "stage": target.stage,
-        "deployed": deployed,
         "kind": "live",
         "other_prs": wt_core::other_prs_json(entry.unwrap_or(&Value::Null)),
         "section": if ctx.config.instance.role == wt_config::InstanceRole::Worker { None } else { entry.and_then(|entry| entry.get("section")).and_then(Value::as_str) },

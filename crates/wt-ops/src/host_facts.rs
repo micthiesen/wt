@@ -27,8 +27,7 @@ pub const SCHEMA: u32 = 1;
 
 /// A cached row older than this is read again: past the host's rolling
 /// backstop period (60 s), a row nothing asked for would have been reread,
-/// so an older read means the host is not keeping it current (an archived
-/// row, say).
+/// so an older read means the host is not keeping it current.
 pub const MAX_ROW_AGE: Duration = Duration::from_secs(90);
 
 /// The scanner's last walk must be at most this many of its own intervals
@@ -560,7 +559,6 @@ mod tests {
                 "one",
                 "feature/one",
                 checkout.to_str().unwrap(),
-                "",
             ),
             is_main: false,
             head_sha: Some("abc".into()),

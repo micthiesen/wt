@@ -3,12 +3,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    InputResult, Interaction, Model, PickerPrompt, TextPrompt, TitlePrompt, ToastTone, VisualItem,
-    overlay_scroll,
+    InputResult, Interaction, Model, TextPrompt, TitlePrompt, ToastTone, VisualItem, overlay_scroll,
 };
-use crate::{
-    LineEditor, PickerAction, SessionTarget, TextAction, UiAction, UrlKind, editor::EditResult,
-};
+use crate::{LineEditor, SessionTarget, TextAction, UiAction, UrlKind, editor::EditResult};
 
 /// Session entry on a checkout whose removal was accepted.
 pub(crate) const REMOVAL_IN_PROGRESS: &str = "removal is already in progress";
@@ -326,46 +323,6 @@ impl Model {
     }
 
     fn input_inner(&mut self, key: KeyEvent, height: usize) -> InputResult {
-        let chord_allowed = matches!(
-            self.interaction,
-            Interaction::None
-                | Interaction::Picker(PickerPrompt {
-                    action: PickerAction::Section { .. },
-                    ..
-                })
-        ) && self.title_prompt.is_none()
-            && !self.history.active
-            && !self.help
-            && !self.show_perf;
-        if chord_allowed
-            && key.modifiers.is_empty()
-            && key.code == KeyCode::Char('p')
-            && let Some((started, url, linear)) = self.pr_chord.take()
-            && started.elapsed() <= std::time::Duration::from_millis(1200)
-        {
-            self.interaction = Interaction::None;
-            self.interaction_host = None;
-            return InputResult::Action(UiAction::OpenPrLink { url, linear });
-        }
-        if chord_allowed
-            && matches!(self.interaction, Interaction::None)
-            && key.modifiers.is_empty()
-            && matches!(key.code, KeyCode::Char('g' | 'l'))
-        {
-            // Requested reviews arm the chord too. A row without a PR keeps
-            // an earlier chord alive, as in TS `usePrTargetChord.ts:54-57`.
-            if let Some(url) = self
-                .actionable_row()
-                .and_then(|row| row.pr_url.clone())
-                .or_else(|| self.selected_review().map(|review| review.url.clone()))
-            {
-                self.pr_chord = Some((
-                    std::time::Instant::now(),
-                    url,
-                    key.code == KeyCode::Char('l'),
-                ));
-            }
-        }
         if !matches!(self.interaction, Interaction::None) {
             let interaction = std::mem::take(&mut self.interaction);
             let host = self.interaction_host.clone();
@@ -795,7 +752,7 @@ impl Model {
             }
             KeyCode::Char('n') if control => {
                 if self.board.hosts.len() <= 1 {
-                    return self.refuse_menu("[remote] is not configured");
+                    return self.refuse_menu("[[remotes]] is not configured");
                 }
                 InputResult::Action(UiAction::PrepareCreate {
                     placement: self.creation_placement(),
@@ -876,24 +833,6 @@ impl Model {
                     section: self.selected_section().map(|section| section.key.clone()),
                 })
             }
-            KeyCode::Char('a') if !control => {
-                if let Some(row) = self.actionable_row()
-                    && row.host.is_none()
-                    && let Some(busy) = &row.busy
-                {
-                    let label = if busy.label.is_empty() {
-                        &busy.op
-                    } else {
-                        &busy.label
-                    };
-                    return self.notify(format!(
-                        "{} is {label}; can't change archive state",
-                        row.slug
-                    ));
-                }
-                let seen = self.actionable_row().map(|row| crate::Seen(row.archived));
-                self.row_action(|key| UiAction::ToggleArchive { key, seen })
-            }
             KeyCode::Char('u') if !control => {
                 self.row_action(|key| UiAction::PrepareStatus { key })
             }
@@ -919,7 +858,7 @@ impl Model {
             KeyCode::Char('p') if !control => self.url_action(UrlKind::PullRequest),
             KeyCode::Char('i') if !control => self.url_action(UrlKind::Issue),
             KeyCode::Char('I') if !control => self.url_action(UrlKind::PrimaryIssue),
-            KeyCode::Char('s') if !control => self.url_action(UrlKind::StageOrDev),
+            KeyCode::Char('s') if !control => self.url_action(UrlKind::DevServer),
             KeyCode::Char('z') if !control => {
                 if self.board.display.guides {
                     self.url_action(UrlKind::Guide)
@@ -1100,8 +1039,7 @@ impl Model {
                 .issue_url
                 .is_none()
                 .then_some("no primary issue URL (set a tracker id with #)"),
-            UrlKind::StageOrDev => (row.stage_url.is_none() && row.dev_url.is_none())
-                .then_some("no stage deployed or dev server running"),
+            UrlKind::DevServer => row.dev_url.is_none().then_some("no dev server running"),
             UrlKind::Guide => row
                 .guide
                 .is_none()
@@ -1213,13 +1151,7 @@ impl Model {
                 // Unavailable entries stay listed with an empty value so
                 // digit positions are stable; picking one says so.
                 let mut choices = vec![('b', "branch", row.branch.clone())];
-                for (key, label, value) in [
-                    ('s', "stage name", row.stage_name.as_ref()),
-                    ('S', "stage URL", row.stage_url.as_ref()),
-                    ('d', "dev URL", row.dev_url.as_ref()),
-                ] {
-                    choices.push((key, label, value.cloned().unwrap_or_default()));
-                }
+                choices.push(('d', "dev URL", row.dev_url.clone().unwrap_or_default()));
                 choices.push(('p', "path", row.path.clone()));
                 choices.push(('n', "slug", row.slug.clone()));
                 for (key, label, value) in [

@@ -61,7 +61,7 @@ impl HostService {
         let mut layout = std::collections::BTreeMap::new();
         if let Some(board) = snapshot.data() {
             for row in &board.rows {
-                let entry = metadata.data().map(|data| &data.0["slugs"][&row.key]);
+                let entry = metadata.data().map(|data| &data["slugs"][&row.key]);
                 layout.insert(
                     row.key.clone(),
                     wt_app_core::host_protocol::RowLayout {

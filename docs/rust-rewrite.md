@@ -88,7 +88,7 @@ The retired-source CLI fixture and all nine old/new JSON comparisons passed
   automatic server shutdown and checks exact removal scope.
   A server shutdown error still does not prove session absence in production.
 - **Integrations:** focused crates cover GitHub batching and ambiguous writes,
-  SST unknown-state safety, event authentication/ownership, automation claims,
+  event authentication/ownership, automation claims,
   action logs, and dev-server supervision. Local fake services prove only the
   behaviors each fixture asserts.
 - **Remote and release:** loopback SSH/host fixtures prove protocol framing,
@@ -182,10 +182,10 @@ The cutover follows this order and retains the recovery copies.
    --path`. The installer archives the recognized old checkout before switching
    the PATH link; it leaves the checkout in place.
 2. For each selected repository config, import legacy state with
-   `wt state migrate --keep-legacy`, inspect `wt ls --json` and
+   `wt state migrate --keep-legacy` (removed in v0.1.89), inspect `wt ls --json` and
    `wt status --all --json`, and open the native board. Use `WT_CONFIG` and
    `--from` explicitly where appropriate. Repeat on worker hosts with their
-   worker configs. See [the migration procedure](updates.md#moving-an-existing-source-installation-to-native-wt).
+   worker configs.
 3. Reinstall and start an enabled events service under its owning config.
    It must invoke the stable native launcher. Keep config selectors, the old
    checkout archive, legacy JSON backups, and SQLite state intact.

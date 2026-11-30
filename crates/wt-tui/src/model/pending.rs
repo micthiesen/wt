@@ -481,7 +481,7 @@ impl Model {
                         self.pending.accept_with(id, at, now, |mutation| {
                             // The stamp names the host that executed the
                             // write. The controller runs some writes for
-                            // remote rows itself (archive, sections, session
+                            // remote rows itself (sections, session
                             // entry); those are confirmed by this process's
                             // own reads, on the clock the stamp came from.
                             if at.local_instant().is_some() && !is_create {

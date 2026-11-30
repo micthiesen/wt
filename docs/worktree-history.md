@@ -190,8 +190,8 @@ The outcome of what a removed row still owed (`wt status verified` or
 incarnation. If the slug names a new worktree by then, nothing is recorded.
 
 Status writes that replace a whole slug entry are not status assertions and
-record nothing: creation's reset and its rollback, the startup reap of dead
-slugs, and `wt state migrate`.
+record nothing: creation's reset and its rollback, and the startup reap of
+dead slugs.
 
 Each slug keeps its newest 500 events, and events older than 90 days are
 dropped. An append prunes its own slug; the host sweeps slugs that are never

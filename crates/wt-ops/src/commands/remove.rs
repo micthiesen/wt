@@ -1,5 +1,4 @@
 use std::io::IsTerminal;
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -21,12 +20,6 @@ pub struct RemoveArgs {
     /// post-merge verification.
     #[arg(long)]
     pub force: bool,
-    /// Destroy the SST stage (default: prompt when it looks deployed).
-    #[arg(long, conflicts_with = "no_destroy_stage")]
-    pub destroy_stage: bool,
-    /// Keep the SST stage (default: prompt when it looks deployed).
-    #[arg(long, conflicts_with = "destroy_stage")]
-    pub no_destroy_stage: bool,
     /// Delete the branch; already the default, so this changes nothing.
     #[arg(long, conflicts_with = "keep_branch")]
     pub delete_branch: bool,
@@ -95,29 +88,6 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
         .next()
         .context("worktree disappeared")?;
 
-    let mut destroy_stage = args.destroy_stage;
-    if args.no_destroy_stage {
-        destroy_stage = false;
-    } else if !args.destroy_stage && plan.destroy_stage {
-        if args.yes {
-            destroy_stage = true;
-        } else if std::io::stdin().is_terminal() {
-            destroy_stage = wt_app_core::prompt::confirm(
-                &format!(
-                    "Stage {} looks deployed. Run `pnpm sst remove`? [Y/n] ",
-                    record.target.stage
-                ),
-                true,
-                &ctx.cancellation,
-            )
-            .await?;
-        } else {
-            println!(
-                "Skipping sst remove for {} (non-interactive; pass --destroy-stage to run it)",
-                record.target.stage
-            );
-        }
-    }
     if args.background {
         let job = super::_destroy::start_remove(
             ctx,
@@ -126,9 +96,9 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 force: args.force,
                 delete_branch: !args.keep_branch,
                 landed: plan.landed,
-                destroy_stage,
                 expected_revision: Some(plan.revision),
                 removed_snapshot: Some(plan.removed_snapshot.clone()),
+                require_idle_agents: false,
             },
         )
         .await?;
@@ -157,8 +127,8 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 force: args.force,
                 delete_branch: !args.keep_branch,
                 landed: plan.landed,
-                destroy_stage,
                 removed_snapshot: Some(plan.removed_snapshot),
+                require_idle_agents: false,
             },
             &plan.revision,
             &ctx.cancellation,
@@ -179,9 +149,6 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 {
                     eprintln!("warning: {warning}");
                 }
-            }
-            if result.destroyed_stage {
-                println!("✓ destroyed stage {}", record.target.stage);
             }
             if result.deleted_branch {
                 println!("✓ deleted branch {}", record.target.branch);
@@ -280,14 +247,9 @@ fn force_hint(error: &str, slug: &str, forced: bool) -> Option<String> {
         .then(|| format!("retry with `wt rm {slug} --force` only if discarding work is intended"))
 }
 
-pub fn is_our_stage_deployed(path: &Path, stage: &str, prefix: &str) -> bool {
-    matches!(wt_sst::observe_local_deployment(path, prefix),
-        wt_sst::DeploymentObservation::Deployed {stage: pinned} if pinned == stage)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{force_hint, is_our_stage_deployed};
+    use super::force_hint;
 
     #[test]
     fn the_force_hint_is_given_once_and_only_where_it_fits() {
@@ -309,42 +271,5 @@ mod tests {
         assert_eq!(hook.matches("--force").count(), 1);
         // Already forced: there is nothing further to suggest.
         assert_eq!(force_hint("git failed", "one", true), None);
-    }
-    use wt_sst::safe_pinned_stage;
-
-    #[test]
-    fn stage_safety_requires_owned_pin_and_matching_outputs() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".sst")).unwrap();
-        std::fs::write(dir.path().join(".sst/stage"), "personal-eng-4-a1b2\n").unwrap();
-        assert_eq!(
-            safe_pinned_stage(dir.path(), "personal-").unwrap(),
-            "personal-eng-4-a1b2"
-        );
-        std::fs::write(
-            dir.path().join(".sst/outputs.json"),
-            r#"{"url":"https://personal-eng-4-a1b2.example"}"#,
-        )
-        .unwrap();
-        assert!(is_our_stage_deployed(
-            dir.path(),
-            "personal-eng-4-a1b2",
-            "personal-"
-        ));
-        assert!(!is_our_stage_deployed(
-            dir.path(),
-            "production",
-            "personal-"
-        ));
-        std::fs::write(
-            dir.path().join(".sst/outputs.json"),
-            "broken personal-eng-4-a1b2",
-        )
-        .unwrap();
-        assert!(!is_our_stage_deployed(
-            dir.path(),
-            "personal-eng-4-a1b2",
-            "personal-"
-        ));
     }
 }

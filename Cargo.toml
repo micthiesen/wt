@@ -71,7 +71,6 @@ wt-skills = { path = "crates/wt-skills" }
 wt-stack = { path = "crates/wt-stack" }
 wt-remote = { path = "crates/wt-remote" }
 wt-dev = { path = "crates/wt-dev" }
-wt-sst = { path = "crates/wt-sst" }
 wt-events = { path = "crates/wt-events" }
 wt-actions = { path = "crates/wt-actions" }
 wt-automations = { path = "crates/wt-automations" }

@@ -379,10 +379,9 @@ fn lock_free(path: &Path) -> bool {
 }
 
 /// Whether no worker of the run in `path` can be alive. A worker holds the
-/// lock of its run's worktree; one from a build that named the lock for the
-/// run holds that instead. A run whose worktree cannot be read proves
+/// lock of its run's worktree. A run whose worktree cannot be read proves
 /// nothing.
-fn worker_gone(actions: &Path, lock_dir: &Path, id: &str, path: &Path) -> bool {
+fn worker_gone(actions: &Path, lock_dir: &Path, path: &Path) -> bool {
     let slug = fs::read(path.join("meta.json"))
         .ok()
         .and_then(|meta| serde_json::from_slice::<Value>(&meta).ok())
@@ -392,7 +391,6 @@ fn worker_gone(actions: &Path, lock_dir: &Path, id: &str, path: &Path) -> bool {
     };
     let by_worktree = wt_actions::worker_lock_key(log_dir, &slug);
     lock_free(&lock_dir.join(format!("{by_worktree}.lock")))
-        && lock_free(&lock_dir.join(format!("action-run-{id}.lock")))
 }
 
 /// Finished runs past the newest `keep` that started over [`RUN_MAX_AGE`]
@@ -406,12 +404,12 @@ fn old_runs(actions: &Path, lock_dir: &Path, keep: usize, now: SystemTime) -> Ve
     runs.sort_by(|a, b| b.cmp(a));
     runs.into_iter()
         .skip(keep)
-        .filter(|(started, id, path)| {
+        .filter(|(started, _, path)| {
             now.duration_since(*started)
                 .is_ok_and(|old| old > RUN_MAX_AGE)
                 && path.is_dir()
                 && path.join("done.json").is_file()
-                && worker_gone(actions, lock_dir, id, path)
+                && worker_gone(actions, lock_dir, path)
         })
         .map(|(_, _, path)| path)
         .collect()
@@ -1024,9 +1022,11 @@ mod tests {
         }
         fs::create_dir_all(actions.join("not-a-run")).unwrap();
         // Its worker is still alive, whatever done.json says.
-        let lock = locks.join(format!("action-run-{finished_held}.lock"));
+        let lock = locks.join(format!(
+            "{}.lock",
+            wt_actions::worker_lock_key(dir.path(), &format!("row-{finished_held}"))
+        ));
         fs::write(&lock, "").unwrap();
-        fs::write(locks.join(format!("action-run-{finished_old}.lock")), "").unwrap();
         let held = hold(&lock);
         // A worker is alive on this run's worktree, under the lock named
         // for the worktree; and a run that names no worktree proves nothing.

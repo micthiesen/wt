@@ -13,7 +13,9 @@ pub struct ForkBaseCandidate<'a> {
     pub base: Option<&'a str>,
     pub is_main: bool,
     pub detached: bool,
-    pub archived: bool,
+    /// Its removal is under way: it still links its stack, but nothing new
+    /// may be stacked on it.
+    pub removing: bool,
 }
 
 /// The worktree whose fork base is being chosen.
@@ -54,12 +56,11 @@ pub fn stack_trunk(
 
 /// Branches `chooser` may record as its fork base, in candidate order.
 ///
-/// Excluded: the chooser itself, main and detached checkouts, archived
-/// worktrees, and anything stacked on the chooser directly or transitively,
-/// since picking one would close a record cycle. Archived worktrees still
-/// contribute their recorded links, so restoring one cannot close a cycle.
-/// The recorded base stays eligible even when its worktree is gone, so a
-/// menu can show and keep it.
+/// Excluded: the chooser itself, main and detached checkouts, and anything
+/// stacked on the chooser directly or transitively, since picking one would
+/// close a record cycle, and worktrees being removed. The recorded base stays
+/// eligible even when its worktree is gone or going, so a menu can show and
+/// keep it.
 pub fn fork_base_choices(
     trunk: &str,
     chooser: ForkBaseChooser<'_>,
@@ -88,18 +89,19 @@ pub fn fork_base_choices(
         }
         false
     };
+    let recorded = recorded_fork_base(recorded, trunk);
     let mut choices = Vec::<String>::new();
     for candidate in candidates {
         if candidate.slug != chooser.slug
             && usable(candidate)
-            && !candidate.archived
+            && (!candidate.removing || recorded == Some(candidate.branch))
             && !stacked_on_chooser(candidate.branch)
             && !choices.iter().any(|choice| choice == candidate.branch)
         {
             choices.push(candidate.branch.to_owned());
         }
     }
-    if let Some(recorded) = recorded_fork_base(recorded, trunk)
+    if let Some(recorded) = recorded
         && !choices.iter().any(|choice| choice == recorded)
     {
         choices.insert(0, recorded.to_owned());
@@ -110,7 +112,7 @@ pub fn fork_base_choices(
 /// Whether `base` may be recorded for `chooser`. `None` and trunk return to
 /// trunk, which is always allowed. A branch that belongs to a worktree must
 /// be one of [`fork_base_choices`], so a record never closes a cycle or
-/// stacks on the row itself, an archived, main or detached checkout. A branch
+/// stacks on the row itself, a main or detached checkout. A branch
 /// with no worktree (a teammate's or an upstream branch) is allowed; the
 /// caller still requires the ref to exist.
 pub fn fork_base_allowed(
@@ -172,7 +174,7 @@ mod tests {
             base,
             is_main: false,
             detached: false,
-            archived: false,
+            removing: false,
         }
     }
 
@@ -200,5 +202,42 @@ mod tests {
             fork_base_choices("main", chooser, None, &candidates),
             vec!["feature/three".to_owned()]
         );
+    }
+
+    /// A worktree being removed is no new base, but one already recorded
+    /// stays where it is in the list.
+    #[test]
+    fn a_worktree_being_removed_is_kept_only_as_the_recorded_base() {
+        let candidates = [
+            candidate("one", "feature/one", Some("feature/current")),
+            ForkBaseCandidate {
+                removing: true,
+                ..candidate("leaving", "feature/leaving", None)
+            },
+            candidate("other", "feature/other", None),
+            ForkBaseCandidate {
+                removing: true,
+                ..candidate("current", "feature/current", None)
+            },
+        ];
+        let chooser = ForkBaseChooser {
+            slug: "one",
+            branch: "feature/one",
+        };
+        let recorded = Some("feature/current");
+        assert_eq!(
+            fork_base_choices("main", chooser, recorded, &candidates),
+            ["feature/other", "feature/current"]
+        );
+        let allowed = |base| fork_base_allowed("main", chooser, recorded, &candidates, base);
+        assert!(!allowed(Some("feature/leaving")));
+        assert!(allowed(Some("feature/current")));
+        assert!(!fork_base_allowed(
+            "main",
+            chooser,
+            None,
+            &candidates,
+            Some("feature/current")
+        ));
     }
 }

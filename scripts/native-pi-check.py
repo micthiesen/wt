@@ -188,7 +188,7 @@ def main():
                 break
             time.sleep(.05)
         assert reaped, "wt did not exit promptly"
-        wt("rm", "bench-000", "--yes", "--force", "--keep-branch", "--no-destroy-stage", timeout=60)
+        wt("rm", "bench-000", "--yes", "--force", "--keep-branch", timeout=60)
         assert not (root / "worktrees/bench-000").exists(), "worktree removal did not complete"
         assert tmux("has-session", "-t", "=bench-000-pi", check=False).returncode != 0
         assert identity("bench-001") == second, "removal disturbed the other Pi session"

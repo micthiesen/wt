@@ -554,20 +554,16 @@ impl OwedView {
     }
 }
 
-/// Key prefix of a block `[ui] owed_sections` derives for landed rows.
+/// Key prefix of a block the board derives for landed rows.
 pub const OWED_BLOCK_PREFIX: &str = "\0owed:";
-/// The one block `[ui] owed_sections` draws landed rows in.
+/// The one block landed rows are drawn in.
 pub const LANDED_SECTION: &str = "\0owed:landed";
 pub const LANDED_TITLE: &str = "Landed";
-/// The option's name as notices print it.
-pub const OWED_SECTIONS_OPTION: &str = "[ui] owed_sections";
 
 /// Why the Landed block, or a row in it, cannot be moved. `title` is the
 /// block's.
 pub fn owed_block_refusal(title: &str) -> String {
-    format!(
-        "{title} is derived from what landed rows owe; set {OWED_SECTIONS_OPTION} = false to file rows by hand"
-    )
+    format!("{title} is derived from what landed rows owe; its rows cannot be moved by hand")
 }
 
 pub use wt_core::OwedBlock;
@@ -674,7 +670,7 @@ pub struct BoardSection {
 }
 
 impl Board {
-    /// The unarchived rows that belong to a named section, as indices in
+    /// The rows that belong to a named section, as indices in
     /// board order: those drawn in it, and those filed in it but drawn in a
     /// derived block. What is stored decides, because that is what deleting
     /// or counting the section acts on.
@@ -688,9 +684,7 @@ impl Board {
         self.rows
             .iter()
             .enumerate()
-            .filter(|(index, row)| {
-                !row.archived && (drawn.contains(index) || row.filed_in.as_deref() == Some(name))
-            })
+            .filter(|(index, row)| drawn.contains(index) || row.filed_in.as_deref() == Some(name))
             .map(|(index, _)| index)
             .collect()
     }
@@ -714,13 +708,13 @@ impl Board {
 impl BoardSection {
     /// Whether the list draws this section. A named section stays on screen
     /// (and is a cursor stop) while empty; a derived group such as the Inbox
-    /// or the archive appears only with rows. Rendering, cursor stops and
+    /// or the Landed block appears only with rows. Rendering, cursor stops and
     /// row moves all ask this, so a row never lands somewhere unseen.
     pub fn drawn(&self) -> bool {
         !self.rows.is_empty() || !self.key.starts_with('\0')
     }
 
-    /// The Landed block `[ui] owed_sections` derives. Nothing is filed
+    /// The derived Landed block. Nothing is filed
     /// in it: rows cannot be moved into, out of or inside it.
     pub fn owed_block(&self) -> bool {
         self.key.starts_with(OWED_BLOCK_PREFIX)
@@ -1206,13 +1200,6 @@ pub struct DisplayPolicy {
     pub harnesses: Vec<wt_core::HarnessId>,
     /// The configured trunk branch (`[branch].base`).
     pub trunk: String,
-    /// The reviewer `E` requests when human reviewer requests are configured.
-    pub default_reviewer: Option<String>,
-    /// `[ui] owed_sections`: landed rows are drawn in one Landed block.
-    pub owed_sections: bool,
-    /// `[ui] sort = "status"`: a section draws its rows by status before
-    /// their stored order.
-    pub status_sort: bool,
     /// `[guides] enabled`: the details pane shows each row's change guide.
     pub guides: bool,
     /// Staging has a deploy probe (`[environments.staging]`): reaching it
@@ -1249,9 +1236,6 @@ pub struct PreparedDetailGroup {
 
 /// Board key of the inbox section, prepared by the host.
 pub(crate) const INBOX_SECTION: &str = "\0inbox";
-/// Board key of the archived block, prepared by the host.
-pub(crate) const ARCHIVED_SECTION: &str = "\0archived";
-pub(crate) const REMOVING_SECTION: &str = "\0removing";
 
 /// An accepted removal, read from durable state on the owning host.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1264,14 +1248,10 @@ pub struct RemovalView {
     /// retry. A failed record in this state can only be dismissed.
     #[serde(default)]
     pub checkout_absent: bool,
-    /// The work had landed when the removal began. With `owed_sections` the
-    /// row then stays in the Landed block until it is gone.
+    /// The work had landed when the removal began: the row then stays in
+    /// the Landed block until it is gone.
     #[serde(default)]
     pub landed: bool,
-    /// The row was archived before the removal began, which archives every
-    /// row it takes.
-    #[serde(default)]
-    pub was_archived: bool,
 }
 
 /// A branch other than the row's own that its checkout has been on, with
@@ -1323,7 +1303,7 @@ pub struct BoardRow {
     pub branch: String,
     pub base_branch: Option<String>,
     /// The named section the row is filed in, whatever it is drawn under:
-    /// a landed row under `[ui] owed_sections` is drawn in the Landed block
+    /// a landed row is drawn in the Landed block
     /// and stays filed where it was. `None` for the Inbox, and for a row
     /// whose placement its host has not prepared here.
     #[serde(default)]
@@ -1348,12 +1328,7 @@ pub struct BoardRow {
     pub issue_url: Option<String>,
     pub github_issue_url: Option<String>,
     pub pr_url: Option<String>,
-    pub stage_url: Option<String>,
-    /// Configured stage name for this row, offered by the yank picker.
-    #[serde(default)]
-    pub stage_name: Option<String>,
     pub dev_url: Option<String>,
-    pub archived: bool,
     /// Stack rail, one character per column (`┌`, `├`, `│└`), empty for
     /// rows that draw no rail.
     pub stack_prefix: String,
@@ -1405,7 +1380,7 @@ pub struct BoardRow {
     /// read from that run's reported outcome.
     #[serde(default)]
     pub restack_handoffs: Vec<crate::RestackHandoff>,
-    /// A stage is deployed or a dev server is running for this row.
+    /// A dev server is running for this row.
     #[serde(default)]
     pub environment_live: bool,
     /// Dev server summary for the details pane, such as `running :8701`.

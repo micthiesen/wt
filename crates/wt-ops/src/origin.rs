@@ -22,12 +22,6 @@ use wt_app_core::context::AppContext;
 pub fn options(ctx: &AppContext) -> FetchOriginOptions {
     FetchOriginOptions {
         keep_fresh: ctx.config.branch.keep_fresh.clone(),
-        auto_regen_paths: ctx
-            .config
-            .sst
-            .as_ref()
-            .map(|sst| sst.auto_regen_paths.clone())
-            .unwrap_or_default(),
         sync_install: Some(wt_platform::install::InstallPolicy {
             command: ctx.config.lifecycle.install_command.clone(),
             shell: std::env::var_os("SHELL")

@@ -60,17 +60,13 @@ pub struct ServiceConfig {
     pub keep_fresh: Vec<String>,
     /// The promotion branch (`[branch] production`), when one is set.
     pub production_branch: Option<String>,
-    pub auto_regen_paths: Vec<String>,
     pub branch_id_pattern: String,
     pub slug_max_len: usize,
-    pub stage_prefix: String,
-    pub default_personal_stage: String,
     pub backend: BackendKind,
     pub copy_files: Vec<String>,
     pub copy_globs: Vec<String>,
     pub install_command: Option<String>,
     pub destroy_command: Option<String>,
-    pub has_sst: bool,
     pub reserved_slugs: BTreeSet<String>,
     pub rift_binary: OsString,
     pub shell: OsString,
@@ -93,21 +89,13 @@ impl ServiceConfig {
             base_branch: config.branch.base.clone(),
             keep_fresh: config.branch.keep_fresh.clone(),
             production_branch: config.branch.production.clone(),
-            auto_regen_paths: config
-                .sst
-                .as_ref()
-                .map(|sst| sst.auto_regen_paths.clone())
-                .unwrap_or_default(),
             branch_id_pattern: config.branch.id_pattern.clone(),
             slug_max_len: config.branch.slug_max_len.max(1.0) as usize,
-            stage_prefix: config.stage.prefix.clone(),
-            default_personal_stage: config.stage.default_personal.clone(),
             backend: config.backend.kind,
             copy_files: config.lifecycle.env_files_to_copy.clone(),
             copy_globs: config.lifecycle.copy_globs.clone(),
             install_command: config.lifecycle.install_command.clone(),
             destroy_command: config.lifecycle.destroy_command.clone(),
-            has_sst: config.sst.is_some(),
             reserved_slugs: ["wt", "main", "dotfiles", "manager"]
                 .into_iter()
                 .map(str::to_owned)
@@ -150,10 +138,12 @@ pub struct RemoveOptions {
     pub force: bool,
     pub delete_branch: bool,
     pub landed: bool,
-    pub destroy_stage: bool,
     /// Caller snapshot captured while the row was visible. Its display data is
     /// persisted at the removal commit point after identity is revalidated.
     pub removed_snapshot: Option<RemovedWorktree>,
+    /// Cleanup, not a removal a person asked for: refuse unless the idle
+    /// agent check passes under the remove lock (`with_idle_agent_check`).
+    pub require_idle_agents: bool,
 }
 
 /// Bounded snapshot of the exact checkout that was shown in a destructive
@@ -180,7 +170,6 @@ pub struct RemoveResult {
     /// Why the branch the checkout was on was kept although its deletion was
     /// asked for, as a whole line (`kept branch main: ...`).
     pub kept_branch: Option<String>,
-    pub destroyed_stage: bool,
     pub warnings: Vec<String>,
 }
 
@@ -210,7 +199,6 @@ pub struct CleanupCandidate {
     /// Set only after an authoritative PR/merge-state read confirms the branch
     /// landed. The cleanup operation still rechecks dirt and obligations.
     pub landed: bool,
-    pub destroy_stage: bool,
 }
 
 #[derive(Debug, Error)]
@@ -223,6 +211,10 @@ pub enum LifecycleError {
     /// work, not a broken checkout. Callers may retry later.
     #[error("refusing lifecycle operation: {0}")]
     CheckoutChanging(String),
+    /// A cleanup found the worktree's agent not idle, or could not tell,
+    /// under its lock. Nothing was removed; callers may retry later.
+    #[error("refusing lifecycle operation: {0}")]
+    AgentNotIdle(String),
     #[error("{operation} at {path}: {source}")]
     Io {
         operation: &'static str,
@@ -269,13 +261,23 @@ pub struct LifecycleService {
     id_pattern: Option<Regex>,
     dev: Option<wt_dev::DevServerService>,
     before_remove: Option<BeforeRemoveHook>,
+    idle_agent_check: Option<IdleAgentCheck>,
     deferred_maintenance: Option<Arc<dyn Fn() + Send + Sync>>,
-    sst_program: OsString,
     resolved_rift: Arc<tokio::sync::OnceCell<OsString>>,
 }
 
 type BeforeRemoveHook = Arc<
     dyn Fn(WorktreeTarget, CancellationToken) -> Pin<Box<dyn Future<Output = Vec<String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What an idle agent check holds until the removal ends, or why the
+/// worktree is kept.
+pub type IdleAgentHold = Result<Box<dyn Send>, String>;
+
+type IdleAgentCheck = Arc<
+    dyn Fn(WorktreeTarget, CancellationToken) -> Pin<Box<dyn Future<Output = IdleAgentHold> + Send>>
         + Send
         + Sync,
 >;
@@ -352,14 +354,31 @@ impl LifecycleService {
             id_pattern,
             dev: None,
             before_remove: None,
+            idle_agent_check: None,
             deferred_maintenance: None,
-            sst_program: "pnpm".into(),
             resolved_rift: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
     pub fn with_dev_server(mut self, dev: wt_dev::DevServerService) -> Self {
         self.dev = Some(dev);
+        self
+    }
+
+    /// Install the check a removal with `require_idle_agents` makes under
+    /// the slug lock, after the hazard checks and before `before_remove`
+    /// stops anything. It lives above this crate because it reads agent
+    /// sessions. Its hold is kept until the removal returns; an `Err`
+    /// refuses the removal with nothing touched. Without a check such a
+    /// removal is refused.
+    pub fn with_idle_agent_check<F, Fut>(mut self, check: F) -> Self
+    where
+        F: Fn(WorktreeTarget, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = IdleAgentHold> + Send + 'static,
+    {
+        self.idle_agent_check = Some(Arc::new(move |target, cancellation| {
+            Box::pin(check(target, cancellation))
+        }));
         self
     }
 
@@ -805,7 +824,6 @@ impl LifecycleService {
                 )));
             }
         }
-        let stage = self.compute_stage(slug);
         let mut progress = CreateProgress::default();
         let created = self
             .create_inner(
@@ -819,7 +837,6 @@ impl LifecycleService {
                 logical_base
                     .as_ref()
                     .map(|(reference, name)| (reference.as_str(), name.as_str())),
-                &stage,
                 &options,
                 &mut progress,
                 cancellation,
@@ -908,7 +925,6 @@ impl LifecycleService {
     fn maintenance_options(&self) -> wt_vcs::FetchOriginOptions {
         wt_vcs::FetchOriginOptions {
             keep_fresh: self.config.keep_fresh.clone(),
-            auto_regen_paths: self.config.auto_regen_paths.clone(),
             sync_install: Some(wt_platform::install::InstallPolicy {
                 command: self.config.install_command.clone(),
                 shell: self.config.shell.clone(),
@@ -983,7 +999,6 @@ impl LifecycleService {
         base_source: Option<&Path>,
         existing: bool,
         logical_base: Option<(&str, &str)>,
-        stage: &str,
         options: &CreateOptions,
         progress: &mut CreateProgress,
         cancellation: &CancellationToken,
@@ -1093,25 +1108,6 @@ impl LifecycleService {
         let copied = self.copy_files(main, path, cancellation).await;
         phase.lifecycle(&copied);
         copied?;
-        if self.config.has_sst {
-            let stage_file = path.join(".sst/stage");
-            if let Some(parent) = stage_file.parent() {
-                fs::create_dir_all(parent)
-                    .await
-                    .map_err(|source| LifecycleError::Io {
-                        operation: "create stage directory",
-                        path: parent.to_path_buf(),
-                        source,
-                    })?;
-            }
-            fs::write(&stage_file, format!("{stage}\n"))
-                .await
-                .map_err(|source| LifecycleError::Io {
-                    operation: "write stage pin",
-                    path: stage_file,
-                    source,
-                })?;
-        }
         if self.backend_for(path).await? == BackendKind::GitWorktree && options.run_install {
             self.install(path, cancellation).await?;
         }
@@ -1129,12 +1125,7 @@ impl LifecycleService {
             }
         })
         .await?;
-        Ok(local_worktree_target(
-            slug,
-            branch,
-            path.to_string_lossy(),
-            stage,
-        ))
+        Ok(local_worktree_target(slug, branch, path.to_string_lossy()))
     }
 
     pub async fn remove(
@@ -1387,8 +1378,8 @@ impl LifecycleService {
                         force: false,
                         delete_branch: true,
                         landed: true,
-                        destroy_stage: candidate.destroy_stage,
                         removed_snapshot: None,
+                        require_idle_agents: true,
                     },
                     true,
                     None,
@@ -1535,26 +1526,7 @@ impl LifecycleService {
             )
             .await?;
         }
-        // A successful SST removal switches checkout removal to forced mode
-        // (it rewrites generated files). Without a caller witness, pin the
-        // clean checkout just verified so edits made during hooks or the
-        // long-running SST command are still refused rather than forced away.
-        let witness = if expected_revision.is_none()
-            && !options.force
-            && options.destroy_stage
-            && self.config.has_sst
-        {
-            Some(
-                timed(
-                    trace,
-                    "capture-sst-witness",
-                    self.capture_revision_for_row(&row, cancellation),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+        let _agents = self.hold_idle_agents(&row, &options, cancellation).await?;
         let mut warnings = Vec::new();
         if let Some(before_remove) = &self.before_remove {
             let phase = RemovalPhase::new(trace, "before-remove-sessions-and-listeners");
@@ -1605,87 +1577,8 @@ impl LifecycleService {
                 Err(error) => return Err(error),
             }
         }
-        let mut force = options.force;
-        let mut destroyed_stage = false;
-        let mut verified_revision = expected_revision.cloned().or(witness);
-        if options.destroy_stage {
-            if !self.config.has_sst {
-                warnings.push("skipping sst remove: [deploy.sst] is not configured".into());
-            } else {
-                match safe_stage(
-                    &path,
-                    &self.config.stage_prefix,
-                    &self.config.default_personal_stage,
-                )
-                .await
-                {
-                    Ok(stage) => {
-                        // Revalidate immediately before the external destructive
-                        // operation. Hooks above may have changed the checkout
-                        // since the user's confirmation was captured.
-                        let before_sst = if let Some(expected) = verified_revision.as_ref() {
-                            let snapshot = self
-                                .verify_removal_revision(
-                                    &row,
-                                    options.landed || cleanup,
-                                    expected,
-                                    cancellation,
-                                )
-                                .await?;
-                            let outside = self
-                                .capture_revision_for_row_excluding(
-                                    &row,
-                                    &self.config.auto_regen_paths,
-                                    hashes_untracked(expected),
-                                    cancellation,
-                                )
-                                .await?;
-                            Some((snapshot, outside))
-                        } else {
-                            None
-                        };
-                        let mut spec = CommandSpec::new(self.sst_program.clone())
-                            .args(["sst", "remove", "--stage", &stage]);
-                        spec.cwd = Some(path.clone());
-                        spec.timeout = Duration::from_secs(20 * 60);
-                        spec.output_limit = PROCESS_OUTPUT_LIMIT;
-                        let phase = RemovalPhase::new(trace, "sst-remove");
-                        let sst = self.runner.bulk().run(spec, cancellation).await;
-                        phase.finish(match &sst {
-                            Ok(output) if output.status.success() => "success",
-                            _ => "error",
-                        });
-                        match sst {
-                            Ok(output) if output.status.success() => {
-                                destroyed_stage = true;
-                                force = true;
-                                if let (Some(expected), Some((before_sst, before_outside))) =
-                                    (verified_revision.as_ref(), before_sst.as_ref())
-                                {
-                                    verified_revision = Some(
-                                        self.rebase_revision_after_sst(
-                                            &row,
-                                            options.landed || cleanup,
-                                            expected,
-                                            before_sst,
-                                            before_outside,
-                                            cancellation,
-                                        )
-                                        .await?,
-                                    );
-                                }
-                            }
-                            Ok(output) => warnings.push(format!(
-                                "sst remove failed (exit {:?})",
-                                output.status.code()
-                            )),
-                            Err(error) => warnings.push(format!("sst remove failed: {error}")),
-                        }
-                    }
-                    Err(reason) => warnings.push(format!("refusing sst remove: {reason}")),
-                }
-            }
-        }
+        let force = options.force;
+        let verified_revision = expected_revision.cloned();
         if let Err(error) = timed(
             trace,
             "destroy-hook",
@@ -1813,7 +1706,7 @@ impl LifecycleService {
         // The checkout removal is the irreversible commit point. Finish branch
         // cleanup and durable bookkeeping even if cancellation arrives now.
         let result = self
-            .finish_removal(&row, &main, backend, &options, destroyed_stage, warnings)
+            .finish_removal(&row, &main, backend, &options, warnings)
             .await;
         Ok((result, quarantined))
     }
@@ -1898,7 +1791,6 @@ impl LifecycleService {
         main: &Path,
         backend: BackendKind,
         options: &RemoveOptions,
-        destroyed_stage: bool,
         mut warnings: Vec<String>,
     ) -> RemoveResult {
         let slug = row.target.slug();
@@ -1991,9 +1883,33 @@ impl LifecycleService {
             removed: true,
             deleted_branch,
             kept_branch,
-            destroyed_stage,
             warnings,
         }
+    }
+
+    /// A cleanup's idle agent check, run under the slug lock. Its hold is
+    /// kept by the caller until the removal returns.
+    async fn hold_idle_agents(
+        &self,
+        row: &WorktreeRecord,
+        options: &RemoveOptions,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Box<dyn Send>>, LifecycleError> {
+        if !options.require_idle_agents {
+            return Ok(None);
+        }
+        let slug = row.target.slug();
+        let why = match &self.idle_agent_check {
+            None => "whether its agent is idle cannot be checked here".to_owned(),
+            Some(check) => match check(row.target.clone(), cancellation.clone()).await {
+                Ok(hold) => return Ok(Some(hold)),
+                Err(_) if cancellation.is_cancelled() => return Err(LifecycleError::Cancelled),
+                Err(why) => why,
+            },
+        };
+        Err(LifecycleError::AgentNotIdle(format!(
+            "{slug}: {why}; cleanup waits until its agent is idle or closed, so nothing was removed"
+        )))
     }
 
     async fn stack_parent_gone(
@@ -2050,6 +1966,7 @@ impl LifecycleService {
             )));
         }
         let trace = Path::new(&row.target.path);
+        let _agents = self.hold_idle_agents(row, &options, cancellation).await?;
         let mut warnings = Vec::new();
         if let Some(before_remove) = &self.before_remove {
             warnings.extend(before_remove(row.target.clone(), cancellation.clone()).await);
@@ -2083,9 +2000,6 @@ impl LifecycleService {
         if self.config.destroy_command.is_some() {
             warnings.push("skipped the destroy command: the checkout is already gone".into());
         }
-        if options.destroy_stage {
-            warnings.push("skipped sst remove: the checkout is already gone".into());
-        }
         timed(
             trace,
             "prune-registration",
@@ -2093,14 +2007,7 @@ impl LifecycleService {
         )
         .await?;
         Ok(self
-            .finish_removal(
-                row,
-                main,
-                BackendKind::GitWorktree,
-                &options,
-                false,
-                warnings,
-            )
+            .finish_removal(row, main, BackendKind::GitWorktree, &options, warnings)
             .await)
     }
 
@@ -2144,32 +2051,6 @@ impl LifecycleService {
             .await?
             .iter()
             .any(|record| !record.is_main && record.target.path == row.target.path))
-    }
-
-    pub async fn archive(
-        &self,
-        key: &str,
-        archived: bool,
-        cancellation: &CancellationToken,
-    ) -> Result<bool, LifecycleError> {
-        if key.trim().is_empty() {
-            return Err(LifecycleError::Invalid(
-                "archive key must not be empty".into(),
-            ));
-        }
-        self.mutate_store(cancellation, {
-            let key = key.to_owned();
-            move |store| store.set_archived(&key, archived)
-        })
-        .await
-    }
-
-    pub async fn restore(
-        &self,
-        key: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<bool, LifecycleError> {
-        self.archive(key, false, cancellation).await
     }
 
     async fn acquire_lock(
@@ -2405,10 +2286,6 @@ impl LifecycleService {
         slug
     }
 
-    fn compute_stage(&self, slug: &str) -> String {
-        wt_core::stage_name(slug, &self.config.stage_prefix, self.id_pattern.as_ref())
-    }
-
     fn ensure_managed_path(&self, path: &Path, root: &Path) -> Result<(), LifecycleError> {
         if path == root || !path.starts_with(root) {
             return Err(LifecycleError::Refused(format!(
@@ -2452,7 +2329,6 @@ impl LifecycleService {
                 };
                 store.clear_slug_state(&slug)?;
                 store.clear_removed_worktree(&slug)?;
-                store.set_archived(&slug, false)?;
                 Ok(prior)
             }
         })
@@ -3498,8 +3374,7 @@ impl LifecycleService {
         row: &WorktreeRecord,
         cancellation: &CancellationToken,
     ) -> Result<RemovalRevision, LifecycleError> {
-        self.capture_revision_for_row_excluding(row, &[], true, cancellation)
-            .await
+        self.capture_revision_hashing(row, true, cancellation).await
     }
 
     /// Capture the way `expected` was captured, for comparing against it.
@@ -3509,19 +3384,17 @@ impl LifecycleService {
         expected: &RemovalRevision,
         cancellation: &CancellationToken,
     ) -> Result<RemovalRevision, LifecycleError> {
-        self.capture_revision_for_row_excluding(row, &[], hashes_untracked(expected), cancellation)
+        self.capture_revision_hashing(row, hashes_untracked(expected), cancellation)
             .await
     }
 
-    async fn capture_revision_for_row_excluding(
+    async fn capture_revision_hashing(
         &self,
         row: &WorktreeRecord,
-        excluded_paths: &[String],
         hash_untracked: bool,
         cancellation: &CancellationToken,
     ) -> Result<RemovalRevision, LifecycleError> {
         let path = Path::new(&row.target.path);
-        let exclusions = exclusion_pathspecs(excluded_paths)?;
         let mut status_args = args([
             "status",
             "--porcelain=v2",
@@ -3530,10 +3403,8 @@ impl LifecycleService {
             "--",
         ]);
         status_args.push(".".into());
-        status_args.extend(exclusions.iter().cloned());
         let mut worktree_args = args(["diff", "--binary", "--no-ext-diff", "--no-textconv", "--"]);
         worktree_args.push(".".into());
-        worktree_args.extend(exclusions.iter().cloned());
         let mut index_args = args([
             "diff",
             "--cached",
@@ -3543,7 +3414,6 @@ impl LifecycleService {
             "--",
         ]);
         index_args.push(".".into());
-        index_args.extend(exclusions);
         // The four reads are independent, and none takes the index lock
         // (see `git_snapshot_spec`), so they run side by side. Reading them
         // closer together also narrows what a concurrent writer can tear;
@@ -3611,73 +3481,6 @@ impl LifecycleService {
             },
             published_base: None,
         })
-    }
-
-    async fn rebase_revision_after_sst(
-        &self,
-        row: &WorktreeRecord,
-        landed: bool,
-        expected: &RemovalRevision,
-        before_sst: &RemovalRevision,
-        before_outside: &RemovalRevision,
-        cancellation: &CancellationToken,
-    ) -> Result<RemovalRevision, LifecycleError> {
-        let allowed = &self.config.auto_regen_paths;
-        if before_sst.key != before_outside.key
-            || before_sst.path != before_outside.path
-            || before_sst.branch != before_outside.branch
-            || before_sst.head != before_outside.head
-        {
-            return Err(LifecycleError::Refused(
-                "checkout identity changed immediately before SST removal; review the new state before removing".into(),
-            ));
-        }
-
-        let hash = hashes_untracked(expected);
-        let after_outside = self
-            .capture_revision_for_row_excluding(row, allowed, hash, cancellation)
-            .await?;
-        if !same_checkout_revision(&after_outside, before_outside) {
-            return Err(LifecycleError::Refused(
-                "SST removal changed files outside the configured generated paths; review the checkout before removing".into(),
-            ));
-        }
-        let hazards = self
-            .collect_removal_hazards(
-                row,
-                landed,
-                expected
-                    .published_base
-                    .as_deref()
-                    .map(|(_, tip)| tip.as_str()),
-                cancellation,
-            )
-            .await?;
-        let full = self
-            .capture_revision_like(row, expected, cancellation)
-            .await?;
-        let hazards = with_capture_hazards(hazards, &full);
-        if removal_hazards_without_checkout_dirty(&hazards)
-            != removal_hazards_without_checkout_dirty(&expected.hazards)
-        {
-            return Err(LifecycleError::Refused(
-                "removal hazards changed during SST removal; review the new state before removing"
-                    .into(),
-            ));
-        }
-
-        let after_full_outside = self
-            .capture_revision_for_row_excluding(row, allowed, hash, cancellation)
-            .await?;
-        if !same_checkout_revision(&after_full_outside, &after_outside) {
-            return Err(LifecycleError::Refused(
-                "checkout changed while verifying SST removal; review the new state before removing".into(),
-            ));
-        }
-        let mut rebased = full;
-        rebased.hazards = hazards;
-        rebased.published_base = expected.published_base.clone();
-        Ok(rebased)
     }
 
     async fn verify_removal_revision(
@@ -4941,34 +4744,6 @@ fn args<const N: usize>(values: [&str; N]) -> Vec<OsString> {
     values.into_iter().map(Into::into).collect()
 }
 
-fn exclusion_pathspecs(paths: &[String]) -> Result<Vec<OsString>, LifecycleError> {
-    let mut result = Vec::with_capacity(paths.len());
-    for path in paths {
-        let relative = Path::new(path);
-        if path.is_empty()
-            || path == "."
-            || relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return Err(LifecycleError::Refused(format!(
-                "configured SST generated path is not safely relative: {path:?}"
-            )));
-        }
-        result.push(OsString::from(format!(":(exclude,literal){path}")));
-    }
-    Ok(result)
-}
-
-fn removal_hazards_without_checkout_dirty(hazards: &[String]) -> Vec<&str> {
-    hazards
-        .iter()
-        .map(String::as_str)
-        .filter(|hazard| *hazard != UNCOMMITTED_HAZARD)
-        .collect()
-}
-
 /// Join the hazards a capture found to the ones collected beside it.
 fn with_capture_hazards(mut hazards: Vec<String>, capture: &RemovalRevision) -> Vec<String> {
     hazards.extend(capture.hazards.iter().cloned());
@@ -5231,19 +5006,6 @@ fn validate_relative_path(path: &str) -> Result<PathBuf, LifecycleError> {
         )));
     }
     Ok(relative.to_path_buf())
-}
-
-async fn safe_stage(path: &Path, prefix: &str, default_personal: &str) -> Result<String, String> {
-    let path = path.to_owned();
-    let prefix = prefix.to_owned();
-    let stage = tokio::task::spawn_blocking(move || wt_sst::safe_pinned_stage(&path, &prefix))
-        .await
-        .map_err(|error| format!("inspect stage pin: {error}"))?
-        .map_err(|error| error.to_string())?;
-    if stage == default_personal {
-        return Err(format!("{stage:?} is the protected default personal stage"));
-    }
-    Ok(stage)
 }
 
 fn now_ms() -> i64 {
@@ -5728,43 +5490,10 @@ mod tests {
         assert!(!is_lost_work_hazard(super::UNVERIFIED_CLONE_REFS_HAZARD));
     }
 
-    #[tokio::test]
-    async fn stage_removal_rejects_default_foreign_and_invalid_pins() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join(".sst")).unwrap();
-        let pin = root.path().join(".sst/stage");
-        for stage in [
-            "m-personal",
-            "production",
-            "m-../production",
-            "m-work\n--prod",
-        ] {
-            std::fs::write(&pin, stage).unwrap();
-            assert!(
-                super::safe_stage(root.path(), "m-", "m-personal")
-                    .await
-                    .is_err(),
-                "{stage}"
-            );
-        }
-        std::fs::write(&pin, "m-work\n").unwrap();
-        assert_eq!(
-            super::safe_stage(root.path(), "m-", "m-personal")
-                .await
-                .unwrap(),
-            "m-work"
-        );
-        assert!(
-            super::safe_stage(root.path(), "", "m-personal")
-                .await
-                .is_err()
-        );
-    }
-
     use super::*;
     use std::time::Duration;
     use tempfile::TempDir;
-    use wt_vcs::{RepositoryConfig, StageConfig};
+    use wt_vcs::RepositoryConfig;
 
     async fn run(runner: &ProcessRunner, cwd: &Path, args: &[&str]) -> Vec<u8> {
         let mut spec = CommandSpec::new("git");
@@ -5820,10 +5549,6 @@ mod tests {
                 main_clone: main.clone(),
                 worktree_root: root.clone(),
                 trunk_branch: "main".into(),
-                stage: StageConfig {
-                    prefix: "stage".into(),
-                    issue_id_pattern: r"([A-Z]+-\d+)".into(),
-                },
             },
             runner.clone(),
         );
@@ -5839,17 +5564,13 @@ mod tests {
             base_branch: "main".into(),
             keep_fresh: Vec::new(),
             production_branch: Some("production".into()),
-            auto_regen_paths: Vec::new(),
             branch_id_pattern: r"([A-Z]+-\d+)".into(),
             slug_max_len: 50,
-            stage_prefix: "stage".into(),
-            default_personal_stage: "stagepersonal".into(),
             backend: BackendKind::GitWorktree,
             copy_files: vec![],
             copy_globs: vec![],
             install_command: None,
             destroy_command: None,
-            has_sst: false,
             reserved_slugs: ["manager".into()].into(),
             rift_binary: "rift".into(),
             shell: "/bin/sh".into(),
@@ -7086,8 +6807,8 @@ mod tests {
                         force: true,
                         delete_branch: true,
                         landed: true,
-                        destroy_stage: false,
                         removed_snapshot: None,
+                        require_idle_agents: false,
                     },
                     &cancellation,
                 )
@@ -7133,6 +6854,72 @@ mod tests {
         ));
         assert!(!cleanup_ran.load(std::sync::atomic::Ordering::SeqCst));
         assert!(Path::new(&created.target.path).exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_is_refused_while_its_agent_is_busy_and_an_explicit_removal_is_not() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (_scratch, service, _runner, _main, _root) = setup().await;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let checked = Arc::new(AtomicUsize::new(0));
+        let service = service
+            .with_before_remove({
+                let stopped = stopped.clone();
+                move |_target, _cancellation| {
+                    let stopped = stopped.clone();
+                    async move {
+                        stopped.store(true, SeqCst);
+                        Vec::new()
+                    }
+                }
+            })
+            .with_idle_agent_check({
+                let checked = checked.clone();
+                move |target: WorktreeTarget, _cancellation| {
+                    let checked = checked.clone();
+                    async move {
+                        checked.fetch_add(1, SeqCst);
+                        Err(format!("{}: an agent is working", target.slug()))
+                    }
+                }
+            });
+        let cancellation = CancellationToken::new();
+        let created = service
+            .create(
+                "michael/ENG-9-busy",
+                CreateOptions {
+                    base: Some("refs/heads/main".into()),
+                    fetch_origin: false,
+                    run_install: false,
+                },
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        let cleanup = RemoveOptions {
+            require_idle_agents: true,
+            ..RemoveOptions::default()
+        };
+        assert!(matches!(
+            service.remove(&created.target, cleanup, &cancellation).await,
+            Err(LifecycleError::AgentNotIdle(message))
+                if message.contains("an agent is working") && message.contains("nothing was removed")
+        ));
+        assert_eq!(checked.load(SeqCst), 1);
+        assert!(
+            !stopped.load(SeqCst),
+            "sessions were stopped for a refused cleanup"
+        );
+        assert!(Path::new(&created.target.path).exists());
+
+        // `wt rm` and `d` are a person's decision: no agent check.
+        service
+            .remove(&created.target, RemoveOptions::default(), &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(checked.load(SeqCst), 1);
+        assert!(stopped.load(SeqCst));
+        assert!(!Path::new(&created.target.path).exists());
     }
 
     /// Commits a stopped rebase already replayed live only on its detached
@@ -7446,8 +7233,8 @@ mod tests {
                     force: true,
                     delete_branch: true,
                     landed: false,
-                    destroy_stage: false,
                     removed_snapshot: None,
+                    require_idle_agents: false,
                 },
                 &first,
                 &cancellation,
@@ -7456,138 +7243,6 @@ mod tests {
         assert!(matches!(result, Err(LifecycleError::Refused(_))));
         assert!(!cleanup_ran.load(std::sync::atomic::Ordering::SeqCst));
         assert!(path.exists());
-    }
-
-    #[tokio::test]
-    async fn successful_sst_removal_allows_only_configured_generated_file_changes() {
-        let (_scratch, mut service, runner, main, _root) = setup().await;
-        let cancellation = CancellationToken::new();
-        fs::write(main.join("generated.txt"), "generated baseline\n")
-            .await
-            .unwrap();
-        run(&runner, &main, &["add", "generated.txt"]).await;
-        run(&runner, &main, &["commit", "-m", "add generated file"]).await;
-        service.config.has_sst = true;
-        service.config.auto_regen_paths = vec!["generated.txt".into()];
-
-        let created = service
-            .create(
-                "michael/ENG-101-sst-remove",
-                CreateOptions {
-                    base: Some("refs/heads/main".into()),
-                    fetch_origin: false,
-                    run_install: false,
-                },
-                &cancellation,
-            )
-            .await
-            .unwrap();
-        let path = Path::new(&created.target.path);
-        fs::create_dir_all(path.join(".sst")).await.unwrap();
-        fs::write(path.join(".sst/stage"), "stage-eng-101-sst\n")
-            .await
-            .unwrap();
-        let script = _scratch.path().join("fake-pnpm-generated-only");
-        write_executable(
-            &script,
-            "#!/bin/sh\nprintf 'regenerated by SST\\n' > generated.txt\n",
-        )
-        .await;
-        service.sst_program = script.into_os_string();
-        let revision = service
-            .removal_revision(&created.target, false, &cancellation)
-            .await
-            .unwrap();
-
-        let removed = service
-            .remove_with_revision(
-                &created.target,
-                RemoveOptions {
-                    force: true,
-                    delete_branch: true,
-                    landed: false,
-                    destroy_stage: true,
-                    removed_snapshot: None,
-                },
-                &revision,
-                &cancellation,
-            )
-            .await
-            .unwrap();
-        assert!(removed.destroyed_stage, "{:?}", removed.warnings);
-        assert!(removed.removed);
-        assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn successful_sst_removal_still_refuses_unrelated_checkout_changes() {
-        let (_scratch, mut service, runner, main, _root) = setup().await;
-        let cancellation = CancellationToken::new();
-        for (name, contents) in [
-            ("generated.txt", "generated baseline\n"),
-            ("unrelated.txt", "unrelated baseline\n"),
-        ] {
-            fs::write(main.join(name), contents).await.unwrap();
-            run(&runner, &main, &["add", name]).await;
-        }
-        run(&runner, &main, &["commit", "-m", "add generated files"]).await;
-        service.config.has_sst = true;
-        service.config.auto_regen_paths = vec!["generated.txt".into()];
-
-        let created = service
-            .create(
-                "michael/ENG-102-sst-unrelated",
-                CreateOptions {
-                    base: Some("refs/heads/main".into()),
-                    fetch_origin: false,
-                    run_install: false,
-                },
-                &cancellation,
-            )
-            .await
-            .unwrap();
-        let path = Path::new(&created.target.path);
-        fs::create_dir_all(path.join(".sst")).await.unwrap();
-        fs::write(path.join(".sst/stage"), "stage-eng-102-sst\n")
-            .await
-            .unwrap();
-        let script = _scratch.path().join("fake-pnpm-with-unrelated-change");
-        write_executable(
-            &script,
-            "#!/bin/sh\nprintf 'regenerated by SST\\n' > generated.txt\nprintf 'unexpected edit\\n' > unrelated.txt\n",
-        )
-        .await;
-        service.sst_program = script.into_os_string();
-        let revision = service
-            .removal_revision(&created.target, false, &cancellation)
-            .await
-            .unwrap();
-
-        let result = service
-            .remove_with_revision(
-                &created.target,
-                RemoveOptions {
-                    force: true,
-                    delete_branch: true,
-                    landed: false,
-                    destroy_stage: true,
-                    removed_snapshot: None,
-                },
-                &revision,
-                &cancellation,
-            )
-            .await;
-        assert!(
-            matches!(result, Err(LifecycleError::Refused(ref message)) if message.contains("outside the configured generated paths")),
-            "{result:?}"
-        );
-        assert!(path.exists());
-        assert_eq!(
-            fs::read_to_string(path.join("unrelated.txt"))
-                .await
-                .unwrap(),
-            "unexpected edit\n"
-        );
     }
 
     async fn write_executable(path: &Path, contents: &str) {
@@ -7634,6 +7289,20 @@ mod tests {
     #[tokio::test]
     async fn landed_cleanup_still_refuses_commits_beyond_the_origin_branch() {
         let (scratch, service, runner, main, _root) = setup().await;
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let service = service.with_idle_agent_check({
+            let busy = busy.clone();
+            move |_, _| {
+                let busy = busy.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if busy {
+                        Err("an agent is working".to_owned())
+                    } else {
+                        Ok(Box::new(()) as Box<dyn Send>)
+                    }
+                }
+            }
+        });
         let cancellation = CancellationToken::new();
         let remote = scratch.path().join("origin.git");
         run(
@@ -7674,7 +7343,6 @@ mod tests {
         let candidate = CleanupCandidate {
             target: created.target.clone(),
             landed: true,
-            destroy_stage: false,
         };
         let refused = service
             .cleanup(std::slice::from_ref(&candidate), &cancellation)
@@ -7686,6 +7354,17 @@ mod tests {
         assert!(path.exists());
 
         run(&runner, &path, &["push", "origin", "michael/ENG-11-landed"]).await;
+        // Cleanup is never a person's decision: a busy agent keeps the row.
+        busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = service
+            .cleanup(std::slice::from_ref(&candidate), &cancellation)
+            .await;
+        assert!(
+            matches!(&refused[..], [Err(LifecycleError::AgentNotIdle(message))] if message.contains("an agent is working")),
+            "{refused:?}"
+        );
+        assert!(path.exists());
+        busy.store(false, std::sync::atomic::Ordering::SeqCst);
         let removed = service.cleanup(&[candidate], &cancellation).await;
         assert!(
             matches!(&removed[..], [Ok(result)] if result.removed),
@@ -8155,69 +7834,6 @@ mod tests {
         assert_eq!(hazards(trunk).await, [unpushed_hazard(1)]);
     }
 
-    /// Without a caller witness, a successful SST removal must not turn the
-    /// checkout removal into an unverified force that discards new edits.
-    #[tokio::test]
-    async fn unwitnessed_sst_removal_refuses_edits_outside_generated_paths() {
-        let (_scratch, mut service, runner, main, _root) = setup().await;
-        let cancellation = CancellationToken::new();
-        fs::write(main.join("generated.txt"), "generated baseline\n")
-            .await
-            .unwrap();
-        run(&runner, &main, &["add", "generated.txt"]).await;
-        run(&runner, &main, &["commit", "-m", "add generated file"]).await;
-        fs::write(main.join(".git/info/exclude"), ".sst/\n")
-            .await
-            .unwrap();
-        service.config.has_sst = true;
-        service.config.auto_regen_paths = vec!["generated.txt".into()];
-        let created = service
-            .create(
-                "michael/ENG-103-sst-unwitnessed",
-                CreateOptions {
-                    base: Some("refs/heads/main".into()),
-                    fetch_origin: false,
-                    run_install: false,
-                },
-                &cancellation,
-            )
-            .await
-            .unwrap();
-        let path = Path::new(&created.target.path);
-        fs::write(path.join(".sst/stage"), "stage-eng-103-sst\n")
-            .await
-            .unwrap();
-        let script = _scratch.path().join("fake-pnpm-edits-during-sst");
-        write_executable(
-            &script,
-            "#!/bin/sh\nprintf 'regenerated by SST\\n' > generated.txt\nprintf 'edited meanwhile\\n' > tracked.txt\n",
-        )
-        .await;
-        service.sst_program = script.into_os_string();
-
-        let result = service
-            .remove(
-                &created.target,
-                RemoveOptions {
-                    force: false,
-                    delete_branch: true,
-                    landed: false,
-                    destroy_stage: true,
-                    removed_snapshot: None,
-                },
-                &cancellation,
-            )
-            .await;
-        assert!(
-            matches!(result, Err(LifecycleError::Refused(ref message)) if message.contains("outside the configured generated paths")),
-            "{result:?}"
-        );
-        assert_eq!(
-            fs::read_to_string(path.join("tracked.txt")).await.unwrap(),
-            "edited meanwhile\n"
-        );
-    }
-
     #[tokio::test]
     async fn retired_rift_clones_remove_without_rift_and_keep_normal_safety_guards() {
         let (_scratch, mut service, runner, main, root) = setup().await;
@@ -8249,12 +7865,7 @@ mod tests {
             fs::write(path.join(".git/info/exclude"), ".rift\n")
                 .await
                 .unwrap();
-            targets.push(local_worktree_target(
-                name,
-                name,
-                path.to_string_lossy(),
-                "stagepersonal",
-            ));
+            targets.push(local_worktree_target(name, name, path.to_string_lossy()));
         }
         let dirty = Path::new(&targets[1].path);
         fs::write(dirty.join("tracked.txt"), "uncommitted work")
@@ -8412,7 +8023,7 @@ mod tests {
         fs::write(path.join(".git/info/exclude"), ".rift\n")
             .await
             .unwrap();
-        local_worktree_target(name, name, path.to_string_lossy(), "stagepersonal")
+        local_worktree_target(name, name, path.to_string_lossy())
     }
 
     fn quarantines(root: &Path) -> Vec<PathBuf> {
@@ -9180,16 +8791,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_restore_are_idempotent_state_toggles() {
-        let (_scratch, service, _runner, _main, _root) = setup().await;
-        let cancellation = CancellationToken::new();
-        assert!(service.archive("ENG-4", true, &cancellation).await.unwrap());
-        assert!(!service.archive("ENG-4", true, &cancellation).await.unwrap());
-        assert!(service.restore("ENG-4", &cancellation).await.unwrap());
-        assert!(!service.restore("ENG-4", &cancellation).await.unwrap());
-    }
-
-    #[tokio::test]
     async fn real_rift_create_and_remove_use_isolated_registry() {
         let binary = Path::new("/opt/homebrew/bin/rift");
         if !binary.is_file() {
@@ -9262,8 +8863,8 @@ mod tests {
                     force: false,
                     delete_branch: true,
                     landed: false,
-                    destroy_stage: false,
                     removed_snapshot: None,
+                    require_idle_agents: false,
                 },
                 &cancellation,
             )
@@ -9306,8 +8907,8 @@ mod tests {
                     force: false,
                     delete_branch: true,
                     landed: false,
-                    destroy_stage: false,
                     removed_snapshot: None,
+                    require_idle_agents: false,
                 },
                 &cancellation,
             )
@@ -9363,8 +8964,8 @@ mod tests {
                     force: true,
                     delete_branch: true,
                     landed: false,
-                    destroy_stage: false,
                     removed_snapshot: None,
+                    require_idle_agents: false,
                 },
                 &cancellation,
             )
@@ -9377,8 +8978,8 @@ mod tests {
                     force: true,
                     delete_branch: true,
                     landed: false,
-                    destroy_stage: false,
                     removed_snapshot: None,
+                    require_idle_agents: false,
                 },
                 &cancellation,
             )
@@ -10238,15 +9839,12 @@ mod tests {
     async fn separately_read_digest(
         runner: &ProcessRunner,
         checkout: &Path,
-        excluded: &[String],
         hash_untracked: bool,
     ) -> String {
-        let exclusions = exclusion_pathspecs(excluded).unwrap();
         let read = |base: &[&str]| {
             let mut spec = CommandSpec::new("git");
             spec.args = base.iter().map(OsString::from).collect();
             spec.args.push(".".into());
-            spec.args.extend(exclusions.iter().cloned());
             spec.cwd = Some(checkout.to_path_buf());
             spec.output_limit = 64 * 1024 * 1024;
             async move {
@@ -10317,19 +9915,15 @@ mod tests {
         let path = PathBuf::from(&target.path);
         let mut seen = BTreeSet::new();
         let mut check = async |state: &str| {
-            let excluded = ["generated".to_owned()];
-            for (excluded, hash) in [(&[][..], true), (&[][..], false), (&excluded[..], true)] {
-                let expected = separately_read_digest(&runner, &path, excluded, hash).await;
+            for hash in [true, false] {
+                let expected = separately_read_digest(&runner, &path, hash).await;
                 let captured = service
-                    .capture_revision_for_row_excluding(&row, excluded, hash, &cancellation)
+                    .capture_revision_hashing(&row, hash, &cancellation)
                     .await
                     .unwrap();
-                assert_eq!(
-                    captured.digest, expected,
-                    "{state}, excluding {excluded:?}, hashing {hash}"
-                );
+                assert_eq!(captured.digest, expected, "{state}, hashing {hash}");
             }
-            let digest = separately_read_digest(&runner, &path, &[], true).await;
+            let digest = separately_read_digest(&runner, &path, true).await;
             assert!(seen.insert(digest), "{state} left the digest as it was");
         };
 
@@ -10387,17 +9981,13 @@ mod tests {
             .await
             .unwrap();
         let check = async |state: &str| {
-            let excluded = ["generated".to_owned()];
-            for (excluded, hash) in [(&[][..], true), (&[][..], false), (&excluded[..], true)] {
-                let expected = separately_read_digest(&runner, &path, excluded, hash).await;
+            for hash in [true, false] {
+                let expected = separately_read_digest(&runner, &path, hash).await;
                 let captured = service
-                    .capture_revision_for_row_excluding(&row, excluded, hash, &cancellation)
+                    .capture_revision_hashing(&row, hash, &cancellation)
                     .await
                     .unwrap();
-                assert_eq!(
-                    captured.digest, expected,
-                    "{state}, excluding {excluded:?}, hashing {hash}"
-                );
+                assert_eq!(captured.digest, expected, "{state}, hashing {hash}");
             }
         };
         // The original path of a rename is a bare record in the status

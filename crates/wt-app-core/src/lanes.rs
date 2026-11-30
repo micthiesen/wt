@@ -48,7 +48,7 @@ pub enum Lane {
     /// replay takes each member's lifecycle lock itself and refuses a stack
     /// that changed under it.
     Stack(Option<String>, BTreeSet<String>),
-    /// Layout writes (fold, move, reorder, rename, archive). They serialize
+    /// Layout writes (fold, move, reorder, rename). They serialize
     /// with each other because each one reads the order the last one wrote.
     Presentation,
     /// Effects on this device that own no wt resource: opening a link or an
@@ -99,8 +99,6 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         A::EnterHarness { key, .. } => Lane::Terminal(host, Some(key)),
         A::PerfInvestigate { .. } | A::ManagedSignIn { .. } => Lane::Terminal(host, None),
         A::OpenLink { .. }
-        | A::OpenPrLink { .. }
-        | A::OpenPrDefault { .. }
         | A::OpenSlotEditor { .. }
         | A::Copy { .. }
         | A::OpenEditor { .. }
@@ -109,8 +107,7 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         | A::MoveSection { .. }
         | A::Reorder { .. }
         | A::RenameSection { .. }
-        | A::DeleteSection { .. }
-        | A::ToggleArchive { .. } => Lane::Presentation,
+        | A::DeleteSection { .. } => Lane::Presentation,
         A::PrepareCreate { .. }
         | A::ResolveCreation { .. }
         | A::PrepareHardRefresh
@@ -663,11 +660,6 @@ mod tests {
     fn opening_and_copying_wait_for_nothing_and_exclude_nothing() {
         for action in [
             UiAction::OpenLink { url: "u".into() },
-            UiAction::OpenPrLink {
-                url: "u".into(),
-                linear: false,
-            },
-            UiAction::OpenPrDefault { url: "u".into() },
             UiAction::OpenSlotEditor {
                 target: SessionTarget::Main,
             },

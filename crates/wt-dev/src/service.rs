@@ -1888,10 +1888,6 @@ mod tests {
                     main_clone: main.clone(),
                     worktree_root: root.clone(),
                     trunk_branch: "main".into(),
-                    stage: wt_vcs::StageConfig {
-                        prefix: "stage-".into(),
-                        issue_id_pattern: String::new(),
-                    },
                 },
                 processes.clone(),
             ),
@@ -2002,10 +1998,6 @@ mod tests {
                     main_clone: main.clone(),
                     worktree_root: root.clone(),
                     trunk_branch: "main".into(),
-                    stage: wt_vcs::StageConfig {
-                        prefix: "stage-".into(),
-                        issue_id_pattern: String::new(),
-                    },
                 },
                 processes.clone(),
             ),

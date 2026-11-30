@@ -82,7 +82,7 @@ fn select_host<'a>(
         }
         None => match hosts {
             [host] => Ok(host),
-            [] => bail!("no remote hosts are configured; add [[remotes]] or [remote]"),
+            [] => bail!("no remote hosts are configured; add [[remotes]]"),
             _ => bail!(
                 "several remote hosts are configured; choose one with wt remote --host <host>"
             ),

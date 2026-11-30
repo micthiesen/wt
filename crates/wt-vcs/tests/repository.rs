@@ -5,7 +5,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wt_platform::process::{CommandSpec, ProcessRunner};
-use wt_vcs::{GitRepository, RepositoryConfig, RepositoryKind, StageConfig};
+use wt_vcs::{GitRepository, RepositoryConfig, RepositoryKind};
 
 fn runner() -> ProcessRunner {
     ProcessRunner::new(NonZeroUsize::new(8).unwrap())
@@ -70,10 +70,6 @@ fn repository(main: PathBuf, root: PathBuf, runner: ProcessRunner) -> GitReposit
             main_clone: main,
             worktree_root: root,
             trunk_branch: "origin/main".into(),
-            stage: StageConfig {
-                prefix: "stage-".into(),
-                issue_id_pattern: r"([A-Z]+-\d+)".into(),
-            },
         },
         runner,
     )
@@ -193,10 +189,6 @@ async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
         .find(|record| record.target.branch == "team/ENG-42-parent")
         .unwrap();
     assert_eq!(linked.target.path, parent_canonical.to_string_lossy());
-    assert_eq!(
-        linked.target.stage,
-        wt_core::stage_name("feature parent", "stage-", None)
-    );
     assert!(
         linked
             .git_dir

@@ -127,6 +127,7 @@ fn two_hundred_rows_collapse_long_groups_and_scroll_to_the_end() {
             &format!("Done row {index}"),
         ));
     }
+    let big = crate::cleanup::sessions_read(big);
     let text = screen(big.clone(), 120, 40, &[]);
     assert!(
         text.contains("80 to remove · 120 kept: 120 still owed"),
@@ -177,6 +178,7 @@ fn v_shows_a_long_owed_note_whole_wrapped_at_the_dialog_width() {
     let mut board = board();
     board.rows = vec![row, landed("done", "Done")];
     board.host_errors.clear();
+    let board = crate::cleanup::sessions_read(board);
     for (width, height) in [(200, 50), (100, 30), (60, 30)] {
         let text = screen(board.clone(), width, height, &['V']);
         // The note wraps at the dialog's width, every word of it shown.

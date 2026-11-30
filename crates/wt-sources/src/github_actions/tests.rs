@@ -173,8 +173,6 @@ async fn fake_gh() -> FakeGh {
         ledger: WriteLedger::new(GithubRefresh::detached()),
         retries: Retries::detached(),
         cancellation: fixture.ctx.cancellation.clone(),
-        reviewers_enabled: false,
-        default_reviewer: None,
         branch: fixture.ctx.config.branch.clone(),
         database: fixture.ctx.database.clone(),
     };

@@ -9,7 +9,7 @@
 //! state is not known blocks it (`IdleKind::is_idle`). A terminal
 //! attached to a finished session does not block, and is named. Landed
 //! rows are never restacked, though their agents are checked like the
-//! rest's, since the restack locks them too; archived rows are left alone.
+//! rest's, since the restack locks them too.
 //! A stack is offered only when the board shows it needs a restack
 //! (`needs_restack`); one it shows up to date is counted and left alone.
 //! The engine still decides for real, after a fetch: a stack the board
@@ -161,9 +161,6 @@ fn needs_restack(board: &Board, row: &BoardRow) -> bool {
 /// Why the row itself, agents aside, cannot be restacked now.
 fn row_blocks(row: &BoardRow) -> Option<String> {
     let name = &row.slug;
-    if row.archived {
-        return Some(format!("{name} is archived"));
-    }
     if row.pending_creation {
         return Some(format!("{name} is still being created"));
     }
@@ -530,12 +527,12 @@ mod tests {
 
     /// Stacks: root <- child (child's agent works), solo (idle agent), quiet
     /// (no session), blind (sessions not read), landed (merged), and
-    /// archived.
+    /// leaving (being removed).
     fn board() -> Board {
         let mut landed = row("landed", None);
         landed.owed_phase = Some(wt_core::OwedPhase::Done);
-        let mut archived = row("archived", None);
-        archived.archived = true;
+        let mut leaving = row("leaving", None);
+        leaving.removal = Some(crate::RemovalView::default());
         Board {
             rows: vec![
                 row("root", None),
@@ -544,7 +541,7 @@ mod tests {
                 row("quiet", None),
                 row("blind", None),
                 landed,
-                archived,
+                leaving,
             ],
             sections: vec![
                 BoardSection {
@@ -566,7 +563,7 @@ mod tests {
                 ("solo".to_owned(), vec![session("solo", "Waiting", true)]),
                 ("quiet".to_owned(), Vec::new()),
                 ("landed".to_owned(), Vec::new()),
-                ("archived".to_owned(), Vec::new()),
+                ("leaving".to_owned(), Vec::new()),
             ]
             .into(),
             display: crate::DisplayPolicy {
@@ -749,7 +746,7 @@ mod tests {
             "{lines:?}"
         );
         assert!(
-            lines.contains(&"Keep archived: archived is archived".to_owned()),
+            lines.contains(&"Keep leaving: leaving is being removed".to_owned()),
             "{lines:?}"
         );
         assert!(

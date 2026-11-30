@@ -10,7 +10,7 @@ disk. It's the local-materialization axis, selected by `[backend] kind`
 | `rift` | copy-on-write clone ([`rift`](https://github.com/anomalyco/rift)) | **independent** `.git` per checkout | scan the worktree root for `.rift` markers |
 
 The lifecycle service selects the backend for create and remove operations.
-Fork-base records, configured file copies, `.sst/stage` pinning, upstream
+Fork-base records, configured file copies, upstream
 wiring, locks, and worktree status are handled by the native lifecycle and VCS
 crates. The backend selection is defined in `crates/wt-config` and implemented
 by `crates/wt-lifecycle`.
@@ -376,7 +376,8 @@ with bounded capture, and the worker records the terminal result. Ordinary Git
 checks retain their existing timeout and cancellation.
 
 If Git exits unsuccessfully, wt reports that files may already be missing.
-Accepted removals stay archived if cleanup fails. The attention panel reports
-the failure; any remaining checkout can be reviewed and retried from Archived.
+An accepted removal stays on the board, crossed out where it was drawn, if
+cleanup fails. The attention panel reports the failure; any remaining checkout
+can be reviewed and retried from that row.
 wt does not automatically force or repeat the failed removal. A new attempt must
 review current checkout identity and hazards.

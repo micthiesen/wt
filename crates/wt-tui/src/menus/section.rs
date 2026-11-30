@@ -13,11 +13,11 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
         return LocalMenu::Notice("worktree is no longer on the board".into());
     };
     let row = &board.rows[index];
-    if row.archived {
-        return LocalMenu::Notice("restore the archived row before moving it to a section".into());
+    if row.removal.is_some() {
+        return LocalMenu::Notice(format!("{} is being removed", row.slug));
     }
-    // A landed row under `[ui] owed_sections` is drawn in the Landed
-    // block; filing it would change nothing on screen.
+    // A landed row is drawn in the Landed block; filing it would change
+    // nothing on screen.
     if let Some(block) = board
         .sections
         .iter()
@@ -67,7 +67,7 @@ fn size(rows: usize) -> String {
     }
 }
 
-/// Rows still on the board (not archived) filed under `name`.
+/// Rows still on the board filed under `name`.
 fn live_rows(board: &Board, name: &str) -> usize {
     board.section_members(name).len()
 }
@@ -79,8 +79,7 @@ pub(super) fn delete_confirm(board: &Board, name: &str) -> LocalMenu {
         return LocalMenu::Notice("section is no longer on the board".into());
     };
     let seen = board.section_witness(name);
-    // A landed row under `[ui] owed_sections` is filed here and drawn in
-    // the Landed block: it moves too, so it is named with where to find it.
+    // A landed row is filed here and drawn in the Landed block: it moves too, so it is named with where to find it.
     let mut shown = Vec::new();
     let mut elsewhere = std::collections::BTreeMap::<&str, Vec<&str>>::new();
     for key in &seen {
@@ -150,12 +149,12 @@ mod tests {
     use crate::{BoardRow, BoardSection};
 
     /// Row `one` sits in `placed_in` (or the Inbox), `two` is live in Busy,
-    /// `three` is archived in Shipped, and E1..E6 are empty.
-    fn board(archived: bool, placed_in: Option<&str>) -> Board {
-        let row = |key: &str, archived: bool| BoardRow {
+    /// Shipped and E1..E6 are empty.
+    fn board(removing: bool, placed_in: Option<&str>) -> Board {
+        let row = |key: &str, removing: bool| BoardRow {
             key: key.into(),
             slug: key.into(),
-            archived,
+            removal: removing.then(crate::RemovalView::default),
             ..Default::default()
         };
         let section = |key: &str, rows: Vec<usize>| BoardSection {
@@ -164,7 +163,7 @@ mod tests {
             rows,
             ..Default::default()
         };
-        let mut sections = vec![section("Busy", vec![1]), section("Shipped", vec![2])];
+        let mut sections = vec![section("Busy", vec![1]), section("Shipped", vec![])];
         let mut section_order = vec!["Busy".to_owned(), "Shipped".to_owned()];
         match placed_in {
             Some(name) => {
@@ -176,7 +175,7 @@ mod tests {
         }
         section_order.extend((1..=6).map(|n| format!("E{n}")));
         Board {
-            rows: vec![row("one", archived), row("two", false), row("three", true)],
+            rows: vec![row("one", removing), row("two", false)],
             sections,
             section_order,
             ..Default::default()
@@ -245,7 +244,6 @@ mod tests {
                 seen: Some(Seen(None)),
             }
         );
-        // Shipped holds only an archived row, so it reads as empty.
         let mut expected = vec![named("Busy", "1 worktree"), named("Shipped", "empty")];
         expected.extend((1..=6).map(|n| named(&format!("E{n}"), "empty")));
         expected.push(new_section());
@@ -273,14 +271,11 @@ mod tests {
     }
 
     #[test]
-    fn archived_rows_refuse_with_a_notice() {
+    fn rows_being_removed_refuse_with_a_notice() {
         let LocalMenu::Notice(text) = menu(&board(true, Some("Review")), "one") else {
-            panic!("archived rows must not open a picker")
+            panic!("rows being removed must not open a picker")
         };
-        assert_eq!(
-            text,
-            "restore the archived row before moving it to a section"
-        );
+        assert_eq!(text, "one is being removed");
     }
 
     #[test]

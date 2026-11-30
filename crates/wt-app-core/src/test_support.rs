@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wt_config::{Config, LoadOptions};
 use wt_platform::process::ProcessRunner;
-use wt_vcs::{GitRepository, RepositoryConfig, StageConfig};
+use wt_vcs::{GitRepository, RepositoryConfig};
 
 use crate::{context::AppContext, database::Database};
 
@@ -60,7 +60,7 @@ impl CommandFixture {
         fs::write(
             repo.join(".wt.toml"),
             format!(
-                "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\nstate_db = {:?}\ncache_db = {:?}\n[branch]\nprefix = \"feature/\"\nbase = \"main\"\n[stage]\nprefix = \"stage-\"\n",
+                "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\nstate_db = {:?}\ncache_db = {:?}\n[branch]\nprefix = \"feature/\"\nbase = \"main\"\n",
                 repo.to_string_lossy(),
                 worktree_root.to_string_lossy(),
                 root.path().join("state.sqlite").to_string_lossy(),
@@ -74,10 +74,6 @@ impl CommandFixture {
                 main_clone: config.paths.main_clone.clone(),
                 worktree_root: config.paths.worktree_root.clone(),
                 trunk_branch: config.branch.base.clone(),
-                stage: StageConfig {
-                    prefix: config.stage.prefix.clone(),
-                    issue_id_pattern: config.branch.id_pattern.clone(),
-                },
             },
             ProcessRunner::default(),
         ));

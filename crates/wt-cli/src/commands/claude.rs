@@ -95,9 +95,18 @@ fn remote_claude_target<'a>(
     else {
         bail!("Claude remote target must use a remote worktree key");
     };
-    let remote = crate::commands::archive::configured_remote(&context.config.remotes, &host)
+    let remote = configured_remote(&context.config.remotes, &host)
         .context("remote host is not configured")?;
     Ok(Some((remote, slug)))
+}
+
+/// The configured remote a ledger key names. Its identity includes the
+/// remote's config, so two remotes on one SSH host stay apart.
+fn configured_remote<'a>(
+    remotes: &'a [wt_config::RemoteConfig],
+    key: &str,
+) -> Option<&'a wt_config::RemoteConfig> {
+    remotes.iter().find(|remote| remote.key() == key)
 }
 
 fn resolve_target<'a>(
@@ -301,6 +310,42 @@ fn selftest_line(outcome: &ClaudeSelftestOutcome) -> (SelftestVerdict, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn configured_remote_identity_includes_config_when_ssh_host_is_shared() {
+        use wt_config::RemoteConfig;
+        let first = RemoteConfig {
+            host: "devbox".into(),
+            label: "one".into(),
+            wt_path: "~/one".into(),
+            config: Some("/etc/wt-one.toml".into()),
+            ..Default::default()
+        };
+        let second = RemoteConfig {
+            host: "devbox".into(),
+            label: "two".into(),
+            wt_path: "~/two".into(),
+            config: Some("/etc/wt-two.toml".into()),
+            ..Default::default()
+        };
+        let remotes = [first, second];
+        let first_key = remotes[0].key();
+        let second_key = remotes[1].key();
+        assert_ne!(first_key, second_key);
+        assert_eq!(
+            super::configured_remote(&remotes, &first_key)
+                .unwrap()
+                .label,
+            "one"
+        );
+        assert_eq!(
+            super::configured_remote(&remotes, &second_key)
+                .unwrap()
+                .label,
+            "two"
+        );
+        assert!(super::configured_remote(&remotes, "devbox").is_none());
+    }
+
     use super::*;
     use wt_harness::ClaudeInjectFailureKind as Kind;
 

@@ -316,7 +316,6 @@ mod tests {
         let tags = [
             RequireTag::Pr,
             RequireTag::PrReady,
-            RequireTag::Deployed,
             RequireTag::IssueTracker,
         ];
         let mut requirement_sets: Vec<Vec<RequireTag>> = vec![Vec::new()];
@@ -360,30 +359,27 @@ mod tests {
             };
             let entry = wt_sources::inventory::action_entry(&definition);
             for observation in &observations {
-                for deployed in [false, true] {
-                    for (slug, issue_id, prefix) in issues {
-                        let row = ActionRow {
-                            slug: slug.into(),
-                            issue_id: issue_id.map(str::to_owned),
-                            issue_prefix: prefix.map(str::to_owned),
-                            pr: observation.clone(),
-                            pr_number: None,
-                            deployed,
-                        };
-                        let facts = wt_sources::action_source::action_facts(&row);
-                        let surface = ActionSurface::Row { key: slug.into() };
-                        assert_eq!(
-                            wt_tui::blocker(&entry, &surface, &facts)
-                                .map(|blocker| blocker.reason().to_owned()),
-                            wt_actions::evaluate_requirements(requires, &row),
-                            "{requires:?} over {row:?}"
-                        );
-                        cases += 1;
-                    }
+                for (slug, issue_id, prefix) in issues {
+                    let row = ActionRow {
+                        slug: slug.into(),
+                        issue_id: issue_id.map(str::to_owned),
+                        issue_prefix: prefix.map(str::to_owned),
+                        pr: observation.clone(),
+                        pr_number: None,
+                    };
+                    let facts = wt_sources::action_source::action_facts(&row);
+                    let surface = ActionSurface::Row { key: slug.into() };
+                    assert_eq!(
+                        wt_tui::blocker(&entry, &surface, &facts)
+                            .map(|blocker| blocker.reason().to_owned()),
+                        wt_actions::evaluate_requirements(requires, &row),
+                        "{requires:?} over {row:?}"
+                    );
+                    cases += 1;
                 }
             }
         }
-        assert_eq!(cases, 21 * 6 * 2 * 7);
+        assert_eq!(cases, 13 * 6 * 7);
         // Only the manager palette without a row adds a rule of its own.
         let definition = |id: &str| {
             wt_sources::inventory::action_entry(&ActionDef {
@@ -616,7 +612,7 @@ mod tests {
 
     /// The board the sources publish is enough to build every palette, and
     /// what it offers passes the host's check: the catalog, each row's facts
-    /// (here a deployed stage), the recorded argument values and the slots
+    /// (here a tracker id), the recorded argument values and the slots
     /// that cannot run anything. Also the measured cost of a commit's check.
     #[tokio::test]
     async fn the_published_board_builds_the_palettes_its_host_accepts() {
@@ -629,11 +625,11 @@ mod tests {
             );
             config.actions = vec![
                 ActionDef {
-                    id: "teardown".into(),
-                    name: "Tear down stage".into(),
+                    id: "sync-issue".into(),
+                    name: "Sync issue".into(),
                     kind: ActionKind::Shell,
                     shell: Some("true".into()),
-                    requires: vec![RequireTag::Deployed],
+                    requires: vec![RequireTag::IssueTracker],
                     ..Default::default()
                 },
                 ActionDef {
@@ -648,16 +644,13 @@ mod tests {
                 },
             ];
         }
-        let (key, path) = row_key(&fixture, "one").await;
-        let sst = std::path::Path::new(&path).join(".sst");
-        let stage = format!("{}one", fixture.ctx.config.stage.prefix);
-        std::fs::create_dir_all(&sst).unwrap();
-        std::fs::write(sst.join("stage"), &stage).unwrap();
-        std::fs::write(
-            sst.join("outputs.json"),
-            serde_json::json!({ "stage": stage }).to_string(),
-        )
-        .unwrap();
+        let (key, _) = row_key(&fixture, "one").await;
+        fixture
+            .ctx
+            .database
+            .call(|store| Ok(store.set_slug_issue_id("one", Some("ENG-1"))?))
+            .await
+            .unwrap();
         wt_actions::record_value(
             &fixture
                 .ctx
@@ -687,7 +680,7 @@ mod tests {
                     board
                         .rows
                         .iter()
-                        .any(|row| row.key == key && row.action_facts.deployed)
+                        .any(|row| row.key == key && row.action_facts.tracker_id)
                         && board.actions.recent_args.contains_key("deploy")
                 });
                 if let Some(board) = ready {
@@ -703,7 +696,7 @@ mod tests {
         let catalog = &board.display.actions;
         assert!(
             catalog
-                .entry(&ActionSurface::Row { key: key.clone() }, "teardown")
+                .entry(&ActionSurface::Row { key: key.clone() }, "sync-issue")
                 .is_some()
         );
         assert!(
@@ -734,7 +727,7 @@ mod tests {
             Some("paths.wt_source not set")
         );
         let other = board.rows.iter().find(|row| row.slug == "two").unwrap();
-        assert!(!other.action_facts.deployed);
+        assert!(!other.action_facts.tracker_id);
 
         // The palette opens from that board alone.
         let surface = ActionSurface::Row { key: key.clone() };
@@ -757,7 +750,7 @@ mod tests {
                 .and_then(|option| option.detail.clone())
                 .unwrap()
         };
-        assert_eq!(detail("teardown"), "$ teardown");
+        assert_eq!(detail("sync-issue"), "$ sync-issue");
         // What it offers passes the host's check, with the witness the
         // board row gives; the other row's entry is refused the same way
         // the palette lists it.
@@ -770,7 +763,7 @@ mod tests {
                 }),
                 pr: None,
             })),
-            ..commit(surface, "teardown")
+            ..commit(surface, "sync-issue")
         };
         let github = host.sources.github.confirmed();
         let mut samples = Vec::new();
@@ -792,7 +785,7 @@ mod tests {
                 ActionSurface::Row {
                     key: other.key.clone(),
                 },
-                "teardown",
+                "sync-issue",
             ),
             Some(board),
             github.as_ref(),
@@ -800,7 +793,10 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(refused.to_string(), "Tear down stage: no stage deployed");
+        assert_eq!(
+            refused.to_string(),
+            "Sync issue: no tracker id (set one with `#`)"
+        );
         assert!(stale(&refused));
         // The palette is a board menu: a host is never asked for it.
         let error = host

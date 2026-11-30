@@ -619,27 +619,23 @@ def main():
                 wait_for(lambda _: removal_started.exists(), timeout=10)
             first_removed = removal_started.read_text()
             assert first_removed == "bench-000", first_removed
-            def first_removal_grouped(_):
+            def first_removal_shown(_):
                 visible = screen.text().decode()
                 # Worker startup is not a rendered board acknowledgement.
-                # Wait for A to leave the active list before g chooses its
-                # successor. Inspect cells, since draws update incrementally.
-                active_list = "\n".join(
-                    line.split("│")[1] for line in visible.splitlines()
-                    if line.count("│") >= 2
-                ).split("Removing", 1)[0]
+                # Wait for A to show as removing, in place, before choosing
+                # its neighbour. Inspect cells, since draws update
+                # incrementally. The summary counts the two remaining rows.
                 return ("2 worktrees · 1 removing" in visible
                         and "Remove worktree?" not in visible
-                        # Titles carry no issue prefix; the summary counts
-                        # the two remaining rows.
-                        and "Fixture work 0" not in active_list)
+                        and "Fixture work 0" in visible)
 
-            wait_for(first_removal_grouped, timeout=10)
-            (root / "first-removal-grouped.txt").write_bytes(screen.text())
-            # The accepted worker moves A into Removing. g must now select B;
-            # its prompt must not wait for A's accepted teardown to finish.
+            wait_for(first_removal_shown, timeout=10)
+            (root / "first-removal-shown.txt").write_bytes(screen.text())
+            # A stays at the top, crossed out, and keeps its cursor stop, so
+            # g j selects B. Its prompt must not wait for A's accepted
+            # teardown to finish.
             removal_menu_started = time.monotonic()
-            os.write(master, b"gd")
+            os.write(master, b"gjd")
             second_menu = wait_for(lambda data: b"removeworktree?" in compact_terminal(data)
                                    and re.search(rb"(bench-00[12])\(bench/\1\)", compact_terminal(data)), timeout=3)
             second_retained = re.search(rb"(bench-00[12])\(bench/\1\)", compact_terminal(second_menu)).group(1).decode()

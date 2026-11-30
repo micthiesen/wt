@@ -416,6 +416,23 @@ impl SessionState {
             .or_else(|| (self.attention.queued > 0).then_some(KeptReason::Queued))
     }
 
+    /// Why this session keeps its worktree from cleanup, or `None`.
+    /// Cleanup removes a landed worktree only when its agent is closed (the
+    /// process is gone) or idle on the restack rule: its turn is over with
+    /// nothing pending, queued or scheduled, on the live process's own
+    /// status. Unlike `S` an attached terminal keeps it: removal kills the
+    /// session someone may be reading. The owning host checks the same rule
+    /// again under the remove lock.
+    pub fn cleanup_kept(&self) -> Option<KeptReason> {
+        if matches!(self.activity, Activity::Exited { .. }) && self.decisive() {
+            return None;
+        }
+        if self.attention.attached {
+            return Some(KeptReason::Attached);
+        }
+        self.restack_blocks()
+    }
+
     /// `S` may restack under it.
     pub fn restackable(&self) -> bool {
         self.restack_blocks().is_none()
@@ -1085,6 +1102,15 @@ mod tests {
             let expected = exited_proven(&state) || turn_over_live(&state);
             assert_eq!(state.restackable(), expected, "{state:?}");
             assert_eq!(state.restack_blocks().is_none(), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn cleanup_takes_a_gone_process_or_a_quiet_ended_turn_with_no_terminal() {
+        for state in every_state() {
+            let expected =
+                exited_proven(&state) || (turn_over_live(&state) && !state.attention.attached);
+            assert_eq!(state.cleanup_kept().is_none(), expected, "{state:?}");
         }
     }
 

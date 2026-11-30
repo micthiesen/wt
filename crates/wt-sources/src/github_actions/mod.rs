@@ -60,8 +60,6 @@ pub struct GithubActions {
     ledger: WriteLedger,
     retries: Retries,
     cancellation: CancellationToken,
-    reviewers_enabled: bool,
-    default_reviewer: Option<String>,
     /// Trunk and production, for checking GitHub stacks before arming.
     branch: wt_config::BranchConfig,
     /// Where an armed merge is recorded for `pr.merge_dropped`.
@@ -72,7 +70,6 @@ pub struct GithubActions {
 struct ShipPlan {
     number: u64,
     was_draft: bool,
-    reviewer: Option<String>,
     /// Where to arm merge-when-ready; `None` when it is already armed.
     target: Option<PrMergeTarget>,
 }
@@ -82,7 +79,6 @@ struct ShipProgress {
     /// When the latest accepted write happened.
     at: Option<Stamp>,
     marked_ready: bool,
-    reviewer_error: Option<String>,
 }
 
 impl GithubActions {
@@ -106,8 +102,6 @@ impl GithubActions {
             ledger,
             retries,
             cancellation: context.cancellation.clone(),
-            reviewers_enabled: context.config.github.reviewers,
-            default_reviewer: context.config.github.default_reviewer.clone(),
             branch: context.config.branch.clone(),
             database: context.database.clone(),
         }
@@ -422,8 +416,7 @@ impl GithubActions {
         }
     }
 
-    /// Mark ready and request the default reviewer concurrently, then arm
-    /// merge-when-ready. Each step runs only when it would change something.
+    /// Mark ready, then arm merge-when-ready. Each step runs only when it would change something.
     async fn ship(
         &self,
         pr: &PullRequest,
@@ -436,15 +429,11 @@ impl GithubActions {
             ControlFlow::Continue(plan) => plan,
             ControlFlow::Break(reply) => return reply,
         };
-        let (ready_result, reviewer_result) = tokio::join!(
-            self.ship_mark_ready(&plan),
-            self.ship_request_reviewer(&plan)
-        );
-        let progress =
-            match self.ship_record_first_steps(&plan, branch, ready_result, reviewer_result) {
-                ControlFlow::Continue(progress) => progress,
-                ControlFlow::Break(reply) => return reply,
-            };
+        let ready_result = self.ship_mark_ready(&plan).await;
+        let progress = match self.ship_record_ready(&plan, branch, ready_result) {
+            ControlFlow::Continue(progress) => progress,
+            ControlFlow::Break(reply) => return reply,
+        };
         let progress = match self.ship_arm(&plan, branch, owner, progress).await {
             ControlFlow::Continue(progress) => progress,
             ControlFlow::Break(reply) => return reply,
@@ -465,16 +454,6 @@ impl GithubActions {
         let effective = self.ledger.effective(github);
         let shown = effective_pr(&effective, branch, number).unwrap_or(pr);
         let was_draft = shown.is_draft;
-        let reviewer = self
-            .reviewers_enabled
-            .then_some(self.default_reviewer.as_deref())
-            .flatten()
-            .filter(|login| {
-                !pr.requested_reviewers
-                    .iter()
-                    .any(|existing| existing == *login)
-            })
-            .map(str::to_owned);
         // Ship checks classic auto merge, but not a queue entry, before
         // deciding whether arming is needed.
         let needs_arm = shown.auto_merge.is_none();
@@ -486,7 +465,7 @@ impl GithubActions {
         } else {
             None
         };
-        if !was_draft && reviewer.is_none() && !needs_arm {
+        if !was_draft && !needs_arm {
             return ControlFlow::Break(UiReply::no_change(format!(
                 "PR #{number} is already shipped"
             )));
@@ -494,7 +473,6 @@ impl GithubActions {
         ControlFlow::Continue(ShipPlan {
             number,
             was_draft,
-            reviewer,
             target,
         })
     }
@@ -510,55 +488,26 @@ impl GithubActions {
         )
     }
 
-    async fn ship_request_reviewer(&self, plan: &ShipPlan) -> Option<GhActionResult> {
-        let login = plan.reviewer.as_ref()?;
-        Some(
-            self.client
-                .edit_reviewers(
-                    plan.number,
-                    std::slice::from_ref(login),
-                    &[],
-                    &self.cancellation,
-                )
-                .await,
-        )
-    }
-
-    /// Record the concurrent mark-ready and reviewer results. A failed mark
-    /// ready stops the ship; a failed reviewer request is reported at the end.
-    fn ship_record_first_steps(
+    /// Record the mark-ready result. A failed mark ready stops the ship.
+    fn ship_record_ready(
         &self,
         plan: &ShipPlan,
         branch: &str,
         ready_result: Option<GhActionResult>,
-        reviewer_result: Option<GhActionResult>,
     ) -> ControlFlow<UiReply, ShipProgress> {
         let mut progress = ShipProgress {
             at: None,
             marked_ready: false,
-            reviewer_error: None,
         };
-        if reviewer_result.as_ref().is_some_and(|result| result.ok) {
-            progress.at = Some(Stamp::now());
-            self.ledger.refresh.refresh_live();
-        }
         if let Some(result) = ready_result {
             let write = GithubWrite::ready(branch, plan.number);
             if !result.ok {
-                let mut message = result.error.unwrap_or_else(|| "mark ready failed".into());
-                // Say what already happened, so a retry does not repeat it.
-                if progress.at.is_some() {
-                    message = format!("requested a reviewer, but marking ready failed: {message}");
-                }
+                let message = result.error.unwrap_or_else(|| "mark ready failed".into());
                 return ControlFlow::Break(self.write_failed(write, message, result.ambiguous));
             }
             progress.at = Some(self.ledger.accepted(write));
             progress.marked_ready = true;
         }
-        progress.reviewer_error = reviewer_result
-            .filter(|result| !result.ok)
-            .and_then(|result| result.error)
-            .map(|error| format!("reviewer request failed: {error}"));
         ControlFlow::Continue(progress)
     }
 
@@ -585,10 +534,6 @@ impl GithubActions {
             let mut message = result.error.unwrap_or_else(|| "auto-merge failed".into());
             if progress.marked_ready {
                 message = format!("marked PR #{number} ready, but arming failed: {message}");
-            }
-            if let Some(reviewer_error) = progress.reviewer_error {
-                message.push_str("; ");
-                message.push_str(&reviewer_error);
             }
             return ControlFlow::Break(self.write_failed(write, message, ambiguous));
         }
@@ -658,14 +603,10 @@ fn disarmed(reply: &UiReply) -> bool {
 
 /// The final ship reply once every step that ran succeeded.
 fn ship_reply(number: u64, progress: ShipProgress) -> UiReply {
-    let message = match progress.reviewer_error {
-        Some(error) => format!("shipped PR #{number}; {error}"),
-        None => format!("shipped PR #{number}"),
-    };
+    let message = format!("shipped PR #{number}");
     match progress.at {
         Some(at) => UiReply::accepted(message, at),
-        // Only the reviewer request ran, and it failed.
-        None => UiReply::failure(message),
+        None => UiReply::no_change(message),
     }
 }
 

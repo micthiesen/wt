@@ -103,13 +103,13 @@ pub async fn move_row(
             wt_tui::owed_block_refusal(&block.title),
         ));
     }
-    let (state, archived) = ctx
-        .database
-        .call(|store| Ok((store.read_wt_state()?, store.read_archived_keys()?)))
-        .await?;
-    if archived.contains(&row.key) {
-        bail!("Restore the archived row before moving it to a section");
+    if row.removal.is_some() {
+        bail!("{} is being removed", row.slug);
     }
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
     // Fail before recording the write when the menu is already out of date;
     // the same check repeats inside the write's own transaction.
     check_section_witness(&state, &row.key, seen.as_ref())?;
@@ -121,9 +121,7 @@ pub async fn move_row(
             Ok(section::resolve_section(&state, &name).unwrap_or_else(|| name.trim().to_owned()))
         })
         .transpose()?;
-    let stacks = shown_stacks(board, &ctx.config.branch.base, |row| {
-        !archived.contains(&row.key)
-    });
+    let stacks = shown_stacks(board, &ctx.config.branch.base, |row| row.removal.is_none());
     let moving: Vec<_> = stacks
         .by_branch
         .get(&wt_sources::board_layout::branch_key(row, &row.branch))
@@ -159,7 +157,7 @@ pub async fn move_row(
 }
 
 /// Switch the repository to explicit sections once, keeping only those that
-/// hold a live, unarchived worktree. Live means listed in Git's inventory now;
+/// hold a live worktree. Live means listed in Git's inventory now;
 /// an inventory failure, or one listing no worktrees, adopts nothing and the
 /// next start tries again.
 pub async fn adopt_explicit_sections(ctx: &AppContext) -> Result<bool> {
@@ -178,14 +176,7 @@ pub async fn adopt_explicit_sections(ctx: &AppContext) -> Result<bool> {
         return Ok(false);
     }
     ctx.database
-        .call(move |store| {
-            let archived = store.read_archived_keys()?;
-            let live = live
-                .into_iter()
-                .filter(|slug| !archived.contains(slug))
-                .collect();
-            Ok(store.adopt_explicit_sections(&live)?)
-        })
+        .call(move |store| Ok(store.adopt_explicit_sections(&live)?))
         .await
 }
 
@@ -282,7 +273,6 @@ pub async fn reorder(
 ) -> Result<UiReply> {
     let board = board.context("worktree metadata is still loading")?;
     let from = filed_section(board, &section)?;
-    let status_sort = ctx.config.ui.sort == wt_config::UiSort::Status;
     match step {
         wt_tui::ReorderStep::Section { past, sections } => {
             if key.is_some() {
@@ -306,10 +296,10 @@ pub async fn reorder(
         wt_tui::ReorderStep::Pass { unit, past, units } => {
             check_neighbors(&units, &unit, &past, down)?;
             check_listed(board, &units)?;
-            if status_sort && wt_tui::unit_rank(board, &unit) != wt_tui::unit_rank(board, &past) {
+            if wt_tui::unit_rank(board, &unit) != wt_tui::unit_rank(board, &past) {
                 return Err(wt_app_core::host_errors::notice(wt_tui::STATUS_SORT_PINS));
             }
-            let drawn = shown_units(board, status_sort, &units);
+            let drawn = shown_units(board, &units);
             ctx.database
                 .call(move |store| {
                     let shown = wt_store::ShownSection {
@@ -337,8 +327,8 @@ pub async fn reorder(
             check_listed(board, &units)?;
             check_listed(board, &to_units)?;
             check_unit_rows(board, &unit, &rows)?;
-            let drawn = shown_units(board, status_sort, &units);
-            let to_drawn = shown_units(board, status_sort, &to_units);
+            let drawn = shown_units(board, &units);
+            let to_drawn = shown_units(board, &to_units);
             let message = format!("moved to {}", destination.as_deref().unwrap_or("Inbox"));
             // Recorded before the write, so a read racing its commit already
             // knows the move as this process's own.
@@ -380,25 +370,16 @@ pub async fn reorder(
 }
 
 /// The units a press lists, with what decides where the board draws each
-/// besides its stored order. Status sort draws by status first, and leaves
-/// a unit that has neither a status nor an order behind the unit it was
-/// created after. Manual sort draws by stored order alone, and a press
-/// there gives every unit of the section one.
-fn shown_units(
-    board: &wt_tui::Board,
-    status_sort: bool,
-    units: &[String],
-) -> Vec<wt_store::ShownUnit> {
+/// besides its stored order. The board draws by status first, and leaves a
+/// unit that has neither a status nor an order behind the unit it was
+/// created after.
+fn shown_units(board: &wt_tui::Board, units: &[String]) -> Vec<wt_store::ShownUnit> {
     units
         .iter()
         .map(|key| wt_store::ShownUnit {
             key: key.clone(),
-            band: if status_sort {
-                wt_tui::unit_rank(board, key).unwrap_or(u8::MAX)
-            } else {
-                0
-            },
-            anchored: status_sort && wt_tui::unit_at_creation_position(board, key),
+            band: wt_tui::unit_rank(board, key).unwrap_or(u8::MAX),
+            anchored: wt_tui::unit_at_creation_position(board, key),
         })
         .collect()
 }
@@ -432,7 +413,7 @@ fn check_unit_rows(board: &wt_tui::Board, unit: &str, rows: &[String]) -> Result
     Ok(())
 }
 
-/// Delete a named section; its rows (live, archived and remote) return to
+/// Delete a named section; its rows (live, being removed and remote) return to
 /// the Inbox. `seen` is the sorted keys of the live rows the user saw in it,
 /// rechecked against stored placement inside the write.
 pub async fn delete(
@@ -458,7 +439,7 @@ pub async fn delete(
     let movable = board
         .rows
         .iter()
-        .filter(|row| !row.archived && row.removal.is_none() && !row.pending_creation)
+        .filter(|row| row.removal.is_none() && !row.pending_creation)
         .map(|row| row.key.clone())
         .collect::<Vec<_>>();
     let name = section.clone();
@@ -475,7 +456,7 @@ pub async fn delete(
                 if current != seen.0 {
                     return Err(stale(&name));
                 }
-                // Every row filed here (archived and remote too) lands in the
+                // Every row filed here (remote too) lands in the
                 // Inbox; none of those moves is news to the user who deleted it.
                 let members = ["slugs", "remoteLayouts"]
                     .into_iter()
@@ -548,8 +529,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let board =
-            wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default());
+        let board = wt_sources::inventory::board(&fixture.ctx.config, &facts, &state);
         // The menu showed the Inbox; another writer files the row under Release.
         fixture
             .ctx
@@ -617,7 +597,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default())
+        wt_sources::inventory::board(&fixture.ctx.config, &facts, &state)
     }
 
     async fn sections(
@@ -689,12 +669,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        wt_sources::board_layout::prepare(
-            &mut board,
-            &state,
-            &fixture.ctx.config.branch.base,
-            wt_config::UiSort::Manual,
-        );
+        wt_sources::board_layout::prepare(&mut board, &state, &fixture.ctx.config.branch.base);
         let last = board
             .sections
             .iter()
@@ -702,8 +677,7 @@ mod tests {
             .and_then(|section| section.rows.last())
             .map(|&index| board.rows[index].key.clone())
             .unwrap();
-        let mut ctx = fixture.ctx.clone();
-        std::sync::Arc::make_mut(&mut ctx.config).ui.sort = wt_config::UiSort::Manual;
+        let ctx = fixture.ctx.clone();
         press(&ctx, &board, &board, Some(last.as_str()), "Next", true)
             .await
             .unwrap_err();
@@ -758,19 +732,13 @@ mod tests {
         board.rows[head].git.landed_on = Some(wt_tui::LandingKind::Base);
         board.rows[head].owed_phase = Some(wt_core::OwedPhase::Done);
         board.rows[head].owed_block = Some(wt_core::OwedBlock::Done);
-        board.display.owed_sections = true;
         let state = fixture
             .ctx
             .database
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        wt_sources::board_layout::prepare(
-            &mut board,
-            &state,
-            &fixture.ctx.config.branch.base,
-            fixture.ctx.config.ui.sort,
-        );
+        wt_sources::board_layout::prepare(&mut board, &state, &fixture.ctx.config.branch.base);
         let done = wt_tui::LANDED_SECTION.to_owned();
         let refused = |error: anyhow::Error| {
             assert!(
@@ -781,7 +749,7 @@ mod tests {
             );
             assert_eq!(
                 error.to_string(),
-                "Landed is derived from what landed rows owe; set [ui] owed_sections = false to file rows by hand"
+                "Landed is derived from what landed rows owe; its rows cannot be moved by hand"
             );
         };
         // Out of the block, inside it, and the block itself.
@@ -876,7 +844,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adoption_keeps_sections_of_listed_unarchived_worktrees() {
+    async fn adoption_keeps_sections_of_listed_worktrees() {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
@@ -887,7 +855,6 @@ mod tests {
                 store.place_slug("one", Some("Live"), false)?;
                 store.place_slug("two", Some("Shelved"), false)?;
                 store.place_slug("gone", Some("Stale"), false)?;
-                store.set_archived("two", true)?;
                 Ok(())
             })
             .await
@@ -902,7 +869,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             state["sectionsOrder"],
-            serde_json::json!([wt_sources::board_layout::INBOX, "Live"])
+            serde_json::json!([wt_sources::board_layout::INBOX, "Live", "Shelved"])
         );
         fixture.close().await.unwrap();
     }
@@ -930,8 +897,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let board =
-            wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default());
+        let board = wt_sources::inventory::board(&fixture.ctx.config, &facts, &state);
         // The user saw Batch empty, but `one` is in it now.
         let stale = delete(&fixture.ctx, "Batch".into(), Seen(vec![]), Some(&board)).await;
         assert!(stale.is_err());
@@ -962,7 +928,7 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// Under `[ui] owed_sections` a landed row is drawn in a derived block
+    /// A landed row is drawn in a derived block
     /// and stays filed in its section. Deleting that section moves it too,
     /// and the witness the board builds is the stored placement the host
     /// checks, so the delete goes through.
@@ -989,19 +955,12 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let mut board =
-            wt_sources::inventory::board(&ctx.config, &facts, &state, &Default::default());
-        board.display.owed_sections = true;
+        let mut board = wt_sources::inventory::board(&ctx.config, &facts, &state);
         let one = board.rows.iter().position(|row| row.key == "one").unwrap();
         board.rows[one].git.landed_on = Some(wt_tui::LandingKind::Base);
         board.rows[one].owed_phase = Some(wt_core::OwedPhase::Done);
         board.rows[one].owed_block = Some(wt_core::OwedBlock::Done);
-        wt_sources::board_layout::prepare(
-            &mut board,
-            &state,
-            &ctx.config.branch.base,
-            ctx.config.ui.sort,
-        );
+        wt_sources::board_layout::prepare(&mut board, &state, &ctx.config.branch.base);
         let drawn = |name: &str| {
             board
                 .sections
@@ -1053,8 +1012,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let mut board =
-            wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default());
+        let mut board = wt_sources::inventory::board(&fixture.ctx.config, &facts, &state);
         let inbox = wt_sources::board_layout::INBOX;
         press(&fixture.ctx, &board, &board, Some("one"), inbox, true)
             .await
@@ -1065,12 +1023,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        wt_sources::board_layout::prepare(
-            &mut board,
-            &state,
-            &fixture.ctx.config.branch.base,
-            fixture.ctx.config.ui.sort,
-        );
+        wt_sources::board_layout::prepare(&mut board, &state, &fixture.ctx.config.branch.base);
         let inbox = board
             .sections
             .iter()
@@ -1079,9 +1032,7 @@ mod tests {
         assert_eq!(board.rows[inbox.rows[0]].key, "two");
         let first = inbox.rows[0];
         board.rows[first].work_rank = 0;
-        board.display.status_sort = true;
-        let mut ctx = fixture.ctx.clone();
-        std::sync::Arc::make_mut(&mut ctx.config).ui.sort = wt_config::UiSort::Status;
+        let ctx = fixture.ctx.clone();
         let inbox = wt_sources::board_layout::INBOX;
         let pinned = press(&ctx, &board, &board, Some("two"), inbox, true)
             .await
@@ -1106,8 +1057,8 @@ mod tests {
         // An empty derived group is not drawn, so moving down past the last
         // row skips it; an empty named section is on screen and takes the row.
         board.sections.push(wt_tui::BoardSection {
-            key: wt_sources::board_layout::REMOVING.into(),
-            title: "Removing".into(),
+            key: wt_tui::LANDED_SECTION.into(),
+            title: wt_tui::LANDED_TITLE.into(),
             ..Default::default()
         });
         assert!(
@@ -1243,7 +1194,7 @@ mod tests {
             .unwrap()
     }
 
-    /// `board` laid out again, under manual sort, from what is stored now.
+    /// `board` laid out again from what is stored now.
     async fn relaid(
         fixture: &wt_app_core::test_support::CommandFixture,
         board: &wt_tui::Board,
@@ -1255,13 +1206,7 @@ mod tests {
         for (key, layout) in remote.as_object().into_iter().flatten() {
             state["slugs"][key] = layout.clone();
         }
-        wt_sources::board_layout::prepare(
-            &mut board,
-            &state,
-            &fixture.ctx.config.branch.base,
-            wt_config::UiSort::Manual,
-        );
-        board.display.status_sort = false;
+        wt_sources::board_layout::prepare(&mut board, &state, &fixture.ctx.config.branch.base);
         board
     }
 
@@ -1293,8 +1238,7 @@ mod tests {
             .await
             .unwrap();
         let state = stored(fixture).await;
-        let mut board =
-            wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default());
+        let mut board = wt_sources::inventory::board(&fixture.ctx.config, &facts, &state);
         for key in extra {
             let mut row = board
                 .rows
@@ -1315,12 +1259,6 @@ mod tests {
         relaid(fixture, &board).await
     }
 
-    fn manual(fixture: &wt_app_core::test_support::CommandFixture) -> AppContext {
-        let mut ctx = fixture.ctx.clone();
-        std::sync::Arc::make_mut(&mut ctx.config).ui.sort = wt_config::UiSort::Manual;
-        ctx
-    }
-
     fn is_stale(error: &anyhow::Error) -> bool {
         error
             .chain()
@@ -1335,7 +1273,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let ctx = manual(&fixture);
+        let ctx = fixture.ctx.clone();
         let inbox = wt_sources::board_layout::INBOX;
         // The host's board is never read again here; the person's follows
         // each press.
@@ -1427,7 +1365,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let ctx = manual(&fixture);
+        let ctx = fixture.ctx.clone();
         let inbox = wt_sources::board_layout::INBOX;
         fixture
             .ctx
@@ -1503,8 +1441,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let mut ctx = fixture.ctx.clone();
-        std::sync::Arc::make_mut(&mut ctx.config).ui.sort = wt_config::UiSort::Status;
+        let ctx = fixture.ctx.clone();
         let inbox = wt_sources::board_layout::INBOX;
         // Stored manual order: one, three, two.
         fixture
@@ -1530,7 +1467,6 @@ mod tests {
             index(&board, "three"),
         );
         board.rows[three].work_rank = 0;
-        board.display.status_sort = true;
         let section = board
             .sections
             .iter_mut()
@@ -1548,12 +1484,6 @@ mod tests {
             drawn(&relaid(&fixture, &board).await, inbox),
             ["three", "two", "one"]
         );
-        // Under manual sort the list drawn is the witness, and this one was
-        // never the stored order.
-        let error = press(&manual(&fixture), &board, &board, Some("one"), inbox, true)
-            .await
-            .unwrap_err();
-        assert!(is_stale(&error), "{error:#}");
         // A neighbour of another status is not passed.
         let pinned = press(&ctx, &seen, &board, Some("two"), inbox, false)
             .await
@@ -1567,7 +1497,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let ctx = manual(&fixture);
+        let ctx = fixture.ctx.clone();
         fixture
             .ctx
             .database
@@ -1781,40 +1711,27 @@ mod tests {
     async fn laid_out(
         fixture: &wt_app_core::test_support::CommandFixture,
         rows: &[wt_tui::BoardRow],
-        sort: wt_config::UiSort,
     ) -> wt_tui::Board {
-        laid_out_with(fixture, rows, sort, |_| {}).await
+        laid_out_with(fixture, rows, |_| {}).await
     }
 
     /// The same, for a board the caller says more about first.
     async fn laid_out_with(
         fixture: &wt_app_core::test_support::CommandFixture,
         rows: &[wt_tui::BoardRow],
-        sort: wt_config::UiSort,
         tell: impl FnOnce(&mut wt_tui::Board),
     ) -> wt_tui::Board {
         let mut board = wt_tui::Board {
             rows: rows.to_vec(),
             ..Default::default()
         };
-        board.display.status_sort = sort == wt_config::UiSort::Status;
         tell(&mut board);
         wt_sources::board_layout::prepare(
             &mut board,
             &stored_layout(fixture, rows).await,
             &fixture.ctx.config.branch.base,
-            sort,
         );
         board
-    }
-
-    fn sorting(
-        fixture: &wt_app_core::test_support::CommandFixture,
-        sort: wt_config::UiSort,
-    ) -> AppContext {
-        let mut ctx = fixture.ctx.clone();
-        std::sync::Arc::make_mut(&mut ctx.config).ui.sort = sort;
-        ctx
     }
 
     /// Status sort draws a row that has a status by that status, also one
@@ -1826,8 +1743,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let sort = wt_config::UiSort::Status;
-        let ctx = sorting(&fixture, sort);
+        let ctx = fixture.ctx.clone();
         let rows = [
             Fabricated {
                 order: Some(5.0),
@@ -1858,7 +1774,7 @@ mod tests {
             ("z", false, ["p", "a", "z", "q"]),
         ] {
             let listed = fabricate(&fixture, &rows).await;
-            let board = laid_out(&fixture, &listed, sort).await;
+            let board = laid_out(&fixture, &listed).await;
             assert_eq!(drawn(&board, "S"), ["p", "a", "q", "z"]);
             let mut seen = board.clone();
             press_and_show(&ctx, &mut seen, &board, Some(key), "S", down)
@@ -1866,7 +1782,7 @@ mod tests {
                 .unwrap();
             assert_eq!(drawn(&seen, "S"), expected, "{key} down={down}");
             assert_eq!(
-                drawn(&laid_out(&fixture, &listed, sort).await, "S"),
+                drawn(&laid_out(&fixture, &listed).await, "S"),
                 expected,
                 "{key} down={down}"
             );
@@ -1883,8 +1799,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let sort = wt_config::UiSort::Status;
-        let ctx = sorting(&fixture, sort);
+        let ctx = fixture.ctx.clone();
         let rows = [
             Fabricated {
                 order: Some(1.0),
@@ -1904,7 +1819,7 @@ mod tests {
             },
         ];
         let listed = fabricate(&fixture, &rows).await;
-        let behind = laid_out(&fixture, &listed, sort).await;
+        let behind = laid_out(&fixture, &listed).await;
         assert_eq!(drawn(&behind, "S"), ["x", "new"]);
         let mut seen = behind.clone();
         let mut section = "S";
@@ -1918,10 +1833,7 @@ mod tests {
                 .unwrap();
             section = "T";
             assert_eq!(drawn(&seen, "T"), expected);
-            assert_eq!(
-                drawn(&laid_out(&fixture, &listed, sort).await, "T"),
-                expected
-            );
+            assert_eq!(drawn(&laid_out(&fixture, &listed).await, "T"), expected);
         }
         fixture.close().await.unwrap();
     }
@@ -1961,99 +1873,90 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        for sort in [wt_config::UiSort::Manual, wt_config::UiSort::Status] {
-            let start = || async {
-                let listed = fabricate(&fixture, &rows).await;
-                let board = laid_out(&fixture, &listed, sort).await;
-                assert_eq!(drawn(&board, "S"), ["p", "x", "new", "newer", "y"]);
-                listed
-            };
-            let database = &fixture.ctx.database;
+        let start = || async {
+            let listed = fabricate(&fixture, &rows).await;
+            let board = laid_out(&fixture, &listed).await;
+            assert_eq!(drawn(&board, "S"), ["p", "x", "new", "newer", "y"]);
+            listed
+        };
+        let database = &fixture.ctx.database;
 
-            // Filed elsewhere: `wt section mv` and the section menu.
-            let listed = start().await;
-            database
-                .call(|store| Ok(store.move_worktrees_to_section(&["x".to_owned()], Some("T"))?))
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(drawn(&board, "S"), stays, "moved under {sort:?}");
-            assert_eq!(drawn(&board, "T"), ["x"]);
-            // The same through the write that places one row.
-            let listed = start().await;
-            database
-                .call(|store| Ok(store.place_slug("x", None, false)?))
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(drawn(&board, "S"), stays, "placed under {sort:?}");
+        // Filed elsewhere: `wt section mv` and the section menu.
+        let listed = start().await;
+        database
+            .call(|store| Ok(store.move_worktrees_to_section(&["x".to_owned()], Some("T"))?))
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(drawn(&board, "S"), stays, "moved");
+        assert_eq!(drawn(&board, "T"), ["x"]);
+        // The same through the write that places one row.
+        let listed = start().await;
+        database
+            .call(|store| Ok(store.place_slug("x", None, false)?))
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(drawn(&board, "S"), stays, "placed");
 
-            // Archived, and landed into the Landed block: still filed in the
-            // section, drawn elsewhere, and nothing is written.
-            let listed = start().await;
-            let board = laid_out_with(&fixture, &listed, sort, |board| {
-                board.rows[1].archived = true;
+        // Landed into the Landed block: still filed in the section, drawn
+        // elsewhere, and nothing is written.
+        let listed = start().await;
+        let board = laid_out_with(&fixture, &listed, |board| {
+            board.rows[1].git.landed_on = Some(wt_tui::LandingKind::Base);
+            board.rows[1].owed_block = Some(wt_core::OwedBlock::Done);
+        })
+        .await;
+        assert_eq!(drawn(&board, "S"), stays, "landed");
+        assert_eq!(drawn(&board, wt_tui::LANDED_SECTION), ["x"]);
+
+        // Removed: its record is cleared, or reaped with its checkout.
+        let listed = start().await;
+        database
+            .call(|store| Ok(store.clear_slug_state("x")?))
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &without(&listed, "x")).await;
+        assert_eq!(drawn(&board, "S"), stays, "cleared");
+        let listed = start().await;
+        database
+            .call(|store| {
+                let live = ["p", "new", "newer", "y"].map(str::to_owned).into();
+                Ok(store.reap_wt_state(&live)?)
             })
-            .await;
-            assert_eq!(drawn(&board, "S"), stays, "archived under {sort:?}");
-            let board = laid_out_with(&fixture, &listed, sort, |board| {
-                board.display.owed_sections = true;
-                board.rows[1].git.landed_on = Some(wt_tui::LandingKind::Base);
-                board.rows[1].owed_block = Some(wt_core::OwedBlock::Done);
-            })
-            .await;
-            assert_eq!(drawn(&board, "S"), stays, "landed under {sort:?}");
-            assert_eq!(drawn(&board, wt_tui::LANDED_SECTION), ["x"]);
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &without(&listed, "x")).await;
+        assert_eq!(drawn(&board, "S"), stays, "reaped");
 
-            // Removed: its record is cleared, or reaped with its checkout.
-            let listed = start().await;
-            database
-                .call(|store| Ok(store.clear_slug_state("x")?))
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &without(&listed, "x"), sort).await;
-            assert_eq!(drawn(&board, "S"), stays, "cleared under {sort:?}");
-            let listed = start().await;
-            database
-                .call(|store| {
-                    let live = ["p", "new", "newer", "y"].map(str::to_owned).into();
-                    Ok(store.reap_wt_state(&live)?)
-                })
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &without(&listed, "x"), sort).await;
-            assert_eq!(drawn(&board, "S"), stays, "reaped under {sort:?}");
+        // The row in between leaves: the one behind it follows what
+        // that one followed.
+        let listed = start().await;
+        database
+            .call(|store| Ok(store.move_worktrees_to_section(&["new".to_owned()], Some("T"))?))
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(drawn(&board, "S"), ["p", "x", "newer", "y"]);
 
-            // The row in between leaves: the one behind it follows what
-            // that one followed.
-            let listed = start().await;
-            database
-                .call(|store| Ok(store.move_worktrees_to_section(&["new".to_owned()], Some("T"))?))
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(drawn(&board, "S"), ["p", "x", "newer", "y"], "{sort:?}");
-
-            // The section is deleted: its rows go to the Inbox in the order
-            // they had, the new rows still behind the row before them.
-            let listed = start().await;
-            database
-                .call(|store| Ok(store.remove_section("S")?))
-                .await
-                .unwrap();
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(
-                drawn(&board, wt_sources::board_layout::INBOX),
-                ["p", "x", "new", "newer", "y"],
-                "deleted under {sort:?}"
-            );
-        }
+        // The section is deleted: its rows go to the Inbox in the order
+        // they had, the new rows still behind the row before them.
+        let listed = start().await;
+        database
+            .call(|store| Ok(store.remove_section("S")?))
+            .await
+            .unwrap();
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(
+            drawn(&board, wt_sources::board_layout::INBOX),
+            ["p", "x", "new", "newer", "y"],
+            "deleted"
+        );
         fixture.close().await.unwrap();
     }
 
-    /// A removal does not delete the removed worktree's record: it archives
-    /// the row while it runs and records the removal, and then the board no
-    /// longer lists the row. A row created after it stays where it is drawn
+    /// A removal does not delete the removed worktree's record: it records
+    /// the removal, and then the board no longer lists the row. A row created after it stays where it is drawn
     /// throughout, and so does a chain of them when a cleanup removes
     /// several rows at once.
     #[tokio::test]
@@ -2063,121 +1966,107 @@ mod tests {
             .unwrap();
         let database = &fixture.ctx.database;
         let trunk = fixture.ctx.config.branch.base.clone();
-        for sort in [wt_config::UiSort::Status, wt_config::UiSort::Manual] {
-            for ordered in [false, true] {
-                let said = format!("{sort:?}, rows ordered: {ordered}");
-                let placed = |key: &str, order: f64| Fabricated {
-                    order: ordered.then_some(order),
-                    ..Fabricated::new(key, "S")
-                };
-                let rows = [
-                    Fabricated {
-                        status: Some(wt_core::WorkState::Working),
-                        ..placed("w", 0.0)
-                    },
-                    placed("x", 1.0),
-                    Fabricated {
-                        created_after: Some(Some("x".into())),
-                        ..Fabricated::new("new", "S")
-                    },
-                    Fabricated {
-                        created_after: Some(Some("new".into())),
-                        ..Fabricated::new("newer", "S")
-                    },
-                    placed("y", 2.0),
-                    placed("z", 3.0),
-                ];
-                for removed in [&["x"][..], &["x", "new"], &["new"]] {
-                    let listed = fabricate(&fixture, &rows).await;
-                    let board = laid_out(&fixture, &listed, sort).await;
-                    assert_eq!(
-                        drawn(&board, "S"),
-                        ["w", "x", "new", "newer", "y", "z"],
-                        "{said}"
-                    );
-                    let stays: Vec<&str> = ["w", "x", "new", "newer", "y", "z"]
-                        .into_iter()
-                        .filter(|key| !removed.contains(key))
-                        .collect();
-                    // Running: archived, drawn as being removed.
-                    for key in removed {
-                        let key = (*key).to_owned();
-                        database
-                            .call(move |store| Ok(store.set_archived(&key, true)?))
-                            .await
-                            .unwrap();
-                    }
-                    for with_landed_block in [false, true] {
-                        let board = laid_out_with(&fixture, &listed, sort, |board| {
-                            board.display.owed_sections = with_landed_block;
-                            for row in &mut board.rows {
-                                if removed.contains(&row.key.as_str()) {
-                                    row.archived = true;
-                                    row.removal = Some(wt_tui::RemovalView {
-                                        checkout_absent: true,
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        })
-                        .await;
-                        let there: Vec<String> = drawn(&board, "S")
-                            .into_iter()
-                            .filter(|key| !removed.contains(&key.as_str()))
-                            .collect();
-                        assert_eq!(there, stays, "removing, {said}");
-                    }
-                    // Committed: the removal is recorded and the row is gone.
-                    for key in removed {
-                        let (key, trunk) = ((*key).to_owned(), trunk.clone());
-                        database
-                            .call(move |store| {
-                                store.reparent_base_references(&key, &trunk, Some(&key))?;
-                                store.record_removed_worktrees(
-                                    &[wt_store::RemovedWorktree {
-                                        slug: key.clone(),
-                                        branch: key.clone(),
-                                        removed_at: "2026-11-28T00:00:00.000Z".into(),
-                                        work: None,
-                                        automations_paused: None,
-                                        extra: Default::default(),
-                                    }],
-                                    1_795_824_000_000,
-                                )?;
-                                Ok(())
-                            })
-                            .await
-                            .unwrap();
-                    }
-                    let left: Vec<wt_tui::BoardRow> = listed
-                        .iter()
-                        .filter(|row| !removed.contains(&row.key.as_str()))
-                        .cloned()
-                        .collect();
-                    let board = laid_out(&fixture, &left, sort).await;
-                    assert_eq!(drawn(&board, "S"), stays, "removed {removed:?}, {said}");
-                }
-                // The row before it lands into the Landed block.
+        for ordered in [false, true] {
+            let said = format!("rows ordered: {ordered}");
+            let placed = |key: &str, order: f64| Fabricated {
+                order: ordered.then_some(order),
+                ..Fabricated::new(key, "S")
+            };
+            let rows = [
+                Fabricated {
+                    status: Some(wt_core::WorkState::Working),
+                    ..placed("w", 0.0)
+                },
+                placed("x", 1.0),
+                Fabricated {
+                    created_after: Some(Some("x".into())),
+                    ..Fabricated::new("new", "S")
+                },
+                Fabricated {
+                    created_after: Some(Some("new".into())),
+                    ..Fabricated::new("newer", "S")
+                },
+                placed("y", 2.0),
+                placed("z", 3.0),
+            ];
+            for removed in [&["x"][..], &["x", "new"], &["new"]] {
                 let listed = fabricate(&fixture, &rows).await;
-                let board = laid_out_with(&fixture, &listed, sort, |board| {
-                    board.display.owed_sections = true;
-                    board.rows[1].git.landed_on = Some(wt_tui::LandingKind::Base);
-                    board.rows[1].owed_block = Some(wt_core::OwedBlock::Done);
+                let board = laid_out(&fixture, &listed).await;
+                assert_eq!(
+                    drawn(&board, "S"),
+                    ["w", "x", "new", "newer", "y", "z"],
+                    "{said}"
+                );
+                let stays: Vec<&str> = ["w", "x", "new", "newer", "y", "z"]
+                    .into_iter()
+                    .filter(|key| !removed.contains(key))
+                    .collect();
+                // Running: drawn in place as being removed.
+                let board = laid_out_with(&fixture, &listed, |board| {
+                    for row in &mut board.rows {
+                        if removed.contains(&row.key.as_str()) {
+                            row.removal = Some(wt_tui::RemovalView {
+                                checkout_absent: true,
+                                ..Default::default()
+                            });
+                        }
+                    }
                 })
                 .await;
                 assert_eq!(
                     drawn(&board, "S"),
-                    ["w", "new", "newer", "y", "z"],
-                    "{said}"
+                    ["w", "x", "new", "newer", "y", "z"],
+                    "removing, {said}"
                 );
-                assert_eq!(drawn(&board, wt_tui::LANDED_SECTION), ["x"], "{said}");
+                // Committed: the removal is recorded and the row is gone.
+                for key in removed {
+                    let (key, trunk) = ((*key).to_owned(), trunk.clone());
+                    database
+                        .call(move |store| {
+                            store.reparent_base_references(&key, &trunk, Some(&key))?;
+                            store.record_removed_worktrees(
+                                &[wt_store::RemovedWorktree {
+                                    slug: key.clone(),
+                                    branch: key.clone(),
+                                    removed_at: "2026-11-28T00:00:00.000Z".into(),
+                                    work: None,
+                                    automations_paused: None,
+                                    extra: Default::default(),
+                                }],
+                                1_795_824_000_000,
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+                let left: Vec<wt_tui::BoardRow> = listed
+                    .iter()
+                    .filter(|row| !removed.contains(&row.key.as_str()))
+                    .cloned()
+                    .collect();
+                let board = laid_out(&fixture, &left).await;
+                assert_eq!(drawn(&board, "S"), stays, "removed {removed:?}, {said}");
             }
+            // The row before it lands into the Landed block.
+            let listed = fabricate(&fixture, &rows).await;
+            let board = laid_out_with(&fixture, &listed, |board| {
+                board.rows[1].git.landed_on = Some(wt_tui::LandingKind::Base);
+                board.rows[1].owed_block = Some(wt_core::OwedBlock::Done);
+            })
+            .await;
+            assert_eq!(
+                drawn(&board, "S"),
+                ["w", "new", "newer", "y", "z"],
+                "{said}"
+            );
+            assert_eq!(drawn(&board, wt_tui::LANDED_SECTION), ["x"], "{said}");
         }
         fixture.close().await.unwrap();
     }
 
-    /// The store calls a removal makes for a local row: archived while it
-    /// runs, then recorded. The row's own record stays.
+    /// The store calls a removal makes for a local row once it is done. The
+    /// row's own record stays.
     async fn remove(fixture: &wt_app_core::test_support::CommandFixture, key: &str) {
         // A remote row is removed on its host, which then stops listing it.
         if wt_core::is_remote_worktree_ledger_key(key) {
@@ -2188,7 +2077,6 @@ mod tests {
             .ctx
             .database
             .call(move |store| {
-                store.set_archived(&key, true)?;
                 store.reparent_base_references(&key, &trunk, Some(&key))?;
                 store.record_removed_worktrees(
                     &[wt_store::RemovedWorktree {
@@ -2217,68 +2105,66 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        for sort in [wt_config::UiSort::Manual, wt_config::UiSort::Status] {
-            for ordered in [true, false] {
-                let said = format!("{sort:?}, rows ordered: {ordered}");
-                let placed = |key: &str, order: f64| Fabricated {
-                    order: ordered.then_some(order),
-                    ..Fabricated::new(key, "S")
-                };
-                let fresh = |key: &str, after: &str| Fabricated {
-                    created_after: Some(Some(after.to_owned())),
-                    ..Fabricated::new(key, "S")
-                };
-                let rows = [
-                    placed("a01", 1.0),
-                    placed("a02", 2.0),
-                    fresh("F-dd", "a02"),
-                    placed("a03", 3.0),
-                    fresh("F-ee", "a03"),
-                    placed("a04", 4.0),
-                    fresh("F-bb", "a04"),
-                    fresh("F-cc", "F-bb"),
-                    fresh("F-ff", "F-cc"),
-                    placed("a07", 7.0),
-                    placed("a08", 8.0),
-                ];
-                let mut listed = fabricate(&fixture, &rows).await;
-                let mut expected = drawn(&laid_out(&fixture, &listed, sort).await, "S");
-                assert_eq!(
-                    expected,
-                    [
-                        "a01", "a02", "F-dd", "a03", "F-ee", "a04", "F-bb", "F-cc", "F-ff", "a07",
-                        "a08"
-                    ],
-                    "{said}"
-                );
-                // Some also drop the removed row's record, as a re-created
-                // slug does: what followed it is told where it was.
-                for (gone, forgotten) in [
-                    ("a02", false),
-                    ("a03", false),
-                    ("a04", true),
-                    ("F-cc", false),
-                    ("a07", true),
-                    ("a01", true),
-                ] {
-                    remove(&fixture, gone).await;
-                    if forgotten {
-                        let gone = gone.to_owned();
-                        fixture
-                            .ctx
-                            .database
-                            .call(move |store| Ok(store.clear_slug_state(&gone)?))
-                            .await
-                            .unwrap();
-                    }
-                    listed.retain(|row| row.key != gone);
-                    expected.retain(|key| key != gone);
-                    assert_eq!(
-                        drawn(&laid_out(&fixture, &listed, sort).await, "S"),
-                        expected,
-                        "after removing {gone}, {said}"
-                    );
+        for ordered in [true, false] {
+            let said = format!("rows ordered: {ordered}");
+            let placed = |key: &str, order: f64| Fabricated {
+                order: ordered.then_some(order),
+                ..Fabricated::new(key, "S")
+            };
+            let fresh = |key: &str, after: &str| Fabricated {
+                created_after: Some(Some(after.to_owned())),
+                ..Fabricated::new(key, "S")
+            };
+            let rows = [
+                placed("a01", 1.0),
+                placed("a02", 2.0),
+                fresh("F-dd", "a02"),
+                placed("a03", 3.0),
+                fresh("F-ee", "a03"),
+                placed("a04", 4.0),
+                fresh("F-bb", "a04"),
+                fresh("F-cc", "F-bb"),
+                fresh("F-ff", "F-cc"),
+                placed("a07", 7.0),
+                placed("a08", 8.0),
+            ];
+            let mut listed = fabricate(&fixture, &rows).await;
+            let mut expected = drawn(&laid_out(&fixture, &listed).await, "S");
+            assert_eq!(
+                expected,
+                [
+                    "a01", "a02", "F-dd", "a03", "F-ee", "a04", "F-bb", "F-cc", "F-ff", "a07",
+                    "a08"
+                ],
+                "{said}"
+            );
+            // Some also drop the removed row's record, as a re-created
+            // slug does: what followed it is told where it was.
+            for (gone, forgotten) in [
+                ("a02", false),
+                ("a03", false),
+                ("a04", true),
+                ("F-cc", false),
+                ("a07", true),
+                ("a01", true),
+            ] {
+                remove(&fixture, gone).await;
+                if forgotten {
+                    let gone = gone.to_owned();
+                    fixture
+                        .ctx
+                        .database
+                        .call(move |store| Ok(store.clear_slug_state(&gone)?))
+                        .await
+                        .unwrap();
                 }
+                listed.retain(|row| row.key != gone);
+                expected.retain(|key| key != gone);
+                assert_eq!(
+                    drawn(&laid_out(&fixture, &listed).await, "S"),
+                    expected,
+                    "after removing {gone}, {said}"
+                );
             }
         }
         fixture.close().await.unwrap();
@@ -2312,103 +2198,96 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        for sort in [wt_config::UiSort::Manual, wt_config::UiSort::Status] {
-            // The first row of a stack: drawn by its order, never ordered,
-            // and at its creation position. The rows stacked on it are
-            // units of their own now, and stay where the unit was, with
-            // what was created after its rows behind all of them.
-            for root in [on("root", Some(2.0)), on("root", None), fresh("root", "p")] {
-                let ordered = root.created_after.is_some() || root.order.is_some();
-                let said = format!("{sort:?}, the stack's first row: {root:?}");
-                let rows = [
-                    on("p", ordered.then_some(1.0)),
-                    root,
-                    stacked("k2", "root"),
-                    stacked("k1", "root"),
-                    stacked("deep", "k1"),
-                    fresh("f", "deep"),
-                    fresh("g", "root"),
-                    on("z", ordered.then_some(3.0)),
-                ];
-                let listed = fabricate(&fixture, &rows).await;
-                let board = laid_out(&fixture, &listed, sort).await;
-                assert_eq!(
-                    drawn(&board, "S"),
-                    ["p", "root", "k1", "deep", "k2", "f", "g", "z"],
-                    "{said}"
-                );
-                remove(&fixture, "root").await;
-                let listed = without(&listed, "root");
-                let stays = ["p", "k1", "deep", "k2", "f", "g", "z"];
-                let board = laid_out(&fixture, &listed, sort).await;
-                assert_eq!(drawn(&board, "S"), stays, "{said}");
-                // Its record dropped as well.
-                database
-                    .call(|store| Ok(store.clear_slug_state("root")?))
-                    .await
-                    .unwrap();
-                let board = laid_out(&fixture, &listed, sort).await;
-                assert_eq!(drawn(&board, "S"), stays, "forgotten, {said}");
-            }
-
-            // A fresh row whose slug is created again: the row created after
-            // it stays ahead of the fresh row's sibling, which a row that
-            // simply followed their common row would not.
+        // The first row of a stack: drawn by its order, never ordered,
+        // and at its creation position. The rows stacked on it are
+        // units of their own now, and stay where the unit was, with
+        // what was created after its rows behind all of them.
+        for root in [on("root", Some(2.0)), on("root", None), fresh("root", "p")] {
+            let ordered = root.created_after.is_some() || root.order.is_some();
+            let said = format!("the stack's first row: {root:?}");
             let rows = [
-                on("a", Some(1.0)),
-                fresh("x", "a"),
-                fresh("y", "a"),
-                fresh("zz", "x"),
-                on("z", Some(2.0)),
+                on("p", ordered.then_some(1.0)),
+                root,
+                stacked("k2", "root"),
+                stacked("k1", "root"),
+                stacked("deep", "k1"),
+                fresh("f", "deep"),
+                fresh("g", "root"),
+                on("z", ordered.then_some(3.0)),
             ];
             let listed = fabricate(&fixture, &rows).await;
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(drawn(&board, "S"), ["a", "x", "zz", "y", "z"], "{sort:?}");
-            remove(&fixture, "x").await;
+            let board = laid_out(&fixture, &listed).await;
+            assert_eq!(
+                drawn(&board, "S"),
+                ["p", "root", "k1", "deep", "k2", "f", "g", "z"],
+                "{said}"
+            );
+            remove(&fixture, "root").await;
+            let listed = without(&listed, "root");
+            let stays = ["p", "k1", "deep", "k2", "f", "g", "z"];
+            let board = laid_out(&fixture, &listed).await;
+            assert_eq!(drawn(&board, "S"), stays, "{said}");
+            // Its record dropped as well.
             database
-                .call(|store| Ok(store.clear_slug_state("x")?))
+                .call(|store| Ok(store.clear_slug_state("root")?))
                 .await
                 .unwrap();
-            let listed = without(&listed, "x");
-            let board = laid_out(&fixture, &listed, sort).await;
-            assert_eq!(drawn(&board, "S"), ["a", "zz", "y", "z"], "{sort:?}");
+            let board = laid_out(&fixture, &listed).await;
+            assert_eq!(drawn(&board, "S"), stays, "forgotten, {said}");
+        }
 
-            // A remote row: its host stops listing it, and later its
-            // placement is reaped.
-            let far = "@remote/box/far";
-            let rows = [
-                on("a", Some(1.0)),
-                Fabricated {
-                    status: Some(wt_core::WorkState::Ready),
-                    ..on(far, Some(2.0))
-                },
-                fresh("n", far),
-                on("z", Some(3.0)),
-            ];
-            let listed = fabricate(&fixture, &rows).await;
-            let board = laid_out(&fixture, &listed, sort).await;
-            let before = drawn(&board, "S");
-            let listed = without(&listed, far);
-            for reaped in [false, true] {
-                if reaped {
-                    database
-                        .call(|store| Ok(store.reap_remote_layouts("box", &Default::default())?))
-                        .await
-                        .unwrap();
-                }
-                let now = drawn(&laid_out(&fixture, &listed, sort).await, "S");
-                if sort == wt_config::UiSort::Manual {
-                    assert_eq!(before, ["a", far, "n", "z"]);
-                    assert_eq!(now, ["a", "n", "z"], "reaped: {reaped}");
-                } else {
-                    // Status sort drew the remote row first, by a status
-                    // the controller never stored. The row created after it
-                    // is drawn by the remote row's stored order alone: not
-                    // where it was, and not at the top either.
-                    assert_eq!(before, [far, "n", "a", "z"]);
-                    assert_eq!(now, ["a", "n", "z"], "reaped: {reaped}");
-                }
+        // A fresh row whose slug is created again: the row created after
+        // it stays ahead of the fresh row's sibling, which a row that
+        // simply followed their common row would not.
+        let rows = [
+            on("a", Some(1.0)),
+            fresh("x", "a"),
+            fresh("y", "a"),
+            fresh("zz", "x"),
+            on("z", Some(2.0)),
+        ];
+        let listed = fabricate(&fixture, &rows).await;
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(drawn(&board, "S"), ["a", "x", "zz", "y", "z"]);
+        remove(&fixture, "x").await;
+        database
+            .call(|store| Ok(store.clear_slug_state("x")?))
+            .await
+            .unwrap();
+        let listed = without(&listed, "x");
+        let board = laid_out(&fixture, &listed).await;
+        assert_eq!(drawn(&board, "S"), ["a", "zz", "y", "z"]);
+
+        // A remote row: its host stops listing it, and later its
+        // placement is reaped.
+        let far = "@remote/box/far";
+        let rows = [
+            on("a", Some(1.0)),
+            Fabricated {
+                status: Some(wt_core::WorkState::Ready),
+                ..on(far, Some(2.0))
+            },
+            fresh("n", far),
+            on("z", Some(3.0)),
+        ];
+        let listed = fabricate(&fixture, &rows).await;
+        let board = laid_out(&fixture, &listed).await;
+        let before = drawn(&board, "S");
+        let listed = without(&listed, far);
+        for reaped in [false, true] {
+            if reaped {
+                database
+                    .call(|store| Ok(store.reap_remote_layouts("box", &Default::default())?))
+                    .await
+                    .unwrap();
             }
+            let now = drawn(&laid_out(&fixture, &listed).await, "S");
+            // The remote row was drawn first, by a status the
+            // controller never stored. The row created after it is
+            // drawn by the remote row's stored order alone: not where
+            // it was, and not at the top either.
+            assert_eq!(before, [far, "n", "a", "z"]);
+            assert_eq!(now, ["a", "n", "z"], "reaped: {reaped}");
         }
         fixture.close().await.unwrap();
     }
@@ -2523,11 +2402,7 @@ mod tests {
                 return;
             }
         };
-        let band = |key: &str| {
-            host.display
-                .status_sort
-                .then(|| wt_tui::unit_rank(host, key))
-        };
+        let band = |key: &str| wt_tui::unit_rank(host, key);
         let pressed = |key: &String| {
             key == unit || moved.contains(key) || (listed.contains(&key) && band(key) == band(unit))
         };
@@ -2595,17 +2470,17 @@ mod tests {
     ///   it are drawn among its siblings. The unit stays where it is. A row
     ///   stacked on the removed row and filed in the section of the row
     ///   under it joins that row's unit.
-    /// - Status sort draws a stack under the status of its most urgent row.
+    /// - The board draws a stack under the status of its most urgent row.
     ///   Without the removed row that can be another status, and the rows
     ///   stacked on a removed first row are units of their own, each under
     ///   its own.
-    /// - Under status sort a remote row's status decided where the rows
+    /// - A remote row's status decided where the rows
     ///   created after it are drawn, and the controller never stored it.
     ///   They are drawn by its stored order alone, and never jump to the
     ///   top of their section. The same when the record is dropped of a
-    ///   row created from the board that had a status: status sort drew it
-    ///   by that, and the rows created after it take the place manual sort
-    ///   drew it at (`status_forgotten`).
+    ///   row created from the board that had a status: the board drew it by
+    ///   that, and the rows created after it take the place its stored order
+    ///   gives it (`status_forgotten`).
     fn assert_removal_conserved(
         before: &wt_tui::Board,
         after: &wt_tui::Board,
@@ -2622,7 +2497,6 @@ mod tests {
                 .rows
                 .iter()
                 .any(|row| row.key != gone && in_unit(&row.key));
-        let status = before.display.status_sort;
         // Stacked, however deep, on the removed row, and now drawn with a
         // row that was not.
         let above_gone = |key: &str| {
@@ -2660,15 +2534,12 @@ mod tests {
             let compared = |keys: &[String]| -> Vec<String> {
                 let mut compared: Vec<String> = Vec::new();
                 for key in keys {
-                    let token = if (status && (inside || leads) && in_unit(key)) || joined(key) {
+                    let token = if ((inside || leads) && in_unit(key)) || joined(key) {
                         continue;
                     } else if inside && in_unit(key) {
                         // One unit, wherever its rows are drawn in it.
                         unit.clone()
-                    } else if (removed.host.is_some() || status_forgotten)
-                        && status
-                        && at_creation(key)
-                    {
+                    } else if (removed.host.is_some() || status_forgotten) && at_creation(key) {
                         continue;
                     } else {
                         key.clone()
@@ -2680,12 +2551,17 @@ mod tests {
                 compared
             };
             assert_eq!(compared(&now), compared(&was), "in {section:?}\n{said}");
-            // Whatever is left out above still does not jump to the top.
+            // Whatever is left out above still does not jump to the top,
+            // except a row of the removed row's unit that lost the status it
+            // was drawn by: it is drawn at its creation position again, which
+            // for a row created at the top is the top.
             let stays = |key: &String| {
-                !at_creation(key) && !(status && (inside || leads) && in_unit(key)) && !joined(key)
+                !at_creation(key) && !((inside || leads) && in_unit(key)) && !joined(key)
             };
+            let reanchored = |key: &&String| (inside || leads) && in_unit(key) && at_creation(key);
             if was.first().is_some_and(stays) {
-                assert_eq!(now.first(), was.first(), "in {section:?}\n{said}");
+                let first = now.iter().find(|key| !reanchored(key));
+                assert_eq!(first, was.first(), "in {section:?}\n{said}");
             }
         }
     }
@@ -2693,7 +2569,7 @@ mod tests {
     /// For sections of every kind the layout draws (ordered rows, rows never
     /// ordered, rows at their creation position, rows filed there and not
     /// drawn, stacks whole and split, local and remote rows, the Inbox and
-    /// named sections, with and without statuses, under both sorts).
+    /// named sections, with and without statuses).
     ///
     /// Half the runs hold a key: a burst of presses, each resolved from the
     /// board the one before left on screen, against a host whose board is
@@ -2717,16 +2593,11 @@ mod tests {
         };
         for seed in 0..2000u64 {
             let mut dice = Dice(seed);
-            let sort = if seed % 2 == 0 {
-                wt_config::UiSort::Status
-            } else {
-                wt_config::UiSort::Manual
-            };
             let drift = seed % 4 >= 2;
-            let ctx = sorting(&fixture, sort);
+            let ctx = fixture.ctx.clone();
             let mut rows = random_sections(&mut dice);
             let mut listed = fabricate(&fixture, &rows).await;
-            let shown = laid_out(&fixture, &listed, sort).await;
+            let shown = laid_out(&fixture, &listed).await;
             let mut host = shown.clone();
             if drift {
                 for _ in 0..=dice.roll(2) {
@@ -2734,7 +2605,7 @@ mod tests {
                     rows[changed].status = dice.status();
                 }
                 listed = fabricate(&fixture, &rows).await;
-                host = laid_out(&fixture, &listed, sort).await;
+                host = laid_out(&fixture, &listed).await;
             }
             let mut seen = shown;
             for press in 0..if drift { 1 } else { 4 } {
@@ -2743,7 +2614,7 @@ mod tests {
                 // presses that follow are resolved from the board after it
                 // and sent to a host that has not read since.
                 if !drift && dice.chance(30) {
-                    let board = laid_out(&fixture, &listed, sort).await;
+                    let board = laid_out(&fixture, &listed).await;
                     // A remote stack is its host's: the controller is not
                     // told how the host redrew it.
                     let candidates: Vec<&wt_tui::BoardRow> = board
@@ -2787,9 +2658,9 @@ mod tests {
                                 .await
                                 .unwrap();
                         }
-                        let after = laid_out(&fixture, &listed, sort).await;
+                        let after = laid_out(&fixture, &listed).await;
                         let said = format!(
-                            "seed {seed} press {press}: removed {gone} (forgotten: {forgotten}) under {sort:?}\nstored {} {}\ndrawn {:?}\nredrawn {:?}",
+                            "seed {seed} press {press}: removed {gone} (forgotten: {forgotten})\nstored {} {}\ndrawn {:?}\nredrawn {:?}",
                             before["slugs"],
                             before["remoteLayouts"],
                             layout(&board),
@@ -2823,7 +2694,7 @@ mod tests {
                 };
                 let before = stored(&fixture).await;
                 let said = format!(
-                    "seed {seed} press {press}: {key} {} in {section:?} under {sort:?}{}\nstep {step:?}\nstored {} {}\ndrawn {drawn_now:?}",
+                    "seed {seed} press {press}: {key} {} in {section:?}{}\nstep {step:?}\nstored {} {}\ndrawn {drawn_now:?}",
                     if down { "down" } else { "up" },
                     if drift { ", statuses changed" } else { "" },
                     before["slugs"],
@@ -2831,29 +2702,27 @@ mod tests {
                 );
                 // Not compared: a split stack member that crosses into the
                 // section of the row it is stacked on joins that unit, and
-                // under status sort its status can move the whole unit to
-                // another status. Where among those is decided by a stored
+                // its status can move the whole unit to another status. Where among those is decided by a stored
                 // order the board does not carry.
-                let joins_its_stack = sort == wt_config::UiSort::Status
-                    && matches!(
-                        &step,
-                        wt_tui::ReorderStep::Cross { unit, to, .. }
-                            if seen
-                                .rows
-                                .iter()
-                                .find(|row| row.key == *unit)
-                                .and_then(|row| row.stack_parent.as_ref())
-                                .is_some_and(|parent| drawn(&seen, to).contains(parent))
-                    );
+                let joins_its_stack = matches!(
+                    &step,
+                    wt_tui::ReorderStep::Cross { unit, to, .. }
+                        if seen
+                            .rows
+                            .iter()
+                            .find(|row| row.key == *unit)
+                            .and_then(|row| row.stack_parent.as_ref())
+                            .is_some_and(|parent| drawn(&seen, to).contains(parent))
+                );
                 let result = send_shown(&ctx, &mut seen, &host, key, section, down, &step).await;
                 let after = stored(&fixture).await;
                 assert_conserved(&before, &after, &step, &host, result.is_ok(), &said);
                 match result {
                     // The board on screen is no longer what will be drawn.
                     Ok(_) if joins_its_stack => break,
-                    Ok(_) if drift && sort == wt_config::UiSort::Status => drifted += 1,
+                    Ok(_) if drift => drifted += 1,
                     Ok(_) => {
-                        let redrawn = laid_out(&fixture, &listed, sort).await;
+                        let redrawn = laid_out(&fixture, &listed).await;
                         assert_eq!(layout(&redrawn), layout(&seen), "{said}");
                         if matches!(step, wt_tui::ReorderStep::Pass { .. }) {
                             passes += 1;
@@ -2877,7 +2746,7 @@ mod tests {
         }
         // Enough of each went through for the comparisons to mean something.
         assert!(
-            passes > 800
+            passes > 450
                 && crossings > 250
                 && drifted > 100
                 && removals > 300
@@ -2897,7 +2766,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let ctx = manual(&fixture);
+        let ctx = fixture.ctx.clone();
         let inbox = wt_sources::board_layout::INBOX;
         let extra: Vec<String> = (0..40).map(|row| format!("r{row:02}")).collect();
         let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
@@ -2988,8 +2857,7 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
-        let board =
-            wt_sources::inventory::board(&fixture.ctx.config, &facts, &state, &Default::default());
+        let mut board = wt_sources::inventory::board(&fixture.ctx.config, &facts, &state);
         move_row(
             &fixture.ctx,
             key.clone(),
@@ -3011,15 +2879,12 @@ mod tests {
         assert_eq!(state["slugs"]["one"]["section"], "Today");
         assert_eq!(state["slugs"]["two"]["section"], "Today");
         assert_eq!(state["slugs"]["two"]["manualTitle"], "Pinned");
-        fixture
-            .ctx
-            .database
-            .call(|store| {
-                store.set_archived("one", true)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        board
+            .rows
+            .iter_mut()
+            .find(|row| row.key == "one")
+            .unwrap()
+            .removal = Some(wt_tui::RemovalView::default());
         assert!(
             move_row(&fixture.ctx, key, None, None, Some(&board))
                 .await

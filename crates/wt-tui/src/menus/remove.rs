@@ -56,7 +56,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
         lines.push(format!("Commits ahead of upstream: {count}"));
     }
     if row.environment_live {
-        lines.push("A deployed stage may need removal.".into());
+        lines.push("Its dev server is running; removal stops it.".into());
     }
     let Some(head) = row.git.head_sha.as_ref().filter(|head| !head.is_empty()) else {
         lines.push(

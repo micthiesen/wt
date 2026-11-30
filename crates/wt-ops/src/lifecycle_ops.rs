@@ -1,7 +1,7 @@
 //! Shared lifecycle planning for CLI, TUI and automation callers. A plan is
 //! presentation data, not permission to skip the service's locked rechecks.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
 };
@@ -21,11 +21,16 @@ use wt_app_core::context::AppContext;
 
 pub fn service(ctx: &AppContext) -> Result<LifecycleService> {
     let context = ctx.clone();
+    let checking = ctx.clone();
     let service = LifecycleService::new(
         ServiceConfig::from_config(&ctx.config),
         (*ctx.repository).clone(),
         ctx.processes.clone(),
     )
+    .with_idle_agent_check(move |target, _cancellation| {
+        let context = checking.clone();
+        async move { crate::host_cleanup::hold_idle_agents(&context, target.slug()).await }
+    })
     .with_before_remove(move |target, cancellation| {
         let context = context.clone();
         async move {
@@ -248,7 +253,6 @@ pub struct RemovalPlan {
     /// force (`kept branch main: ...`). Shown with the hazards; a removal
     /// reads it again when it gets there.
     pub branch_note: Option<String>,
-    pub destroy_stage: bool,
     pub revision: wt_lifecycle::RemovalRevision,
     pub removed_snapshot: wt_store::RemovedWorktree,
 }
@@ -1133,17 +1137,6 @@ async fn plan_row(
         );
     }
     let hazards = revision.hazards.clone();
-    let stage_path = path.to_path_buf();
-    let stage = row.target.stage.clone();
-    let prefix = ctx.config.stage.prefix.clone();
-    let default_stage = ctx.config.stage.default_personal.clone();
-    let has_sst = ctx.config.sst.is_some();
-    let destroy_stage = tokio::task::spawn_blocking(move || {
-        has_sst
-            && stage != default_stage
-            && crate::commands::remove::is_our_stage_deployed(&stage_path, &stage, &prefix)
-    })
-    .await?;
     let branch_note = lifecycle
         .kept_branch(&row, false, &ctx.cancellation)
         .await
@@ -1158,7 +1151,6 @@ async fn plan_row(
         landed,
         hazards,
         branch_note,
-        destroy_stage,
         revision,
         removed_snapshot,
     })
@@ -1378,6 +1370,8 @@ struct StartOutcome {
     started: Vec<StartedRemoval>,
     /// Slugs whose start could not tell whether its worker runs.
     unresolved: Vec<String>,
+    /// Selections kept only because their agent was not idle.
+    agent_busy: BTreeSet<usize>,
 }
 
 impl CleanupStarts {
@@ -1489,9 +1483,9 @@ async fn start_cleanup_with_evidence(
                     force: false,
                     delete_branch: true,
                     landed: true,
-                    destroy_stage: plan.destroy_stage,
                     expected_revision: Some(plan.revision),
                     removed_snapshot: Some(plan.removed_snapshot),
+                    require_idle_agents: true,
                 },
             )
             .await
@@ -1581,6 +1575,7 @@ where
         kept,
         started: Vec::new(),
         unresolved: Vec::new(),
+        agent_busy: BTreeSet::new(),
     };
     while let Some((index, slug, started)) = starting.next().await {
         match started {
@@ -1596,6 +1591,12 @@ where
                     .is_some()
                 {
                     outcome.unresolved.push(slug.clone());
+                }
+                if error
+                    .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                    .is_some()
+                {
+                    outcome.agent_busy.insert(index);
                 }
                 outcome.kept[index] = Some(format!("{slug}: {error:#}"));
             }
@@ -1615,6 +1616,7 @@ where
         mut kept,
         started,
         unresolved,
+        mut agent_busy,
     } = outcome;
     let wait = &wait;
     let mut finishing: FuturesUnordered<_> = started
@@ -1633,10 +1635,20 @@ where
                 uncertain |= error
                     .downcast_ref::<crate::commands::_destroy::RemovalUncertain>()
                     .is_some();
+                if error
+                    .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                    .is_some()
+                {
+                    agent_busy.insert(index);
+                }
                 kept[index] = Some(format!("{slug}: {error:#}"));
             }
         }
     }
+    let only_agents_busy = kept
+        .iter()
+        .enumerate()
+        .all(|(index, kept)| kept.is_none() || agent_busy.contains(&index));
     let kept: Vec<String> = kept.into_iter().flatten().collect();
     if !kept.is_empty() {
         if uncertain {
@@ -1646,7 +1658,12 @@ where
             ))
             .into());
         }
-        bail!("Removed {removed}; kept {}", kept.join("; "));
+        let message = format!("Removed {removed}; kept {}", kept.join("; "));
+        // Callers that retry later need to know nothing else went wrong.
+        if only_agents_busy {
+            return Err(crate::commands::_destroy::AgentNotIdle(message).into());
+        }
+        bail!("{message}");
     }
     Ok(format!("Removed {removed} worktrees"))
 }
@@ -2758,7 +2775,6 @@ mod tests {
             slug,
             format!("feature/{slug}"),
             format!("/fixture/{slug}"),
-            "stage",
         );
         row.head_sha = Some(format!("head-{slug}"));
         row
@@ -2769,7 +2785,6 @@ mod tests {
             landed: true,
             hazards: Vec::new(),
             branch_note: None,
-            destroy_stage: false,
             revision: wt_lifecycle::RemovalRevision {
                 key: wt_core::worktree_target_key(&row.target),
                 path: row.target.path.clone(),
@@ -2913,7 +2928,6 @@ mod tests {
                 &[wt_lifecycle::CleanupCandidate {
                     target: row.target.clone(),
                     landed: true,
-                    destroy_stage: false,
                 }],
                 &ctx.cancellation,
             )
@@ -2987,6 +3001,56 @@ mod tests {
             !ran.exists(),
             "the stop hook ran for a server that never did"
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// Cleanup's agent check runs where the agents are, under the
+    /// removal's lock, before any session is stopped: a message being
+    /// delivered to the worktree's Codex keeps it. Once nothing is at work
+    /// the same cleanup removes it.
+    #[tokio::test]
+    async fn cleanup_is_refused_while_a_message_is_delivered_to_its_agent() {
+        let mut fixture = CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-cleanup-idle-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let ctx = &fixture.ctx;
+        let row = row_one(ctx).await;
+        let path = Path::new(&row.target.path);
+        let cleanup = || wt_lifecycle::RemoveOptions {
+            require_idle_agents: true,
+            ..Default::default()
+        };
+        let sending = wt_platform::lock::FileLock::try_acquire(
+            &ctx.config.paths.cache_root.join("locks"),
+            &wt_harness::locks::codex_send_lock_key("one-codex"),
+            "test sender",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let refused = service(ctx)
+            .unwrap()
+            .remove(&row.target, cleanup(), &ctx.cancellation)
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("one-codex: a message is being delivered to it"),
+            "{refused}"
+        );
+        assert!(path.exists());
+        drop(sending);
+        let removed = service(ctx)
+            .unwrap()
+            .remove(&row.target, cleanup(), &ctx.cancellation)
+            .await
+            .unwrap();
+        assert!(removed.removed && !path.exists());
         fixture.close().await.unwrap();
     }
 
@@ -3106,6 +3170,81 @@ mod tests {
     /// A start that timed out waiting for its worker to take the worktree
     /// does not know whether that worker will still remove the row. The
     /// cleanup must say so, not report the row as kept.
+    /// Rows kept only because their agent was busy are a cleanup to retry,
+    /// typed so automations do not read them as a failure; any other kept
+    /// row makes it a plain failure again.
+    #[tokio::test]
+    async fn a_cleanup_kept_only_for_busy_agents_says_so() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let template = row_one(&fixture.ctx).await;
+        let live: Vec<WorktreeRecord> = ["a", "b", "c"]
+            .iter()
+            .map(|slug| fake_row(&template, slug))
+            .collect();
+        let confirmed: Vec<wt_tui::CleanupTarget> = live
+            .iter()
+            .map(|row| wt_tui::CleanupTarget {
+                key: wt_core::worktree_target_key(&row.target),
+                path: row.target.path.clone(),
+                branch: row.target.branch.clone(),
+                head: row.head_sha.clone().unwrap(),
+            })
+            .collect();
+        let busy = |slug: &str| {
+            anyhow::Error::from(crate::commands::_destroy::AgentNotIdle(format!(
+                "{slug}: its agent is not idle (working)"
+            )))
+        };
+        let cleanup = |failing: &'static str| {
+            let selections: Vec<_> = confirmed[..2]
+                .iter()
+                .map(CleanupSelection::Target)
+                .collect();
+            let live = live.clone();
+            async move {
+                let (rows, kept) = select_rows(live, &selections);
+                run_cleanup(
+                    &selections,
+                    rows,
+                    kept,
+                    |row| async move { Ok(fake_plan(row)) },
+                    |plan| async move {
+                        let slug = plan.row.target.slug().to_owned();
+                        // Refused while its start waited on the worker.
+                        if slug == "a" {
+                            return Err(busy("a"));
+                        }
+                        Ok(format!("job-{slug}"))
+                    },
+                    |job| async move {
+                        match failing {
+                            "busy" => Err(busy(&job)),
+                            _ => anyhow::bail!("{job}: 1 unpushed commit"),
+                        }
+                    },
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+        let error = cleanup("busy").await;
+        assert!(
+            error
+                .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                .is_some(),
+            "{error:#}"
+        );
+        let error = cleanup("other").await;
+        assert!(
+            error
+                .downcast_ref::<crate::commands::_destroy::AgentNotIdle>()
+                .is_none(),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains("1 unpushed commit"), "{error:#}");
+        fixture.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_start_that_cannot_tell_makes_the_whole_cleanup_uncertain() {
         let fixture = CommandFixture::new().await.unwrap();

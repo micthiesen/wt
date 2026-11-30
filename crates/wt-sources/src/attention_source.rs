@@ -185,7 +185,7 @@ pub fn overlay(
 
             let seen_ms = metadata_snapshot
                 .data()
-                .and_then(|metadata| metadata.0.get("attentionSeenTs"))
+                .and_then(|metadata| metadata.get("attentionSeenTs"))
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
             let mut projection = compose(board_snapshot, &transitions.events, seen_ms)
@@ -237,7 +237,7 @@ fn observe_metadata(tracker: &mut TransitionTracker, snapshot: &SourceSnapshot<M
     if !matches!(snapshot.state(), SourceState::Ready) {
         return;
     }
-    if let Some((state, _)) = snapshot.data().map(Arc::as_ref) {
+    if let Some(state) = snapshot.data().map(Arc::as_ref) {
         tracker.metadata(state);
     }
 }

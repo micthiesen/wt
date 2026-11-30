@@ -1227,7 +1227,7 @@ impl AutomationLedger {
     }
 
     /// Only call after the condition itself is observed false, never merely
-    /// because its row was busy, paused, archived, or stale.
+    /// because its row was busy, paused, being removed, or stale.
     pub async fn reset_breaker(
         &self,
         rule_id: &str,

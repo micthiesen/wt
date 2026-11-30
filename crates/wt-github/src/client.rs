@@ -77,7 +77,6 @@ pub struct GithubOptions {
     pub review_bot_summary_markers: Vec<String>,
     pub review_bot_pending_marker: Option<String>,
     pub ignored_review_repositories: Vec<String>,
-    pub default_reviewer: Option<String>,
     pub repo_has_ci: bool,
 }
 
@@ -94,7 +93,6 @@ impl GithubOptions {
             review_bot_summary_markers: config.review_bot.summary_marker.clone(),
             review_bot_pending_marker: config.review_bot.pending_marker.clone(),
             ignored_review_repositories: config.github.ignored_review_repositories.clone(),
-            default_reviewer: config.github.default_reviewer.clone(),
             repo_has_ci,
         }
     }
@@ -809,9 +807,6 @@ impl GithubClient {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Vec<ReviewRequestPr>, GithubError> {
-        if !self.options.reviewers_enabled {
-            return Ok(Vec::new());
-        }
         let query = review_requests_query();
         let out = self.graphql(query, &[], false, cancellation).await?;
         if !out.ok {
@@ -3209,7 +3204,6 @@ mod transport_tests {
             review_bot_summary_markers: vec![],
             review_bot_pending_marker: None,
             ignored_review_repositories: vec![],
-            default_reviewer: None,
             repo_has_ci: true,
         }
     }

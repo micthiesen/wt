@@ -506,8 +506,8 @@ fn known_at_ms(when: &[WatchCondition]) -> Option<i64> {
         .max()
 }
 
-/// What an open item is waiting on, and the block a landed row is shown in
-/// under `[ui] owed_sections`. The board's blocks and the headings of
+/// What an open item is waiting on, and the label a landed row wears in the
+/// Landed block. The board's blocks and the headings of
 /// `wt owed --all` both come from here. Ordered most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

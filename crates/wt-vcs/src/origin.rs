@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -96,8 +96,6 @@ async fn stamped_fetch_covers(stamp: &Path, requested: Option<u128>) -> bool {
 pub struct FetchOriginOptions {
     /// Local branches to keep in sync with their `origin/<branch>` refs.
     pub keep_fresh: Vec<String>,
-    /// Explicitly configured generated paths; staged edits are never discarded.
-    pub auto_regen_paths: Vec<String>,
     /// Frozen dependency maintenance of the main clone after a pull that
     /// changed a lockfile. It runs after the fetch lock is released.
     pub sync_install: Option<InstallPolicy>,
@@ -441,8 +439,6 @@ impl GitRepository {
             .await?;
         let checked_out = checked_out.map(|branch| branch.trim().to_owned());
         let mut warnings = Vec::new();
-        self.restore_generated(&options.auto_regen_paths, cancellation, &mut warnings)
-            .await?;
         let mut branches = BTreeSet::new();
         branches.insert(self.origin_config().trunk_branch.clone());
         branches.extend(options.keep_fresh);
@@ -534,84 +530,6 @@ impl GitRepository {
             warnings,
             rift_refs_updated,
         })
-    }
-
-    async fn restore_generated(
-        &self,
-        paths: &[String],
-        cancellation: &CancellationToken,
-        warnings: &mut Vec<String>,
-    ) -> Result<(), RepositoryError> {
-        let root = &self.origin_config().main_clone;
-        for path in paths {
-            if !Path::new(path)
-                .components()
-                .any(|c| matches!(c, Component::Normal(_)))
-                || Path::new(path)
-                    .components()
-                    .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-            {
-                warnings.push(format!(
-                    "auto_regen_paths: refusing non-relative file path {path:?}"
-                ));
-                continue;
-            }
-            let literal = format!(":(literal){path}");
-            let tracked = self
-                .run_git_args(
-                    root,
-                    ["ls-files", "--", &literal].map(Into::into).to_vec(),
-                    cancellation,
-                    "inspect generated tracked path",
-                )
-                .await?;
-            if tracked.is_empty() {
-                continue;
-            }
-            let unstaged = self
-                .run_git_args(
-                    root,
-                    ["diff", "--name-only", "--", &literal]
-                        .map(Into::into)
-                        .to_vec(),
-                    cancellation,
-                    "inspect generated changes",
-                )
-                .await?;
-            if unstaged.is_empty() {
-                continue;
-            }
-            let staged = self
-                .run_git_args(
-                    root,
-                    ["diff", "--cached", "--name-only", "--", &literal]
-                        .map(Into::into)
-                        .to_vec(),
-                    cancellation,
-                    "inspect staged generated changes",
-                )
-                .await?;
-            if !staged.is_empty() {
-                warnings.push(format!(
-                    "auto_regen_paths: preserving staged changes in {path}"
-                ));
-                continue;
-            }
-            // Restore only tracked, explicitly opted-in generated files. Git's
-            // literal pathspec keeps a configured filename from becoming a glob.
-            let ok = self
-                .run_git_status(
-                    root,
-                    ["restore", "--worktree", "--", &literal],
-                    cancellation,
-                    "restore generated path before fast-forward",
-                )
-                .await?;
-            if !ok {
-                warnings.push(format!("could not restore generated path {path}"));
-            }
-        }
-        Ok(())
     }
 
     /// Hold off the main clone's dependency install. A backend that copies
@@ -1222,7 +1140,7 @@ async fn independent_clone_present(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{FetchOriginOptions, GitRepository};
-    use crate::repository::{RepositoryConfig, RepositoryError, StageConfig};
+    use crate::repository::{RepositoryConfig, RepositoryError};
     use std::{
         ffi::OsString,
         io::Read,
@@ -1315,10 +1233,6 @@ mod tests {
                 main_clone: main.to_path_buf(),
                 worktree_root: worktrees.to_path_buf(),
                 trunk_branch: "main".into(),
-                stage: StageConfig {
-                    prefix: "stage".into(),
-                    issue_id_pattern: r"([A-Z]+-\d+)".into(),
-                },
             },
             ProcessRunner::default(),
         )
@@ -1338,23 +1252,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_cleanup_and_dependency_sync_follow_the_pulled_lockfile() {
+    async fn dependency_sync_follows_the_pulled_lockfile() {
         let (_root, runner, seed, main, worktrees) = fixture().await;
-        commit_file(
-            &runner,
-            &seed,
-            "generated.ts",
-            "generated one\n",
-            "generated",
-        )
-        .await;
-        git(&runner, &seed, &["push", "origin", "main"]).await;
         let repo = repository(&main, &worktrees);
         let cancel = CancellationToken::new();
         repo.fetch_origin(Default::default(), &cancel)
             .await
             .unwrap();
-        std::fs::write(main.join("generated.ts"), "local regenerated\n").unwrap();
         // The package lockfile did not exist when the fetch began.
         commit_file(
             &runner,
@@ -1366,7 +1270,6 @@ mod tests {
         .await;
         git(&runner, &seed, &["push", "origin", "main"]).await;
         let options = FetchOriginOptions {
-            auto_regen_paths: vec!["generated.ts".into()],
             sync_install: Some(InstallPolicy {
                 command: Some(
                     "printf '%3145728s' ''; cat pnpm-lock.yaml >> .git/installed-locks".into(),
@@ -1378,10 +1281,6 @@ mod tests {
         let report = repo.fetch_origin(options.clone(), &cancel).await.unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert_ne!(report.before_main_head, report.after_main_head);
-        assert_eq!(
-            std::fs::read_to_string(main.join("generated.ts")).unwrap(),
-            "generated one\n"
-        );
         assert_eq!(
             std::fs::read_to_string(main.join(".git/installed-locks")).unwrap(),
             "new lock\n"
@@ -1632,39 +1531,6 @@ mod tests {
             .unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert!(main.join(".git/installed").exists());
-    }
-
-    #[tokio::test]
-    async fn generated_cleanup_keeps_staged_work_and_refuses_root_pathspecs() {
-        let (_root, runner, seed, main, worktrees) = fixture().await;
-        let repo = repository(&main, &worktrees);
-        let cancel = CancellationToken::new();
-        std::fs::write(main.join("base.txt"), "staged edit\n").unwrap();
-        git(&runner, &main, &["add", "base.txt"]).await;
-        std::fs::write(main.join("base.txt"), "working edit\n").unwrap();
-        commit_file(&runner, &seed, "remote.txt", "new\n", "remote").await;
-        git(&runner, &seed, &["push", "origin", "main"]).await;
-        let report = repo
-            .fetch_origin(
-                FetchOriginOptions {
-                    auto_regen_paths: vec!["base.txt".into(), "./".into(), "../".into()],
-                    ..Default::default()
-                },
-                &cancel,
-            )
-            .await
-            .unwrap();
-        assert_eq!(report.before_main_head, report.after_main_head);
-        assert_eq!(report.warnings.len(), 4, "{:?}", report.warnings);
-        assert!(report.warnings[3].contains("stays behind origin/main"));
-        assert_eq!(
-            std::fs::read_to_string(main.join("base.txt")).unwrap(),
-            "working edit\n"
-        );
-        assert_eq!(
-            git(&runner, &main, &["show", ":base.txt"]).await,
-            "staged edit"
-        );
     }
 
     #[tokio::test]

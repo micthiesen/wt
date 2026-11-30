@@ -493,8 +493,8 @@ fn moved_row_keeps_cursor_in_original_section_and_restore_follows_row() {
     let board = moved.test_data_mut();
     board.sections[0].rows = vec![1];
     board.sections.push(BoardSection {
-        key: "\0archived".into(),
-        title: "Archived".into(),
+        key: "Later".into(),
+        title: "Later".into(),
         rows: vec![0],
         folded: false,
     });
@@ -875,7 +875,7 @@ fn creation_immediately_selects_one_pending_row_and_f12_never_queues_entry() {
     );
 }
 
-/// A remote row's archive runs on the controller: its accept stamp is
+/// A remote row's section move runs on the controller: its accept stamp is
 /// this process's, so this process's own reads confirm it.
 #[tokio::test(start_paused = true)]
 async fn a_controller_owned_write_on_a_remote_row_settles_on_local_reads() {
@@ -894,12 +894,19 @@ async fn a_controller_owned_write_on_a_remote_row_settles_on_local_reads() {
         SourceState::Ready,
         wt_core::Domain::Metadata,
     ));
-    let action = UiAction::ToggleArchive {
+    let action = UiAction::MoveSection {
         key: "@box/alpha".into(),
-        seen: Some(crate::Seen(false)),
+        section: Some("Later".into()),
+        seen: None,
+    };
+    let in_later = |board: &Board| {
+        board
+            .sections
+            .iter()
+            .any(|section| section.key == "Later" && section.rows.contains(&0))
     };
     model.begin_action(1, &action);
-    assert!(model.board.rows[0].archived, "shown at once");
+    assert!(in_later(&model.board), "shown at once");
     tokio::time::advance(std::time::Duration::from_millis(5)).await;
     model.reply(UiReply {
         operation_id: Some(1),
@@ -907,7 +914,12 @@ async fn a_controller_owned_write_on_a_remote_row_settles_on_local_reads() {
         ..Default::default()
     });
     tokio::time::advance(std::time::Duration::from_millis(5)).await;
-    board.rows[0].archived = true;
+    board.sections = vec![BoardSection {
+        key: "Later".into(),
+        title: "Later".into(),
+        rows: vec![0],
+        folded: false,
+    }];
     model.apply(SourceSnapshot::test_live(
         Some(board),
         SourceState::Ready,
@@ -1235,7 +1247,7 @@ fn cleanup_key_opens_cached_menu_and_requests_background_refresh() {
         },
         ..Default::default()
     });
-    model.board = Arc::new(board);
+    model.board = Arc::new(crate::cleanup::sessions_read(board));
     assert_eq!(
         model.input(KeyEvent::from(KeyCode::Char('c')), 20),
         InputResult::Draw
@@ -1878,19 +1890,12 @@ fn a_rebuild_keeps_the_section_picker_on_the_last_target() {
 }
 
 #[test]
-fn archive_and_automation_toggles_carry_the_state_the_user_saw() {
+fn automation_toggles_carry_the_state_the_user_saw() {
     let mut model = Model::default();
     let mut shown = snapshot(&["one"]);
     shown.test_data_mut().rows[0].automations_paused = true;
     shown.test_data_mut().display.automations = true;
     model.apply(shown);
-    assert_eq!(
-        model.input(KeyEvent::from(KeyCode::Char('a')), 20),
-        InputResult::Action(UiAction::ToggleArchive {
-            key: "one".into(),
-            seen: Some(Seen(false)),
-        })
-    );
     assert_eq!(
         model.input(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL), 20),
         InputResult::Action(UiAction::ToggleAutomations {
@@ -2311,12 +2316,11 @@ fn empty_named_section_is_a_stop_and_shift_d_deletes_with_a_witness() {
 
 #[test]
 fn a_section_witness_counts_only_rows_a_delete_would_move() {
-    let mut board = grouped(&["live", "archived", "removing", "creating"], false);
+    let mut board = grouped(&["live", "removing", "creating"], false);
     {
         let board = board.test_data_mut();
-        board.rows[1].archived = true;
-        board.rows[2].removal = Some(Default::default());
-        board.rows[3].pending_creation = true;
+        board.rows[1].removal = Some(Default::default());
+        board.rows[2].pending_creation = true;
     }
     assert_eq!(board.data().unwrap().section_witness("Batch"), ["live"]);
 }

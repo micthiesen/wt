@@ -137,8 +137,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::SetPerf { .. }
         | UiAction::PrepareRestoreRemoved { .. }
         | UiAction::OpenLink { .. }
-        | UiAction::OpenPrLink { .. }
-        | UiAction::OpenPrDefault { .. }
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PrepareGithub { .. }
         | UiAction::PrepareReviewers { .. }
@@ -348,20 +346,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 keys: targets.iter().map(|target| target.key.clone()).collect(),
             },
         ),
-        UiAction::ToggleArchive { key, seen } => {
-            let archived = seen.as_ref().map_or_else(
-                || row(board, key).is_some_and(|row| row.archived),
-                |seen| seen.0,
-            );
-            on_row(
-                board,
-                host,
-                key,
-                LayoutChange::Archive {
-                    archived: !archived,
-                },
-            )
-        }
         UiAction::SetStatus { key, state, .. } => {
             match state.as_deref().and_then(wt_core::resolve_work_state) {
                 Some(state) => on_row(board, host, key, RowChange::Status { state }),

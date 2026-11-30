@@ -76,7 +76,8 @@ fn managed_host_overrides_preserve_defaults_and_other_hosts() {
     assert!(config.remotes[1].resources.is_none());
     assert_eq!(config.resources.linux.shared.cpu_quota_percent, Some(600));
     assert!(
-        load("[remote]\nhost = 'unmanaged'\n[remote.resources.linux]\nenabled = false").is_err()
+        load("[[remotes]]\nhost = 'unmanaged'\n[remotes.resources.linux]\nenabled = false")
+            .is_err()
     );
-    assert!(load("[remote]\nhost = 'managed'\nmanaged = true\n[remote.resources.linux.job]\ncpu_quota_percent = 0").is_err());
+    assert!(load("[[remotes]]\nhost = 'managed'\nmanaged = true\n[remotes.resources.linux.job]\ncpu_quota_percent = 0").is_err());
 }

@@ -357,7 +357,7 @@ fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
         ('!', "teardown"),
     ] {
         let mut shown = crate::menus::palette::tests::board();
-        shown.rows[0].action_facts.deployed = true;
+        shown.rows[0].action_facts.tracker_id = true;
         let mut model = Model::default();
         model.apply(SourceSnapshot::test_live(
             Some(shown),
@@ -602,7 +602,7 @@ fn rows_in_the_landed_block_are_not_filed_reordered_or_built_on() {
     ];
     model.apply(ready(value.clone()));
     model.select(model.row_position("b").unwrap());
-    let refusal = "Landed is derived from what landed rows owe; set [ui] owed_sections = false to file rows by hand";
+    let refusal = "Landed is derived from what landed rows owe; its rows cannot be moved by hand";
     for key in ['J', 'K'] {
         assert_eq!(ch(&mut model, key), InputResult::Draw);
         assert_eq!(toast(&model), Some(refusal));
@@ -714,7 +714,7 @@ fn n_is_always_local_and_ctrl_n_needs_a_remote() {
         press_with(&mut model, KeyCode::Char('n'), KeyModifiers::CONTROL),
         InputResult::Draw
     );
-    assert_eq!(toast(&model), Some("[remote] is not configured"));
+    assert_eq!(toast(&model), Some("[[remotes]] is not configured"));
 }
 
 #[test]
@@ -839,7 +839,7 @@ fn review_board() -> Board {
 }
 
 #[test]
-fn review_rows_open_at_pr_target_arm_chords_and_dismiss_to_the_next() {
+fn review_rows_open_their_pr_and_dismiss_to_the_next() {
     let mut model = Model::default();
     model.apply(ready(review_board()));
     ch(&mut model, 'j');
@@ -847,16 +847,8 @@ fn review_rows_open_at_pr_target_arm_chords_and_dismiss_to_the_next() {
     assert_eq!(model.selected_review().unwrap().number, 2);
     assert_eq!(
         press(&mut model, KeyCode::Enter),
-        InputResult::Action(UiAction::OpenPrDefault {
+        InputResult::Action(UiAction::OpenLink {
             url: "https://github.com/a/b/pull/2".into()
-        })
-    );
-    assert_eq!(ch(&mut model, 'l'), InputResult::Unchanged);
-    assert_eq!(
-        ch(&mut model, 'p'),
-        InputResult::Action(UiAction::OpenPrLink {
-            url: "https://github.com/a/b/pull/2".into(),
-            linear: true,
         })
     );
     assert!(matches!(
@@ -916,10 +908,7 @@ fn feedback_toasts_replace_silent_no_ops() {
     ch(&mut model, 'p');
     assert_eq!(toast(&model), Some("no PR for this branch"));
     ch(&mut model, 's');
-    assert_eq!(
-        toast(&model),
-        Some("no stage deployed or dev server running")
-    );
+    assert_eq!(toast(&model), Some("no dev server running"));
     ch(&mut model, 'x');
     assert_eq!(toast(&model), Some("attention feed is empty"));
     ch(&mut model, 'A');
@@ -943,40 +932,25 @@ fn feedback_toasts_replace_silent_no_ops() {
 }
 
 #[test]
-fn archive_refuses_a_locked_row() {
-    let mut value = board(&["a"]);
-    value.rows[0].busy = Some(BusyView {
-        op: "remove".into(),
-        label: "removing".into(),
-        age: None,
-    });
-    let mut model = Model::default();
-    model.apply(ready(value));
-    assert_eq!(ch(&mut model, 'a'), InputResult::Draw);
-    assert_eq!(
-        toast(&model),
-        Some("a is removing; can't change archive state")
-    );
-}
-
-#[test]
 fn yank_keeps_unavailable_entries_in_place() {
     let mut value = board(&["a"]);
-    value.rows[0].stage_name = Some("dev-a".into());
+    value.rows[0].dev_url = Some("http://localhost:8701".into());
     let mut model = Model::default();
     model.apply(ready(value));
     ch(&mut model, 'y');
     let letters: Vec<_> = model.yank_choices().iter().map(|(key, ..)| *key).collect();
-    assert_eq!(letters, ['b', 's', 'S', 'd', 'p', 'n', 'i', 'I', 'r']);
+    assert_eq!(letters, ['b', 'd', 'p', 'n', 'i', 'I', 'r']);
     assert_eq!(
-        ch(&mut model, 's'),
+        ch(&mut model, 'd'),
         InputResult::Action(UiAction::Copy {
-            value: "dev-a".into(),
-            label: "stage name".into(),
+            value: "http://localhost:8701".into(),
+            label: "dev URL".into(),
         })
     );
+    let mut model = Model::default();
+    model.apply(ready(board(&["a"])));
     ch(&mut model, 'y');
-    assert_eq!(ch(&mut model, '3'), InputResult::Draw);
+    assert_eq!(ch(&mut model, '2'), InputResult::Draw);
     assert_eq!(toast(&model), Some("nothing to yank"));
 }
 

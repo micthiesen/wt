@@ -474,9 +474,7 @@ pub fn worker_config_from(raw: toml::Value) -> Result<String> {
     };
     // Controller-only: remotes and roles, local paths, the update channel,
     // the webhook daemon and the tmux socket name (derived per worker).
-    for key in [
-        "instance", "remote", "remotes", "managed", "paths", "update",
-    ] {
+    for key in ["instance", "remotes", "managed", "paths", "update"] {
         table.remove(key);
     }
     if let Some(toml::Value::Table(tmux)) = table.get_mut("tmux") {
