@@ -19,6 +19,11 @@ pub(crate) const PENCIL: &str = "\u{F448}"; // uncommitted changes
 pub(crate) const CLEAN: &str = "\u{F06C}"; // leaf: clean working tree
 pub(crate) const DOT: &str = "\u{F111}"; // asserted work state
 pub(crate) const DOT_OUTLINE: &str = "\u{F10C}"; // todo / unasserted / stale
+// Review stamp: the circle's own icon set, so the star fills the same box.
+// `wt_core::STAMP_CURRENT` (U+2726) is for plain-text output; terminal fonts
+// that lack it draw it from a fallback at a fraction of a circle's size.
+pub(crate) const STAR: &str = "\u{F005}"; // stamped at the current head
+pub(crate) const STAR_OUTLINE: &str = "\u{F006}"; // stamped, head moved since
 pub(crate) const DOT_CIRCLE: &str = "\u{F192}"; // tracker: in progress
 pub(crate) const HALF_CIRCLE: &str = "\u{F042}"; // tracker: review
 pub(crate) const TASK_COMPLETE: &str = "\u{F058}";

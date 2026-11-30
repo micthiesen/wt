@@ -1147,12 +1147,12 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
     // The review stamp trails the line, hollow once the head has moved.
     let stamp = badges::stamp(row).map(|(stamp, current)| {
         let glyph = if current {
-            wt_core::STAMP_CURRENT
+            crate::glyphs::STAR
         } else {
-            wt_core::STAMP_MOVED
+            crate::glyphs::STAR_OUTLINE
         };
         vec![Span::styled(
-            format!("{glyph} {}", stamp.skill),
+            format!("{glyph}  {}", stamp.skill),
             theme::dim(),
         )]
     });

@@ -212,8 +212,8 @@ fn stamped(row: &BoardRow, work: Badge) -> Badge {
         return work;
     }
     match stamp(row) {
-        Some((_, true)) => badge(wt_core::STAMP_CURRENT, work.color),
-        Some((_, false)) => badge(wt_core::STAMP_MOVED, work.color),
+        Some((_, true)) => badge(glyphs::STAR, work.color),
+        Some((_, false)) => badge(glyphs::STAR_OUTLINE, work.color),
         None => work,
     }
 }
@@ -1121,11 +1121,11 @@ mod tests {
         row.work = Some(stamped_work(WorkState::Ready));
         row.git.head_sha = Some("abc".into());
         let ready = work_state_color(WorkState::Ready);
-        assert_eq!(marker(&row, &policy), badge(wt_core::STAMP_CURRENT, ready));
+        assert_eq!(marker(&row, &policy), badge(glyphs::STAR, ready));
         // The stamp stays when the head moves; only its shape changes.
         row.git.head_sha = Some("def".into());
-        assert_eq!(marker(&row, &policy), badge(wt_core::STAMP_MOVED, ready));
-        for glyph in [wt_core::STAMP_CURRENT, wt_core::STAMP_MOVED] {
+        assert_eq!(marker(&row, &policy), badge(glyphs::STAR_OUTLINE, ready));
+        for glyph in [glyphs::STAR, glyphs::STAR_OUTLINE] {
             assert_eq!(glyph.width(), 1, "{glyph}");
         }
 

@@ -219,7 +219,7 @@ that is not `working` or `review` earns the stamp at that assertion's HEAD.
 A round takes hours at most: a `stampPending` older than 24 hours was left by
 a round that was abandoned, so it is ignored and the next status write of any
 state drops it.
-The stamp stays when the head moves (the marker goes from `✦` to `✧`) and
+The stamp stays when the head moves (the star goes from solid to hollow) and
 when the status is asserted again. A new round replaces it;
 `wt status --clear` removes it with the status, and a pending one with it.
 
