@@ -2078,6 +2078,10 @@ mod tests {
             });
         let ctx = &fixture.ctx;
         let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
+        // A server ran and stopped without its hook: the hook must run.
+        let marker = ctx.config.paths.cache_root.join("dev/one.state");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "stopped").unwrap();
         let revision = crate::lifecycle_ops::service(ctx)
             .unwrap()
             .removal_revision(&row.target, false, &ctx.cancellation)

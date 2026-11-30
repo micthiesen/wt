@@ -88,6 +88,11 @@ pub struct StatusArgs {
     /// gate has cleared.
     #[arg(long, allow_hyphen_values = true, value_name = "PROMPT")]
     pub then: Option<String>,
+    /// With `--until`: replace the watch that clears the gate even though
+    /// the new conditions leave out one it waits for (a condition, or part
+    /// of its delay). Without it that is refused, naming what would go.
+    #[arg(long)]
+    pub replace_until: bool,
     /// Add to the existing note instead of replacing it (with `-m` or `--note-only`).
     #[arg(long)]
     pub append: bool,
@@ -301,6 +306,11 @@ fn settle_ops_none(
 /// `--until` belongs to a gate and `--then` to `--until`.
 fn until_misuse(args: &StatusArgs) -> Option<&'static str> {
     if args.until.is_empty() {
+        if args.replace_until {
+            return Some(
+                "--replace-until says the conditions in --until may replace the gate's; add --until <condition>",
+            );
+        }
         return args
             .then
             .is_some()
@@ -874,6 +884,19 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             {
                 return Ok(code);
             }
+            if let Some(until) = &until
+                && !args.replace_until
+            {
+                let previous = parse_work_status(&state["slugs"][slug.as_str()]["work"]);
+                let mut probe = WorkStatusRecord::new(work_state, now_iso());
+                wt_ops::status_checks::assert_gate(&mut probe, previous.as_ref(), blocked.clone());
+                if let Some(refusal) =
+                    until_drops(&slug, &state, previous.as_ref(), &probe, &until.when, clock)
+                {
+                    eprintln!("{refusal}");
+                    return Ok(2);
+                }
+            }
             let mut next = WorkStatusRecord::new(work_state, now_iso());
             next.sha = record.head_sha.clone();
             next.by = std::env::var("WT_AGENT")
@@ -1026,6 +1049,21 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 let dropped = drop_checks(ctx, &slug, &unverify).await?;
                 print_owed(&inventory, &record, &super::owed::read(ctx, &record).await?);
                 return Ok(i32::from(!dropped));
+            }
+            if let Some(until) = &until
+                && !args.replace_until
+                && let Some(previous) = parse_work_status(&state["slugs"][slug.as_str()]["work"])
+            {
+                let mut probe = previous.clone();
+                if let Some(blocked) = blocked.clone() {
+                    wt_ops::status_checks::set_gate(&mut probe, blocked);
+                }
+                if let Some(refusal) =
+                    until_drops(&slug, &state, Some(&previous), &probe, &until.when, clock)
+                {
+                    eprintln!("{refusal}");
+                    return Ok(2);
+                }
             }
             // Otherwise it goes in the same write as the rest, so an
             // amendment that is refused drops nothing.
@@ -1366,6 +1404,119 @@ async fn gate_watch(
             Ok(Err(1))
         }
     }
+}
+
+/// The refusal for `--until` conditions that would replace a watch
+/// clearing `previous`'s gate while leaving out something it waits for.
+/// Whatever the command does to the gate (rewrites its text, or keeps it
+/// and sets `--until` again), the old watch goes, and a condition or delay
+/// the setter did not repeat would otherwise go with it, said only after
+/// the fact. `None` when nothing is lost, or when `next` holds no gate:
+/// the write refuses that itself.
+fn until_drops(
+    slug: &str,
+    state: &Value,
+    previous: Option<&WorkStatusRecord>,
+    next: &WorkStatusRecord,
+    new: &[wt_core::watch::WatchCondition],
+    clock: wt_core::watch::LocalClock,
+) -> Option<String> {
+    let gate = previous?.blocked_on.as_deref()?;
+    next.blocked_on.as_ref()?;
+    let watches = wt_store::stored_watches(state);
+    let (watch, left_out) = watches
+        .iter()
+        .filter(|watch| watch.slug == slug && watch.then.unblock.as_deref() == Some(gate))
+        .find_map(|watch| {
+            let left_out = left_out(&watch.when, new, slug, clock.now_ms);
+            (!left_out.is_empty()).then_some((watch, left_out))
+        })?;
+    let left_out = left_out
+        .iter()
+        .map(|cond| cond.describe(clock))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(format!(
+        "{slug}'s gate clears by itself through watch {id}, and these --until conditions leave out: {left_out}\n  \
+         now: clears {old}\n  \
+         new: clears {new}\n\
+         Nothing was written. Repeat in --until what should still hold (a delay as <condition>+<duration>), or pass --replace-until to clear the gate on the new conditions alone.",
+        id = watch.id,
+        old = wt_core::watch::when_described(&watch.when, clock),
+        new = wt_core::watch::when_described(new, clock),
+    ))
+}
+
+/// The conditions in `old` that `new` does not wait for at least as long:
+/// the same condition held for as long or longer, or a time no earlier.
+/// What already holds for good (a latched condition, a time gone by) is
+/// not lost by leaving it out. `own` is the watch's worktree, which
+/// `wt:<own>:<state>` names as `<state>` does.
+fn left_out<'a>(
+    old: &'a [wt_core::watch::WatchCondition],
+    new: &[wt_core::watch::WatchCondition],
+    own: &str,
+    now_ms: i64,
+) -> Vec<&'a wt_core::watch::WatchCondition> {
+    use wt_core::watch::{Condition, PrGoal, RowState};
+    let canonical = |cond: &Condition| match cond {
+        Condition::Worktree { slug, state } if slug == own => Condition::Own(*state),
+        other => other.clone(),
+    };
+    let reaches = |cond: &Condition| match canonical(cond) {
+        Condition::Pr {
+            goal: PrGoal::Reached(stage),
+            ..
+        }
+        | Condition::Commit { stage, .. } => Some(stage),
+        Condition::Own(RowState::Staging)
+        | Condition::Worktree {
+            state: RowState::Staging,
+            ..
+        } => Some(wt_core::VerifyStage::Staging),
+        Condition::Own(RowState::Production)
+        | Condition::Worktree {
+            state: RowState::Production,
+            ..
+        } => Some(wt_core::VerifyStage::Production),
+        _ => None,
+    };
+    old.iter()
+        .filter(|old| {
+            !old.latched
+                && !(matches!(old.cond, Condition::At { .. })
+                    && old.known_at_ms().is_some_and(|at| at <= now_ms))
+        })
+        .filter(|old| {
+            !new.iter().any(|new| match (&old.cond, &new.cond) {
+                (Condition::At { .. }, Condition::At { .. }) => {
+                    new.known_at_ms() >= old.known_at_ms()
+                }
+                // wt rewrites a pull request, or a removed row, that reached
+                // a stage into its landing commit once that is known, so the
+                // spelling the setter used is no longer on the watch. Which
+                // commit a pull request merged as is not known here without
+                // GitHub: the same stage reached is taken as the same thing.
+                (Condition::Commit { oid, stage }, new_cond) => {
+                    new.delay >= old.delay
+                        && match new_cond {
+                            Condition::Commit {
+                                oid: other,
+                                stage: other_stage,
+                            } => {
+                                other_stage == stage
+                                    && (oid.starts_with(other.as_str())
+                                        || other.starts_with(oid.as_str()))
+                            }
+                            other => reaches(other) == Some(*stage),
+                        }
+                }
+                (old_cond, new_cond) => {
+                    canonical(old_cond) == canonical(new_cond) && new.delay >= old.delay
+                }
+            })
+        })
+        .collect()
 }
 
 /// The note for a gate that clears on less than its text says: on a time
@@ -2856,7 +3007,14 @@ mod tests {
         assert_eq!(row["watches"][0]["when"][0]["arg"], "pr:7:production");
         assert_eq!(row["watches"][0]["then"]["unblock"], "#7 ships");
 
-        // --until on the existing gate replaces the watch that clears it.
+        // --until on the existing gate replaces the watch that clears it,
+        // but not by leaving out what that one waits for unless told to.
+        assert_eq!(run(&fixture.ctx, &bare).await.unwrap(), 2);
+        assert_eq!(watches().await, set);
+        let bare = StatusArgs {
+            replace_until: true,
+            ..bare
+        };
         assert_eq!(run(&fixture.ctx, &bare).await.unwrap(), 0);
         let replaced = watches().await;
         assert_eq!(replaced.len(), 1);
@@ -2872,6 +3030,7 @@ mod tests {
         let own_removal = StatusArgs {
             until: vec!["one:gone".into()],
             then: Some("clean up".into()),
+            replace_until: true,
             ..Default::default()
         };
         assert_eq!(run(&fixture.ctx, &own_removal).await.unwrap(), 1);
@@ -2896,6 +3055,182 @@ mod tests {
         assert_eq!(run(&fixture.ctx, &unblock).await.unwrap(), 0);
         assert_eq!(watches().await, []);
         fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_until_that_leaves_out_what_the_old_watch_waits_for_is_refused() {
+        use wt_app_core::test_support::CommandFixture;
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let gate = || async {
+            let state = read_state(&ctx.database).await.unwrap();
+            let clears = wt_store::stored_watches(&state)
+                .into_iter()
+                .filter(|watch| watch.slug == "one")
+                .map(|watch| {
+                    let when = watch
+                        .when
+                        .iter()
+                        .map(|cond| cond.to_arg(0))
+                        .collect::<Vec<_>>();
+                    (watch.then.unblock.unwrap_or_default(), when)
+                })
+                .collect::<Vec<_>>();
+            (
+                state["slugs"]["one"]["work"]["blockedOn"]
+                    .as_str()
+                    .map(str::to_owned),
+                clears,
+            )
+        };
+        let todo = |blocked: &str, until: &[&str], replace_until: bool| StatusArgs {
+            positionals: vec!["todo".into()],
+            blocked_on: Some(blocked.into()),
+            until: until.iter().map(|cond| (*cond).to_owned()).collect(),
+            replace_until,
+            ..Default::default()
+        };
+        // As reported: the old watch waited 14 days on one condition, and the
+        // new gate's --until named it without the delay.
+        let held = todo(
+            "#7 live and 14 days",
+            &["pr:7:production", "merged+14d"],
+            false,
+        );
+        assert_eq!(run(ctx, &held).await.unwrap(), 0);
+        let before = gate().await;
+        assert_eq!(before.1.len(), 1);
+        for weaker in [
+            todo("#8 live", &["pr:8:production", "merged"], false),
+            // The same gate set again is the same replacement.
+            todo(
+                "#7 live and 14 days",
+                &["pr:7:production", "merged+1d"],
+                false,
+            ),
+            todo("#7 live and 14 days", &["merged+14d"], false),
+        ] {
+            assert_eq!(run(ctx, &weaker).await.unwrap(), 2, "{weaker:?}");
+            assert_eq!(gate().await, before, "{weaker:?}");
+        }
+        let text = until_drops(
+            "one",
+            &read_state(&ctx.database).await.unwrap(),
+            parse_work_status(&read_state(&ctx.database).await.unwrap()["slugs"]["one"]["work"])
+                .as_ref(),
+            &{
+                let mut next = WorkStatusRecord::new(WorkState::Todo, now_iso());
+                wt_ops::status_checks::set_gate(&mut next, Some("#8 live".into()));
+                next
+            },
+            &[wt_core::watch::parse("merged", super::super::watch::clock()).unwrap()],
+            super::super::watch::clock(),
+        )
+        .unwrap();
+        assert!(
+            text.contains("leave out: #7 in production; merged for 14d")
+                || text.contains("leave out: #7 in production; 14d after"),
+            "{text}"
+        );
+        assert!(text.contains("--replace-until"), "{text}");
+
+        // Keeping everything, adding to it or waiting longer needs no flag.
+        let stronger = todo(
+            "#7 live and 14 days",
+            &["pr:7:production", "merged+20d", "pr:8:production"],
+            false,
+        );
+        assert_eq!(run(ctx, &stronger).await.unwrap(), 0);
+        let (_, clears) = gate().await;
+        assert_eq!(clears.len(), 1);
+        assert_eq!(clears[0].1.len(), 3);
+
+        // Told to, the replacement goes through and says what it cancelled.
+        let replaced = todo("#8 live", &["pr:8:production"], true);
+        assert_eq!(run(ctx, &replaced).await.unwrap(), 0);
+        assert_eq!(
+            gate().await,
+            (
+                Some("#8 live".to_owned()),
+                vec![("#8 live".to_owned(), vec!["pr:8:production".to_owned()])]
+            )
+        );
+        // A gate rewritten without --until keeps the old behaviour: the
+        // watch is cancelled and named, and the gate stays until cleared.
+        let bare = StatusArgs {
+            until: Vec::new(),
+            ..todo("#9 live", &[], false)
+        };
+        assert_eq!(run(ctx, &bare).await.unwrap(), 0);
+        assert_eq!(gate().await, (Some("#9 live".to_owned()), Vec::new()));
+        assert!(
+            until_misuse(&StatusArgs {
+                replace_until: true,
+                ..Default::default()
+            })
+            .is_some_and(|refusal| refusal.contains("--until"))
+        );
+        fixture.close().await.unwrap();
+    }
+
+    #[test]
+    fn what_already_holds_or_is_spelled_otherwise_is_not_left_out() {
+        use wt_core::watch::{Condition, WatchCondition, parse};
+        let clock = super::super::watch::clock();
+        let read = |args: &[&str]| {
+            args.iter()
+                .map(|arg| parse(arg, clock).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let lost = |old: &[WatchCondition], new: &[&str]| {
+            left_out(old, &read(new), "one", clock.now_ms)
+                .into_iter()
+                .map(|cond| cond.to_arg(0))
+                .collect::<Vec<_>>()
+        };
+        // #7 already reached production for good: re-setting the rest is
+        // not a loss.
+        let mut held = read(&["pr:7:production", "merged+14d"]);
+        held[0].latched = true;
+        assert!(lost(&held, &["merged+14d"]).is_empty());
+        held[0].latched = false;
+        assert_eq!(lost(&held, &["merged+14d"]), ["pr:7:production"]);
+        // A time gone by holds already; one still to come does not.
+        let past = WatchCondition::new(
+            Condition::At {
+                at_ms: clock.now_ms - 60_000,
+            },
+            None,
+        );
+        assert!(lost(&[past], &["merged"]).is_empty());
+        let future = WatchCondition::new(
+            Condition::At {
+                at_ms: clock.now_ms + 3_600_000,
+            },
+            None,
+        );
+        assert_eq!(lost(&[future], &["merged"]).len(), 1);
+        // The row's own stage, spelled with its slug or without.
+        assert!(lost(&read(&["production+1d"]), &["wt:one:production+1d"]).is_empty());
+        assert!(lost(&read(&["wt:one:merged"]), &["merged"]).is_empty());
+        assert_eq!(
+            lost(&read(&["wt:two:production"]), &["production"]),
+            ["wt:two:production"]
+        );
+        // A pull request wt rewrote into its merge commit, set again as the
+        // pull request; the delay still counts.
+        let rewritten = [WatchCondition::new(
+            Condition::Commit {
+                oid: "2395871aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                stage: VerifyStage::Production,
+            },
+            wt_core::watch::Delay::parse("4h"),
+        )];
+        assert!(lost(&rewritten, &["pr:3913:production+4h"]).is_empty());
+        assert!(lost(&rewritten, &["commit:2395871:production+4h"]).is_empty());
+        assert_eq!(lost(&rewritten, &["pr:3913:production"]).len(), 1);
+        assert_eq!(lost(&rewritten, &["pr:3913:staging+4h"]).len(), 1);
+        assert_eq!(lost(&rewritten, &["commit:1234567:production+4h"]).len(), 1);
     }
 
     #[test]

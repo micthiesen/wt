@@ -128,6 +128,36 @@ pub fn other_prs_json(slug_state: &Value) -> Value {
     )
 }
 
+/// A configured base branch named however the configuration spells it:
+/// `origin/main`, `refs/remotes/origin/main` and `refs/heads/main` are `main`.
+pub fn logical_base_branch(base: &str) -> &str {
+    ["refs/remotes/origin/", "origin/", "refs/heads/"]
+        .into_iter()
+        .find_map(|prefix| base.strip_prefix(prefix))
+        .unwrap_or(base)
+}
+
+/// Which configured base `branch` is, if it is one: the trunk, the
+/// production branch or a kept-fresh base. wt has no claim to these, so
+/// removal never deletes one and no worktree is for one.
+pub fn configured_base(
+    branch: &str,
+    base: &str,
+    production: Option<&str>,
+    keep_fresh: &[String],
+) -> Option<&'static str> {
+    let named = |configured: &str| logical_base_branch(configured) == branch;
+    if named(base) {
+        Some("it is the configured trunk ([branch] base)")
+    } else if production.is_some_and(named) {
+        Some("it is the configured production branch ([branch] production)")
+    } else if keep_fresh.iter().any(|kept| named(kept)) {
+        Some("it is a kept-fresh base ([branch] keep_fresh)")
+    } else {
+        None
+    }
+}
+
 /// The branch `slug_state` records for its worktree.
 pub fn recorded_branch(slug_state: &Value) -> Option<&str> {
     slug_state

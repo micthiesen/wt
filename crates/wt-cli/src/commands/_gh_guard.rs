@@ -6,12 +6,12 @@
 //! refusal exits [`wt_harness::GH_GUARD_REFUSED`]; whatever cannot be
 //! established lets `gh` run.
 
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use anyhow::Result;
 use serde::Deserialize;
 use wt_app_core::context::AppContext;
-use wt_ops::commands::resolve::resolve_worktree;
+use wt_ops::commands::resolve::Inventory;
 use wt_platform::process::{CommandSpec, ProcessRunner};
 
 /// `gh pr create` waits on this lookup; past it the guard lets gh run.
@@ -78,6 +78,24 @@ fn names_another_repository(named: &str, remotes: &[String]) -> Option<bool> {
     let named = repo_key(named)?;
     let own: Vec<String> = remotes.iter().filter_map(|url| repo_key(url)).collect();
     (!own.is_empty()).then(|| !own.contains(&named))
+}
+
+/// Origin's default branch as the checkout at `cwd` last fetched it.
+async fn origin_default(
+    processes: &ProcessRunner,
+    cancellation: &tokio_util::sync::CancellationToken,
+    cwd: &Path,
+) -> Option<String> {
+    let spec = CommandSpec::new("git")
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .cwd(cwd);
+    let output = processes.run(spec, cancellation).await.ok()?;
+    output.status.success().then_some(())?;
+    output
+        .stdout_text()
+        .trim()
+        .strip_prefix("refs/remotes/origin/")
+        .map(str::to_owned)
 }
 
 /// The URLs of the remotes of the checkout at `cwd`.
@@ -154,6 +172,25 @@ fn second_pr(recorded: &str, head: &str, slug: &str, prs: &[HeadPr]) -> Option<S
         })
 }
 
+/// Why a pull request opened from the main checkout would have no row, if it
+/// would. `tracked` holds every worktree's recorded branch: a pull request
+/// from one of those is that worktree's, opened on its behalf. `shared` says
+/// whether `head` is a base no worktree is for (the trunk, production, a
+/// kept-fresh base, origin's default): a release pull request between bases
+/// comes only from the main checkout and has no row by design.
+fn untracked_from_main(head: &str, shared: bool, tracked: &BTreeSet<String>) -> Option<String> {
+    (!shared && !tracked.contains(head)).then(|| {
+        format!("the main checkout has no row, and no worktree is for {head}, so this PR would be untracked")
+    })
+}
+
+/// The refusal `gh pr create` gets in the main checkout.
+fn main_checkout_refusal(reason: &str, head: &str) -> String {
+    format!(
+        "wt: refusing gh pr create: {reason}. Nobody would see its checks, conflicts or reviews.\nwt: open it from a worktree: `wt new <slug>` starts one, and `wt new {head}` gives a branch with work on it its own once no checkout has it."
+    )
+}
+
 /// What the guard decided about one `gh pr create` in a worktree it knows.
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -178,12 +215,22 @@ fn log_verdict(slug: &str, branch: &str, verdict: &Verdict) {
 }
 
 pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
-    let Ok(row) = resolve_worktree(ctx, None).await else {
+    let Ok(inventory) = Inventory::read(ctx).await else {
         return Ok(0);
     };
-    if row.is_main || row.detached || row.target.branch.is_empty() {
+    let Ok(row) = inventory.resolve(None) else {
         return Ok(0);
-    }
+    };
+    let current =
+        (!row.detached && !row.target.branch.is_empty()).then(|| row.target.branch.clone());
+    let head = if row.is_main {
+        head_flag(args).or(current)
+    } else {
+        current
+    };
+    let Some(head) = head else {
+        return Ok(0);
+    };
     let slug = row.target.slug().to_owned();
     let named = repo_flag(args).or_else(|| {
         std::env::var("GH_REPO")
@@ -203,10 +250,13 @@ pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
             None => {
                 let reason =
                     format!("could not tell whether {named} is this worktree's repository");
-                log_verdict(&slug, &row.target.branch, &Verdict::Unchecked(reason));
+                log_verdict(&slug, &head, &Verdict::Unchecked(reason));
                 return Ok(0);
             }
         }
+    }
+    if row.is_main {
+        return main_checkout(ctx, &inventory, &slug, &head).await;
     }
     let lookup = slug.clone();
     let state = match ctx
@@ -224,7 +274,7 @@ pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
     let recorded = wt_core::recorded_branch(&state)
         .unwrap_or(&row.target.branch)
         .to_owned();
-    let head = head_flag(args).unwrap_or_else(|| row.target.branch.clone());
+    let head = head_flag(args).unwrap_or(head);
     let prs = if head == recorded {
         let gh = std::env::var("WT_REAL_GH").unwrap_or_else(|_| "gh".into());
         let listed = pull_requests_of(
@@ -256,6 +306,58 @@ pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
     match verdict {
         Verdict::Refused(reason) => {
             eprintln!("{}", wt_core::second_pr_refusal(&reason, &recorded));
+            Ok(wt_harness::GH_GUARD_REFUSED)
+        }
+        Verdict::Allowed | Verdict::Unchecked(_) => Ok(0),
+    }
+}
+
+/// The guard in the main checkout, where wt starts the main and manager
+/// sessions: a pull request is allowed only from a branch a worktree is for.
+async fn main_checkout(
+    ctx: &AppContext,
+    inventory: &Inventory,
+    slug: &str,
+    head: &str,
+) -> Result<i32> {
+    let state = match ctx.database.call(|store| Ok(store.read_wt_state()?)).await {
+        Ok(state) => state,
+        Err(error) => {
+            let reason = format!("could not read the worktrees' recorded branches: {error}");
+            log_verdict(slug, head, &Verdict::Unchecked(reason));
+            return Ok(0);
+        }
+    };
+    let tracked: BTreeSet<String> = inventory
+        .worktrees()
+        .map(|row| {
+            wt_core::recorded_branch(&state["slugs"][row.target.slug()])
+                .unwrap_or(&row.target.branch)
+                .to_owned()
+        })
+        .collect();
+    let branch = &ctx.config.branch;
+    let shared = wt_core::configured_base(
+        head,
+        &branch.base,
+        branch.production.as_deref(),
+        &branch.keep_fresh,
+    )
+    .is_some()
+        || origin_default(
+            &ctx.processes,
+            &ctx.cancellation,
+            &ctx.config.paths.main_clone,
+        )
+        .await
+        .as_deref()
+            == Some(head);
+    let verdict =
+        untracked_from_main(head, shared, &tracked).map_or(Verdict::Allowed, Verdict::Refused);
+    log_verdict(slug, head, &verdict);
+    match verdict {
+        Verdict::Refused(reason) => {
+            eprintln!("{}", main_checkout_refusal(&reason, head));
             Ok(wt_harness::GH_GUARD_REFUSED)
         }
         Verdict::Allowed | Verdict::Unchecked(_) => Ok(0),
@@ -446,6 +548,64 @@ mod tests {
         let listed = pull_requests_of(&processes, &token, &slow, "x", tmp.path(), wait).await;
         assert!(listed.is_none());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_main_checkout_opens_pull_requests_only_for_a_worktrees_branch_or_between_bases() {
+        let tracked = BTreeSet::from(["michael/one".to_owned(), "michael/two".to_owned()]);
+        // On a worktree's behalf (`--head` names its branch): that row shows it.
+        assert_eq!(untracked_from_main("michael/two", false, &tracked), None);
+        // A release pull request (`--head staging --base main`) is the main
+        // checkout's to open: no worktree is ever for a base.
+        let keep_fresh = ["staging".to_owned()];
+        for head in ["main", "production", "staging"] {
+            let shared =
+                wt_core::configured_base(head, "origin/main", Some("production"), &keep_fresh)
+                    .is_some();
+            assert!(shared, "{head}");
+            assert_eq!(untracked_from_main(head, shared, &tracked), None, "{head}");
+        }
+        // A branch made in the main checkout would have no row.
+        let reason = untracked_from_main("michael/hotfix", false, &tracked).unwrap();
+        assert!(
+            reason.contains("no worktree is for michael/hotfix"),
+            "{reason}"
+        );
+        assert!(
+            wt_core::configured_base("michael/hotfix", "main", Some("production"), &keep_fresh)
+                .is_none()
+        );
+        let refusal = main_checkout_refusal(&reason, "michael/hotfix");
+        assert_eq!(refusal.lines().count(), 2);
+        assert!(refusal.contains("wt new <slug>") && refusal.contains("wt new michael/hotfix"));
+    }
+
+    #[tokio::test]
+    async fn origins_default_branch_is_read_from_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        let processes = ProcessRunner::default();
+        let token = tokio_util::sync::CancellationToken::new();
+        assert_eq!(origin_default(&processes, &token, tmp.path()).await, None);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/release",
+        ]);
+        assert_eq!(
+            origin_default(&processes, &token, tmp.path())
+                .await
+                .as_deref(),
+            Some("release")
+        );
     }
 
     #[test]

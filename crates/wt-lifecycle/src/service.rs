@@ -13,7 +13,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use wt_config::{BackendKind, Config};
-use wt_core::{WorktreeTarget, local_worktree_target};
+use wt_core::{WorktreeTarget, configured_base, local_worktree_target, logical_base_branch};
 use wt_platform::{
     lock::{FileLock, LockError},
     process::{CommandSpec, ProcessError, ProcessRunner, ProcessStream},
@@ -3399,15 +3399,13 @@ impl LifecycleService {
             return Ok(None);
         }
         let kept = |why: String| Ok(Some(format!("kept branch {branch}: {why}")));
-        let named = |configured: &str| logical_base_branch(configured) == branch;
-        if named(&self.config.base_branch) {
-            return kept("it is the configured trunk ([branch] base)".into());
-        }
-        if self.config.production_branch.as_deref().is_some_and(named) {
-            return kept("it is the configured production branch ([branch] production)".into());
-        }
-        if self.config.keep_fresh.iter().any(|base| named(base)) {
-            return kept("it is a kept-fresh base ([branch] keep_fresh)".into());
+        if let Some(why) = configured_base(
+            branch,
+            &self.config.base_branch,
+            self.config.production_branch.as_deref(),
+            &self.config.keep_fresh,
+        ) {
+            return kept(why.into());
         }
         let main = &self.config.main_clone;
         if let Ok(head) = self
@@ -5305,13 +5303,6 @@ fn restore_slug_record(
         store.restore_removed_worktree_if_absent(slug, removed)?;
     }
     Ok(())
-}
-
-fn logical_base_branch(base: &str) -> &str {
-    ["refs/remotes/origin/", "origin/", "refs/heads/"]
-        .into_iter()
-        .find_map(|prefix| base.strip_prefix(prefix))
-        .unwrap_or(base)
 }
 
 fn normalize_head_ref(reference: &str) -> String {

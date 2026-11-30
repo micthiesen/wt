@@ -258,8 +258,13 @@ With a probe configured for a check's stage:
 A failing probe keeps the last recorded commit. A failure that outlasts
 three intervals is reported in the attention feed, once per distinct error
 (a non-zero exit, output that is not a SHA, a commit that is neither in the
-clone nor on origin). The probe runs on each host that loads this
-configuration, with that host's credentials.
+clone nor on origin). While it is reported, every
+[watch](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)
+still waiting for a deploy to that stage records it as its problem, which
+`wt watch` shows. A watch's `+<duration>` after a stage counts from the
+first pass that saw the stage's recorded commit contain the change, so a
+deploy the probe could not see starts no clock. The probe runs on each host
+that loads this configuration, with that host's credentials.
 
 ## `[[checks]]`: probes a watch can wait on
 
@@ -693,7 +698,7 @@ command = "npm run dev -- --port {{port}} --strictPort"
 | `port_range` | no | `100` | Range size. Each slug gets a stable port, persisted in the durable state database and freed when the worktree is removed. A reservation held by a slug with no live worktree never blocks another slug's allocation. |
 | `url` | no | `"http://localhost:{{port}}/"` | URL template for the row, `s` open, and yank. |
 | `max_concurrent` | no | *(uncapped)* | Most dev servers allowed to run at once across the whole fleet. A start beyond it is refused with exit `75`; `wt dev start --wait` queues instead. See below. |
-| `stop_command` | no | *(none)* | Shell command run after the session dies on `wt dev stop` (and when a slot is reclaimed), and on every worktree removal, where a failure refuses the removal unless `wt rm --force` is given ([dev-servers.md](dev-servers.md)). `{{path}}`, `{{slug}}` and `{{port}}` substitute; `{{port}}` is empty when the slug has no recorded dev port. A failed plain stop exits 1 and reports the hook output; a failed reset stop also prevents `reset_command` (see below). **Prefer the project's own teardown over raw container commands.** A tool that starts a stack usually keeps state of its own about that stack, and removing its containers behind its back leaves it believing the project is still running — the next start then refuses, with an error that reads as a broken tree rather than a failed stop. See below. |
+| `stop_command` | no | *(none)* | Shell command run after the session dies on `wt dev stop` (and when a slot is reclaimed), and on worktree removal, where a failure refuses the removal unless `wt rm --force` is given. Removal skips it when no dev session is live and wt either never started a server there or saw the last `stop_command` succeed since one ran ([dev-servers.md](dev-servers.md)). `{{path}}`, `{{slug}}` and `{{port}}` substitute; `{{port}}` is empty when the slug has no recorded dev port. A failed plain stop exits 1 and reports the hook output; a failed reset stop also prevents `reset_command` (see below). **Prefer the project's own teardown over raw container commands.** A tool that starts a stack usually keeps state of its own about that stack, and removing its containers behind its back leaves it believing the project is still running — the next start then refuses, with an error that reads as a broken tree rather than a failed stop. See below. |
 | `reset_command` | no | *(none)* | Destructive teardown run by `wt dev reset`, between the stop and the start: drop the state `stop_command` deliberately keeps (docker volumes, generated caches). **Skipped entirely when `stop_command` failed.** wt stops its supervisor first, and the stop hook may have partially removed resources before failing; the external state is unknown, not necessarily still up or untouched. Reset exits 1 and shows the stop-hook errors rather than risking state deletion. See below. |
 | `health_command` | no | *(none)* | "Is this environment actually usable?" Exit 0 = yes; non-zero = no, first line of stdout is the message. Run on demand only — `wt dev status`, and polled by `wt dev start --wait`. See below. |
 

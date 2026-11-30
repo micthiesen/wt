@@ -1827,6 +1827,17 @@ mod tests {
         (origin, base)
     }
 
+    /// The dev marker a server leaves for a slug, as if one had run.
+    fn seed_dev_marker(ctx: &AppContext, slug: &str, marker: &str) {
+        let path = ctx
+            .config
+            .paths
+            .cache_root
+            .join(format!("dev/{slug}.state"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, marker).unwrap();
+    }
+
     async fn row_one(ctx: &AppContext) -> WorktreeRecord {
         ctx.repository
             .inventory(&ctx.cancellation)
@@ -2885,6 +2896,7 @@ mod tests {
             });
         let ctx = &fixture.ctx;
         let row = row_one(ctx).await;
+        seed_dev_marker(ctx, "one", "stopped");
         let lifecycle = service(ctx).unwrap();
         let path = Path::new(&row.target.path);
         let refusal = |error: wt_lifecycle::LifecycleError| {
@@ -2942,6 +2954,152 @@ mod tests {
             "{:?}",
             forced.warnings
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// A worktree whose dev server never ran has nothing for the stop hook
+    /// to release, so a hook that cannot work for an old checkout does not
+    /// hold it.
+    #[tokio::test]
+    async fn a_worktree_whose_dev_server_never_ran_is_removed_without_its_stop_command() {
+        let mut fixture = CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config).dev_server =
+            Some(wt_config::DevServerConfig {
+                command: "true".into(),
+                stop_command: Some("touch ../stop-hook-ran; exit 1".into()),
+                ..Default::default()
+            });
+        let ctx = &fixture.ctx;
+        let row = row_one(ctx).await;
+        let path = Path::new(&row.target.path);
+        let ran = path.parent().unwrap().join("stop-hook-ran");
+        let removed = service(ctx)
+            .unwrap()
+            .remove(
+                &row.target,
+                wt_lifecycle::RemoveOptions::default(),
+                &ctx.cancellation,
+            )
+            .await
+            .unwrap();
+        assert!(removed.removed && !path.exists());
+        assert!(
+            !ran.exists(),
+            "the stop hook ran for a server that never did"
+        );
+        fixture.close().await.unwrap();
+    }
+
+    /// The stop hook runs at removal until one has succeeded since the
+    /// server last ran: a server stopped without it (or whose hook failed)
+    /// may have left containers up, and one released by `wt dev stop` has
+    /// not.
+    #[tokio::test]
+    async fn removal_runs_the_stop_command_until_one_has_released_the_server() {
+        let mut fixture = CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config).dev_server =
+            Some(wt_config::DevServerConfig {
+                command: "true".into(),
+                stop_command: Some(
+                    "echo ran >> ../stop-hook-runs; test ! -e ../stop-hook-fails".into(),
+                ),
+                ..Default::default()
+            });
+        let ctx = &fixture.ctx;
+        let row = row_one(ctx).await;
+        let path = Path::new(&row.target.path);
+        let parent = path.parent().unwrap();
+        let runs = || {
+            std::fs::read_to_string(parent.join("stop-hook-runs"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let marker = ctx.config.paths.cache_root.join("dev/one.state");
+        seed_dev_marker(ctx, "one", "stopped");
+        std::fs::write(parent.join("stop-hook-fails"), "").unwrap();
+        let lifecycle = service(ctx).unwrap();
+
+        let refused = lifecycle
+            .remove(
+                &row.target,
+                wt_lifecycle::RemoveOptions::default(),
+                &ctx.cancellation,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("wt rm one --force"), "{refused}");
+        assert_eq!(runs(), 1);
+        assert!(path.exists());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "stopped");
+
+        std::fs::remove_file(parent.join("stop-hook-fails")).unwrap();
+        wt_app_core::dev::service(ctx)
+            .unwrap()
+            .stop(&wt_dev::DevWorktree::from(&row), &ctx.cancellation)
+            .await
+            .unwrap();
+        assert_eq!(runs(), 2);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "released");
+
+        std::fs::write(parent.join("stop-hook-fails"), "").unwrap();
+        let removed = lifecycle
+            .remove(
+                &row.target,
+                wt_lifecycle::RemoveOptions::default(),
+                &ctx.cancellation,
+            )
+            .await
+            .unwrap();
+        assert!(removed.removed && !path.exists());
+        assert_eq!(
+            runs(),
+            2,
+            "the stop hook ran again after it had released the server"
+        );
+        fixture.close().await.unwrap();
+    }
+
+    /// A stop with no hook configured released nothing, so a hook the
+    /// project adds later still runs when that worktree is removed.
+    #[tokio::test]
+    async fn a_stop_without_a_hook_leaves_a_later_hook_to_run_at_removal() {
+        let mut fixture = CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config).dev_server =
+            Some(wt_config::DevServerConfig {
+                command: "true".into(),
+                ..Default::default()
+            });
+        let row = row_one(&fixture.ctx).await;
+        seed_dev_marker(&fixture.ctx, "one", "running");
+        wt_app_core::dev::service(&fixture.ctx)
+            .unwrap()
+            .stop(&wt_dev::DevWorktree::from(&row), &fixture.ctx.cancellation)
+            .await
+            .unwrap();
+        let marker = fixture.ctx.config.paths.cache_root.join("dev/one.state");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "stopped");
+
+        std::sync::Arc::make_mut(&mut fixture.ctx.config).dev_server =
+            Some(wt_config::DevServerConfig {
+                command: "true".into(),
+                stop_command: Some("touch ../stop-hook-ran".into()),
+                ..Default::default()
+            });
+        let ctx = &fixture.ctx;
+        let path = Path::new(&row.target.path);
+        let removed = service(ctx)
+            .unwrap()
+            .remove(
+                &row.target,
+                wt_lifecycle::RemoveOptions::default(),
+                &ctx.cancellation,
+            )
+            .await
+            .unwrap();
+        assert!(removed.removed && !path.exists());
+        assert!(path.parent().unwrap().join("stop-hook-ran").exists());
         fixture.close().await.unwrap();
     }
 

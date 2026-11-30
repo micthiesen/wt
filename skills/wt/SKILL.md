@@ -111,7 +111,9 @@ wt archive <slug> / wt restore <slug>  # file a row under Archived, or return it
   never `gh pr create` from a branch other than its own: wt tracks only the
   recorded branch, so another PR's checks, conflicts and reviews go unseen.
   wt enforces it. `gh pr create` is refused when the current branch is not the
-  recorded one or that branch already has an open or merged PR. A worktree
+  recorded one or that branch already has an open or merged PR, and in the
+  main checkout unless `--head` names a worktree's branch or a base branch
+  (a release PR). A worktree
   that was on another branch whose PR is open, or that GitHub has not answered
   for, cannot be removed until that branch has its own worktree
   (`wt new <branch>` adopts an existing branch). `wt status --json`,

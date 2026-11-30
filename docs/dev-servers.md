@@ -24,8 +24,13 @@ semantics before startup. `wt dev reset [slug]` stops the server, runs
 running `reset_command`, because external state may still be active.
 
 Removing a worktree stops its dev server and runs `stop_command`, even when
-the server is recorded stopped, since the hook also releases what a crashed
-server left behind. If the hook fails, a removal without `--force` is refused
+the server is recorded stopped or crashed, since the hook also releases what a
+crashed or interrupted server left behind. It skips the hook only when wt
+knows there is nothing to release: no `<slug>-dev` session, and either wt
+never started a server for the worktree or the last `stop_command` succeeded
+with nothing started since (`wt dev stop` or `reset` records that). A
+server started outside wt is not known to it, so its teardown is the
+project's. If the hook fails, a removal without `--force` is refused
 with the hook's last lines and nothing is removed; `wt clean` and the TUI
 cleanup keep the row and show that reason. `wt rm <slug> --force` removes the
 worktree anyway and warns that whatever the hook cleans up (containers,

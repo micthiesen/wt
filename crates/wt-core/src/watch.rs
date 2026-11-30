@@ -1447,6 +1447,23 @@ pub struct WatchFacts {
     pub removed_landings: BTreeMap<String, String>,
     /// The pull request a removed worktree's removal record names, by slug.
     pub removed_prs: BTreeMap<String, u64>,
+    /// Each stage whose deploy probe is failing, with its error. The
+    /// stage's recorded commit is then the last one the probe reported.
+    pub probe_errors: HashMap<VerifyStage, String>,
+}
+
+/// A watch's problem while `stage`'s deploy probe fails and one of its
+/// conditions still waits for a deploy there. Listings put it beside that
+/// condition by its start ([`probe_failing_prefix`]).
+pub fn probe_failing_problem(stage: VerifyStage, error: &str) -> String {
+    format!("{}{error}", probe_failing_prefix(stage))
+}
+
+pub fn probe_failing_prefix(stage: VerifyStage) -> String {
+    format!(
+        "the {} deploy probe is failing, so a deploy there cannot be seen: ",
+        stage.as_str()
+    )
 }
 
 /// What to say of a condition that follows the landing of `slug`, a

@@ -39,6 +39,10 @@ const HEALTH_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Shortest health check a ready wait runs, even at its deadline.
 const HEALTH_CHECK_FLOOR: Duration = Duration::from_secs(1);
 const SESSION_SUFFIX: &str = "-dev";
+/// Marker a successful stop hook leaves: what the dev command created
+/// outside its process tree has been torn down. Builds that predate it read
+/// it as no marker, which they treat like `stopped`.
+const MARKER_RELEASED: &str = "released";
 
 #[derive(Clone)]
 pub struct DevServerConfig {
@@ -556,7 +560,19 @@ impl DevServerService {
         _lifecycle_lock: &FileLock,
         cancellation: &CancellationToken,
     ) -> Result<(), DevServerError> {
-        let outcome = self.stop_locked(worktree, cancellation).await?;
+        let ended = self
+            .config
+            .tmux
+            .kill_session(&session_name(&worktree.slug), cancellation)
+            .await?;
+        // A removal of a worktree whose server never ran, or whose last stop
+        // hook succeeded with nothing started since, has nothing for the hook
+        // to release. Running it anyway let a hook that no longer works for an
+        // old checkout hold that worktree for a server that was not up.
+        if !ended && self.teardown_settled(&worktree.slug).await? {
+            return Ok(());
+        }
+        let outcome = self.teardown_locked(worktree, cancellation).await?;
         if !outcome.success {
             return Err(DevServerError::StopCommandFailed {
                 slug: worktree.slug.clone(),
@@ -564,6 +580,19 @@ impl DevServerService {
             });
         }
         Ok(())
+    }
+
+    /// Whether nothing the dev command created can still be up: no marker
+    /// (wt never started a server for this slug), or the marker a
+    /// successful stop hook leaves. Any other content, including one wt does
+    /// not recognise, leaves the hook to run.
+    async fn teardown_settled(&self, slug: &str) -> Result<bool, DevServerError> {
+        let path = self.config.dev_dir.join(format!("{slug}.state"));
+        match tokio::fs::read_to_string(&path).await {
+            Ok(value) => Ok(value.trim() == MARKER_RELEASED),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(source) => Err(DevServerError::Io { path, source }),
+        }
     }
 
     /// [`Self::stop_under_lifecycle_lock`] for a worktree whose checkout no
@@ -594,16 +623,33 @@ impl DevServerService {
             .tmux
             .kill_session(&session, cancellation)
             .await?;
+        self.teardown_locked(worktree, cancellation).await
+    }
+
+    /// Records the server stopped and runs the stop hook. Only a hook that
+    /// ran and succeeded marks the environment released; a failed one stays
+    /// `stopped`, so the next removal runs it again. With no hook configured
+    /// nothing was released, and a hook added later must still run.
+    async fn teardown_locked(
+        &self,
+        worktree: &DevWorktree,
+        cancellation: &CancellationToken,
+    ) -> Result<HookOutcome, DevServerError> {
         let _ = self.write_marker(&worktree.slug, "stopped").await;
-        self.run_hook(
-            "stop_command",
-            self.config.settings.stop_command.as_deref(),
-            &worktree.slug,
-            &worktree.path,
-            self.read_port(&worktree.slug).await?,
-            cancellation,
-        )
-        .await
+        let outcome = self
+            .run_hook(
+                "stop_command",
+                self.config.settings.stop_command.as_deref(),
+                &worktree.slug,
+                &worktree.path,
+                self.read_port(&worktree.slug).await?,
+                cancellation,
+            )
+            .await?;
+        if outcome.success && self.config.settings.stop_command.is_some() {
+            let _ = self.write_marker(&worktree.slug, MARKER_RELEASED).await;
+        }
+        Ok(outcome)
     }
 
     pub async fn reset(
@@ -1359,7 +1405,9 @@ impl DevServerService {
         let path = self.config.dev_dir.join(format!("{slug}.state"));
         match tokio::fs::read_to_string(&path).await {
             Ok(value) => Ok(match value.trim() {
-                "running" | "stopped" | "crashed" => Some(value.trim().to_owned()),
+                "running" | "stopped" | "crashed" | MARKER_RELEASED => {
+                    Some(value.trim().to_owned())
+                }
                 _ => None,
             }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

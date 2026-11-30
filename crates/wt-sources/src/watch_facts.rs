@@ -502,6 +502,15 @@ fn judge(watch: &Watch, facts: &WatchFacts, now_ms: i64) -> Option<WatchStamps> 
                 .when
                 .iter()
                 .find_map(|cond| wt_core::watch::never_holds(cond, facts))
+        })
+        .or_else(|| {
+            // Judged on this pass's conditions: one that just saw its
+            // deploy no longer waits on the probe.
+            let mut judged = watch.clone();
+            if let Some(stamps) = &evaluation.stamps {
+                stamps.apply(&mut judged);
+            }
+            probe_failing(&judged, facts)
         });
     let mut stamps = evaluation
         .stamps
@@ -509,6 +518,17 @@ fn judge(watch: &Watch, facts: &WatchFacts, now_ms: i64) -> Option<WatchStamps> 
     stamps.last_error = (watch.last_error != error).then_some(error);
     (stamps.met_at_ms.is_some() || !stamps.conditions.is_empty() || stamps.last_error.is_some())
         .then_some(stamps)
+}
+
+/// A condition still waiting for a deploy that a failing probe cannot see.
+/// It keeps reading "not yet", which alone would hide that nothing can
+/// tell it the deploy happened.
+fn probe_failing(watch: &Watch, facts: &WatchFacts) -> Option<String> {
+    watch.when.iter().find_map(|cond| {
+        let stage = cond.awaits_stage()?;
+        let error = facts.probe_errors.get(&stage)?;
+        Some(wt_core::watch::probe_failing_problem(stage, error))
+    })
 }
 
 fn closed_unmerged(watch: &Watch, facts: &WatchFacts) -> Option<String> {
@@ -753,6 +773,53 @@ mod tests {
             stamps(&[fresh], &reborn, &landings, at)[0].landing_commit,
             None
         );
+    }
+
+    /// A watch waiting for a deploy says so while the stage's probe fails,
+    /// and its delay starts only when a deploy is seen, never earlier.
+    #[test]
+    fn a_failing_probe_is_a_problem_until_the_deploy_is_seen() {
+        let mut watch = watch("aaaaaa", "one", &["production+7d"]);
+        let mut facts = WatchFacts {
+            rows: BTreeMap::from([(
+                "one".to_owned(),
+                RowFacts {
+                    production: Some(false),
+                    ..row("first")
+                },
+            )]),
+            ..WatchFacts::default()
+        };
+        facts.probe_errors.insert(
+            VerifyStage::Production,
+            "python3 exited with 1: no release".into(),
+        );
+        assert!(apply(&mut watch, &facts, NOON));
+        assert_eq!(
+            watch.last_error.as_deref(),
+            Some(
+                "the production deploy probe is failing, so a deploy there cannot be seen: python3 exited with 1: no release"
+            )
+        );
+        assert_eq!(watch.when[0].first_held_at_ms, None);
+        // A probe failing on another stage is not this watch's problem.
+        facts.probe_errors.clear();
+        facts
+            .probe_errors
+            .insert(VerifyStage::Staging, "down".into());
+        assert!(apply(&mut watch, &facts, NOON + 1));
+        assert_eq!(watch.last_error, None);
+
+        // The probe answers again and shows the deploy: the delay runs from
+        // that pass. A later failure does not undo a deploy already seen.
+        facts
+            .probe_errors
+            .insert(VerifyStage::Production, "down again".into());
+        facts.rows.get_mut("one").unwrap().production = Some(true);
+        assert!(apply(&mut watch, &facts, NOON + 5));
+        assert_eq!(watch.when[0].first_held_at_ms, Some(NOON + 5));
+        assert_eq!(watch.last_error, None);
+        assert!(!watch.is_met());
     }
 
     #[test]
