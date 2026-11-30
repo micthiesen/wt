@@ -1778,16 +1778,12 @@ fn closing_idle_sessions_goes_from_the_section_under_the_cursor_to_a_witnessed_c
     ch(&mut model, 'j');
     assert!(model.selected_row().is_none());
     model.input(shift('C'), 20);
-    assert_eq!(model.input(shift('C'), 20), InputResult::Draw);
-    let Interaction::Confirm(confirm) = &model.interaction else {
-        panic!("the confirmation opens from the board")
-    };
-    assert_eq!(confirm.title, "Close 1 idle agent session in Shipped?");
-    let InputResult::Action(UiAction::CloseIdleSessions { sessions }) =
-        model.input(key(KeyCode::Enter), 20)
+    // No confirmation: picking the scope closes what the board shows idle.
+    let InputResult::Action(UiAction::CloseIdleSessions { sessions }) = model.input(shift('C'), 20)
     else {
-        panic!("the confirmation commits the sessions it listed")
+        panic!("picking the scope commits the sessions the board listed")
     };
+    assert!(matches!(model.interaction, Interaction::None));
     let [session] = sessions.as_slice() else {
         panic!("{sessions:?}")
     };

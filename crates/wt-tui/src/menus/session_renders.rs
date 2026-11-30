@@ -332,9 +332,10 @@ fn print_session_renders() {
         }
     }
     println!();
-    println!("=== C confirmation");
-    for line in lines(super::idle::confirm_menu(&board, &IdleScope::Board)) {
-        println!("{line}");
+    println!("=== C on the board");
+    match super::idle::plan(&board, &IdleScope::Board) {
+        Ok(sessions) => println!("closes {} sessions", sessions.len()),
+        Err(menu) => lines(menu).iter().for_each(|line| println!("{line}")),
     }
     println!();
     println!("=== S confirmation");

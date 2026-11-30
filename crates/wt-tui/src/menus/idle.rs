@@ -13,25 +13,15 @@
 //! dev servers are never closed here.
 
 use super::host_unknown;
-use super::sessions::harness_label;
 use crate::{
-    Board, BoardRow, ConfirmAction, IdleKind, IdleScope, IdleSession, LocalMenu, PickerAction,
-    PickerOption, Seen, SessionMenuEntry, SessionTarget, UiModal,
+    Board, BoardRow, IdleKind, IdleScope, IdleSession, LocalMenu, PickerAction, PickerOption, Seen,
+    SessionMenuEntry, SessionTarget, UiModal,
 };
 use wt_core::session_state::KeptReason;
 
 /// The managed name of the manager slot's Claude session. A worktree whose
 /// slug matches that slot's would list the manager in its own picker.
 pub const MANAGER_NAME: &str = "manager";
-
-/// Why a session is kept, as its own line says it: `KeptReason::text`,
-/// with the hookless doubt read as one clause.
-pub(super) fn kept_text(kept: KeptReason) -> &'static str {
-    match kept {
-        KeptReason::PendingUnknown(why) => crate::session_state::pending_unknown_words(why),
-        kept => kept.text(),
-    }
-}
 
 /// How a count of kept sessions reads after its number: `2 attached`,
 /// `1 with a scheduled wake`.
@@ -200,97 +190,55 @@ pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
     })
 }
 
-/// The confirmation for one scope: every session it closes, by kind, and
-/// every live agent session it keeps, with why.
-pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
+/// The sessions picking a scope closes, each with the witness the owning
+/// host checks again, or what to say instead when it closes none. Closing
+/// is not confirmed: a closed session's conversation stays and `;` resumes
+/// it, and the host closes only one still idle and still the one shown.
+pub(crate) fn plan(board: &Board, scope: &IdleScope) -> Result<Vec<IdleSession>, LocalMenu> {
     let Some((place, rows)) = scope_rows(board, scope) else {
-        return LocalMenu::Notice("that section is no longer on the board".into());
+        return Err(LocalMenu::Notice(
+            "that section is no longer on the board".into(),
+        ));
     };
     let survey = Survey::of(board, rows);
-    if survey.close.is_empty() {
-        if survey.kept.is_empty()
-            && let Some(row) = survey.unread.first()
-        {
-            return host_unknown(board, row, "session list", Some(wt_core::Domain::Sessions));
-        }
-        let mut text = format!("No idle agent sessions {place}");
-        if !survey.kept.is_empty() {
-            text.push_str(&format!("; keeping {}", survey.kept_counts()));
-        }
-        return LocalMenu::Notice(text);
-    }
-    let row_name = |row: &BoardRow| match &row.host {
-        Some(host) => {
-            let label = board
-                .hosts
-                .iter()
-                .find(|choice| choice.id.as_deref() == Some(host.as_str()))
-                .map_or(host.as_str(), |choice| choice.label.as_str());
-            format!("{} on {label}", row.slug)
-        }
-        None => row.slug.clone(),
-    };
-    let session_name = |row: &BoardRow, entry: &SessionMenuEntry| {
-        format!(
-            "{} · {} / {}",
-            row_name(row),
-            harness_label(entry.selection.harness),
-            entry.display_name
-        )
-    };
-    let finished = survey.close.len();
-    let mut lines = vec![
-        format!(
-            "{finished} finished {} turn",
-            if finished == 1 { "its" } else { "their" }
-        ),
-        "Each closes as ; d does; its conversation stays and ; resumes it.".to_owned(),
-    ];
-    for (row, entry, _) in &survey.close {
-        lines.push(format!("Close {} · finished", session_name(row, entry)));
-    }
-    if !survey.kept.is_empty() {
-        lines.push(format!("Keeping {}", survey.kept_counts()));
-        for (row, entry, kept) in &survey.kept {
-            // A live session wt cannot read says so, and why.
-            let why = match kept {
-                KeptReason::Unknown => {
-                    crate::session_state::words_live(&entry.session(), true, None)
-                }
-                kept => kept_text(*kept).to_owned(),
-            };
-            lines.push(format!("Keep {}: {why}", session_name(row, entry)));
-        }
-    }
-    if !survey.unread.is_empty() {
-        let names = survey
-            .unread
+    if !survey.close.is_empty() {
+        return Ok(survey
+            .close
             .iter()
-            .map(|row| row_name(row))
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!("Sessions not loaded yet, left out: {names}"));
+            .map(|(_, entry, kind)| IdleSession {
+                selection: entry.selection.clone(),
+                seen: Seen(*kind),
+            })
+            .collect());
     }
-    lines.push("Shells, diff viewers, dev servers, the manager and slot sessions stay.".into());
-    let count = survey.close.len();
-    LocalMenu::modal(UiModal::Confirm {
-        title: format!(
-            "Close {count} idle agent session{} {place}?",
-            if count == 1 { "" } else { "s" }
-        ),
-        lines,
-        action: ConfirmAction::CloseIdleSessions {
-            sessions: survey
-                .close
-                .iter()
-                .map(|(_, entry, kind)| IdleSession {
-                    selection: entry.selection.clone(),
-                    seen: Seen(*kind),
-                })
-                .collect(),
-        },
-        cancel_key: None,
-    })
+    if survey.kept.is_empty()
+        && let Some(row) = survey.unread.first()
+    {
+        return Err(host_unknown(
+            board,
+            row,
+            "session list",
+            Some(wt_core::Domain::Sessions),
+        ));
+    }
+    let mut text = format!("No idle agent sessions {place}");
+    if !survey.kept.is_empty() {
+        text.push_str(&format!("; keeping {}", survey.kept_counts()));
+    }
+    Err(LocalMenu::Notice(text))
+}
+
+/// What `C` says about a scope it closes nothing in. A scope that has idle
+/// sessions is closed from the picker (`plan`) and never reaches this.
+pub(super) fn nothing_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
+    match plan(board, scope) {
+        Err(menu) => menu,
+        Ok(sessions) => LocalMenu::Notice(format!(
+            "{} idle agent session{} to close; press C again",
+            sessions.len(),
+            if sessions.len() == 1 { "" } else { "s" }
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -389,22 +337,6 @@ mod tests {
         }
     }
 
-    fn confirm(menu: LocalMenu) -> (String, Vec<String>, Vec<IdleSession>) {
-        let LocalMenu::Modal { modal, .. } = menu else {
-            panic!("expected a confirmation, got {menu:?}")
-        };
-        let UiModal::Confirm {
-            title,
-            lines,
-            action: ConfirmAction::CloseIdleSessions { sessions },
-            ..
-        } = *modal
-        else {
-            panic!("expected an idle-close confirmation")
-        };
-        (title, lines, sessions)
-    }
-
     #[test]
     fn idle_is_no_turn_in_progress_and_nothing_else() {
         let state = |state: Option<&str>| idleness(&entry("one", HarnessId::Codex, "p", state));
@@ -475,36 +407,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sections_confirmation_counts_each_kind_and_names_what_it_keeps() {
-        let (title, lines, sessions) = confirm(confirm_menu(&board(), &landed()));
-        assert_eq!(title, "Close 1 idle agent session in Landed?");
+    fn a_section_closes_only_its_idle_sessions_as_the_board_listed_them() {
+        // Kept: Codex at a prompt, Claude running background work, Pi attached.
         assert_eq!(
-            lines,
-            [
-                "1 finished its turn",
-                "Each closes as ; d does; its conversation stays and ; resumes it.",
-                "Close landed · Claude Code / review · finished",
-                "Keeping 1 attached, 1 waiting on a prompt, 1 running background work",
-                "Keep landed · Codex / primary: waiting on a prompt",
-                "Keep shipped · Claude Code / wait: running background work",
-                "Keep shipped · Pi / primary: a terminal is attached",
-                "Shells, diff viewers, dev servers, the manager and slot sessions stay.",
-            ]
-        );
-        // Each commit names the session as the board listed it.
-        assert_eq!(
-            sessions,
-            vec![IdleSession {
+            plan(&board(), &landed()),
+            Ok(vec![IdleSession {
                 selection: board().session_menus["landed"][0].selection.clone(),
                 seen: Seen(IdleKind::Finished),
-            },]
+            }])
         );
     }
 
     #[test]
     fn the_whole_board_covers_every_rows_sessions() {
-        let (title, _, sessions) = confirm(confirm_menu(&board(), &IdleScope::Board));
-        assert_eq!(title, "Close 2 idle agent sessions on the board?");
+        let sessions = plan(&board(), &IdleScope::Board).unwrap();
         assert_eq!(
             sessions
                 .iter()
@@ -515,16 +431,14 @@ mod tests {
     }
 
     #[test]
-    fn rows_not_read_yet_are_left_out_and_said() {
+    fn rows_not_read_yet_are_left_out() {
         let mut board = board();
         board.session_menus.remove("shipped");
-        let (_, lines, sessions) = confirm(confirm_menu(&board, &landed()));
-        assert_eq!(sessions.len(), 1);
-        assert!(lines.contains(&"Sessions not loaded yet, left out: shipped".to_owned()));
+        assert_eq!(plan(&board, &landed()).unwrap().len(), 1);
         // Nothing read: the board cannot answer yet.
         board.session_menus.clear();
         assert_eq!(
-            confirm_menu(&board, &landed()),
+            nothing_menu(&board, &landed()),
             LocalMenu::NotYet(
                 "session list not loaded yet".into(),
                 Some(wt_core::Domain::Sessions)
@@ -537,14 +451,14 @@ mod tests {
         let mut board = board();
         board.session_menus.remove("landed");
         assert_eq!(
-            confirm_menu(&board, &landed()),
+            nothing_menu(&board, &landed()),
             LocalMenu::Notice(
                 "No idle agent sessions in Landed; keeping 1 attached, 1 running background work"
                     .into()
             )
         );
         assert_eq!(
-            confirm_menu(&board, &IdleScope::Section { key: "gone".into() }),
+            nothing_menu(&board, &IdleScope::Section { key: "gone".into() }),
             LocalMenu::Notice("that section is no longer on the board".into())
         );
     }
@@ -716,7 +630,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            confirm_menu(&board, &IdleScope::Board),
+            nothing_menu(&board, &IdleScope::Board),
             LocalMenu::Notice(
                 "No idle agent sessions on the board; keeping 1 with a scheduled wake, 1 that may have a scheduled wake (launched without wt's hooks)"
                     .into()

@@ -115,7 +115,7 @@ The ready note is about 400 characters of fragments:
 
     <one line: what changes, in user terms>
     REVERT:   <"safe", or "no:" + the shortest true reason>
-    IF WRONG: <where it shows + the symptom>
+    IF WRONG: <who sees it, where + the symptom>
     UNTESTED: <checks nobody ran, creating no obligation; omit when none>
 
 - Write `OPS: none` only when nothing is owed; wt refuses `OPS` phase lines.

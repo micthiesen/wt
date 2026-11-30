@@ -883,7 +883,7 @@ armed or the unconfirmed attempt expires.
 |---|---|
 | `F10` / `F11` / `F12` | Enter shell / diff / agent session |
 | `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
-| `C` | Close idle agent sessions after confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
+| `C` | Close idle agent sessions, without a confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
 | `Shift+F12` | Start a new agent session: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
 | `;` | Pick a session. Inside: `d` closes the highlighted live session gracefully and `x` kills it (a dead Claude row is forgotten), both without confirmation; `c`/`x`/`o`/`p` on a New row jump between harnesses; an empty Claude name picks one automatically |
 | `Shift+Tab` | Cycle the primary harness |
@@ -988,8 +988,8 @@ reaped are left out. Shells and
 sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`, `bwrap`) are
 commands too, and the notice names the command inside them; a command a
 shell replaced itself with is seen as itself. Only the host knows its
-processes, so the confirmation cannot show this; the host's recheck names
-it in the notice.
+processes, so the board cannot see this; the host's recheck keeps the
+session and names the command in the notice.
 
 A Claude Code background agent (an Agent started in the background) runs
 inside the Claude Code process, with no process of its own, and leaves the

@@ -176,7 +176,7 @@ impl UiAction {
             A::PrepareIdleSessions { section } => {
                 Menu::Local(idle::scope_menu(board, section.as_deref()))
             }
-            A::PrepareCloseIdleSessions { scope } => Menu::Local(idle::confirm_menu(board, scope)),
+            A::PrepareCloseIdleSessions { scope } => Menu::Local(idle::nothing_menu(board, scope)),
             A::PrepareRestackIdle { section } => {
                 Menu::Local(restack_idle::scope_menu(board, section.as_deref()))
             }

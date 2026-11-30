@@ -355,12 +355,11 @@ pub enum UiAction {
     PrepareIdleSessions {
         section: Option<String>,
     },
-    /// The confirmation that lists what closing idle sessions in one scope
-    /// closes and keeps.
+    /// What `C` says about a scope it closes no sessions in.
     PrepareCloseIdleSessions {
         scope: IdleScope,
     },
-    /// Close the live agent sessions a confirmation showed as idle,
+    /// Close the live agent sessions the board showed idle in a picked scope,
     /// gracefully as `; d` does. The owning host closes only a session that
     /// is still the one shown and still idle, and reports the others.
     CloseIdleSessions {
@@ -601,9 +600,6 @@ pub enum ConfirmAction {
     },
     CleanupTargets {
         targets: Vec<CleanupTarget>,
-    },
-    CloseIdleSessions {
-        sessions: Vec<IdleSession>,
     },
     RestackIdle {
         units: Vec<RestackUnit>,

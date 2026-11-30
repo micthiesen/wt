@@ -910,7 +910,6 @@ fn confirm_verb(action: &ConfirmAction) -> &'static str {
         ConfirmAction::DismissFailedRemoval { .. } => "dismiss",
         ConfirmAction::CleanupTargets { .. } => "clean",
         ConfirmAction::ManagedSignIn { .. } => "sign in",
-        ConfirmAction::CloseIdleSessions { .. } => "close",
         ConfirmAction::RestackIdle { .. } => "restack",
         #[allow(unreachable_patterns)]
         _ => "confirm",

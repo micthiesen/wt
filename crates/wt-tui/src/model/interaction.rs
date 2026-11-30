@@ -542,11 +542,6 @@ impl Model {
                         ConfirmAction::CleanupTargets { targets } => UiAction::CleanupTargets {
                             targets: targets.clone(),
                         },
-                        ConfirmAction::CloseIdleSessions { sessions } => {
-                            UiAction::CloseIdleSessions {
-                                sessions: sessions.clone(),
-                            }
-                        }
                         ConfirmAction::RestackIdle { units } => UiAction::RestackIdle {
                             units: units.clone(),
                         },
@@ -799,9 +794,16 @@ impl Model {
                             .as_deref()
                             .and_then(crate::IdleScope::from_value)
                         {
-                            Some(scope) => {
-                                InputResult::Action(UiAction::PrepareCloseIdleSessions { scope })
-                            }
+                            // Closing is not confirmed: the picked scope's idle
+                            // sessions close now, and a scope with none says why.
+                            Some(scope) => match crate::menus::idle::plan(&self.board, &scope) {
+                                Ok(sessions) => {
+                                    InputResult::Action(UiAction::CloseIdleSessions { sessions })
+                                }
+                                Err(_) => InputResult::Action(UiAction::PrepareCloseIdleSessions {
+                                    scope,
+                                }),
+                            },
                             None => InputResult::Draw,
                         }
                     }
