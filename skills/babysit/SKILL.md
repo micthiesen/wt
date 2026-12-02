@@ -115,19 +115,27 @@ Each finding takes four separate actions; none implies another:
 Keep going after the first pass: the review that counts covers the head you
 pushed last, and every round of fixes creates a new one.
 
-Fix a finding only when a real caller, real data or a plausible change can
-trigger it; one that needs a contrived input sequence gets a one-line decline
-naming what would have to happen. A bot that reviews each push looks again at
-the lines you just changed, so fixing every edge case breeds the next round.
-After its second round on the PR, fix only regressions on the change's main
-path and decline the rest without pushing. A declined finding, replied to and
-resolved, does not count against the bot's state, so the unchanged head reads
-`clean` and you merge.
+Make the rounds converge. A bot that reviews each push looks again at the
+lines you changed, and may spend a shared review allowance, so a push breeds
+the next round:
+
+- Push only for a high-severity correctness or security finding that a real
+  caller, real data or a plausible change can trigger, or one showing that
+  your last fix is wrong. Decline or defer the rest (whole-PR suggestions,
+  minor items, contrived input sequences) with a one-line reason, and resolve.
+- A request in the bot's reply to your reply is not a new finding: answer it;
+  don't push solely for it.
+- A finding you already fixed, declined or deferred that returns reworded or
+  at a higher severity gets a reply pointing to the earlier answer and is
+  resolved. Only a genuinely new fact reopens it.
+- A declined finding, replied to and resolved, does not count against the
+  bot's state, so an unchanged head reads `clean`: merge.
 
 ## Pushing
 
 A review belongs to one head SHA, and some bots have a per-head budget.
-Batch: fix the whole round, verify locally, push once. Then update the PR body
+Batch: fix the whole round, verify locally, push once. When the review
+gate passes and no high-severity finding is open, stop pushing. Then update the PR body
 and any change guide your instructions require, and re-run `wt guide <url>`
 for a recorded guide. To re-run a check, re-run the check; never push (or
 push an empty commit) to re-trigger anything.
