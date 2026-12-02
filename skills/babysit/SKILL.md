@@ -115,6 +115,15 @@ Each finding takes four separate actions; none implies another:
 Keep going after the first pass: the review that counts covers the head you
 pushed last, and every round of fixes creates a new one.
 
+Fix a finding only when a real caller, real data or a plausible change can
+trigger it; one that needs a contrived input sequence gets a one-line decline
+naming what would have to happen. A bot that reviews each push looks again at
+the lines you just changed, so fixing every edge case breeds the next round.
+After its second round on the PR, fix only regressions on the change's main
+path and decline the rest without pushing. A declined finding, replied to and
+resolved, does not count against the bot's state, so the unchanged head reads
+`clean` and you merge.
+
 ## Pushing
 
 A review belongs to one head SHA, and some bots have a per-head budget.
