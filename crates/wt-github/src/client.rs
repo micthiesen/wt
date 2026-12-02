@@ -3028,6 +3028,55 @@ fn bot_context_state(contexts: &[Value], options: &GithubOptions) -> Option<bool
     }
     if done { Some(false) } else { None }
 }
+/// What the bot's newest check context on the head commit says about this
+/// head. Only a review that succeeded is one: CodeRabbit ends its check as
+/// skipped when it does not review (wrong base, paused, too many files) and
+/// as neutral when a rate limit stops it, and both complete like a review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadReview {
+    Pending,
+    Reviewed,
+    NotReviewed,
+}
+fn bot_head_review(contexts: &[Value], options: &GithubOptions) -> Option<HeadReview> {
+    let mut newest: Option<(&str, HeadReview)> = None;
+    for check in contexts {
+        let Some(name) = str_at(check, "/name").or_else(|| str_at(check, "/context")) else {
+            continue;
+        };
+        if !options
+            .review_bot_contexts
+            .iter()
+            .any(|p| wildcard_eq(p, name))
+        {
+            continue;
+        }
+        let (at, review) = if str_at(check, "/__typename") == Some("CheckRun") {
+            let review = if str_at(check, "/status").is_some_and(|s| s != "COMPLETED") {
+                HeadReview::Pending
+            } else if str_at(check, "/conclusion") == Some("SUCCESS") {
+                HeadReview::Reviewed
+            } else {
+                HeadReview::NotReviewed
+            };
+            (str_at(check, "/startedAt"), review)
+        } else {
+            let review = match str_at(check, "/state") {
+                Some("PENDING" | "EXPECTED") => HeadReview::Pending,
+                Some("SUCCESS") => HeadReview::Reviewed,
+                _ => HeadReview::NotReviewed,
+            };
+            (str_at(check, "/createdAt"), review)
+        };
+        // A run not started yet is the newest; otherwise the later start wins,
+        // and a tie goes to the later context in GitHub's list.
+        let at = at.unwrap_or("\u{10FFFF}");
+        if newest.is_none_or(|(seen, _)| at >= seen) {
+            newest = Some((at, review));
+        }
+    }
+    newest.map(|(_, review)| review)
+}
 fn has_marker(body: &str, marker: &str) -> bool {
     body.lines()
         .take(3)
@@ -3140,15 +3189,21 @@ fn review_bot_status(
                 )
         })
         .count() as u32;
+    let head = bot_head_review(contexts, options);
     if unresolved > 0 {
+        // Open threads are findings on some earlier head until the bot's
+        // review of this one succeeds. A bot that reports no check context
+        // gives no head to compare, so its threads stand as they are.
+        let stale =
+            (!options.review_bot_contexts.is_empty()).then_some(head != Some(HeadReview::Reviewed));
         return ReviewBotStatus {
             state: "unresolved".into(),
             unresolved,
-            stale: None,
+            stale,
         };
     }
-    match bot_context_state(contexts, options) {
-        Some(true) => ReviewBotStatus {
+    match head {
+        Some(HeadReview::Pending) => ReviewBotStatus {
             state: "pending".into(),
             unresolved: 0,
             stale: None,
@@ -3156,17 +3211,18 @@ fn review_bot_status(
         // The bot finished and none of the threads read is its own, but
         // GitHub holds threads that were not read: a finding may be among
         // them, so this is not a clean review.
-        Some(false) if has_more_threads(pr) => ReviewBotStatus {
+        Some(HeadReview::Reviewed) if has_more_threads(pr) => ReviewBotStatus {
             state: "pending".into(),
             unresolved: 0,
             stale: None,
         },
-        Some(false) => ReviewBotStatus {
+        Some(HeadReview::Reviewed) => ReviewBotStatus {
             state: "clean".into(),
             unresolved: 0,
             stale: None,
         },
-        None => none(),
+        // Skipped, rate limited, failed or cancelled: no review of this head.
+        Some(HeadReview::NotReviewed) | None => none(),
     }
 }
 
@@ -3855,12 +3911,102 @@ mod transport_tests {
     #[test]
     fn a_finished_bot_is_not_clean_while_threads_are_unread() {
         let contexts = [serde_json::json!({
-            "__typename": "CheckRun", "name": "CodeRabbit", "status": "COMPLETED"
+            "__typename": "CheckRun", "name": "CodeRabbit", "status": "COMPLETED", "conclusion": "SUCCESS"
         })];
         let pr = |more: bool| serde_json::json!({"reviewThreads": {"nodes": [], "pageInfo": {"hasNextPage": more}}});
         let state = |more| review_bot_status(&pr(more), "OPEN", &contexts, &options()).state;
         assert_eq!(state(false), "clean");
         assert_eq!(state(true), "pending");
+    }
+
+    fn coderabbit(status: &str, conclusion: Option<&str>, started: &str) -> Value {
+        serde_json::json!({
+            "__typename": "CheckRun", "name": "CodeRabbit", "status": status,
+            "conclusion": conclusion, "startedAt": started
+        })
+    }
+
+    fn thread(resolved: bool) -> Value {
+        serde_json::json!({"isResolved": resolved, "comments": {"nodes": [{"author": {"login": "coderabbitai"}}]}})
+    }
+
+    /// A check that completed without succeeding is no review: CodeRabbit's
+    /// skips and rate limits complete too, and once read as clean.
+    #[test]
+    fn a_skipped_or_rate_limited_review_is_not_clean() {
+        let pr = serde_json::json!({"reviewThreads": {"nodes": []}});
+        let state = |conclusion| {
+            review_bot_status(
+                &pr,
+                "OPEN",
+                &[coderabbit(
+                    "COMPLETED",
+                    Some(conclusion),
+                    "2026-12-02T10:00:00Z",
+                )],
+                &options(),
+            )
+            .state
+        };
+        assert_eq!(state("SUCCESS"), "clean");
+        for conclusion in ["SKIPPED", "NEUTRAL", "FAILURE", "CANCELLED", "TIMED_OUT"] {
+            assert_eq!(state(conclusion), "none", "{conclusion}");
+        }
+    }
+
+    /// The newest run on the head decides, whichever order GitHub lists them.
+    #[test]
+    fn the_newest_bot_run_on_the_head_decides() {
+        let pr = serde_json::json!({"reviewThreads": {"nodes": []}});
+        let skipped = coderabbit("COMPLETED", Some("SKIPPED"), "2026-12-02T10:00:00Z");
+        let reviewed = coderabbit("COMPLETED", Some("SUCCESS"), "2026-12-02T11:00:00Z");
+        let stuck = coderabbit("IN_PROGRESS", None, "2026-12-02T09:00:00Z");
+        let state = |contexts: &[Value]| review_bot_status(&pr, "OPEN", contexts, &options()).state;
+        assert_eq!(state(&[reviewed.clone(), skipped.clone()]), "clean");
+        assert_eq!(state(&[skipped.clone(), reviewed.clone()]), "clean");
+        assert_eq!(state(&[stuck, reviewed.clone()]), "clean");
+        let queued =
+            serde_json::json!({"__typename": "CheckRun", "name": "CodeRabbit", "status": "QUEUED"});
+        assert_eq!(state(&[reviewed, queued]), "pending");
+    }
+
+    /// Open threads count as a review of this head only once the bot's
+    /// review of it succeeded; until then they are an older head's findings.
+    #[test]
+    fn open_threads_are_stale_until_the_head_is_reviewed() {
+        let pr = serde_json::json!({"reviewThreads": {"nodes": [thread(false), thread(true)]}});
+        let status = |contexts: &[Value]| review_bot_status(&pr, "OPEN", contexts, &options());
+        let reviewed = status(&[coderabbit(
+            "COMPLETED",
+            Some("SUCCESS"),
+            "2026-12-02T11:00:00Z",
+        )]);
+        assert_eq!(
+            (reviewed.state.as_str(), reviewed.unresolved, reviewed.stale),
+            ("unresolved", 1, Some(false))
+        );
+        for contexts in [
+            vec![coderabbit("IN_PROGRESS", None, "2026-12-02T12:00:00Z")],
+            vec![coderabbit(
+                "COMPLETED",
+                Some("SKIPPED"),
+                "2026-12-02T12:00:00Z",
+            )],
+            vec![],
+        ] {
+            let status = status(&contexts);
+            assert_eq!(
+                (status.state.as_str(), status.stale),
+                ("unresolved", Some(true)),
+                "{contexts:?}"
+            );
+        }
+        let mut no_contexts = options();
+        no_contexts.review_bot_contexts.clear();
+        assert_eq!(
+            review_bot_status(&pr, "OPEN", &[], &no_contexts).stale,
+            None
+        );
     }
 
     #[test]

@@ -1007,7 +1007,7 @@ The badge/row/automation track for an automated PR reviewer. Omit the whole sect
 
 Two "unresolved" models, selected by `unresolved_via`:
 
-- `"threads"` (default, CodeRabbit-shaped): unresolved = review threads opened by `login` that aren't resolved.
+- `"threads"` (default, CodeRabbit-shaped): unresolved = review threads opened by `login` that aren't resolved. The newest of the bot's `check_contexts` on the head decides the rest: running is *pending*, a success with no open thread is *clean*, and any other ending (CodeRabbit's skipped, rate-limited `neutral`, failed or cancelled) is *none*, since no review happened. Open threads are an older head's findings (*stale*, and the `reviewed` wait condition does not hold) until the bot's review of the current head succeeds.
 - `"checklist"`: the bot posts a summary comment carrying a `- [ ]` task list; unresolved = unticked boxes (ticking a box in the GitHub UI is how items are accepted/dismissed). Use this when the bot posts via `github-actions[bot]` — that login is shared by every workflow, so the comment shape (`summary_marker`) is the discriminator. A bot may keep **several** live checklists at once, which is why `summary_marker` takes a list: latest-wins applies within each marker, and the counts sum across them.
 
 ```toml
