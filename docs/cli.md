@@ -128,6 +128,18 @@ And it reaps hand-started servers: any process holding a **listening TCP socket*
 Keep a worktree whose PR landed and start its next PR there. An opt-in step for
 continuing in the same checkout; worktrees that are never reused are unaffected.
 
+wt points at it where an agent would otherwise keep working on the merged
+branch, with one line and never a refusal: `PR #<n> merged; more work here
+starts the next PR: wt next --title "<outcome>"`. [`wt status`](#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps)
+prints it on stderr, and wt's [Claude Code hook](#wt-_claude-hook-record---dir-dir-internal)
+returns it to the session after a `git commit`. Both read it from local
+state alone, never GitHub: the worktree's recorded history says its newest
+pull request event is that PR's merge and records the head it landed at, HEAD
+holds that head (commits made on top of it still count), and the recorded
+fork base does not (after `wt next` the base is a trunk tip that already
+holds it). Without that record (the history, a fork base, or a Git answer)
+nothing is printed.
+
 It refuses, changing nothing, while a PR from the current branch is open,
 while tracked files have changes, and unless the branch's work is proven
 landed: origin's trunk (freshly fetched) contains its head, a merged PR from
@@ -139,6 +151,31 @@ to a fresh branch at the trunk tip, records that tip as the fork base, and
 deletes the landed local branch. The branch name is the argument (a name
 without `/` gets the `[branch] prefix`), or `<prefix>/<slug>-<n>` with the
 first `n` from 2 that is unused locally and on origin.
+
+Commits made on the branch after its PR merged are carried, not refused,
+when they sit on top of the head the merge landed at as the worktree's
+history records it (the record the [hint above](#wt-next-branch---title-title---slug-slug---issue-idnone---gh-nnone)
+reads), and that head is itself proven landed the same way. It says
+`<branch> landed at <sha> (<proof>); the <n> commit(s) on top of it go to the
+next branch`, starts the new branch at the old head and rebases exactly
+those commits onto the trunk tip (`git rebase --onto`, with hooks switched off
+through `core.hooksPath=/dev/null` and no autostash, autosquash or ref
+updates, within 5 minutes; commit signing still applies as configured), then reports `carried <k> of the <n>
+commit(s) made after the merge`, adding `; origin/<trunk> already held the other <m>` for any it dropped because trunk already holds them.
+All the other checks above, the fork-base witness and the refusal when the
+branch moved while it ran still apply. It never carries a merge commit: a rebase lays merges flat and would drop what
+the merge itself changed, so when any of those commits is a merge it refuses,
+changing nothing, and names it (`<branch> has merge commit <sha> after the
+merged head <sha>; wt next carries only plain commits, ...`). When the replay
+fails (a conflict, untracked files in the way, its time limit, Ctrl+C) the rebase is aborted, the old branch is checked
+out again at its head and the new branch deleted, the fork base is restored,
+and it exits 1 naming the commit: `commit <sha> <subject> conflicts with
+origin/<trunk>; nothing was switched: <branch> and its checkout are as they
+were`, or which rollback step did not succeed and how to finish it, followed
+by how to carry them by hand (`git branch <branch>-carry &&
+git reset --hard <merged>`, then `wt next`, then `git cherry-pick
+<merged>..<branch>-carry`). Commits that are not on top of a recorded merged
+head are refused as before.
 
 The old title names work that landed, so the next PR must bring its own:
 `--title` sets it (source `agent`), and `--issue <ID>` alone takes the
@@ -333,6 +370,8 @@ Show or change a worktree's fork base. `clear` returns its parent to trunk while
 ### `wt status [<slug>] [<state>] [-m <note>] [--risk <r>] [--blocked-on <gate>] [--verify-in-staging <steps>] [--verify-in-production <steps>]`
 
 Show or assert a worktree's **work status** — the agent-declared lifecycle state (`todo`, `working`, `review`, `needs-testing`, `needs-human`, `ready`, `verified`, `dropped`), rendered as the list pane's leftmost colored dot and used for the section-internal auto-sort. The primary caller is a coding agent inside the worktree (cwd resolves the target; a slug/branch arg overrides), and the output deliberately teaches: every transition prints a short guidance footer with the expected next step, bare `wt status` prints the vocabulary (after the status inside a worktree; alone, with exit 0 and without reading any state, outside the worktree root instead of erroring), and errors restate the rules. `WT_NO_HINTS=1` silences the footers.
+
+Inside a worktree whose PR merged, bare `wt status` and an assertion of any state but `verified` or `dropped` end with the [`wt next` hint](#wt-next-branch---title-title---slug-slug---issue-idnone---gh-nnone) on stderr. An assertion that reads the owed list also takes its landing: a branch that list shows landed with no PR on record gets `<branch> landed; more work here starts the next PR: wt next --title "<outcome>"`. The hint costs no GitHub read and is not one of the footers `WT_NO_HINTS` silences.
 
 `wt status [<slug>] --json` shows one worktree as a single object with the shape of one `--all --json` entry; with no slug outside a worktree it exits 1, and `--json` on a write is refused. A value flag (`-m`, `--note-only`, `--blocked-on`, `--verify-in-staging`, `--verify-in-production`, `--examined`, `--then`) whose value is exactly another flag of this command is refused with exit 2, naming the flag that lost its value: `--verify-in-staging -m "note"` would otherwise take `-m` as the steps. An unknown state is named in its error. A status change keeps an existing gate and its `--until` watch, and says `still blocked on: <gate> (a status change keeps the gate; wt status --unblock clears it)`. `verified` and `dropped` clear the gate, and the output then says `gate cleared (was: <gate>)`. Starting work that a gate asserted on `todo` held back clears that gate and says `start gate cleared (was: <gate>)` (below).
 
@@ -568,7 +607,7 @@ Keep the `|| true`: a session still running a wt from before this command exits 
 
 The hook recorder wt installs for every Claude Code session it launches or resumes. wt writes its own settings file, `<cache>/claude-hooks/settings.json`, whole, and passes it with `claude --settings`; no user or project settings file is touched. The file runs the installed launcher (`$WT_INSTALL_ROOT/bin/wt`), or a development build outside a release's `versions/` directory, so an update never leaves a hook pointing at a removed build; with neither, the session is launched without hooks. Through the launcher a hook neither waits for the install lock nor probes the build, and any failure exits 0 at once, so `wt update` never stalls an agent's tool calls (about 9 ms per hook on an Apple M-series Mac). wt's `--settings` adds its hooks to those in the user's, project and local settings files, which keep running. Claude Code keeps only the last `--settings` it is given, and wt's comes before the configured launch arguments, so a `--settings` among those replaces wt's: that session is classified without hooks. The hooks are `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`/`PostToolUse`/`PostToolUseFailure` (for `Bash`, `Agent`, `Task`, `CronCreate`, `CronDelete`, `ScheduleWakeup`, `ExitPlanMode`, `AskUserQuestion`), `PermissionRequest`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Notification`, each with a 5 s timeout.
 
-Each event updates one snapshot per conversation, `<dir>/<session_id>.json`, written atomically under a per-conversation lock: the Claude Code pid and its registry `procStart`, an event count, whether a turn is open, the foreground tool, a compaction, the tool a permission request is for, what the last stopped turn left pending (running background tasks and scheduled crons, from `Stop`, `SubagentStop` and `StopFailure`), the `StopFailure` error, and on a `/clear` or `/resume` the conversation it replaced. wt classifies a session from this snapshot and the registry (see [tui.md](tui.md#closing-idle-sessions)). The command loads no configuration, opens no network, reads at most 16 MiB of input, prints nothing and always exits 0. A hook that runs while the launcher's build is being replaced (an update installing) may exit without recording; for that short window the snapshot misses events, and what a turn left pending is derived again at its next `Stop`. Any other `wt _claude-hook` arguments, as older releases' hooks pass them, do nothing and exit 0.
+Each event updates one snapshot per conversation, `<dir>/<session_id>.json`, written atomically under a per-conversation lock: the Claude Code pid and its registry `procStart`, an event count, whether a turn is open, the foreground tool, a compaction, the tool a permission request is for, what the last stopped turn left pending (running background tasks and scheduled crons, from `Stop`, `SubagentStop` and `StopFailure`), the `StopFailure` error, and on a `/clear` or `/resume` the conversation it replaced. wt classifies a session from this snapshot and the registry (see [tui.md](tui.md#closing-idle-sessions)). The command loads no configuration, opens no network, reads at most 16 MiB of input, prints nothing and always exits 0. The one exception is a `PostToolUse` for a `Bash` command that runs `git commit` (in any of the line's commands, after git's own options): it then loads the configuration for the event's `cwd` and, when that worktree's PR merged, prints the [`wt next` hint](#wt-next-branch---title-title---slug-slug---issue-idnone---gh-nnone) as `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"…"}}`, which Claude Code shows the model beside the tool result. It never blocks the commit and reads only the state database and Git. The whole check, loading the configuration and opening the state database included, gives up after 2 s (a database lock held elsewhere costs at most that), and it prints nothing on any failure. A hook that runs while the launcher's build is being replaced (an update installing) may exit without recording; for that short window the snapshot misses events, and what a turn left pending is derived again at its next `Stop`. Any other `wt _claude-hook` arguments, as older releases' hooks pass them, do nothing and exit 0.
 
 ### `wt title [<title…>] [-w <slug>]`
 

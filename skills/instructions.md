@@ -34,8 +34,7 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
   `wt dev status` for an unhealthy or pre-rebase server (`wt dev reset` fixes).
 - Before handoff, run `wt dev stop` unless you still plan to use the server.
   A PR or an idle moment is not disuse.
-- Logging in at each worktree's own browser origin is routine setup; script
-  the login when it keeps needing a human.
+- Logging in at each worktree's own browser origin is routine; script it.
 - A timeout without an assertion failure may be machine load: run `wt perf`
   and confirm the changed code can reach that test before blaming the diff.
 
@@ -74,7 +73,9 @@ nothing is finished; the note never holds owed work:
 - A check only a deployed environment can run is `--verify-in-staging` and/or
   `--verify-in-production` (both may be owed), set as soon as you know it. It
   never blocks merging; the row returns as `needs-testing` once the change is
-  there. While a follow-up fix is unmerged, stay `ready --verify-in-<stage>`:
+  there. Prefer staging; owe production only what staging cannot exercise
+  (real users' devices, data or traffic), and nothing a job fails loudly on.
+  While a follow-up fix is unmerged, stay `ready --verify-in-<stage>`:
   a carried check never shows an earlier one passed. Write it as:
 
       <one line: what only the deployed environment can prove>
@@ -88,9 +89,9 @@ nothing is finished; the note never holds owed work:
 - A due check, and a wake delivered after the work merged, stay owed (and hold
   off cleanup) until closed, even when moot: do it on a deploy that contains
   the change, then `wt done <id|staging|production> -m "<evidence>"`.
-- Put off a due check with `wt done <stage> --again <time>`, never a `wt wake`.
-- `wt done <id> --again <condition>` puts off a due step, `wt watch cancel <id>`
-  (or `--mine`) drops a wake, `wt status --no-verify-in-<stage>` drops a check.
+- `wt done <id|stage> --again <time|condition>` puts off a due item (never a
+  `wt wake`), `wt watch cancel <id>` (or `--mine`) drops a wake, and
+  `wt status --no-verify-in-<stage>` drops a check.
 - Every op is yours, never the human's: do it when due, asking approval where
   needed. Prefer automation that ships with the change (a checked-in migration
   the deploy applies); a step the merge and deploy flow performs is not owed.
@@ -109,7 +110,8 @@ confidence after testing, not the change's size:
 
 Amend it with `wt status --risk <r>` as evidence changes. The human merges
 unless they hand you the branch; `ready` is where you stop. Arm auto-merge only
-with `wt merge`, never `gh pr merge --auto`.
+with `wt merge`, never `gh pr merge --auto`. Open your final report with
+`On merge, users see: <effect>` and `Merge now: yes` (or `after <gate>`).
 
 The ready note is about 400 characters of fragments:
 
@@ -118,7 +120,6 @@ The ready note is about 400 characters of fragments:
     IF WRONG: <who sees it, where + the symptom>
     UNTESTED: <checks nobody ran, creating no obligation; omit when none>
 
-- Write `OPS: none` only when nothing is owed; wt refuses `OPS` phase lines.
 - A branch that will never land: close its PR, `wt status dropped -m "<why>"`,
   then `wt watch cancel --mine`.
 
@@ -126,8 +127,7 @@ The ready note is about 400 characters of fragments:
 
 - Make normal decisions yourself. `wt manager send "..."` is only for a
   concrete cross-owner decision, a shared-resource conflict, or releasing a
-  slot another owner needs: no progress, acknowledgments, papercut forwards,
-  sender prefixes, or harness peer messaging.
+  slot another owner needs, never progress, acknowledgments or peer messaging.
 - Honor a hold only when `wt hold check <id>` returns `active: true`; messages
   never create or renew one. A hold pauses only the operations it names, and
   only during the actual mutation; continue unrelated work.

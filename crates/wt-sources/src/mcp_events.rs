@@ -15,7 +15,7 @@ use wt_platform::process::{CommandSpec, ProcessError};
 
 const PROTOCOL_VERSION: &str = "2026-07-28";
 const EXTENSION: &str = "io.modelcontextprotocol/events";
-const USER_AGENT: &str = "OpenAI File Downloader, XaiImageApiFetch/1.0";
+const USER_AGENT: &str = "wt (+https://github.com/micthiesen/wt)";
 /// The SEP's suggested floor: a server cannot drive a tighter loop.
 const MIN_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_POLL: Duration = Duration::from_secs(60);

@@ -5,7 +5,7 @@
 //! no PR history, so every PR-keyed surface (board, automations, `wt fleet`)
 //! sees "no PR yet" and then the new PR, never the merged one.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -53,6 +53,11 @@ struct BranchPr {
 }
 
 pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
+    run_with(ctx, args, true).await
+}
+
+/// `github` false reads no pull requests, as with `WT_GITHUB=off`.
+async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32> {
     let issue = match args.issue.as_deref().map(str::trim) {
         None => None,
         Some(value) if value.eq_ignore_ascii_case("none") => Some(String::new()),
@@ -188,8 +193,8 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
     let trunk_tip = rev(ctx, &path, &trunk_ref).await?;
     let head = rev(ctx, &path, "HEAD").await?;
 
-    let prs = branch_prs(ctx, &path, &old_branch).await?;
-    let contained = run_git(
+    let prs = branch_prs(ctx, &path, &old_branch, github).await?;
+    let mut contained = run_git(
         ctx,
         &path,
         ["merge-base", "--is-ancestor", &head, &trunk_tip],
@@ -226,7 +231,55 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
             }
         }
     }
+    // Commits made on top of the head a recorded merge landed at are the
+    // next PR's work: they go to the new branch instead of being refused.
+    // Only that recorded head, itself proven landed, is carried from.
+    let mut carried = None;
+    if landed(&prs, &landed_head, &trunk, contained) == Landed::No
+        && let Some((_, merged)) = super::merged_hint::merged_head(ctx, &row, &state).await
+        && merged != head
+    {
+        let merged_contained = run_git(
+            ctx,
+            &path,
+            ["merge-base", "--is-ancestor", &merged, &trunk_tip],
+        )
+        .await?
+        .status
+        .success();
+        if matches!(
+            landed(&prs, &merged, &trunk, merged_contained),
+            Landed::Yes(_)
+        ) {
+            let range = format!("{merged}..{head}");
+            // A rebase lays merges flat and drops what a merge commit itself
+            // changed, and the old branch is deleted afterwards: never carry
+            // a merge.
+            let merges = git_text(ctx, &path, ["rev-list", "--merges", &range]).await?;
+            if let Some(merge) = merges.lines().next() {
+                eprintln!(
+                    "{old_branch} has merge commit {} after the merged head {}; wt next carries only plain commits, and replaying a merge would lose what it changed. Move the work with `wt new --base {old_branch}`, or rebase it onto {} without merges first",
+                    short(merge),
+                    short(&merged),
+                    short(&merged)
+                );
+                return Ok(1);
+            }
+            let count =
+                git_text(ctx, &path, ["rev-list", "--count", "--no-merges", &range]).await?;
+            carried = Some(count.trim().parse::<usize>().unwrap_or(0));
+            landed_head = merged;
+            contained = merged_contained;
+        }
+    }
     match landed(&prs, &landed_head, &trunk, contained) {
+        Landed::Yes(proof) if carried.is_some() => {
+            let count = carried.unwrap_or_default();
+            println!(
+                "{old_branch} landed at {} ({proof}); the {count} commit(s) on top of it go to the next branch",
+                short(&landed_head)
+            );
+        }
         Landed::Yes(proof) if landed_head != head => {
             println!("{old_branch} landed ({proof}; this checkout holds only copies of it)");
         }
@@ -320,18 +373,39 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
         eprintln!("{old_branch} moved while wt next ran; nothing was switched, retry");
         return Ok(1);
     }
+    // With commits to carry, the new branch starts at the old head (the
+    // tree does not change) and those commits are replayed onto the trunk
+    // tip; any failure puts the checkout back as it was.
+    let start = if carried.is_some() {
+        head.as_str()
+    } else {
+        trunk_tip.as_str()
+    };
     let switched = run_git(
         ctx,
         &path,
-        [
-            "switch",
-            "--no-track",
-            "-c",
-            branch.as_str(),
-            trunk_tip.as_str(),
-        ],
+        ["switch", "--no-track", "-c", branch.as_str(), start],
     )
     .await?;
+    if switched.status.success()
+        && carried.is_some()
+        && let Err(refusal) = replay(
+            ctx,
+            &path,
+            Replay {
+                merged: &landed_head,
+                onto: &trunk_tip,
+                trunk: &trunk,
+                old_branch: &old_branch,
+                branch: &branch,
+            },
+        )
+        .await?
+    {
+        restore_base(ctx, &slug, &previous, &trunk, &trunk_tip).await;
+        eprintln!("{refusal}");
+        return Ok(1);
+    }
     if !switched.status.success() {
         restore_base(ctx, &slug, &previous, &trunk, &trunk_tip).await;
         eprintln!(
@@ -462,6 +536,22 @@ pub async fn run(ctx: &AppContext, args: &NextArgs) -> Result<i32> {
         "✓ {slug} is on {branch} at origin/{trunk} {}",
         short(&trunk_tip)
     );
+    if let Some(count) = carried {
+        let now = git_text(
+            ctx,
+            &path,
+            ["rev-list", "--count", &format!("{trunk_tip}..HEAD")],
+        )
+        .await
+        .unwrap_or_default();
+        let now = now.trim().parse::<usize>().unwrap_or(count);
+        let dropped = if now < count {
+            format!("; origin/{trunk} already held the other {}", count - now)
+        } else {
+            String::new()
+        };
+        println!("  carried {now} of the {count} commit(s) made after the merge{dropped}");
+    }
     if deleted {
         println!("  deleted local branch {old_branch} (its work landed)");
     } else {
@@ -534,8 +624,13 @@ fn left_for(prs: &[BranchPr], head: &str, trunk: &str) -> wt_core::LeftFor {
 
 /// The branch's pull requests; none with GitHub switched off, where a
 /// landing rests on trunk containing the head.
-async fn branch_prs(ctx: &AppContext, path: &Path, branch: &str) -> Result<Vec<BranchPr>> {
-    if std::env::var("WT_GITHUB").as_deref() == Ok("off") {
+async fn branch_prs(
+    ctx: &AppContext,
+    path: &Path,
+    branch: &str,
+    github: bool,
+) -> Result<Vec<BranchPr>> {
+    if !github || std::env::var("WT_GITHUB").as_deref() == Ok("off") {
         return Ok(Vec::new());
     }
     let output = ctx
@@ -558,6 +653,131 @@ async fn branch_prs(ctx: &AppContext, path: &Path, branch: &str) -> Result<Vec<B
         .await?
         .checked("gh pr list")?;
     serde_json::from_slice(&output.stdout).context("parse `gh pr list` output")
+}
+
+/// Commits to carry: those above `merged` on the new `branch`, which is
+/// checked out at the old branch's head, go onto `onto`.
+struct Replay<'a> {
+    merged: &'a str,
+    onto: &'a str,
+    trunk: &'a str,
+    old_branch: &'a str,
+    branch: &'a str,
+}
+
+/// How long the replay may run: a long series of commits on a large tree
+/// takes longer than the ordinary 45 s git bound.
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// One git command of the replay or its rollback. The rollback runs even
+/// after the command was cancelled (Ctrl+C), so it does not take the
+/// command's cancellation.
+async fn replay_git<const N: usize>(
+    ctx: &AppContext,
+    path: &Path,
+    args: [&str; N],
+    timeout: Option<Duration>,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<wt_platform::process::ProcessOutput> {
+    let mut spec = CommandSpec::new("git").args(args).cwd(path);
+    if let Some(timeout) = timeout {
+        spec.timeout = timeout;
+    }
+    Ok(ctx.processes.run(spec, cancellation).await?)
+}
+
+/// Rebase the carried commits onto the trunk tip. When that fails, times
+/// out or is cancelled (a conflict, untracked files in the way) the rebase
+/// is aborted, the old branch is checked out again and the new one deleted,
+/// so branch, HEAD and tree are as they were; the `Err` says what happened,
+/// which rollback steps did not succeed, and what to do.
+async fn replay(ctx: &AppContext, path: &Path, replay: Replay<'_>) -> Result<Result<(), String>> {
+    let Replay {
+        merged,
+        onto,
+        trunk,
+        old_branch,
+        branch,
+    } = replay;
+    // The user's configuration must not stash, squash fixups or move other
+    // branches' refs as a side effect, and no hook may veto, edit or react
+    // to the replayed commits.
+    let rebased = replay_git(
+        ctx,
+        path,
+        [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "rebase.autoStash=false",
+            "-c",
+            "rebase.autoSquash=false",
+            "-c",
+            "rebase.updateRefs=false",
+            "rebase",
+            "--no-verify",
+            "--onto",
+            onto,
+            merged,
+        ],
+        Some(REPLAY_TIMEOUT),
+        &ctx.cancellation,
+    )
+    .await;
+    let failure = match &rebased {
+        Ok(output) if output.status.success() => return Ok(Ok(())),
+        Ok(output) => output.stderr_text().trim().to_owned(),
+        Err(error) => format!("{error:#}"),
+    };
+    let rollback = tokio_util::sync::CancellationToken::new();
+    let run = |args: &[&str]| {
+        let mut spec = CommandSpec::new("git").args(args).cwd(path);
+        spec.timeout = Duration::from_secs(60);
+        let rollback = rollback.clone();
+        async move {
+            ctx.processes
+                .run(spec, &rollback)
+                .await
+                .is_ok_and(|output| output.status.success())
+        }
+    };
+    let stopped = replay_git(
+        ctx,
+        path,
+        ["log", "-1", "--format=%h %s", "REBASE_HEAD"],
+        None,
+        &rollback,
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| output.stdout_text().trim().to_owned())
+    .filter(|line| !line.is_empty());
+    // Fails harmlessly when the rebase never started.
+    run(&["rebase", "--abort"]).await;
+    let switched_back = run(&["switch", old_branch]).await;
+    let deleted = switched_back && run(&["branch", "-D", branch]).await;
+    let short_merged = short(merged);
+    let what = match stopped {
+        Some(commit) => format!("commit {commit} conflicts with origin/{trunk}"),
+        None => format!(
+            "the commits after the merge could not be replayed onto origin/{trunk}: {failure}"
+        ),
+    };
+    let state = match (switched_back, deleted) {
+        (true, true) => {
+            format!("nothing was switched: {old_branch} and its checkout are as they were")
+        }
+        (true, false) => format!(
+            "{old_branch} and its checkout are as they were, but the new branch {branch} could not be deleted: delete it with `git branch -D {branch}`"
+        ),
+        (false, _) => format!(
+            "the checkout could not be put back on {old_branch}: check `git status` (finish with `git rebase --abort` if a rebase is in progress), then `git switch {old_branch}` and `git branch -D {branch}`"
+        ),
+    };
+    Ok(Err(format!(
+        "{what}; {state}.\nTo carry them by hand: `git branch {old_branch}-carry && git reset --hard {short_merged}`, then `wt next --title \"<outcome>\"` and `git cherry-pick {short_merged}..{old_branch}-carry`, resolving the conflict there."
+    )))
 }
 
 /// Write the base only while the record is still what this run read.
@@ -781,5 +1001,281 @@ mod tests {
             left_for(&prs[..4], "h", staging),
             LeftFor::Commit("h".into())
         );
+    }
+
+    async fn git(ctx: &AppContext, args: &[&str]) -> std::process::ExitStatus {
+        run_git(ctx, &ctx.cwd, args.iter().copied())
+            .await
+            .unwrap()
+            .status
+    }
+
+    async fn out(ctx: &AppContext, args: &[&str]) -> String {
+        let output = run_git(ctx, &ctx.cwd, args.iter().copied()).await.unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        output.stdout_text().trim().to_owned()
+    }
+
+    async fn commit(ctx: &AppContext, file: &str, text: &str) -> String {
+        std::fs::write(ctx.cwd.join(file), text).unwrap();
+        out(ctx, &["add", file]).await;
+        out(ctx, &["commit", "-qm", text]).await;
+        out(ctx, &["rev-parse", "HEAD"]).await
+    }
+
+    /// What one row holds at a moment: branch, HEAD, tracked changes, the
+    /// branches named like it and its recorded fork base.
+    async fn snapshot(ctx: &AppContext) -> (String, String, String, String, Option<String>) {
+        let base = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap()["slugs"]["one"]["baseSha"]
+            .as_str()
+            .map(str::to_owned);
+        (
+            out(ctx, &["symbolic-ref", "--short", "HEAD"]).await,
+            out(ctx, &["rev-parse", "HEAD"]).await,
+            out(ctx, &["status", "--porcelain"]).await,
+            out(ctx, &["branch", "--list", "feature/one*"]).await,
+            base,
+        )
+    }
+
+    struct Merged {
+        /// The head the pull request merged at.
+        merged: String,
+        /// origin's trunk, one commit past the merged head.
+        trunk: String,
+        /// The commit made on the branch after the merge.
+        after: String,
+    }
+
+    /// Worktree "one" whose work merged into origin's main, which has moved
+    /// on since, with one more commit made on the branch after the merge.
+    /// `clash` makes that commit and trunk's change the same file;
+    /// `recorded` writes the merge into the worktree's history.
+    async fn merged_then_committed(
+        fixture: &wt_app_core::test_support::CommandFixture,
+        clash: bool,
+        recorded: bool,
+    ) -> Merged {
+        let ctx = &fixture.ctx;
+        let anchor = out(ctx, &["rev-parse", "HEAD"]).await;
+        let merged = commit(ctx, "work.txt", "merged work\n").await;
+        let origin = fixture._root.path().join("origin.git");
+        out(ctx, &["init", "-q", "--bare", origin.to_str().unwrap()]).await;
+        out(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        let trunk = commit(
+            ctx,
+            if clash { "work.txt" } else { "trunk.txt" },
+            "trunk moved on\n",
+        )
+        .await;
+        out(ctx, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await;
+        out(ctx, &["reset", "-q", "--hard", &merged]).await;
+        let after = commit(
+            ctx,
+            if clash { "work.txt" } else { "after.txt" },
+            "after the merge\n",
+        )
+        .await;
+        let landed_at = merged.clone();
+        ctx.database
+            .call(move |store| {
+                store.set_slug_base("one", Some(("main", Some(&anchor))))?;
+                if recorded {
+                    use wt_core::{LandedOn, PrChange, WorktreeEventKind};
+                    for (at, event) in [
+                        (
+                            1,
+                            WorktreeEventKind::Pr {
+                                number: 7,
+                                change: PrChange::Opened,
+                            },
+                        ),
+                        (
+                            2,
+                            WorktreeEventKind::Landed {
+                                on: LandedOn::Base,
+                                head: Some(landed_at),
+                                landed_at_ms: None,
+                            },
+                        ),
+                        (
+                            3,
+                            WorktreeEventKind::Pr {
+                                number: 7,
+                                change: PrChange::Merged,
+                            },
+                        ),
+                    ] {
+                        store.append_worktree_event("one", at, &event)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        Merged {
+            merged,
+            trunk,
+            after,
+        }
+    }
+
+    fn titled() -> NextArgs {
+        NextArgs {
+            title: Some("The next thing".into()),
+            ..NextArgs::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn commits_made_on_a_recorded_merged_head_are_carried_to_the_next_branch() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let Merged { trunk, after, .. } = merged_then_committed(&fixture, false, true).await;
+        assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 0);
+        assert_eq!(
+            out(ctx, &["symbolic-ref", "--short", "HEAD"]).await,
+            "feature/one-2"
+        );
+        // The commit, replayed onto origin's trunk tip, and nothing else.
+        assert_eq!(out(ctx, &["rev-parse", "HEAD^"]).await, trunk);
+        assert_eq!(
+            out(ctx, &["log", "-1", "--format=%s"]).await,
+            "after the merge"
+        );
+        assert_ne!(out(ctx, &["rev-parse", "HEAD"]).await, after);
+        assert!(ctx.cwd.join("after.txt").exists() && ctx.cwd.join("trunk.txt").exists());
+        assert_eq!(out(ctx, &["status", "--porcelain"]).await, "");
+        // The old branch is gone and the fork base is the trunk tip.
+        assert!(
+            !git(
+                ctx,
+                &["show-ref", "--verify", "--quiet", "refs/heads/feature/one"]
+            )
+            .await
+            .success()
+        );
+        assert_eq!(snapshot(ctx).await.4.as_deref(), Some(trunk.as_str()));
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_carried_commit_that_conflicts_leaves_everything_as_it_was() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let Merged { merged, after, .. } = merged_then_committed(&fixture, true, true).await;
+        let before = snapshot(ctx).await;
+        assert_eq!(before.1, after);
+        assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 1);
+        assert_eq!(snapshot(ctx).await, before);
+        assert!(
+            !git(ctx, &["rev-parse", "--verify", "--quiet", "REBASE_HEAD"])
+                .await
+                .success()
+        );
+        // The refusal names the commit that conflicts.
+        let onto = out(ctx, &["rev-parse", "origin/main"]).await;
+        out(ctx, &["switch", "-q", "--no-track", "-c", "feature/one-2"]).await;
+        let replayed = Replay {
+            merged: &merged,
+            onto: &onto,
+            trunk: "main",
+            old_branch: "feature/one",
+            branch: "feature/one-2",
+        };
+        let refusal = replay(ctx, &ctx.cwd, replayed).await.unwrap().unwrap_err();
+        assert!(
+            refusal.starts_with(&format!("commit {}", &after[..7]))
+                && refusal.contains(
+                    "after the merge conflicts with origin/main; nothing was switched: feature/one and its checkout are as they were"
+                ),
+            "{refusal}"
+        );
+        assert_eq!(snapshot(ctx).await, before);
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn commits_after_a_merge_the_history_does_not_record_are_still_refused() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        merged_then_committed(&fixture, false, false).await;
+        let before = snapshot(ctx).await;
+        assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 1);
+        assert_eq!(snapshot(ctx).await, before);
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_merge_commit_after_the_merged_head_is_never_carried() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let Merged { after, .. } = merged_then_committed(&fixture, false, true).await;
+        // A side line merged in: the merge commit carries a change of its own.
+        out(ctx, &["switch", "-q", "-c", "side", "HEAD^"]).await;
+        commit(ctx, "side.txt", "side work\n").await;
+        out(ctx, &["switch", "-q", "feature/one"]).await;
+        out(ctx, &["merge", "-q", "--no-ff", "--no-commit", "side"]).await;
+        std::fs::write(ctx.cwd.join("resolved.txt"), "made in the merge\n").unwrap();
+        out(ctx, &["add", "resolved.txt"]).await;
+        out(ctx, &["commit", "-qm", "merge side"]).await;
+        assert_ne!(out(ctx, &["rev-parse", "HEAD^"]).await, "");
+        assert_eq!(out(ctx, &["rev-parse", "HEAD^1"]).await, after);
+        let before = snapshot(ctx).await;
+        assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 1);
+        assert_eq!(snapshot(ctx).await, before);
+        assert!(ctx.cwd.join("resolved.txt").exists());
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_replay_that_errors_or_is_cancelled_still_rolls_everything_back() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let Merged { merged, trunk, .. } = merged_then_committed(&fixture, false, true).await;
+        let before = snapshot(ctx).await;
+        out(ctx, &["switch", "-q", "--no-track", "-c", "feature/one-2"]).await;
+        // The rebase itself returns an error, as a timeout or Ctrl+C does.
+        let mut cancelled = ctx.clone();
+        cancelled.cancellation = tokio_util::sync::CancellationToken::new();
+        cancelled.cancellation.cancel();
+        let refusal = replay(
+            &cancelled,
+            &ctx.cwd,
+            Replay {
+                merged: &merged,
+                onto: &trunk,
+                trunk: "main",
+                old_branch: "feature/one",
+                branch: "feature/one-2",
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            refusal
+                .starts_with("the commits after the merge could not be replayed onto origin/main")
+                && refusal.contains(
+                    "nothing was switched: feature/one and its checkout are as they were"
+                ),
+            "{refusal}"
+        );
+        assert_eq!(snapshot(ctx).await, before);
+        fixture.close().await.unwrap();
     }
 }

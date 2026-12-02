@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-USER_AGENT = "OpenAI File Downloader, XaiImageApiFetch/1.0"
+USER_AGENT = "wt (+https://github.com/micthiesen/wt)"
 # Discord embed descriptions are capped at 4096 characters.
 MAX_DESCRIPTION = 4000
 STABLE_TAG = re.compile(r"v\d+\.\d+\.\d+")

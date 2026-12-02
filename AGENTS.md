@@ -42,6 +42,11 @@ the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
   and the macOS Keychain item `Claude Code-credentials`, and refreshes only
   the Keychain on macOS. Code that ever reads them must take the
   `claudeAiOauth` entry with the later `expiresAt`, never the file first.
+- A change to what the TUI draws (glyphs, layout, colours, badges) is not done
+  until you have looked at it: run it on `scripts/fixture.sh probe` in a real
+  terminal (Ghostty, at the user's usual size), capture a screenshot, inspect
+  it, and say what you saw. A tmux text capture cannot show glyph width or
+  colour, and tests cannot show that something reads well.
 - Use the existing Cargo workspace boundaries. `wt-config` owns selected
   configuration, `wt-store` durable state, `wt-platform` subprocesses and OS
   resources, `wt-runtime` scheduled source lifetimes, `wt-vcs` Git operations,

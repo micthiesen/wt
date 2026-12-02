@@ -130,6 +130,9 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   change keeps a merge gate; `--unblock`, its `--until` watch, `verified` or
   `dropped` clears it and a new gate replaces it. A gate set on `todo` says
   why work has not started, and the status that starts the work clears it.
+  A gate you inherit (from a handoff, `wt next` or another owner) is not a
+  human's until shown to be: recheck whether it still holds, and if wt can
+  observe its end, arm `--until <condition>` so it clears itself.
 - **First push.** If `git push` says the upstream branch does not match the
   current branch, run `git push -u origin HEAD`. Never push to the
   `HEAD:<trunk>` it suggests.

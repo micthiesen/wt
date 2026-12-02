@@ -83,7 +83,7 @@ else
 fi
 sums=$tmp/SHA256SUMS
 curl --fail --location --silent --show-error --retry 2 \
-  --user-agent 'OpenAI File Downloader, XaiImageApiFetch/1.0' \
+  --user-agent 'wt (+https://github.com/micthiesen/wt)' \
   --output "$sums" "$sums_url"
 
 suffix="-$target.tar.gz"
@@ -110,7 +110,7 @@ fi
 archive_url="https://github.com/$repo/releases/download/$bootstrap_tag/$archive_name"
 archive=$tmp/$archive_name
 curl --fail --location --silent --show-error --retry 2 \
-  --user-agent 'OpenAI File Downloader, XaiImageApiFetch/1.0' \
+  --user-agent 'wt (+https://github.com/micthiesen/wt)' \
   --output "$archive" "$archive_url"
 
 if command -v sha256sum >/dev/null 2>&1; then

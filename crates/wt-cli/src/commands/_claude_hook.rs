@@ -8,9 +8,23 @@
 //! It runs on every hook event, before any configuration is loaded, prints
 //! nothing (a `UserPromptSubmit` hook's output reaches the model) and always
 //! exits 0: a failed record leaves the snapshot as it was, and wt reads the
-//! registry alone then.
+//! registry alone then. The one exception is a `git commit` the session ran
+//! in a worktree whose pull request merged: that `PostToolUse` loads the
+//! configuration and returns the `wt next` hint as additional context,
+//! from local state only, and still never blocks or fails.
+
+use std::{io::Read, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Args;
+use serde_json::{Value, json};
+use wt_app_core::{context::AppContext, database::Database};
+use wt_config::{Config, LoadOptions};
+use wt_platform::process::ProcessRunner;
+use wt_vcs::{GitRepository, RepositoryConfig};
+
+/// How long the commit hint may take. Claude Code waits for the hook up to
+/// its own timeout (5 s) on every tool call it matches.
+const HINT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct ClaudeHookArgs {
@@ -38,14 +52,154 @@ pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             });
+        let input = read_input(std::io::stdin().lock());
         let _ = wt_harness::claude_hooks::record(
             std::path::Path::new(dir),
-            std::io::stdin().lock(),
+            input.as_deref().unwrap_or_default(),
             pid,
             now,
         );
+        if let Some(cwd) = input.as_deref().and_then(committed_in) {
+            let options = LoadOptions {
+                cwd,
+                ..LoadOptions::default()
+            };
+            if let Some(output) = commit_hint(options).await {
+                println!("{output}");
+            }
+        }
     }
     Ok(0)
+}
+
+/// The hook's input, or `None` past the recorder's limit, drained: Claude
+/// Code waits for the hook to read all of it.
+fn read_input(mut input: impl Read) -> Option<Vec<u8>> {
+    let limit = wt_harness::claude_hooks::HOOK_INPUT_LIMIT;
+    let mut bytes = Vec::new();
+    (&mut input).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > limit {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        return None;
+    }
+    Some(bytes)
+}
+
+/// The session's directory, when `input` is a `git commit` that the Bash
+/// tool ran and that succeeded.
+fn committed_in(input: &[u8]) -> Option<PathBuf> {
+    // Most events are not this one, and a tool's output can be large: look
+    // before parsing.
+    let has = |needle: &[u8]| input.windows(needle.len()).any(|window| window == needle);
+    if !has(b"PostToolUse") || !has(b"commit") {
+        return None;
+    }
+    let event: Value = serde_json::from_slice(input).ok()?;
+    if event["hook_event_name"] != "PostToolUse" || event["tool_name"] != "Bash" {
+        return None;
+    }
+    if !runs_git_commit(event["tool_input"]["command"].as_str()?) {
+        return None;
+    }
+    event["cwd"]
+        .as_str()
+        .filter(|cwd| !cwd.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Whether a shell command line runs `git commit`, in any of its commands.
+fn runs_git_commit(command: &str) -> bool {
+    command
+        .split(['\n', ';', '&', '|', '(', ')', '{', '}'])
+        .any(|part| {
+            let mut words = part
+                .split_whitespace()
+                .skip_while(|word| word.contains('=') && !word.starts_with('-'));
+            if !words
+                .next()
+                .is_some_and(|git| git == "git" || git.ends_with("/git"))
+            {
+                return false;
+            }
+            while let Some(word) = words.next() {
+                match word {
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                        words.next();
+                    }
+                    option if option.starts_with('-') => {}
+                    subcommand => return subcommand == "commit",
+                }
+            }
+            false
+        })
+}
+
+/// The hook's reply for a commit in the worktree at `options.cwd` whose
+/// pull request merged: the hint as `additionalContext`. Read from the
+/// worktree's recorded history and Git only. Everything, loading the
+/// configuration and opening the state database included, runs within
+/// [`HINT_WAIT`]: a database lock held elsewhere must not hold up every
+/// commit. Anything that fails or takes longer says nothing.
+async fn commit_hint(options: LoadOptions) -> Option<String> {
+    let number = tokio::time::timeout(HINT_WAIT, merged_at(options))
+        .await
+        .ok()
+        .flatten()?;
+    let hint = super::merged_hint::Merged::Pr(number).hint();
+    Some(
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": hint,
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// The merged pull request of the worktree at `options.cwd`, if any.
+async fn merged_at(options: LoadOptions) -> Option<u64> {
+    let (cwd, home) = (options.cwd.clone(), options.home.clone());
+    let config = tokio::task::spawn_blocking(move || Config::load(&options))
+        .await
+        .ok()?
+        .ok()?;
+    let config = Arc::new(config);
+    let database = Database::open(&config).await.ok()?;
+    let processes = ProcessRunner::default();
+    let ctx = AppContext {
+        repository: Arc::new(GitRepository::new(
+            RepositoryConfig {
+                main_clone: config.paths.main_clone.clone(),
+                worktree_root: config.paths.worktree_root.clone(),
+                trunk_branch: config.branch.base.clone(),
+            },
+            processes.clone(),
+        )),
+        caches: wt_app_core::query_cache::store(&config),
+        config,
+        home,
+        cwd: cwd.clone(),
+        database: database.clone(),
+        background_processes: processes.clone(),
+        interactive_processes: processes.clone(),
+        processes,
+        cancellation: tokio_util::sync::CancellationToken::new(),
+        section_writes: Default::default(),
+    };
+    let merged = async {
+        let records = ctx.repository.inventory(&ctx.cancellation).await.ok()?;
+        let row = wt_ops::commands::resolve::worktree_at_cwd(&records, &cwd)?;
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .ok()?;
+        super::merged_hint::merged_pr(&ctx, row, &state).await
+    }
+    .await;
+    let _ = database.shutdown().await;
+    merged
 }
 
 #[cfg(test)]
@@ -66,6 +220,142 @@ mod tests {
                 .try_get_matches_from(["_claude-hook", "unregister", "--slug", "x"])
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_git_commit_is_found_in_any_command_of_the_line() {
+        for command in [
+            "git commit -m 'x'",
+            "git add -A && git commit -m \"fix: y\"",
+            "cd /w/one; git -C /w/one -c user.name=me commit --amend --no-edit",
+            "GIT_EDITOR=true /usr/bin/git --no-pager commit",
+            "(git commit -qm wip)",
+        ] {
+            assert!(runs_git_commit(command), "{command}");
+        }
+        for command in [
+            "git status",
+            "git log --grep commit",
+            "echo git commit",
+            "git -C commit status",
+            "gitcommit",
+            "",
+        ] {
+            assert!(!runs_git_commit(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_successful_bash_commit_with_a_directory_is_read() {
+        let event = |name: &str, tool: &str, command: &str, cwd: &str| {
+            serde_json::to_vec(&json!({
+                "hook_event_name": name, "tool_name": tool, "cwd": cwd,
+                "tool_input": {"command": command}, "tool_response": {"stdout": ""}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            committed_in(&event("PostToolUse", "Bash", "git commit -m x", "/w/one")),
+            Some(PathBuf::from("/w/one"))
+        );
+        for input in [
+            event("PreToolUse", "Bash", "git commit -m x", "/w/one"),
+            event("PostToolUseFailure", "Bash", "git commit -m x", "/w/one"),
+            event("PostToolUse", "Agent", "git commit -m x", "/w/one"),
+            event("PostToolUse", "Bash", "git push", "/w/one"),
+            event("PostToolUse", "Bash", "git commit -m x", ""),
+            b"{PostToolUse commit".to_vec(),
+        ] {
+            assert_eq!(committed_in(&input), None);
+        }
+        assert_eq!(read_input(&b"{}"[..]).as_deref(), Some(&b"{}"[..]));
+    }
+
+    /// The whole hook reply for a commit in worktree "one", read through
+    /// the fixture's own configuration.
+    async fn reply(fixture: &wt_app_core::test_support::CommandFixture) -> Option<String> {
+        let home = fixture._root.path().join("home");
+        commit_hint(LoadOptions::new(
+            fixture.ctx.cwd.clone(),
+            home,
+            std::collections::BTreeMap::new(),
+        ))
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_commit_on_a_merged_branch_gets_the_next_pr_hint_as_context() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let git = |args: &'static [&'static str]| async move {
+            let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args.iter().copied())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            output.stdout_text().trim().to_owned()
+        };
+        let anchor = git(&["rev-parse", "HEAD"]).await;
+        std::fs::write(ctx.cwd.join("work.txt"), "work\n").unwrap();
+        git(&["add", "work.txt"]).await;
+        git(&["commit", "-qm", "work"]).await;
+        let head = git(&["rev-parse", "HEAD"]).await;
+        ctx.database
+            .call(move |store| {
+                store.set_slug_base("one", Some(("main", Some(&anchor))))?;
+                store.append_worktree_event(
+                    "one",
+                    1,
+                    &wt_core::WorktreeEventKind::Pr {
+                        number: 7,
+                        change: wt_core::PrChange::Opened,
+                    },
+                )?;
+                store.append_worktree_event(
+                    "one",
+                    2,
+                    &wt_core::WorktreeEventKind::Landed {
+                        on: wt_core::LandedOn::Base,
+                        head: Some(head),
+                        landed_at_ms: None,
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Not merged: the hook says nothing.
+        assert_eq!(reply(&fixture).await, None);
+        ctx.database
+            .call(|store| {
+                Ok(store.append_worktree_event(
+                    "one",
+                    3,
+                    &wt_core::WorktreeEventKind::Pr {
+                        number: 7,
+                        change: wt_core::PrChange::Merged,
+                    },
+                )?)
+            })
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply(&fixture).await.unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "PR #7 merged; more work here starts the next PR: wt next --title \"<outcome>\"",
+            }})
+        );
+        // The main clone, and a directory wt has no configuration for, say
+        // nothing.
+        let home = fixture._root.path().join("home");
+        for cwd in [ctx.config.paths.main_clone.clone(), home.clone()] {
+            let options = LoadOptions::new(cwd, home.clone(), std::collections::BTreeMap::new());
+            assert_eq!(commit_hint(options).await, None);
+        }
+        fixture.close().await.unwrap();
     }
 
     #[test]

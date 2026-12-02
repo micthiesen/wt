@@ -4,7 +4,7 @@ The native release runs without a source checkout, Bun, or a JavaScript runtime.
 
 ## Install
 
-The bootstrap requires `curl`, `tar`, and either `sha256sum` or `shasum`. It downloads the release checksum manifest and one platform archive, verifies the archive before execution, checks that it contains only the expected release files, then starts the archive's native `wt install` command. Downloads use the `OpenAI File Downloader, XaiImageApiFetch/1.0` user agent.
+The bootstrap requires `curl`, `tar`, and either `sha256sum` or `shasum`. It downloads the release checksum manifest and one platform archive, verifies the archive before execution, checks that it contains only the expected release files, then starts the archive's native `wt install` command. Downloads use the `wt (+https://github.com/micthiesen/wt)` user agent.
 
 ```sh
 curl -fsSL https://github.com/micthiesen/wt/releases/latest/download/install.sh | sh -s -- --path

@@ -183,7 +183,7 @@ class NativeInstallCheck(unittest.TestCase):
         self.assertEqual(args, ["install", "--release", TAG, "--expected-build-id", BUILD_ID, "--path"])
         self.assertEqual(self.root_file.read_text().strip(), str(install_root))
         self.assertEqual(self.repo_file.read_text().strip(), REPOSITORY)
-        self.assertTrue(all(line == "OpenAI File Downloader, XaiImageApiFetch/1.0" for line in self.curl_log.read_text().splitlines()))
+        self.assertTrue(all(line == "wt (+https://github.com/micthiesen/wt)" for line in self.curl_log.read_text().splitlines()))
 
     def test_preview_bootstraps_from_stable_without_conflating_build_ids(self) -> None:
         self.setup_fetch()
@@ -199,7 +199,7 @@ class NativeInstallCheck(unittest.TestCase):
             self.args_file.read_text().splitlines(),
             ["install", "--release", TAG, "--channel", "stable", "--expected-build-id", BUILD_ID],
         )
-        self.assertTrue(all(line == "OpenAI File Downloader, XaiImageApiFetch/1.0" for line in self.curl_log.read_text().splitlines()))
+        self.assertTrue(all(line == "wt (+https://github.com/micthiesen/wt)" for line in self.curl_log.read_text().splitlines()))
 
     def test_bad_checksum_refuses_to_execute_bootstrap(self) -> None:
         self.setup_fetch(bad_digest=True)

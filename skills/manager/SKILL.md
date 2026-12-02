@@ -193,6 +193,9 @@ evidence; label theories, and verify a destructive remedy before proposing it.
   it is due, so a `waiting` row needs nothing. The owning session does the
   work and closes it with `wt done`; nudge it once an item is due. A red,
   overdue one gets a digest line, not a second reminder.
+- **Removed is handled.** Cleanup never removes a row that owes something, so
+  a removed row still owing was removed by the human on purpose: leave its
+  items out of digests, nudges and suggestions unless the human asks.
 - **Removing a worktree:** if `wt guide <slug> --json` shows a recorded
   guide, retire it first the way your instructions say.
 - **Digest** ("where are we?"): one line per live worktree, by slug, ordered ready →

@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{Channel, ReleaseRepository, VersionId, validate_component};
 
-pub const UPDATER_USER_AGENT: &str = "OpenAI File Downloader, XaiImageApiFetch/1.0";
+pub const UPDATER_USER_AGENT: &str = "wt (+https://github.com/micthiesen/wt)";
 pub const DEFAULT_MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_MEMBER_BYTES: u64 = 128 * 1024 * 1024;

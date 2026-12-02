@@ -18,6 +18,7 @@ mod landing;
 pub mod list;
 pub mod mark;
 pub mod merge;
+mod merged_hint;
 pub mod new;
 pub mod next;
 pub mod open;

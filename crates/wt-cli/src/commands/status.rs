@@ -21,6 +21,7 @@ use wt_app_core::{context::AppContext, database::Database};
 use wt_ops::commands::resolve::{Inventory, may_be_inside_a_worktree};
 
 use super::landing::{self, RowLanding};
+use super::merged_hint::Merged;
 
 const VOCAB: &str = "states: todo, working, review, needs-testing, needs-human, ready, verified, dropped\nUse unique prefixes; `nh` and `nt` are aliases. Ready requires --risk. --blocked-on gates ready/todo, and --until <condition> clears the gate by itself once the condition holds (e.g. --until pr:3806:production; see `wt watch check`); --verify-in-staging / --verify-in-production record a check owed once the change deploys there (both may be given; --no-verify-in-<stage> drops one). `wt owed` lists what the worktree owes and `wt done` closes it.";
 
@@ -754,6 +755,8 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             if !hints_off() {
                 println!("\n{VOCAB}");
             }
+            let merged = shown_merge(ctx, &record, &state, work.as_ref()).await;
+            super::merged_hint::print(merged.as_ref());
             Ok(0)
         }
         Action::Clear(target) => {
@@ -990,11 +993,26 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             // A plain assertion does not change the list; `ready` repeats
             // it, since that is where what is owed gets handed over.
             let ended = matches!(work_state, WorkState::Verified | WorkState::Dropped);
+            // Work that ends needs no next PR.
+            let merged = if ended {
+                None
+            } else {
+                super::merged_hint::merged_pr(ctx, &record, &state)
+                    .await
+                    .map(Merged::Pr)
+            };
             let changed = list_asked || clears.is_some() || previous_gate != next.blocked_on;
             if !reads_list(work_state, changed) {
+                super::merged_hint::print(merged.as_ref());
                 return Ok(0);
             }
             let owed = super::owed::read(ctx, &record).await?;
+            // The list's landing may prove what the history does not, as Git
+            // ancestry does with no pull request recorded.
+            let merged = merged.or_else(|| {
+                (!ended && owed.landing.is_landed())
+                    .then(|| Merged::Branch(record.target.branch.clone()))
+            });
             if changed || !owed.items.is_empty() {
                 print_owed(&inventory, &record, &owed);
                 if ended && !owed.items.is_empty() {
@@ -1012,6 +1030,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                     "nothing is recorded as owed after this merges: say \"{OPS_NONE}\" in the note, or record what is (--verify-in-<stage>, wt wake <condition> -m, --blocked-on)."
                 );
             }
+            super::merged_hint::print(merged.as_ref());
             Ok(0)
         }
         Action::Amend {
@@ -1151,6 +1170,22 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
         }
         Action::Error(_) => unreachable!(),
     }
+}
+
+/// The merged pull request bare `wt status` points at: none once the work
+/// ended (verified or dropped), which needs no next PR.
+async fn shown_merge(
+    ctx: &AppContext,
+    record: &WorktreeRecord,
+    state: &Value,
+    work: Option<&WorkStatusRecord>,
+) -> Option<Merged> {
+    if work.is_some_and(|work| matches!(work.state, WorkState::Verified | WorkState::Dropped)) {
+        return None;
+    }
+    super::merged_hint::merged_pr(ctx, record, state)
+        .await
+        .map(Merged::Pr)
 }
 
 /// The worktree came to owe something outside its status (a wake was set):
@@ -3536,6 +3571,70 @@ mod tests {
             ..Default::default()
         };
         assert!(run(&ctx, &named).await.is_err());
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bare_status_points_at_the_next_pr_only_while_the_work_has_not_ended() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let git = |args: &'static [&'static str]| async move {
+            let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args.iter().copied())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            output.stdout_text().trim().to_owned()
+        };
+        let anchor = git(&["rev-parse", "HEAD"]).await;
+        std::fs::write(ctx.cwd.join("work.txt"), "work\n").unwrap();
+        git(&["add", "work.txt"]).await;
+        git(&["commit", "-qm", "work"]).await;
+        let head = git(&["rev-parse", "HEAD"]).await;
+        let state = ctx
+            .database
+            .call(move |store| {
+                use wt_core::{LandedOn, PrChange, WorktreeEventKind};
+                store.set_slug_base("one", Some(("main", Some(&anchor))))?;
+                store.append_worktree_event(
+                    "one",
+                    1,
+                    &WorktreeEventKind::Landed {
+                        on: LandedOn::Base,
+                        head: Some(head),
+                        landed_at_ms: None,
+                    },
+                )?;
+                store.append_worktree_event(
+                    "one",
+                    2,
+                    &WorktreeEventKind::Pr {
+                        number: 42,
+                        change: PrChange::Merged,
+                    },
+                )?;
+                Ok(store.read_wt_state()?)
+            })
+            .await
+            .unwrap();
+        let record = wt_ops::commands::resolve::resolve_named_worktree(ctx, "one")
+            .await
+            .unwrap();
+        let work = |state| WorkStatusRecord::new(state, "2026-12-01T00:00:00Z");
+        for (status, shown) in [
+            (None, true),
+            (Some(work(WorkState::Working)), true),
+            (Some(work(WorkState::Ready)), true),
+            (Some(work(WorkState::Verified)), false),
+            (Some(work(WorkState::Dropped)), false),
+        ] {
+            assert_eq!(
+                shown_merge(ctx, &record, &state, status.as_ref()).await,
+                shown.then_some(Merged::Pr(42)),
+                "{status:?}"
+            );
+        }
         fixture.close().await.unwrap();
     }
 }

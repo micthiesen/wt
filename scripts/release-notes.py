@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-USER_AGENT = "OpenAI File Downloader, XaiImageApiFetch/1.0"
+USER_AGENT = "wt (+https://github.com/micthiesen/wt)"
 STABLE_TAG = re.compile(r"v\d+\.\d+\.\d+")
 API = "https://api.openai.com/v1"
 # Discord shows the notes in an embed capped at 4096 characters.
