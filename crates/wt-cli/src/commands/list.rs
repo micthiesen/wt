@@ -62,7 +62,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     // With GitHub switched off nothing is read from it, and nothing is said
     // of a read that was never made.
     let github_off = std::env::var("WT_GITHUB").as_deref() == Ok("off");
-    let wants_prs = !args.json && !branches.is_empty() && !github_off;
+    let wants_prs = !branches.is_empty() && !github_off;
     let ((snapshots, sources), stored, prs) = tokio::join!(
         wt_ops::worktree_facts::display_statuses(ctx, records, args.fresh),
         ctx.database.call(move |store| {
@@ -174,6 +174,25 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                         .map(|entry| removed_json(entry, separate_production)),
                 )
                 .collect::<Vec<_>>();
+        // Live rows come first, in `live` order. A failed read says so on
+        // each row: a missing pr must not read as "no pull request".
+        let (pr_map, pr_error) = match &prs {
+            Some((Ok(prs), _)) => (Some(prs), None),
+            Some((Err(error), _)) => (None, Some(error.to_string())),
+            None => (
+                None,
+                github_off.then(|| "GitHub reads are off (WT_GITHUB=off)".to_owned()),
+            ),
+        };
+        for (row, snapshot) in rows.iter_mut().zip(&live) {
+            let target = &snapshot.worktree.target;
+            let pr = pr_map.and_then(|prs| {
+                wt_github::pick_pr_for_worktree(Some(&target.branch), Path::new(&target.path), prs)
+            });
+            for (key, value) in pr_fields(pr, pr_error.as_deref()) {
+                row[key] = value;
+            }
+        }
         if args.all {
             for row in &mut rows {
                 row["host"] = json!("local");
@@ -449,6 +468,24 @@ fn lock_age(lock: &OperationLock) -> Option<String> {
     })
 }
 
+/// A live row's pull request in `--json`: `pr_error` set means the read
+/// failed, so a null `pr` is unknown rather than "no pull request".
+fn pr_fields(pr: Option<&PullRequest>, error: Option<&str>) -> [(&'static str, Value); 4] {
+    [
+        ("pr", json!(pr.map(|pr| pr.number))),
+        ("pr_url", json!(pr.map(|pr| pr.url.as_str()))),
+        (
+            "pr_state",
+            json!(pr.map(|pr| if pr.is_draft && pr.state == "OPEN" {
+                "DRAFT"
+            } else {
+                pr.state.as_str()
+            })),
+        ),
+        ("pr_error", json!(error)),
+    ]
+}
+
 fn pr_cell(pr: Option<&PullRequest>) -> String {
     let Some(pr) = pr else {
         return "—".into();
@@ -634,7 +671,41 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_merged, left_json, removed_json};
+    use super::{is_merged, left_json, pr_fields, removed_json};
+
+    /// A live row names its open pull request; a failed read says so rather
+    /// than leaving a null that reads as "no pull request".
+    #[test]
+    fn a_live_rows_pull_request_or_why_it_is_unknown() {
+        let pr = |draft: bool| -> wt_github::PullRequest {
+            serde_json::from_value(serde_json::json!({
+                "number": 4111, "url": "https://example.invalid/pull/4111",
+                "headRefName": "feature/one", "baseRefName": "main", "mergeCommitOid": null,
+                "title": "Feature", "isDraft": draft, "state": "OPEN",
+                "checks": "pass", "failedChecks": [], "review": "none",
+                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
+            }))
+            .unwrap()
+        };
+        let row = |pr: Option<&wt_github::PullRequest>, error: Option<&str>| {
+            serde_json::Value::Object(
+                pr_fields(pr, error)
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            row(Some(&pr(false)), None),
+            serde_json::json!({"pr": 4111, "pr_url": "https://example.invalid/pull/4111", "pr_state": "OPEN", "pr_error": null})
+        );
+        assert_eq!(row(Some(&pr(true)), None)["pr_state"], "DRAFT");
+        assert_eq!(
+            row(None, Some("timeout")),
+            serde_json::json!({"pr": null, "pr_url": null, "pr_state": null, "pr_error": "timeout"})
+        );
+    }
 
     /// A removal that failed after Git let go of its checkout is a row of
     /// its own kind, from its record, so it never vanishes unfinished.
