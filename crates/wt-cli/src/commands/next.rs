@@ -318,6 +318,17 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
                 eprintln!("branch {name} already exists locally or on origin; choose another name");
                 return Ok(1);
             }
+            if let Some(pr) = branch_prs(ctx, &path, &name, github)
+                .await?
+                .into_iter()
+                .find(|pr| !pr.is_cross_repository)
+            {
+                eprintln!(
+                    "branch {name} already had PR #{}; GitHub would refuse another from it; choose another name",
+                    pr.number
+                );
+                return Ok(1);
+            }
             name
         }
         None => {
@@ -326,9 +337,16 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
             let mut found = None;
             for n in 2..1000 {
                 let candidate = format!("{stem}{n}");
+                // A merged branch is usually deleted (locally by wt next, on
+                // origin by GitHub or a rule), but its name still carries
+                // the pull request, and GitHub refuses a second one from it.
                 if candidate != old_branch
                     && !taken.contains(&candidate)
                     && !local_branch_exists(ctx, &path, &candidate).await?
+                    && !branch_prs(ctx, &path, &candidate, github)
+                        .await?
+                        .iter()
+                        .any(|pr| !pr.is_cross_repository)
                 {
                     found = Some(candidate);
                     break;

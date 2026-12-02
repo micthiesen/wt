@@ -150,7 +150,10 @@ it)`). Then it switches the checkout
 to a fresh branch at the trunk tip, records that tip as the fork base, and
 deletes the landed local branch. The branch name is the argument (a name
 without `/` gets the `[branch] prefix`), or `<prefix>/<slug>-<n>` with the
-first `n` from 2 that is unused locally and on origin.
+first `n` from 2 that is unused locally and on origin and has never had a
+pull request from this repository: a merged branch is usually deleted, but
+GitHub refuses a second pull request from its name. A named branch that has
+had one is refused the same way.
 
 Commits made on the branch after its PR merged are carried, not refused,
 when they sit on top of the head the merge landed at as the worktree's
