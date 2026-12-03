@@ -1068,6 +1068,30 @@ mod tests {
         .await
         .expect("the board never loaded")
         .unwrap();
+        // The shared minute is the wall clock's (`activity_epoch`): a
+        // boundary between the first edit and the check below rereads the
+        // unselected row too. Start well clear of one.
+        let minute = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                / 60
+        };
+        let into_minute = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            % 60_000;
+        if into_minute > 35_000 {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                61_000 - into_minute as u64,
+            ))
+            .await;
+        }
+        let first_minute = minute();
+        // Selected only now: a wait above with it set would back its reread
+        // off past the bound below.
         host.sources.selected.send_replace(Some(("one".into(), 0)));
         // The first edit makes the rows dirty, which is a status change.
         for slug in ["one", "two"] {
@@ -1089,6 +1113,30 @@ mod tests {
         .await
         .expect("the first edit never showed")
         .unwrap();
+        // The line counts can show before the dirty status they follow: a
+        // diff read for the commit can already see the edit. A status read
+        // that arrived later (the rolling backstop's, say) would change the
+        // unselected row's facts and read its diff again after the second
+        // edit, so wait for both statuses too.
+        let dirty = |slug: &str| {
+            host.sources.git.snapshot().data().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    wt_core::worktree_target_key(&row.worktree.target) == slug
+                        && row
+                            .status
+                            .as_ref()
+                            .is_some_and(|status| status.tracked_changes > 0)
+                })
+            })
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !(dirty("one") && dirty("two")) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first edit's status never showed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         // Let the reads the first edit caused finish.
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         assert_eq!(added(&host.sources.board.snapshot(), "two"), Some(2));
@@ -1100,7 +1148,6 @@ mod tests {
             )
             .unwrap();
         }
-        let edited = std::time::Instant::now();
         // The unselected row as it stood in the very snapshot that first
         // showed the selected one: a later look could meet its own reread.
         let mut other_then = None;
@@ -1117,10 +1164,14 @@ mod tests {
         .await
         .expect("the selected row's line counts did not follow the second edit")
         .unwrap();
-        // The unselected row waits for the shared minute. On a machine slow
-        // enough to take much of that minute here, its turn may have come.
-        if edited.elapsed() < std::time::Duration::from_secs(20) {
-            assert_eq!(other_then, Some(2));
+        // The unselected row waits for the shared minute, unless a slow
+        // machine took the test past its boundary.
+        if minute() == first_minute {
+            assert_eq!(
+                other_then,
+                Some(2),
+                "the unselected row's line counts moved before the shared minute"
+            );
         }
         scope
             .shutdown(std::time::Duration::from_secs(5))
