@@ -248,6 +248,12 @@ pub struct LifecycleFacts {
 pub struct RemovalPlan {
     pub row: WorktreeRecord,
     pub landed: bool,
+    /// Its work ended with nothing to land (`wt_core::ended_with_nothing_to_land`):
+    /// asserted verified or dropped with no commits beyond its recorded base
+    /// and no open pull request. Cleanup removes it as a landed row, but
+    /// without a landed removal's waivers: `hazards` still counts every
+    /// unpushed commit.
+    pub ended: bool,
     pub hazards: Vec<String>,
     /// What removal will do with the branch instead of deleting it, without
     /// force (`kept branch main: ...`). Shown with the hazards; a removal
@@ -857,6 +863,8 @@ struct Landing {
     /// beyond that head and the base: it was rebased, or had the base merged
     /// in, after the push. Its work went where the merge commit went.
     copy_of_merged_head: bool,
+    /// HEAD has no commits beyond the recorded fork base, as Git read it.
+    no_own_work: bool,
 }
 
 impl Landing {
@@ -894,6 +902,7 @@ async fn landing_evidence(
         .stdout_text()
         .trim()
         .to_owned();
+    let mut no_own_work = false;
     let own_work = if let Some(base_sha) = stored["baseSha"].as_str() {
         // A corrupted fork anchor is unknown, never evidence of landing. An
         // empty branch must not inherit its parent's landing.
@@ -903,7 +912,13 @@ async fn landing_evidence(
             ["rev-list", "--count", &format!("{base_sha}..HEAD")],
         )
         .await?;
-        own.status.success() && own.stdout_text().trim().parse::<u64>().is_ok_and(|n| n > 0)
+        let count = own
+            .status
+            .success()
+            .then(|| own.stdout_text().trim().parse::<u64>().ok())
+            .flatten();
+        no_own_work = count == Some(0);
+        count.is_some_and(|n| n > 0)
     } else {
         // A worktree adopted from an existing branch before adoption
         // recorded an anchor has none. The proofs below are then all there
@@ -945,6 +960,7 @@ async fn landing_evidence(
         local_merged,
         patch_merged,
         copy_of_merged_head,
+        no_own_work,
     })
 }
 
@@ -1056,6 +1072,13 @@ async fn plan_row(
     let pr_landed = landing.pr_landed;
     let mut extra = serde_json::Map::new();
     let pr = github.prs.get(&row.target.branch);
+    let ended = !landed
+        && wt_core::ended_with_nothing_to_land(
+            wt_core::parse_work_status(&stored["work"]).as_ref(),
+            landing
+                .no_own_work
+                .then(|| pr.is_some_and(|pr| pr.state == "OPEN")),
+        );
     if let Some(title) = stored["manualTitle"]
         .as_str()
         .filter(|title| !title.trim().is_empty())
@@ -1149,6 +1172,7 @@ async fn plan_row(
     Ok(RemovalPlan {
         row,
         landed,
+        ended,
         hazards,
         branch_note,
         revision,
@@ -1482,7 +1506,9 @@ async fn start_cleanup_with_evidence(
                 crate::commands::_destroy::DestroyOptions {
                     force: false,
                     delete_branch: true,
-                    landed: true,
+                    // Work that ended with nothing to land is removed
+                    // without a landed removal's waivers, as its plan was.
+                    landed: plan.landed,
                     expected_revision: Some(plan.revision),
                     removed_snapshot: Some(plan.removed_snapshot),
                     require_idle_agents: true,
@@ -1564,7 +1590,9 @@ where
                     Ok(plan) if !plan.hazards.is_empty() => {
                         Err(anyhow::anyhow!("{}", plan.hazards.join(", ")))
                     }
-                    Ok(plan) if !plan.landed => Err(anyhow::anyhow!("landing no longer proven")),
+                    Ok(plan) if !plan.landed && !plan.ended => {
+                        Err(anyhow::anyhow!("landing no longer proven"))
+                    }
                     Ok(plan) => start(plan).await,
                 };
                 (index, slug, started)
@@ -1911,6 +1939,121 @@ mod tests {
         );
         data.covered_branches.insert(branch.to_owned());
         data
+    }
+
+    /// A task that needed no code: asserted verified with no commits beyond
+    /// its recorded base, it is removed by cleanup without a landing, under
+    /// the hazards an unlanded removal has. Commits of its own, another
+    /// status or uncommitted files keep it.
+    #[tokio::test]
+    async fn work_that_ended_with_nothing_to_land_is_cleaned_without_a_landing() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let path = &ctx.cwd;
+        let (_origin, base) = with_origin(&fixture).await;
+        let anchor = base.clone();
+        ctx.database
+            .call(move |store| {
+                store.set_slug_base("one", Some(("main", Some(&anchor))))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let assert_status = |state: wt_core::WorkState| async move {
+            ctx.database
+                .call(move |store| {
+                    let status = wt_core::WorkStatusRecord::new(state, "2026-10-12T00:00:00Z");
+                    let stored = serde_json::from_value(serde_json::to_value(status)?)?;
+                    store.set_slug_work_status("one", Some(&stored))?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        };
+        let plan = || async {
+            let state = ctx
+                .database
+                .call(|store| Ok(store.read_wt_state()?))
+                .await
+                .unwrap();
+            plan_with_evidence(
+                ctx,
+                vec![row_one(ctx).await],
+                &state,
+                &GithubData::default(),
+                None,
+            )
+            .await
+            .unwrap()
+            .rows
+            .remove(0)
+        };
+        assert_status(wt_core::WorkState::Ready).await;
+        assert!(!plan().await.ended);
+        assert_status(wt_core::WorkState::Verified).await;
+        // A commit of its own is work that has not landed.
+        std::fs::write(
+            path.join("work.txt"),
+            "own work
+",
+        )
+        .unwrap();
+        git(ctx, path, &["add", "work.txt"]).await;
+        git(ctx, path, &["commit", "-m", "own work"]).await;
+        assert!(!plan().await.ended);
+        git(ctx, path, &["reset", "-q", "--hard", &base]).await;
+
+        let ended = plan().await;
+        assert!(ended.ended && !ended.landed);
+        assert!(ended.hazards.is_empty(), "{:?}", ended.hazards);
+        let row = row_one(ctx).await;
+        let target = wt_tui::CleanupTarget {
+            key: wt_core::worktree_target_key(&row.target),
+            path: row.target.path.clone(),
+            branch: row.target.branch.clone(),
+            head: base.clone(),
+        };
+        let github = Confirmed::for_test(GithubData::default());
+        std::fs::write(
+            path.join("notes.txt"),
+            "untracked
+",
+        )
+        .unwrap();
+        let refused = cleanup_targets_cached(ctx, std::slice::from_ref(&target), Some(&github))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("uncommitted"), "{refused}");
+        std::fs::remove_file(path.join("notes.txt")).unwrap();
+        // The plan passes and its removal starts; a unit test has no worker
+        // binary to run it, so the removal itself is run in the foreground.
+        let started = cleanup_targets_cached(ctx, &[target], Some(&github))
+            .await
+            .unwrap_err();
+        assert!(
+            started.to_string().contains("background worker"),
+            "{started}"
+        );
+        let plan = plan().await;
+        assert!(plan.ended);
+        service(ctx)
+            .unwrap()
+            .remove_with_revision(
+                &plan.row.target,
+                wt_lifecycle::RemoveOptions {
+                    force: false,
+                    delete_branch: true,
+                    landed: plan.landed,
+                    removed_snapshot: Some(plan.removed_snapshot),
+                    require_idle_agents: true,
+                },
+                &plan.revision,
+                &ctx.cancellation,
+            )
+            .await
+            .unwrap();
+        assert!(!path.exists());
+        fixture.close().await.unwrap();
     }
 
     /// The pull request merged from the pushed head; the branch was then
@@ -2783,6 +2926,7 @@ mod tests {
     fn fake_plan(row: WorktreeRecord) -> RemovalPlan {
         RemovalPlan {
             landed: true,
+            ended: false,
             hazards: Vec::new(),
             branch_note: None,
             revision: wt_lifecycle::RemovalRevision {

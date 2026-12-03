@@ -66,6 +66,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         let stored = &state["slugs"][slug];
         let kept = KeptRow {
             landed: plan.landed,
+            ended: plan.ended,
             dropped: wt_core::parse_work_status(&stored["work"])
                 .is_some_and(|work| work.state == wt_core::WorkState::Dropped),
             pr_state: plan
@@ -92,7 +93,11 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                     continue;
                 }
                 let merged = (kept.pr_state == Some("MERGED")).then_some(pr).flatten();
-                let safe = phrase::safe(merged, false, base);
+                let safe = if plan.landed {
+                    phrase::safe(merged, false, base)
+                } else {
+                    phrase::NOTHING_TO_LAND.to_owned()
+                };
                 candidates.push((plan, safe));
             }
         }
@@ -135,7 +140,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                     wt_ops::commands::_destroy::DestroyOptions {
                         force: false,
                         delete_branch: true,
-                        landed: true,
+                        landed: plan.landed,
                         expected_revision: Some(plan.revision),
                         removed_snapshot: Some(plan.removed_snapshot),
                         require_idle_agents: true,
@@ -165,7 +170,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                     RemoveOptions {
                         force: false,
                         delete_branch: true,
-                        landed: true,
+                        landed: plan.landed,
                         removed_snapshot: Some(plan.removed_snapshot),
                         require_idle_agents: true,
                     },
@@ -233,8 +238,8 @@ fn owed_phrases(owed: &RowOwed, clock: wt_core::watch::LocalClock) -> Vec<String
 
 /// The board's cleanup review lists the same rows for the same reasons
 /// (`wt_core::cleanup_review`), in the same words. Nothing here loosens
-/// what is removed: a row is a candidate only when its work landed and no
-/// hazard holds it. `owed` only words a kept row's line: each owed item's
+/// what is removed: a row is a candidate only when its work landed (or ended
+/// with nothing to land) and no hazard holds it. `owed` only words a kept row's line: each owed item's
 /// phrase, which stands in for the removal hazard's `still owes` line.
 fn keeping(
     slug: &str,
@@ -256,9 +261,10 @@ fn keeping(
     // Removing a row is refused while it owes something, so that is the
     // reason given: the advice to remove a branch that will never land must
     // work when followed.
-    let phrases = if let (false, Some(owes_line)) = (kept.landed, owes_line) {
+    let over = kept.landed || kept.ended;
+    let phrases = if let (false, Some(owes_line)) = (over, owes_line) {
         owed_words(owes_line)
-    } else if !kept.landed {
+    } else if !over {
         let mut phrases = vec![phrase::unlanded(&kept, base, pr)];
         if kept.dropped || kept.pr_state == Some("CLOSED") {
             phrases.push(format!("remove with wt rm {slug}"));
@@ -293,6 +299,7 @@ mod tests {
     fn the_review_lists_only_kept_rows_a_person_expects_gone() {
         let row = |landed, dropped, pr_state| KeptRow {
             landed,
+            ended: false,
             dropped,
             pr_state,
         };
@@ -371,6 +378,17 @@ mod tests {
             ),
             Kept::Listed("Keeping one: landing not proven".into())
         );
+        // Work that ended with nothing to land is removed as landed work is,
+        // and listed by what holds it otherwise.
+        let ended = KeptRow {
+            ended: true,
+            ..row(false, false, None)
+        };
+        assert_eq!(keeping("one", ended, &[], "main", None, &[]), Kept::No);
+        assert_eq!(
+            keeping("one", ended, &held, "main", None, &["step waiting".into()]),
+            Kept::Listed("Keeping one: step waiting".into())
+        );
     }
 
     #[test]
@@ -390,6 +408,7 @@ mod tests {
             |landing| owed_phrases(&derive(&state, "one", landing, clock.now_ms), clock);
         let landed = KeptRow {
             landed: true,
+            ended: false,
             dropped: false,
             pr_state: Some("MERGED"),
         };

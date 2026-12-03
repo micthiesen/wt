@@ -12,6 +12,10 @@ pub struct KeptRow<'a> {
     pub landed: bool,
     /// Its status is `dropped`.
     pub dropped: bool,
+    /// Its work ended with nothing of its own to land
+    /// ([`crate::ended_with_nothing_to_land`]): like landed work, there is
+    /// nothing left to lose but what it owes, which removal checks again.
+    pub ended: bool,
     /// Its pull request's state, as GitHub names it.
     pub pr_state: Option<&'a str>,
 }
@@ -22,7 +26,10 @@ impl KeptRow<'_> {
     /// pull request merged or closed. Work that is simply unfinished or not
     /// started is not cleanup's business and is left out.
     pub fn surprising(&self) -> bool {
-        self.landed || self.dropped || matches!(self.pr_state, Some("MERGED" | "CLOSED"))
+        self.landed
+            || self.ended
+            || self.dropped
+            || matches!(self.pr_state, Some("MERGED" | "CLOSED"))
     }
 
     /// Why a row whose work is not proven landed is kept. A branch that
@@ -157,6 +164,10 @@ pub mod phrase {
         }
     }
 
+    /// Why removing a candidate whose work ended with nothing to land is
+    /// safe.
+    pub const NOTHING_TO_LAND: &str = "nothing to land";
+
     /// Why removing a candidate is safe, in two or three words.
     pub fn safe(merged_pr: Option<u64>, in_production: bool, base: &str) -> String {
         match merged_pr {
@@ -248,6 +259,7 @@ pub mod phrase {
             assert_eq!(safe(None, false, "develop"), "landed on develop");
             let row = |dropped, pr_state| super::super::KeptRow {
                 landed: false,
+                ended: false,
                 dropped,
                 pr_state,
             };
@@ -274,6 +286,7 @@ mod tests {
     fn row(landed: bool, dropped: bool, pr_state: Option<&str>) -> KeptRow<'_> {
         KeptRow {
             landed,
+            ended: false,
             dropped,
             pr_state,
         }
@@ -289,6 +302,14 @@ mod tests {
         assert!(row(false, true, None).surprising());
         assert!(row(false, false, Some("CLOSED")).surprising());
         assert!(row(false, false, Some("MERGED")).surprising());
+        // Work that ended with nothing to land, held by what it owes.
+        assert!(
+            KeptRow {
+                ended: true,
+                ..row(false, false, None)
+            }
+            .surprising()
+        );
 
         assert_eq!(
             row(false, true, Some("CLOSED")).unlanded_reason("main", "d"),

@@ -1421,6 +1421,11 @@ pub struct BoardRow {
     /// reads its list: the label it wears in the Landed block.
     #[serde(default)]
     pub owed_block: Option<OwedBlock>,
+    /// Its work ended with nothing of its own to land
+    /// (`wt_core::ended_with_nothing_to_land`) and did not land: cleanup
+    /// takes it as it takes a landed row.
+    #[serde(default)]
+    pub nothing_to_land: bool,
     /// The stored creation stamp of this worktree. A later worktree with the
     /// same slug has another, so a menu commit carries it as its witness.
     #[serde(default)]

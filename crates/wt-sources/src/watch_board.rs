@@ -147,8 +147,9 @@ fn attach(
                         .as_ref()
                         .is_some_and(|pr| pr.state.as_deref() == Some("OPEN"))
             });
-        let over = landing.base || wt_core::ended_with_nothing_to_land(record.as_ref(), own_work);
-        row.owed_phase = wt_core::owed_phase(&items, over);
+        row.nothing_to_land =
+            !landing.base && wt_core::ended_with_nothing_to_land(record.as_ref(), own_work);
+        row.owed_phase = wt_core::owed_phase(&items, landing.base || row.nothing_to_land);
         row.owed_block = row
             .owed_phase
             .map(|phase| wt_core::OwedBlock::of_row(phase, &items));
@@ -793,6 +794,9 @@ mod tests {
             phase(clean(), "dropped", false),
             (Some(OwedPhase::Done), Some(wt_core::OwedBlock::Done))
         );
+        // Cleanup takes it as it takes a landed row.
+        let (board, _) = prepared_state(vec![clean()], state("verified", false), true);
+        assert!(board.rows[0].nothing_to_land);
         let mut committed = clean();
         committed.git.base_ahead = Some(1);
         let mut dirty = clean();

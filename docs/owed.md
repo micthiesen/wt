@@ -133,7 +133,8 @@ One predicate, `owes_anything`: any open check (due or not), any pending
 wake of the row, any due step. Cleanup, `wt clean`, `builtin:clean` and the
 `c` review keep such a worktree and say `still owes: <headline> (<when>)`;
 `wt rm` refuses without `--force`. A merge gate alone holds nothing, and
-neither does a notify-only watch. A landed row in phase `done` is cleanable.
+neither does a notify-only watch. A landed row in phase `done` is cleanable,
+and so is a row whose work [ended with nothing to land](#the-landed-block).
 
 Not owed, but held the same way: a worktree whose checkout has been on
 another branch that carries an open pull request, or one GitHub has not
@@ -203,8 +204,12 @@ changes and no open pull request, as a task that needed no code does
 on the board and in `owed_phase` (Git alone proves it, so a landing GitHub
 left unknown does not hide it), and is ordered by when that was asserted.
 It proves no landing: `landing` still reads `not_landed` or `unknown`, and
-nothing that decides cleanup or closes a check reads it, so once it owes
-nothing it is removed by hand (`d`), as dropped work is.
+nothing that closes a check or fires on a merge (`wt.merged`,
+`builtin:clean`) reads it. Cleanup (`c`, `wt clean`) takes it as it takes a
+landed row: kept while it owes anything, and removed once it owes nothing,
+labelled `nothing to land`. Nothing of its own can be lost, and its removal
+keeps every hazard an unlanded removal has (uncommitted files, any commit
+origin lacks).
 The board has no block per stage: each row in Landed carries a label saying
 what it waits for next. A row being removed stays in the block, labelled
 `removing` in place of what it waited for, and the header stops counting it

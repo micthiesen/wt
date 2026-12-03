@@ -709,7 +709,7 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `Ctrl+N` | Create on a chosen host; toasts when `[[remotes]]` is not configured. Managed hosts that owe a sign-in say so |
 | `o` | Open the selected worktree in the configured editor |
 | `d` | Remove the selected worktree after confirmation |
-| `c` | Open cleanup review from background results. A landed row that still owes something, or whose agent is not idle or closed (or has a terminal attached), is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
+| `c` | Open cleanup review from background results. A landed row (or one whose work ended with nothing to land) that still owes something, or whose agent is not idle or closed (or has a terminal attached), is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
 | `t` | Rename the worktree. A rename is final: no agent or tracker title replaces it, until `wt next` starts new work there |
 | `#` | Set or clear the worktree's issue identity |
 | `i` / `I` | Open the preferred issue / primary tracker issue |
@@ -774,7 +774,7 @@ it, and one reason, cut with `…` to the width. A summary line comes first
 just `6 to remove · 14 kept` when that does not fit on a line), with a line
 per host the board could not read. Candidates follow under `Remove` with
 green trash glyphs, each with why removing it is safe (`PR #123 merged`,
-`landed on main`, `in production`, `finishes a failed removal`); they are
+`landed on main`, `in production`, `nothing to land`, `finishes a failed removal`); they are
 never collapsed, because the confirmation shows everything it removes. Kept
 worktrees follow, grouped by the reason that holds them first, each group
 with its count: `Still owed` (what is due first), `Local changes`, `Another
@@ -811,8 +811,8 @@ wide terminal the menu may pass the usual dialog width rather than cut
 reasons.
 
 **The menu keeps only rows you could be surprised to see kept**: a row whose
-own work landed, whose status is `dropped`, or whose PR merged or closed, and
-that something still holds. In full (`V`), an owed item reads `<first line>
+own work landed or ended with nothing to land, whose status is `dropped`, or
+whose PR merged or closed, and that something still holds. In full (`V`), an owed item reads `<first line>
 (<when>)`, one line per item (a check, a pending wake or a due step, never a
 gate alone; the `d` menu and removal say `still owes: <first line> (<when>)`,
 with `(+N more)` when it owes more), and the other reasons are `uncommitted changes`, `rebase or merge is in progress`,
@@ -821,7 +821,12 @@ attached to its agent session`, the unknowns (`checkout is unavailable`, `Git st
 is unavailable`, `checkout changes are still loading`, `its agent state is
 unknown`, `host is unavailable`). Cleanup waits for the row's agents: every
 session closed or idle, with no terminal attached
-([owed.md](owed.md#what-holds-cleanup)); removal checks again under its lock. A branch that will never land is still never removed by
+([owed.md](owed.md#what-holds-cleanup)); removal checks again under its lock. A row whose work ended with nothing to land
+([owed.md](owed.md#the-landed-block)) has nothing of its own to lose, so
+cleanup takes it as a landed row: it is kept by what it still owes and
+removed once it owes nothing, as `nothing to land` (the confirmation then
+reads `Clean N finished worktrees?`); its removal still refuses
+uncommitted files and any commit origin lacks. A branch that will never land is still never removed by
 cleanup, because its commits exist nowhere else, and its reason says how to
 remove it deliberately: `dropped, but its commits are not on <base>: remove
 it with d`, or `its PR was closed unmerged, and its commits are not on

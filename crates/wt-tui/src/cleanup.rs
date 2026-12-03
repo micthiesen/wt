@@ -344,6 +344,9 @@ pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
             .push((host_label(board, host).to_owned(), error.clone()));
     }
     let mut kept: Vec<(KeptGroup, bool, ReviewRow)> = Vec::new();
+    // Whether a target ended with nothing to land, which the title cannot
+    // call landed.
+    let mut ended = false;
     for row in &board.rows {
         // Temporary creation rows have no checkout to review.
         if row.key.starts_with('\0') {
@@ -400,6 +403,7 @@ pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
                 phrases: vec![safe_phrase(row)],
                 details: Vec::new(),
             });
+            ended |= row.git.landed_on.is_none() && row.nothing_to_land;
             targets.push(CleanupTarget {
                 key: row.key.clone(),
                 path: row.path.clone(),
@@ -428,8 +432,9 @@ pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
     } else {
         UiModal::Confirm {
             title: format!(
-                "Clean {} landed worktree{}?",
+                "Clean {} {} worktree{}?",
                 targets.len(),
+                if ended { "finished" } else { "landed" },
                 if targets.len() == 1 { "" } else { "s" }
             ),
             lines,
@@ -630,7 +635,10 @@ fn checkout_holds(row: &BoardRow, landing_required: bool) -> Vec<Hold<'_>> {
         holds.extend(owed);
         return holds;
     }
-    if landing_required && row.git.landed_on.is_none() {
+    // Work that ended with nothing to land has nothing to lose but what it
+    // owes; removal still refuses unpushed commits under its lock.
+    let unproven = landing_required && row.git.landed_on.is_none() && !row.nothing_to_land;
+    if unproven {
         // Removing it is refused while it owes something, so that comes
         // first: the advice to remove it must work when followed.
         holds.extend(owed.clone());
@@ -656,7 +664,7 @@ fn checkout_holds(row: &BoardRow, landing_required: bool) -> Vec<Hold<'_>> {
             needs_human: state == Some(wt_core::WorkState::NeedsHuman),
         });
     }
-    if !(landing_required && row.git.landed_on.is_none()) {
+    if !unproven {
         // The host refuses this removal; say so before it is offered.
         holds.extend(owed);
     }
@@ -721,6 +729,7 @@ fn keep_reason(row: &BoardRow) -> Option<String> {
 fn kept(row: &BoardRow) -> wt_core::cleanup_review::KeptRow<'_> {
     wt_core::cleanup_review::KeptRow {
         landed: row.git.landed_on.is_some(),
+        ended: row.nothing_to_land,
         dropped: row.work.as_ref().is_some_and(|work| {
             work.record
                 .as_ref()
@@ -835,6 +844,9 @@ fn safe_phrase(row: &BoardRow) -> String {
     {
         return "finishes a failed removal".into();
     }
+    if row.git.landed_on.is_none() && row.nothing_to_land {
+        return phrase::NOTHING_TO_LAND.into();
+    }
     phrase::safe(
         row.pr
             .as_ref()
@@ -847,7 +859,7 @@ fn safe_phrase(row: &BoardRow) -> String {
 
 /// Why a row's checkout cannot be removed from the board alone. Shared by the
 /// `c` cleanup menu and the `d` remove menu. Cleanup also needs proof that the
-/// row's own work landed; the remove menu does not, because the host plans
+/// row's own work landed, or that it ended with nothing to land; the remove menu does not, because the host plans
 /// unpushed work itself and returns its hazards for review.
 pub(crate) fn checkout_hold_reason(row: &BoardRow, landing_required: bool) -> Option<String> {
     reason(&checkout_holds(row, landing_required), row)
@@ -940,6 +952,47 @@ mod tests {
         assert_eq!(mark(&down), Some(CleanupMark::Unknown));
         assert_eq!(mark(&fresh), Some(CleanupMark::Unknown));
         assert_eq!(mark(&temporary), None);
+    }
+
+    /// A task that needed no code never lands, and has nothing to lose: once
+    /// it owes nothing it is removed as a landed row is, and while it owes
+    /// something it is listed by what it owes.
+    #[test]
+    fn work_that_ended_with_nothing_to_land_is_cleaned_once_it_owes_nothing() {
+        let mut done = unlanded("done");
+        done.work = status(WorkState::Verified);
+        done.nothing_to_land = true;
+        let mut owing = done.clone();
+        owing.key = "owing".into();
+        owing.slug = "owing".into();
+        owing.owes = vec![OwedView::new(
+            OwedKind::Step,
+            OwedState::Waiting,
+            "confirm prod logs",
+        )];
+        let board = sessions_read(Board {
+            rows: vec![done, owing],
+            ..Default::default()
+        });
+        let UiModal::Confirm {
+            title,
+            lines,
+            action: ConfirmAction::CleanupTargets { targets },
+            ..
+        } = menu(&board)
+        else {
+            panic!("the row that owes nothing is removable");
+        };
+        assert_eq!(title, "Clean 1 finished worktree?");
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.key.as_str())
+                .collect::<Vec<_>>(),
+            ["done"]
+        );
+        assert_eq!(lines[2..4], ["Remove · 1", "  done: nothing to land"]);
+        assert_eq!(lines[5..7], ["Still owed · 1", "  owing: step waiting"]);
     }
 
     #[test]

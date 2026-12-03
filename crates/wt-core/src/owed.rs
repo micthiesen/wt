@@ -635,8 +635,9 @@ impl OwedBlock {
 /// uncommitted changes and no open pull request, as a task that needed no
 /// code does. `own_work` is `None` while that is unknown. Like a landed
 /// row, its one remaining meaning is what it owes, so it has a phase
-/// ([`owed_phase`]). It proves no landing: nothing that decides cleanup or
-/// closes a check reads it.
+/// ([`owed_phase`]), and cleanup removes it once it owes nothing, as removal
+/// finds nothing unpushed. It proves no landing: nothing that closes a check
+/// or fires on a merge reads it.
 pub fn ended_with_nothing_to_land(
     record: Option<&WorkStatusRecord>,
     own_work: Option<bool>,
