@@ -25,7 +25,8 @@ use super::{
 /// One row's owed list, as every surface of the CLI shows it.
 pub(crate) struct RowOwed {
     pub items: Vec<OwedItem>,
-    /// None while the row's own work has not landed.
+    /// None while the row's own work has not landed or ended with nothing
+    /// to land.
     pub phase: Option<OwedPhase>,
     /// Watches that only tell the person: not owed by the row.
     pub tells: usize,
@@ -48,7 +49,8 @@ pub(crate) fn derive(state: &Value, slug: &str, read: RowLanding, now_ms: i64) -
     let due = wt_core::owed::row_due(&wt_store::stored_owed(state), slug, created_at);
     let items = wt_core::owed_items(record.as_ref(), &landing, &watches, &due, now_ms);
     RowOwed {
-        phase: wt_core::owed_phase(&items, landing.base).filter(|_| !read.is_unknown()),
+        phase: wt_core::owed_phase(&items, landing.base || read.ended())
+            .filter(|_| read.ended() || !read.is_unknown()),
         landing: read,
         tells: watches
             .iter()

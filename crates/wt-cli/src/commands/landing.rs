@@ -29,6 +29,10 @@ const GITHUB_WAIT: Duration = Duration::from_secs(8);
 pub(crate) struct RowLanding {
     landing: Landing,
     known: bool,
+    /// Not landed, but the work ended with nothing of its own to land
+    /// (`wt_core::ended_with_nothing_to_land`). Git alone proves it, so it
+    /// stands while the landing is unknown.
+    ended: bool,
 }
 
 impl RowLanding {
@@ -36,6 +40,7 @@ impl RowLanding {
         Self {
             landing,
             known: true,
+            ended: false,
         }
     }
 
@@ -43,7 +48,14 @@ impl RowLanding {
         Self {
             landing,
             known: false,
+            ended: false,
         }
+    }
+
+    /// Whether the work ended with nothing to land: like a landed row, it
+    /// stands by what it owes. It proves no landing.
+    pub(crate) const fn ended(self) -> bool {
+        self.ended
     }
 
     /// Whether the landing could not be established either way.
@@ -321,6 +333,76 @@ where
     S: Future<Output = Option<GithubData>>,
     F: Future<Output = Option<GithubData>>,
 {
+    let candidates: Vec<WorktreeRecord> = local
+        .open
+        .iter()
+        .filter(|row| asserted_over(state, row.target.slug()))
+        .cloned()
+        .collect();
+    let mut result = settle_landings(ctx, state, local, saved, bases, fresh).await;
+    for slug in nothing_to_land(ctx, state, &candidates).await {
+        if let Some(landing) = result
+            .get_mut(&slug)
+            .filter(|landing| !landing.landing.base)
+        {
+            landing.ended = true;
+        }
+    }
+    result
+}
+
+/// Whether the row's status says its work is over, the half of
+/// `wt_core::ended_with_nothing_to_land` that needs no Git read.
+fn asserted_over(state: &Value, slug: &str) -> bool {
+    let record = wt_core::parse_work_status(&state["slugs"][slug]["work"]);
+    wt_core::ended_with_nothing_to_land(record.as_ref(), Some(false))
+}
+
+/// The rows of `rows` whose work ended with nothing of their own to land:
+/// no commits beyond the recorded base and no uncommitted changes. A row
+/// either read fails for is left out.
+async fn nothing_to_land(ctx: &AppContext, state: &Value, rows: &[WorktreeRecord]) -> Vec<String> {
+    let reads = rows.iter().map(|row| async move {
+        let slug = row.target.slug();
+        let base = state["slugs"][slug]["baseBranch"]
+            .as_str()
+            .filter(|base| !base.is_empty())
+            .unwrap_or(&ctx.config.branch.base);
+        let (facts, status) = tokio::join!(
+            wt_ops::worktree_facts::push_facts(
+                ctx,
+                std::path::Path::new(&row.target.path),
+                &row.target.branch,
+                base,
+            ),
+            ctx.repository.status(row, &ctx.cancellation),
+        );
+        let own_work = facts
+            .ahead_of_base
+            .zip(status.ok().map(|status| status.tracked_changes))
+            .map(|(ahead, changes)| ahead > 0 || changes > 0);
+        let record = wt_core::parse_work_status(&state["slugs"][slug]["work"]);
+        wt_core::ended_with_nothing_to_land(record.as_ref(), own_work).then(|| slug.to_owned())
+    });
+    futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+async fn settle_landings<S, F>(
+    ctx: &AppContext,
+    state: &Value,
+    local: LocalLandings,
+    saved: impl FnOnce() -> S,
+    bases: &PublishedBases,
+    fresh: impl FnOnce(Vec<String>) -> F,
+) -> BTreeMap<String, RowLanding>
+where
+    S: Future<Output = Option<GithubData>>,
+    F: Future<Output = Option<GithubData>>,
+{
     let landings = |rows: Vec<WorktreeRecord>, github: Option<GithubData>| async move {
         wt_ops::lifecycle_ops::row_landings(ctx, &rows, state, github.as_ref(), bases).await
     };
@@ -543,6 +625,61 @@ mod tests {
         .await
         .remove("one")
         .unwrap()
+    }
+
+    /// A task that needed no code: asserted verified with nothing of its
+    /// own to land, it has a phase, by Git alone, even while GitHub has not
+    /// answered. A commit of its own takes that away.
+    #[tokio::test]
+    async fn work_that_ended_with_nothing_to_land_has_a_phase_without_github() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let anchor = git(ctx, &["rev-parse", "HEAD"]).await;
+        // Commits of its own are counted from the base as origin has it.
+        git(ctx, &["update-ref", "refs/remotes/origin/main", &anchor]).await;
+        let set = |state: wt_core::WorkState| {
+            let anchor = anchor.clone();
+            ctx.database.call(move |store| {
+                store.set_slug_base("one", Some(("main", Some(&anchor))))?;
+                let record = wt_core::WorkStatusRecord::new(state, "2026-12-03T03:20:00Z");
+                let stored: wt_store::WorkStatusRecord =
+                    serde_json::from_value(serde_json::to_value(&record)?)?;
+                store.set_slug_work_status("one", Some(&stored))?;
+                Ok(store.read_wt_state()?)
+            })
+        };
+        let row = wt_ops::commands::resolve::resolve_named_worktree(ctx, "one")
+            .await
+            .unwrap();
+        let now = crate::commands::watch::clock().now_ms;
+        let read = |state: Value| {
+            let row = row.clone();
+            let fixture = &fixture;
+            async move {
+                let landing = one(fixture, &row, &state, Want::Phases, None, Some(None)).await;
+                (landing, owed::derive(&state, "one", landing, now).phase)
+            }
+        };
+
+        let verified = set(wt_core::WorkState::Verified).await.unwrap();
+        let (landing, phase) = read(verified.clone()).await;
+        assert!(landing.ended());
+        assert_eq!(landing.word(), "unknown");
+        assert_eq!(phase, Some(OwedPhase::Done));
+
+        let ready = set(wt_core::WorkState::Ready).await.unwrap();
+        assert_eq!(read(ready).await.1, None);
+
+        std::fs::write(
+            ctx.cwd.join("work.txt"),
+            "uncommitted
+",
+        )
+        .unwrap();
+        git(ctx, &["add", "work.txt"]).await;
+        assert_eq!(read(verified.clone()).await.1, None);
+        git(ctx, &["commit", "-m", "work of its own"]).await;
+        assert_eq!(read(verified).await.1, None);
     }
 
     #[tokio::test]

@@ -40,7 +40,7 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
                 continue;
             };
             let owed = super::owed::derive(&state, slug, *landing, now_ms);
-            if let Some(hint) = block_hint(slug, owed.phase) {
+            if let Some(hint) = block_hint(slug, owed.phase, landing.ended()) {
                 println!("{hint}");
             }
         }
@@ -48,13 +48,18 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
     Ok(code)
 }
 
-/// What a move of a landed row is told: the board draws every landed row in
-/// its one derived block. `None` for a
-/// row that has not landed.
-fn block_hint(slug: &str, phase: Option<wt_core::OwedPhase>) -> Option<String> {
+/// What a move of a landed row is told: the board draws every landed row,
+/// and every row whose work ended with nothing to land, in its one derived
+/// block. `None` for a row that is neither.
+fn block_hint(slug: &str, phase: Option<wt_core::OwedPhase>, ended: bool) -> Option<String> {
     phase?;
+    let why = if ended {
+        "ended with nothing to land"
+    } else {
+        "has landed"
+    };
     Some(format!(
-        "  {slug} has landed: the board shows it under {}, whatever section it is filed in",
+        "  {slug} {why}: the board shows it under {}, whatever section it is filed in",
         wt_tui::LANDED_TITLE,
     ))
 }
@@ -77,10 +82,10 @@ mod tests {
     #[test]
     fn moving_a_landed_row_says_where_the_board_shows_it() {
         use wt_core::OwedPhase;
-        assert_eq!(block_hint("open", None), None);
+        assert_eq!(block_hint("open", None, false), None);
         for phase in [OwedPhase::Done, OwedPhase::Waiting, OwedPhase::Due] {
             assert_eq!(
-                block_hint("beta", Some(phase)).as_deref(),
+                block_hint("beta", Some(phase), false).as_deref(),
                 Some(
                     "  beta has landed: the board shows it under Landed, whatever section it is filed in"
                 )

@@ -72,8 +72,10 @@ placed by the shallowest of them. A stack member
 whose own work has landed is drawn as a single row and its children as roots,
 so moving a merged head (`l`, `J`/`K`) moves only that row.
 
-Every landed local row is drawn in one derived block, **Landed**, instead of
-its section. The block sits after the manual sections and the Inbox, is
+Every landed local row, and every row whose work ended with nothing to land
+(asserted `verified` or `dropped` with no commits or changes of its own:
+[owed.md](owed.md#the-landed-block)), is drawn in one derived block,
+**Landed**, instead of its section. The block sits after the manual sections and the Inbox, is
 hidden while empty, and folds like a section. Its header counts its rows by where they stand, leaving out a count
 of zero, open or folded; only `N due` is coloured, as its rows' own `due`
 labels are (red once anything is overdue). Folded, the name is on the left

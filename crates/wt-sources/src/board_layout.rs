@@ -44,14 +44,15 @@ fn apply_creation_positions(rows: &mut Vec<usize>, positions: &[(usize, Option<u
 pub const INBOX: &str = "\0inbox";
 
 /// Whether a row is drawn in the Landed block instead of its stored
-/// section: only a local row on the board whose own work has landed, whose
-/// only remaining meaning is what it owes. False before the owed overlay
-/// has prepared the row.
+/// section: only a local row on the board whose own work has landed, or
+/// ended with nothing to land (`wt_core::ended_with_nothing_to_land`), whose
+/// only remaining meaning is what it owes. The owed overlay gives exactly
+/// those rows a block; false before it has prepared the row.
 fn in_landed_block(row: &BoardRow) -> bool {
     row.host.is_none()
         && !row.is_main
         && !row.pending_creation
-        && ((row.git.landed_on.is_some() && row.owed_block.is_some())
+        && (row.owed_block.is_some()
             // A removal deletes the checkout, and the Git facts with it,
             // before the row goes: the record says where it was drawn.
             || row.removal.as_ref().is_some_and(|removal| removal.landed))
@@ -63,7 +64,8 @@ fn in_landed_block(row: &BoardRow) -> bool {
 /// recorded one the time it was seen. Several landings seen in one refresh
 /// share that second time, so the first is what orders them. Without an
 /// event, the newest commit of the branch (nothing is committed after a
-/// landing), else the checkout's creation. None of these changes with what
+/// landing), or for work that ended with nothing to land when that was
+/// asserted, else the checkout's creation. None of these changes with what
 /// the row owes or with a later refresh, so a row keeps its place.
 fn landed_at_ms(board: &Board, row: &BoardRow) -> (u64, u64) {
     let recorded = board.row_history.get(&row.key).and_then(|events| {
@@ -75,9 +77,18 @@ fn landed_at_ms(board: &Board, row: &BoardRow) -> (u64, u64) {
         })
     });
     recorded.unwrap_or_else(|| {
-        let at = row
+        // Work that ended with nothing to land ended when that was asserted;
+        // its newest commit is only the base it started from.
+        let ended = row
             .git
-            .last_commit_ms
+            .landed_on
+            .is_none()
+            .then(|| row.work.as_ref()?.record.as_ref())
+            .flatten()
+            .and_then(|record| wt_core::parse_iso_millis(&record.at))
+            .and_then(|at| u64::try_from(at).ok());
+        let at = ended
+            .or(row.git.last_commit_ms)
             .or(row.git.created_ms)
             .unwrap_or(u64::MAX);
         (at, at)
@@ -775,6 +786,37 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A task that needed no code never lands, but once asserted over it is
+    /// drawn in Landed like work that did (`watch_board` gives it its
+    /// block), ordered by when it was asserted over rather than by the base
+    /// commit it started from.
+    #[test]
+    fn work_that_ended_with_nothing_to_land_is_drawn_in_landed_when_it_ended() {
+        let mut no_code = row("no-code");
+        no_code.owed_phase = Some(wt_core::OwedPhase::Waiting);
+        no_code.owed_block = Some(OwedBlock::Scheduled);
+        // The base commit it was cut from is older than any landing here.
+        no_code.git.last_commit_ms = Some(1_000);
+        no_code.work = Some(wt_tui::WorkPresentation {
+            record: wt_core::parse_work_status(&json!({
+                "state": "verified", "at": "2026-12-03T03:20:00Z", "checks": {},
+            })),
+            ..Default::default()
+        });
+        let mut merged = owing("merged", wt_core::OwedPhase::Done, None);
+        merged.git.last_commit_ms = Some(1_795_000_000_000);
+        let mut board = Board {
+            rows: vec![row("open"), no_code, merged],
+            ..Board::default()
+        };
+        prepare(&mut board, &json!({"slugs": {}}), "main");
+        let landed = layout(&board)
+            .into_iter()
+            .find(|section| section.1 == "Landed")
+            .unwrap();
+        assert_eq!(landed.2, ["merged", "no-code"]);
     }
 
     #[test]

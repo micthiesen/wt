@@ -260,9 +260,14 @@ ENV
   wtfx status landed-unverified ready --risk low \
     --verify-in-staging "sign in with Google on staging, revoke the grant, confirm the reconnect prompt" \
     -m "Sample landed-unverified note.
-OPS:      none
 REVERT:   safe
 IF WRONG: nothing real is behind this row" >/dev/null
+
+  # Work that needed no code: verified with nothing of its own to land,
+  # owing a step. It never lands, yet is drawn in Landed by what it owes.
+  new_wt landed-no-code
+  wtfx status landed-no-code verified -m "Ran the prod switch; nothing to commit" >/dev/null
+  wtfx wake "tomorrow 12:00" --slug landed-no-code -m "Real-user check of the switch" >/dev/null
 
   # --- Every work status, so the dot column shows its whole palette ----
   for s in todo working review needs-testing needs-human ready-low ready-high blocked; do
@@ -279,12 +284,10 @@ IF WRONG: nothing real is behind this row" >/dev/null
     -m "blocked on a 2FA prompt; tried the keychain path and the scripted login" >/dev/null
   wtfx status st-ready-low ready --risk low \
     -m "Sample ready note.
-OPS:      none
 REVERT:   safe
 IF WRONG: nothing real is behind this row" >/dev/null
   wtfx status st-ready-high ready --risk high \
     -m "Sample high-risk note.
-OPS:      none
 REVERT:   no: fixture rows are not revertable, they are fabricated
 IF WRONG: nothing real is behind this row
 UNTESTED: everything, by construction" >/dev/null
@@ -295,7 +298,6 @@ UNTESTED: everything, by construction" >/dev/null
   wtfx status st-blocked ready --risk low \
     --blocked-on "mobile 2.14 shipped and old builds drained" \
     -m "Sample gated note.
-OPS:      none
 REVERT:   safe
 IF WRONG: nothing real is behind this row" >/dev/null
 

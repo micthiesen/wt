@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    Landing, VerifyStage, WorkStatusRecord, check_standings,
+    Landing, VerifyStage, WorkState, WorkStatusRecord, check_standings,
     watch::{self, Condition, LocalClock, RowState, Watch, WatchCondition},
 };
 
@@ -630,8 +630,25 @@ impl OwedBlock {
     }
 }
 
+/// Whether a row's work ended with nothing of its own to land: asserted
+/// `verified` or `dropped` while it has no commits beyond its base, no
+/// uncommitted changes and no open pull request, as a task that needed no
+/// code does. `own_work` is `None` while that is unknown. Like a landed
+/// row, its one remaining meaning is what it owes, so it has a phase
+/// ([`owed_phase`]). It proves no landing: nothing that decides cleanup or
+/// closes a check reads it.
+pub fn ended_with_nothing_to_land(
+    record: Option<&WorkStatusRecord>,
+    own_work: Option<bool>,
+) -> bool {
+    own_work == Some(false)
+        && record
+            .is_some_and(|record| matches!(record.state, WorkState::Verified | WorkState::Dropped))
+}
+
 /// Where a row stands with what it owes. `None` while its own work has not
-/// landed: until then its asserted status says where it stands.
+/// landed (or ended with nothing to land, [`ended_with_nothing_to_land`]):
+/// until then its asserted status says where it stands.
 pub fn owed_phase(items: &[OwedItem], landed: bool) -> Option<OwedPhase> {
     if !landed {
         return None;

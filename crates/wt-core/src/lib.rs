@@ -27,7 +27,8 @@ pub use merge_edges::*;
 pub use other_branches::*;
 pub use owed::{
     OWED_HAZARD, OWED_PER_SLUG_MAX, OwedBlock, OwedItem, OwedKind, OwedPhase, OwedRecord,
-    OwedState, OwedWhen, OwnerLanding, owed_hazards, owed_items, owed_phase, owes_anything,
+    OwedState, OwedWhen, OwnerLanding, ended_with_nothing_to_land, owed_hazards, owed_items,
+    owed_phase, owes_anything,
 };
 pub use session_state::SessionState;
 pub use stack_layout::*;

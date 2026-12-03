@@ -196,6 +196,15 @@ pause, `stack.parent_merged` and `wt restack` keep reading the full chain.
 
 Sections are asserted by people and agents. Landed rows are the exception:
 the board draws every landed local row in **one** derived block, **Landed** ([tui.md](tui.md)), in landing order.
+So is a row whose work **ended with nothing to land**: asserted
+`verified` or `dropped` with no commits beyond its base, no uncommitted
+changes and no open pull request, as a task that needed no code does
+(`wt_core::ended_with_nothing_to_land`). It has a phase like a landed row,
+on the board and in `owed_phase` (Git alone proves it, so a landing GitHub
+left unknown does not hide it), and is ordered by when that was asserted.
+It proves no landing: `landing` still reads `not_landed` or `unknown`, and
+nothing that decides cleanup or closes a check reads it, so once it owes
+nothing it is removed by hand (`d`), as dropped work is.
 The board has no block per stage: each row in Landed carries a label saying
 what it waits for next. A row being removed stays in the block, labelled
 `removing` in place of what it waited for, and the header stops counting it

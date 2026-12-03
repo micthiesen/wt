@@ -1413,7 +1413,8 @@ pub struct BoardRow {
     #[serde(default)]
     pub owes: Vec<OwedView>,
     /// Where a landed row stands with what it owes; `None` until its own
-    /// work has landed.
+    /// work has landed or ended with nothing to land
+    /// (`wt_core::ended_with_nothing_to_land`).
     #[serde(default)]
     pub owed_phase: Option<wt_core::OwedPhase>,
     /// What a landed row is waiting on, as `wt_core::OwedBlock::of_row`

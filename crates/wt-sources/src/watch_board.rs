@@ -133,7 +133,22 @@ fn attach(
             &wt_core::owed::row_due(&due_steps, &row.slug, created_at),
             clock.now_ms,
         );
-        row.owed_phase = wt_core::owed_phase(&items, landing.base);
+        // A task that needed no code is over once asserted so, with nothing
+        // of its own to land.
+        let own_work = row
+            .git
+            .base_ahead
+            .zip(row.git.tracked_changes)
+            .map(|(ahead, changes)| {
+                ahead > 0
+                    || changes > 0
+                    || row
+                        .pr
+                        .as_ref()
+                        .is_some_and(|pr| pr.state.as_deref() == Some("OPEN"))
+            });
+        let over = landing.base || wt_core::ended_with_nothing_to_land(record.as_ref(), own_work);
+        row.owed_phase = wt_core::owed_phase(&items, over);
         row.owed_block = row
             .owed_phase
             .map(|phase| wt_core::OwedBlock::of_row(phase, &items));
@@ -739,6 +754,60 @@ mod tests {
         let (board, _) = prepared_state(vec![remote], state(false, true), true);
         assert!(board.rows[0].owes.is_empty());
         assert_eq!(board.rows[0].owed_phase, None);
+    }
+
+    /// A task that needed no code: once asserted verified or dropped with
+    /// nothing of its own to land, it stands by what it owes as a landed row
+    /// does. Commits, uncommitted changes, an open pull request, another
+    /// state or facts not read yet keep it where its status says.
+    #[test]
+    fn work_that_ended_with_nothing_to_land_stands_by_what_it_owes() {
+        use wt_core::OwedPhase;
+        let clean = || {
+            let mut row = row("one");
+            row.git.base_ahead = Some(0);
+            row.git.tracked_changes = Some(0);
+            row
+        };
+        let state = |work: &str, owes: bool| {
+            json!({
+                "slugs": { "one": {
+                    "createdAt": CREATED,
+                    "work": { "state": work, "at": "2026-11-24T11:00:00Z", "checks": {} },
+                } },
+                "owed": if owes { json!([{
+                    "id": "93co6q", "slug": "one", "incarnation": CREATED, "by": "one",
+                    "what": "confirm prod logs", "whenText": "in production", "dueAtMs": NOON,
+                }]) } else { json!([]) },
+            })
+        };
+        let phase = |row: BoardRow, work: &str, owes: bool| {
+            let (board, _) = prepared_state(vec![row], state(work, owes), true);
+            (board.rows[0].owed_phase, board.rows[0].owed_block)
+        };
+        assert_eq!(
+            phase(clean(), "verified", true),
+            (Some(OwedPhase::Due), Some(wt_core::OwedBlock::Due))
+        );
+        assert_eq!(
+            phase(clean(), "dropped", false),
+            (Some(OwedPhase::Done), Some(wt_core::OwedBlock::Done))
+        );
+        let mut committed = clean();
+        committed.git.base_ahead = Some(1);
+        let mut dirty = clean();
+        dirty.git.tracked_changes = Some(2);
+        let mut open = clean();
+        open.pr = Some(wt_tui::PrPresentation {
+            state: Some("OPEN".into()),
+            ..Default::default()
+        });
+        let mut unread = clean();
+        unread.git.base_ahead = None;
+        for row in [committed, dirty, open, unread] {
+            assert_eq!(phase(row, "verified", true), (None, None));
+        }
+        assert_eq!(phase(clean(), "ready", true), (None, None));
     }
 
     #[test]
