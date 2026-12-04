@@ -1019,10 +1019,11 @@ impl Store {
                 })
                 .cloned()
                 .collect();
+            let sessions_reaped = crate::sessions::reap(state, live_slugs);
             let changed = slugs.keys().any(|slug| !live_slugs.contains(slug))
                 || next_edges.len() != edges.len();
             if !changed {
-                return Ok((false, false));
+                return Ok((sessions_reaped, sessions_reaped));
             }
             for gone in slugs.keys().filter(|slug| !live_slugs.contains(*slug)) {
                 release_followers(state, gone);

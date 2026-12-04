@@ -9,6 +9,7 @@ mod maintenance;
 mod migrations;
 mod mutations;
 mod owed;
+mod sessions;
 mod stamps;
 mod store;
 mod titles;
@@ -32,6 +33,9 @@ pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,
     RemovedChecksClosed, WakeCompletion, kept_checks_lost, removed_due_untold, removed_landing,
     removed_owed_items, stored_owed,
+};
+pub use sessions::{
+    ConversationSwap, SLOT_SLUGS, SlotConversation, TargetSessions, conversation_key,
 };
 pub use stamps::{stored_pending_stamp, stored_stamp};
 pub use store::{Store, StoreError};
