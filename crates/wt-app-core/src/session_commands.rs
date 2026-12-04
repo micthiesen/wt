@@ -691,7 +691,8 @@ pub(super) fn send_lock_key(harness: HarnessId, tmux_name: &str) -> Option<Strin
     match harness {
         HarnessId::Codex => Some(wt_harness::locks::codex_send_lock_key(tmux_name)),
         HarnessId::Pi => Some(wt_harness::locks::pi_send_lock_key(tmux_name)),
-        HarnessId::Claude | HarnessId::Opencode => None,
+        HarnessId::Opencode => Some(wt_harness::locks::opencode_send_lock_key(tmux_name)),
+        HarnessId::Claude => None,
     }
 }
 

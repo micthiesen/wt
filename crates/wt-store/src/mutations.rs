@@ -445,8 +445,9 @@ impl Store {
 
     pub fn clear_slug_state(&mut self, slug: &str) -> Result<bool, StoreError> {
         self.mutate_wt_state(|state| {
+            let sessions = crate::sessions::clear(state, slug);
             if state["slugs"].get(slug).is_none() {
-                return Ok((false, false));
+                return Ok((sessions, sessions));
             }
             release_followers(state, slug);
             object_mut(state, "slugs").remove(slug);

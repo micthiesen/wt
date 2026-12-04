@@ -885,7 +885,7 @@ armed or the unconfirmed attempt expires.
 | `F10` / `F11` / `F12` | Enter shell / diff / agent session |
 | `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
 | `C` | Close idle agent sessions, without a confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
-| `Shift+F12` | Start a new agent session: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
+| `Shift+F12` | Enter one harness's session on the row, starting it when it is not running, and make it the row's harness: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
 | `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `d` closes gracefully and `k` kills the highlighted other session, else the row's own; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
 | `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
 | `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server, `l` dev logs, `c` custom prompt, and configured actions |
@@ -1074,7 +1074,8 @@ slot's. A configured `harness.wt_session` still selects the `wt` special slot.
 slot on a new conversation; `r` returns it to the conversation it held before
 (one level: a second `r` swaps back). A Claude Code slot keeps the new
 conversation across restarts and F12. Codex, OpenCode and Pi start without
-resuming, and their `r` resumes the conversation that was live at `n`. A
+resuming, and their `r` resumes the conversation that was live at `n`
+(with none live then, there is nothing to go back to and `r` changes nothing). A
 message sent during the swap waits for it and reaches the new process. A slot
 started, replaced or ended since the palette was drawn is left alone, and the
 notice says so.

@@ -41,8 +41,8 @@ pub struct SlotConversation {
     /// The generation a back step returns to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<u32>,
-    /// The highest generation ever used, so a fresh start after a back
-    /// step never reuses a conversation.
+    /// How many fresh starts the slot has had, so a fresh start after a
+    /// back step never reuses a conversation.
     pub highest: u32,
     /// The conversation a back step resumes, for harnesses whose ids wt
     /// does not derive.
@@ -106,7 +106,7 @@ impl Store {
         })
     }
 
-    /// Move a slot to a new conversation: the next unused generation, with
+    /// Move a slot to a new conversation: a generation it never used, with
     /// the current one (and `current_id`, when the harness names it) kept
     /// to go back to.
     pub fn start_fresh_conversation(
@@ -115,12 +115,14 @@ impl Store {
         key: &str,
         current_id: Option<&str>,
     ) -> Result<ConversationSwap, StoreError> {
+        let repository = self.identity().id.clone();
         self.mutate_wt_state(|state| {
             let mut entry = read_all(state).remove(slug).unwrap_or_default();
             let before = entry.conversations.get(key).cloned().unwrap_or_default();
-            let highest = before.highest.max(before.generation) + 1;
+            let taken = [before.generation, before.previous.unwrap_or_default()];
+            let (generation, highest) = fresh_generation(&repository, before.highest, &taken);
             let after = SlotConversation {
-                generation: highest,
+                generation,
                 previous: Some(before.generation),
                 highest,
                 previous_id: current_id.map(str::to_owned),
@@ -134,12 +136,15 @@ impl Store {
     /// Return a slot to the conversation it held before its last fresh
     /// start; the one it leaves becomes the one to go back to, so a second
     /// back step undoes the first. `None` when there is nothing to go back
-    /// to, and then nothing is written.
+    /// to, and then nothing is written. `by_id` is for harnesses whose
+    /// conversations wt does not derive: there is nothing to go back to
+    /// unless the previous one's id was recorded.
     pub fn back_conversation(
         &mut self,
         slug: &str,
         key: &str,
         current_id: Option<&str>,
+        by_id: bool,
     ) -> Result<Option<ConversationSwap>, StoreError> {
         self.mutate_wt_state(|state| {
             let mut entry = read_all(state).remove(slug).unwrap_or_default();
@@ -149,10 +154,13 @@ impl Store {
             let Some(previous) = before.previous else {
                 return Ok((None, false));
             };
+            if by_id && before.previous_id.is_none() {
+                return Ok((None, false));
+            }
             let after = SlotConversation {
                 generation: previous,
                 previous: Some(before.generation),
-                highest: before.highest.max(before.generation),
+                highest: before.highest,
                 previous_id: current_id.map(str::to_owned),
             };
             entry.conversations.insert(key.to_owned(), after.clone());
@@ -160,6 +168,37 @@ impl Store {
             Ok((Some(ConversationSwap { before, after }), true))
         })
     }
+}
+
+/// The generation of a slot's next fresh start and the count it is
+/// numbered from. The `wt` and `dotfiles` slots are one checkout for every
+/// repository whose configuration names it, each repository with its own
+/// state, and a generation names a conversation id. Folding the repository
+/// into the number keeps one repository's fresh start off another's
+/// conversation. 0 is never returned: it is the id wt always used.
+fn fresh_generation(repository: &str, count: u32, taken: &[u32]) -> (u32, u32) {
+    let mut count = count;
+    loop {
+        count = count.wrapping_add(1);
+        // FNV-1a: stable across builds, unlike the standard library's hasher.
+        let mut hash: u32 = 0x811c_9dc5;
+        for byte in repository.bytes().chain([0]).chain(count.to_le_bytes()) {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        if hash != 0 && !taken.contains(&hash) {
+            return (hash, count);
+        }
+    }
+}
+
+/// Forget a slug's choices; a worktree created again under it starts on
+/// the primary harness and its slots' first conversations.
+pub(crate) fn clear(state: &mut Value, slug: &str) -> bool {
+    state
+        .get_mut(SESSIONS)
+        .and_then(Value::as_object_mut)
+        .is_some_and(|sessions| sessions.remove(slug).is_some())
 }
 
 /// Drop the entries of targets that are neither live worktrees nor slots.
@@ -192,7 +231,7 @@ mod tests {
         assert!(store.read_target_sessions().unwrap().is_empty());
         assert!(
             store
-                .back_conversation("one", "claude", None)
+                .back_conversation("one", "claude", None, false)
                 .unwrap()
                 .is_none()
         );
@@ -209,23 +248,26 @@ mod tests {
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
         assert_eq!(fresh.before.generation, 0);
-        assert_eq!(fresh.after.generation, 1);
+        let first = fresh.after.generation;
+        assert_ne!(first, 0);
         let back = store
-            .back_conversation("one", "claude", None)
+            .back_conversation("one", "claude", None, false)
             .unwrap()
             .unwrap();
         assert_eq!(back.after.generation, 0);
-        assert_eq!(back.after.previous, Some(1));
+        assert_eq!(back.after.previous, Some(first));
         let again = store
-            .back_conversation("one", "claude", None)
+            .back_conversation("one", "claude", None, false)
             .unwrap()
             .unwrap();
-        assert_eq!(again.after.generation, 1);
-        store.back_conversation("one", "claude", None).unwrap();
+        assert_eq!(again.after.generation, first);
+        store
+            .back_conversation("one", "claude", None, false)
+            .unwrap();
         let next = store
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
-        assert_eq!(next.after.generation, 2);
+        assert!(![0, first].contains(&next.after.generation));
         assert_eq!(next.after.previous, Some(0));
         // Another slot of the same target is untouched.
         assert!(
@@ -235,6 +277,61 @@ mod tests {
         );
     }
 
+    /// Two repositories sharing the `wt` checkout each keep their own
+    /// state; their fresh starts must not name the same conversation.
+    #[test]
+    fn repositories_sharing_a_slot_never_share_a_fresh_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mut a = Store::open(&path, crate::RepositoryIdentity::new("a", "/a")).unwrap();
+        let mut b = Store::open(&path, crate::RepositoryIdentity::new("b", "/b")).unwrap();
+        let mut seen = BTreeSet::new();
+        for _ in 0..3 {
+            for store in [&mut a, &mut b] {
+                let fresh = store
+                    .start_fresh_conversation("wt", "claude", None)
+                    .unwrap();
+                assert!(seen.insert(fresh.after.generation), "{seen:?}");
+            }
+        }
+        assert!(!seen.contains(&0));
+    }
+
+    /// A harness whose ids wt does not derive has nothing to go back to
+    /// after a fresh start that recorded no id; nothing is written.
+    #[test]
+    fn back_by_id_needs_the_recorded_id() {
+        let (_dir, mut store) = store();
+        store
+            .start_fresh_conversation("one", "codex", None)
+            .unwrap();
+        let before = store.read_target_sessions().unwrap();
+        assert!(
+            store
+                .back_conversation("one", "codex", None, true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.read_target_sessions().unwrap(), before);
+        assert!(
+            store
+                .back_conversation("one", "codex", None, false)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_recreated_worktree_starts_with_no_session_choices() {
+        let (_dir, mut store) = store();
+        store.set_target_harness("one", "codex").unwrap();
+        store
+            .start_fresh_conversation("one", "claude", None)
+            .unwrap();
+        store.clear_slug_state("one").unwrap();
+        assert!(!store.read_target_sessions().unwrap().contains_key("one"));
+    }
+
     #[test]
     fn back_swaps_the_recorded_conversation_ids() {
         let (_dir, mut store) = store();
@@ -242,7 +339,7 @@ mod tests {
             .start_fresh_conversation("one", "codex", Some("old"))
             .unwrap();
         let back = store
-            .back_conversation("one", "codex", Some("new"))
+            .back_conversation("one", "codex", Some("new"), true)
             .unwrap()
             .unwrap();
         assert_eq!(back.before.previous_id.as_deref(), Some("old"));
@@ -261,7 +358,7 @@ mod tests {
         store.set_target_harness("wt", "claude").unwrap();
         let all = store.read_target_sessions().unwrap();
         assert_eq!(all["one"].harness.as_deref(), Some("codex"));
-        assert_eq!(all["one"].conversations["claude"].generation, 1);
+        assert_ne!(all["one"].conversations["claude"].generation, 0);
         store
             .reap_wt_state(&BTreeSet::from(["one".to_owned()]))
             .unwrap();

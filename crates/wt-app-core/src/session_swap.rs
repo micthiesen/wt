@@ -57,8 +57,11 @@ pub async fn swap_conversation(
         .get(&key)
         .cloned()
         .unwrap_or_default();
-    if swap == ConversationSwap::Back && stored.previous.is_none() && stored.previous_id.is_none() {
-        bail!("there is no earlier conversation to go back to");
+    // Only Claude's ids are derived from the generation; the others go
+    // back to the id recorded at the fresh start.
+    let by_id = selection.harness != HarnessId::Claude;
+    if swap == ConversationSwap::Back && !can_go_back(&stored, by_id) {
+        bail!("{NOTHING_TO_GO_BACK_TO}");
     }
     let app = AppHarness::new(context);
     let name = session_name(&agent, selection.harness);
@@ -77,6 +80,31 @@ pub async fn swap_conversation(
                 tmux_id: live.id.clone(),
                 created_at: live.created_at,
             });
+        // Read again under the slot's locks, before anything is ended: a swap
+        // another request made meanwhile moved the slot off what was seen.
+        let validate = {
+            let (database, slug, key) = (context.database.clone(), slug.clone(), key.clone());
+            let generation = current.generation;
+            async move {
+                let now = database
+                    .call(move |store| Ok(store.read_target_sessions()?))
+                    .await
+                    .map_err(|error| format!("read the slot's conversation: {error:#}"))?
+                    .remove(&slug)
+                    .and_then(|entry| entry.conversations.get(&key).cloned())
+                    .unwrap_or_default();
+                if now.generation != generation {
+                    return Err(
+                        "the slot moved to another conversation meanwhile; nothing was changed"
+                            .to_owned(),
+                    );
+                }
+                if swap == ConversationSwap::Back && !can_go_back(&now, false) {
+                    return Err(NOTHING_TO_GO_BACK_TO.to_owned());
+                }
+                Ok(())
+            }
+        };
         let commit = {
             let current = current.clone();
             let database = context.database.clone();
@@ -88,12 +116,14 @@ pub async fn swap_conversation(
                             ConversationSwap::Fresh => {
                                 Some(store.start_fresh_conversation(&slug, &key, None)?)
                             }
-                            ConversationSwap::Back => store.back_conversation(&slug, &key, None)?,
+                            ConversationSwap::Back => {
+                                store.back_conversation(&slug, &key, None, false)?
+                            }
                         })
                     })
                     .await
                     .map_err(|error| format!("record the slot's conversation: {error:#}"))?
-                    .ok_or("there is no earlier conversation to go back to")?;
+                    .ok_or(NOTHING_TO_GO_BACK_TO)?;
                 Ok(wt_harness::ClaudeSessionTarget {
                     generation: moved.after.generation,
                     ..current
@@ -102,7 +132,13 @@ pub async fn swap_conversation(
         };
         match app
             .claude_sessions
-            .replace_conversation(&current, witness.as_ref(), commit, &context.cancellation)
+            .replace_conversation(
+                &current,
+                witness.as_ref(),
+                validate,
+                commit,
+                &context.cancellation,
+            )
             .await
             .context("replace the Claude Code conversation")?
         {
@@ -126,6 +162,18 @@ pub async fn swap_conversation(
             ),
             None => None,
         };
+        if swap == ConversationSwap::Back {
+            let now = context
+                .database
+                .call(move |store| Ok(store.read_target_sessions()?))
+                .await?
+                .remove(&slug)
+                .and_then(|entry| entry.conversations.get(&key).cloned())
+                .unwrap_or_default();
+            if !can_go_back(&now, true) {
+                bail!("{NOTHING_TO_GO_BACK_TO}");
+            }
+        }
         let sessions = app.session_inventory(context).await?;
         let live = sessions.iter().find(|session| session.name == name);
         let current_id = match (live, &selection.live_slot) {
@@ -159,13 +207,13 @@ pub async fn swap_conversation(
                             current_id.as_deref(),
                         )?),
                         ConversationSwap::Back => {
-                            store.back_conversation(&slug, &key, current_id.as_deref())?
+                            store.back_conversation(&slug, &key, current_id.as_deref(), true)?
                         }
                     })
                 }
             })
             .await?
-            .context("there is no earlier conversation to go back to")?;
+            .context(NOTHING_TO_GO_BACK_TO)?;
         let resume = match swap {
             ConversationSwap::Fresh => None,
             ConversationSwap::Back => Some(
@@ -197,6 +245,15 @@ pub async fn swap_conversation(
         ConversationSwap::Fresh => format!("Started a fresh {label} conversation"),
         ConversationSwap::Back => format!("Resumed the earlier {label} conversation"),
     })
+}
+
+const NOTHING_TO_GO_BACK_TO: &str = "there is no earlier conversation to go back to";
+
+/// Whether a slot has a conversation to go back to. `by_id`: the harness
+/// resumes by the id recorded at the fresh start (all but Claude Code),
+/// which a fresh start of a slot that was not running did not record.
+fn can_go_back(stored: &wt_store::SlotConversation, by_id: bool) -> bool {
+    stored.previous.is_some() && (!by_id || stored.previous_id.is_some())
 }
 
 /// Wait for a gracefully closed slot to leave tmux; a harness that does not
@@ -262,4 +319,30 @@ pub async fn set_session_harness(
         agent.slug,
         wt_tui::harness_label(harness)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `n` on a Codex slot that was not running records no id; `r` must
+    /// then refuse before it closes anything, while Claude Code, whose ids
+    /// are derived, can go back.
+    #[test]
+    fn back_needs_a_recorded_id_for_harnesses_wt_does_not_derive() {
+        let fresh_while_stopped = wt_store::SlotConversation {
+            generation: 7,
+            previous: Some(0),
+            highest: 1,
+            previous_id: None,
+        };
+        assert!(!can_go_back(&fresh_while_stopped, true));
+        assert!(can_go_back(&fresh_while_stopped, false));
+        let recorded = wt_store::SlotConversation {
+            previous_id: Some("thread".into()),
+            ..fresh_while_stopped
+        };
+        assert!(can_go_back(&recorded, true));
+        assert!(!can_go_back(&wt_store::SlotConversation::default(), false));
+    }
 }

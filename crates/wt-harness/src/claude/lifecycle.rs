@@ -320,35 +320,38 @@ impl ClaudeSessionManager {
         self.ensure_slot_locked(target, cancel).await
     }
 
-    /// Move a slot to another conversation of its own: end the live process
-    /// (`witness` names the one the request saw; `None` means none was
-    /// live), wait for it to leave Claude's registry, `commit` the new
-    /// generation, and start the target it returns as [`Self::ensure_slot`]
-    /// does. The
-    /// slot's session lock and send lock are held throughout, so a message
-    /// reaches either the old process or the new one, never neither. Nothing
-    /// is changed when the witness no longer matches.
-    pub async fn replace_conversation<F>(
+    /// Move a slot to another conversation of its own. Under the slot's
+    /// locks: check the live process is the one the request saw (`witness`;
+    /// `None` means none was live), run `validate`, end the process and wait
+    /// for it to leave Claude's registry, `commit` the new generation, and
+    /// start the target `commit` returns as [`Self::ensure_slot`] does. A
+    /// refused witness or a failed `validate` changes nothing. The send lock
+    /// is taken before the session lock, the order a delivery takes them, and
+    /// both are held throughout, so a message reaches either the old process
+    /// or the new one, never neither.
+    pub async fn replace_conversation<V, C>(
         &self,
         current: &ClaudeSessionTarget,
         witness: Option<&crate::LiveWitness>,
-        commit: F,
+        validate: V,
+        commit: C,
         cancel: &CancellationToken,
     ) -> Result<crate::ReplaceOutcome, ClaudeSessionManagerError>
     where
-        F: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
+        V: std::future::Future<Output = Result<(), String>>,
+        C: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
     {
-        let _guard = SessionLock::acquire(
-            &self.paths.lock_dir,
-            &self.lock_key(current),
-            Duration::from_secs(120),
-            cancel,
-        )
-        .await?;
         let name = self.tmux_name(current);
         let _sending = SessionLock::acquire(
             &self.paths.lock_dir,
             &crate::locks::claude_send_lock_key(&name),
+            Duration::from_secs(120),
+            cancel,
+        )
+        .await?;
+        let _guard = SessionLock::acquire(
+            &self.paths.lock_dir,
+            &self.lock_key(current),
             Duration::from_secs(120),
             cancel,
         )
@@ -370,6 +373,7 @@ impl ClaudeSessionManager {
                 )));
             }
         }
+        validate.await.map_err(|why| operation("replace", why))?;
         if let Some(live) = live {
             self.refuse_foreign_slot("replace", current, cancel).await?;
             self.tmux.kill_session_id(&live.id, cancel).await?;
@@ -1830,7 +1834,7 @@ printf '{"pid":%s,"sessionId":"%s","cwd":"%s","name":"%s","status":"idle","start
 exec /bin/sleep 30
 "##,
         );
-        let (manager, tmux, _paths) = fixture_manager(tmp.path());
+        let (manager, tmux, paths) = fixture_manager(tmp.path());
         let manager = manager
             .with_start_timeout(Duration::from_secs(3))
             .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
@@ -1881,6 +1885,7 @@ exec /bin/sleep 30
                         tmux_id: "$999".into(),
                         created_at: seen.created_at,
                     }),
+                    async { Ok(()) },
                     async {
                         committed.store(true, std::sync::atomic::Ordering::SeqCst);
                         Ok(fresh.clone())
@@ -1896,13 +1901,63 @@ exec /bin/sleep 30
             assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
             assert_eq!(witness(tmux.clone()).await, seen);
 
+            // A swap refused before the process is ended (nothing to go back
+            // to, say) leaves the slot running and records nothing.
+            let refused = manager
+                .replace_conversation(
+                    &first,
+                    Some(&seen),
+                    async { Err("there is no earlier conversation to go back to".to_owned()) },
+                    async {
+                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(fresh.clone())
+                    },
+                    &cancel,
+                )
+                .await;
+            assert!(refused.is_err());
+            assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(witness(tmux.clone()).await, seen);
+
             let swap = manager.replace_conversation(
                 &first,
                 Some(&seen),
+                async { Ok(()) },
                 async { Ok(fresh.clone()) },
                 &cancel,
             );
+            // A delivery takes the send lock, then the session lock. One that
+            // holds the send lock as the swap begins must still get the
+            // session lock, so the swap waits for it rather than deadlocking.
+            let sending = SessionLock::acquire(
+                &paths.lock_dir,
+                &crate::locks::claude_send_lock_key("repo-test"),
+                Duration::from_secs(1),
+                &cancel,
+            )
+            .await
+            .unwrap();
             let message = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let session = SessionLock::acquire_within(
+                    &paths.lock_dir,
+                    &manager.lock_key(&first),
+                    Duration::from_secs(2),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+                assert!(
+                    session.is_some(),
+                    "the swap took the session lock before the send lock"
+                );
+                drop(session);
+                // That delivery reaches the process the swap has not ended yet.
+                let (old, _) = manager.ensure(&first, &cancel).await.unwrap();
+                assert_eq!(old.session_id, claude_session_id(&cwd, None));
+                drop(sending);
+                // A later sender that read the old generation waits for the
+                // swap and reaches the new process.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 manager.ensure(&first, &cancel).await
             };
@@ -1914,7 +1969,13 @@ exec /bin/sleep 30
 
             let seen = witness(tmux.clone()).await;
             let back = manager
-                .replace_conversation(&fresh, Some(&seen), async { Ok(first.clone()) }, &cancel)
+                .replace_conversation(
+                    &fresh,
+                    Some(&seen),
+                    async { Ok(()) },
+                    async { Ok(first.clone()) },
+                    &cancel,
+                )
                 .await
                 .unwrap();
             assert_eq!(back, crate::ReplaceOutcome::Replaced);

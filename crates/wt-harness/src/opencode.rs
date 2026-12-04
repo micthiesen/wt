@@ -745,7 +745,10 @@ impl OpenCodeHarness {
             ));
         };
         let _lock = FileLock::acquire_async(
-            &self.paths.lock_dir.join(format!("__inject__{name}.lock")),
+            &self.paths.lock_dir.join(format!(
+                "{}.lock",
+                crate::locks::opencode_send_lock_key(&name)
+            )),
             cancellation,
         )
         .await?;

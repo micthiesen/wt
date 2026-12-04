@@ -23,6 +23,11 @@ pub fn codex_send_lock_key(tmux_name: &str) -> String {
     format!("__codex_send__{tmux_name}")
 }
 
+/// Held by an OpenCode send across its cold start and injection.
+pub fn opencode_send_lock_key(tmux_name: &str) -> String {
+    format!("__inject__{tmux_name}")
+}
+
 /// Held by a Pi send from its cold start until Pi accepted the message.
 pub fn pi_send_lock_key(tmux_name: &str) -> String {
     format!("__pi_send__{tmux_name}")
