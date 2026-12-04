@@ -273,11 +273,8 @@ pub async fn execute(
         .await;
     }
     if let UiAction::EnterHarness { key, harness } = action {
+        // Every harness, Claude included, opens its own slot on the row.
         let (prepared, navigation) = match (remote, harness) {
-            (None, wt_core::HarnessId::Claude) => local_entry(
-                wt_app_core::harness::enter_selected_session(context, &new_claude_selection(key))
-                    .await?,
-            ),
             (None, harness) => local_entry(
                 wt_app_core::harness::enter_session(
                     context,
@@ -289,13 +286,7 @@ pub async fn execute(
             ),
             (Some(remote), harness) => {
                 let client = remote.session_client().await?;
-                let prepared = if harness == wt_core::HarnessId::Claude {
-                    client.interactive_selected_session(&serde_json::to_string(
-                        &new_claude_selection(key),
-                    )?)
-                } else {
-                    client.interactive_session(&key, "harness", Some(harness.as_str()))
-                };
+                let prepared = client.interactive_session(&key, "harness", Some(harness.as_str()));
                 let prepared = wt_app_core::harness::PreparedSession {
                     program: prepared.program,
                     args: prepared.args,
@@ -786,21 +777,6 @@ mod selected_tests {
         assert_eq!(super::remote_row_key(&row, "other"), None);
         let local = wt_tui::SelectedRow { host: None, ..row };
         assert_eq!(super::remote_row_key(&local, "builder"), None);
-    }
-}
-
-/// A fresh Claude session; the host picks the next automatic name.
-fn new_claude_selection(key: String) -> wt_tui::SessionSelection {
-    wt_tui::SessionSelection {
-        key: Some(key),
-        target: SessionTarget::Harness,
-        harness: wt_core::HarnessId::Claude,
-        session_id: None,
-        live_slot: None,
-        managed_name: None,
-        mode: wt_tui::SessionMode::New,
-        live: false,
-        seen_live: None,
     }
 }
 

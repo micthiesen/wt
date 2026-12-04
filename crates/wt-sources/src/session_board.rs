@@ -57,11 +57,43 @@ pub fn overlay(
                 discovery_updates.borrow_and_update().clone(),
                 activity_updates.borrow_and_update().clone(),
                 &app.slot_agents(),
+                app.harness_config(),
             );
             publisher.publish_if_changed(prepared);
         }
     });
     source
+}
+
+/// The harness `F12` and the session palette use on a target, decided as
+/// the host decides it (`wt_app_core::harness::entry_harness`) from what
+/// this board shows.
+fn entry_harness(
+    board: &Board,
+    config: &wt_config::HarnessConfig,
+    agent: &AgentTarget,
+    entries: &[wt_tui::SessionMenuEntry],
+) -> HarnessId {
+    let visible = &board.display.harnesses;
+    let primary = board
+        .display
+        .primary
+        .filter(|id| visible.contains(id))
+        .or_else(|| visible.first().copied())
+        .unwrap_or(HarnessId::Claude);
+    let mut live = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.slot && entry.is_live) {
+        if !live.contains(&entry.selection.harness) {
+            live.push(entry.selection.harness);
+        }
+    }
+    wt_app_core::harness::entry_harness(
+        wt_app_core::harness::pinned_harness(config, &agent.slug, agent.kind),
+        agent.sticky_harness(&config.hidden),
+        primary,
+        &live,
+    )
+    .0
 }
 
 fn compose(
@@ -71,6 +103,7 @@ fn compose(
     discoveries: SourceSnapshot<SessionDiscoveries>,
     activity: SourceSnapshot<SessionActivitySnapshot>,
     slots: &[(SessionTarget, AgentTarget)],
+    harness_config: &wt_config::HarnessConfig,
 ) -> SourceSnapshot<Board> {
     let Some(prepared) = source.data() else {
         // This compose reports nothing, so every tracked failure has cleared.
@@ -279,6 +312,7 @@ fn compose(
     // tmux state never reads as "nothing is running": a row without an entry
     // is one whose sessions have not been read, and its menus say so.
     board.session_menus.clear();
+    board.session_harness.clear();
     board.terminals.clear();
     if inventory_ok && let Some(inventory) = inventory.data() {
         let live = inventory.live_sessions();
@@ -291,6 +325,7 @@ fn compose(
             .filter(|row| row.host.is_none() && !row.is_main)
         {
             let agent = AgentTarget {
+                sessions: inventory.stored.get(&row.slug).cloned().unwrap_or_default(),
                 slug: row.slug.clone(),
                 kind: AgentTargetKind::Worktree,
                 branch: Some(row.branch.clone()),
@@ -298,28 +333,36 @@ fn compose(
                 managed_name: None,
                 remote: false,
             };
-            board.session_menus.insert(
-                wt_tui::session_menu_key(Some(&row.key), SessionTarget::Harness),
-                wt_app_core::harness::picker_entries(
-                    &visible,
-                    &agent,
-                    Some(row.key.clone()),
-                    SessionTarget::Harness,
-                    discovered,
-                    &live,
-                ),
+            let entries = wt_app_core::harness::picker_entries(
+                &visible,
+                &agent,
+                Some(row.key.clone()),
+                SessionTarget::Harness,
+                discovered,
+                &live,
             );
+            let menu_key = wt_tui::session_menu_key(Some(&row.key), SessionTarget::Harness);
+            let harness = entry_harness(&board, harness_config, &agent, &entries);
+            board.session_harness.insert(menu_key.clone(), harness);
+            board.session_menus.insert(menu_key, entries);
             board
                 .terminals
                 .insert(row.key.clone(), terminal_slots(inventory, &row.slug));
         }
         for (target, agent) in slots {
-            board.session_menus.insert(
-                wt_tui::session_menu_key(None, *target),
-                wt_app_core::harness::picker_entries(
-                    &visible, agent, None, *target, discovered, &live,
-                ),
+            let mut agent = agent.clone();
+            agent.sessions = inventory
+                .stored
+                .get(&agent.slug)
+                .cloned()
+                .unwrap_or_default();
+            let entries = wt_app_core::harness::picker_entries(
+                &visible, &agent, None, *target, discovered, &live,
             );
+            let menu_key = wt_tui::session_menu_key(None, *target);
+            let harness = entry_harness(&board, harness_config, &agent, &entries);
+            board.session_harness.insert(menu_key.clone(), harness);
+            board.session_menus.insert(menu_key, entries);
         }
     }
     if let Some(feed) = activity.data() {
@@ -715,6 +758,7 @@ mod tests {
                     Domain::Sessions,
                 ),
                 &[],
+                &Default::default(),
             );
             result.data().unwrap().rows[0].sessions[0]
                 .session_state
@@ -841,6 +885,7 @@ mod tests {
                 discoveries.clone(),
                 SourceSnapshot::test_live(Some(activity), SourceState::Ready, Domain::Sessions),
                 &[],
+                &Default::default(),
             );
             let board = result.data().unwrap();
             assert_eq!(board.live_slots["one"][0].state, expected);
@@ -900,6 +945,7 @@ mod tests {
                 SourceSnapshot::default(),
                 SourceSnapshot::default(),
                 &[],
+                &Default::default(),
             );
             let board = result.data().unwrap();
             assert_eq!(board.live_slots["manager"][0].state, state);
@@ -923,6 +969,7 @@ mod tests {
             SourceSnapshot::default(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         assert!(result.data().unwrap().live_slots.is_empty());
         assert!(
@@ -944,6 +991,7 @@ mod tests {
             SourceSnapshot::default(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         assert!(result.data().unwrap().live_slots.is_empty());
     }
@@ -1018,6 +1066,7 @@ mod tests {
             discoveries.clone(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         let board = result.data().unwrap();
         let entries = &board.session_menus
@@ -1049,6 +1098,7 @@ mod tests {
             discoveries.clone(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         let board = result.data().unwrap();
         let [terminal] = board.terminals["one"].as_slice() else {
@@ -1069,6 +1119,7 @@ mod tests {
             discoveries.clone(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         let board = result.data().unwrap();
         let row = board.rows.iter().find(|row| row.key == "one").unwrap();
@@ -1085,6 +1136,7 @@ mod tests {
             discoveries.clone(),
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         assert_eq!(result.data().unwrap().terminals["one"], Vec::new());
 
@@ -1096,6 +1148,7 @@ mod tests {
             discoveries,
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         let failed = failed.data().unwrap();
         assert!(failed.session_menus.is_empty());
@@ -1120,6 +1173,7 @@ mod tests {
                 failed.clone(),
                 SourceSnapshot::default(),
                 &[],
+                &Default::default(),
             )
         };
         let first = pass();
@@ -1145,6 +1199,7 @@ mod tests {
                 failed.clone(),
                 SourceSnapshot::default(),
                 &[],
+                &Default::default(),
             )
         };
         let first = pass(board.clone()).data().unwrap().attention[0].at_ms;
@@ -1215,6 +1270,7 @@ mod tests {
                 discovered(state),
                 SourceSnapshot::default(),
                 &[],
+                &Default::default(),
             );
             let row = &result.data().unwrap().rows[0];
             (
@@ -1290,6 +1346,7 @@ mod tests {
             discoveries,
             SourceSnapshot::default(),
             &[],
+            &Default::default(),
         );
         assert!(result.domains()[&Domain::Sessions].is_live());
         let board = result.data().unwrap();
@@ -1371,6 +1428,7 @@ mod tests {
                 discoveries.clone(),
                 activity.clone(),
                 &[],
+                &Default::default(),
             );
             let sessions = &result.data().unwrap().rows[0].sessions;
             assert!(
@@ -1393,6 +1451,7 @@ mod tests {
                 discoveries,
                 activity,
                 &[],
+                &Default::default(),
             );
             let sessions = &result.data().unwrap().rows[0].sessions;
             let old = sessions.iter().find(|session| session.id == "old").unwrap();

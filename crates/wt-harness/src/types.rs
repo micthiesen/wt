@@ -52,6 +52,15 @@ pub struct IdleCheck {
     pub attached: bool,
 }
 
+/// What moving a slot to another conversation did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReplaceOutcome {
+    /// The old process ended and the new conversation's slot was started.
+    Replaced,
+    /// The slot is not the one the request saw; nothing was changed.
+    Stale(String),
+}
+
 /// What closing one session shown as idle did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IdleCloseOutcome {
@@ -83,6 +92,9 @@ pub struct HarnessSpawnRequest {
     pub managed_name: Option<String>,
     pub resume_session_id: Option<String>,
     pub display_label: Option<String>,
+    /// A Claude slot's stored conversation generation; other harnesses
+    /// ignore it.
+    pub generation: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,6 +108,19 @@ pub struct DiscoveryRequest {
     pub slug: String,
     pub worktree_path: PathBuf,
     pub live_session_id: Option<String>,
+    /// The stored conversation generation of each Claude slot that has one,
+    /// keyed by managed name (`""` for the unnamed slot). A slot not listed
+    /// is on generation 0.
+    pub claude_generations: std::collections::BTreeMap<String, u32>,
+}
+
+impl DiscoveryRequest {
+    pub fn claude_generation(&self, managed_name: Option<&str>) -> u32 {
+        self.claude_generations
+            .get(managed_name.unwrap_or_default())
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -9,7 +9,7 @@ use crate::{
     UiAction,
     cleanup::{self, CleanupPreview},
     editor::EditResult,
-    menus::{NEW_SECTION, sessions::choice_for_value},
+    menus::NEW_SECTION,
 };
 
 pub struct TitlePrompt {
@@ -238,15 +238,6 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Draw;
                 }
-                // Session names are restricted to the Claude name charset.
-                if matches!(prompt.action, TextAction::SessionName { .. })
-                    && let KeyCode::Char(ch) = code
-                    && !control
-                    && !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-                {
-                    self.interaction = interaction;
-                    return InputResult::Unchanged;
-                }
                 // Backspace on an empty extras prompt is a no-op, as in TS:
                 // the prompt is easy to clear by accident while editing.
                 if matches!(prompt.action, TextAction::ActionExtras { .. })
@@ -265,12 +256,6 @@ impl Model {
                         match &prompt.action {
                             TextAction::NewSection { key, .. } => {
                                 InputResult::Action(UiAction::PrepareSection { key: key.clone() })
-                            }
-                            TextAction::SessionName { selection } => {
-                                InputResult::Action(UiAction::PrepareSessions {
-                                    key: selection.key.clone(),
-                                    target: selection.target,
-                                })
                             }
                             _ => InputResult::Draw,
                         }
@@ -293,25 +278,8 @@ impl Model {
                             self.interaction = interaction;
                             return InputResult::Unchanged;
                         }
-                        if let TextAction::SessionName { selection } = &prompt.action
-                            && selection
-                                .key
-                                .as_deref()
-                                .is_some_and(|key| self.removal_active_for(key))
-                        {
-                            return self.notify(super::input::REMOVAL_IN_PROGRESS);
-                        }
                         self.toast = None;
                         let action = match &prompt.action {
-                            TextAction::SessionName { selection } => {
-                                let mut selection = selection.clone();
-                                // Empty input asks the host for the next
-                                // automatic name.
-                                let name = text.trim();
-                                selection.managed_name =
-                                    (!name.is_empty()).then(|| name.to_owned());
-                                UiAction::SelectSession { selection }
-                            }
                             TextAction::ActionArg { surface, id, seen } => {
                                 return self.action_arg(surface, id, seen.clone(), text);
                             }
@@ -555,7 +523,13 @@ impl Model {
                     let mut probe = picker.selected;
                     let cancel = matches!(code, KeyCode::Esc | KeyCode::Char('q'))
                         || (control && code == KeyCode::Char('c'));
-                    if !cancel && !picker_move(code, &mut probe, picker.options.len()) {
+                    // A palette letter acts even where it is also a move.
+                    let chord = matches!(picker.action, PickerAction::Actions { .. })
+                        && picker
+                            .options
+                            .iter()
+                            .any(|option| option.chord.is_some_and(|ch| code == KeyCode::Char(ch)));
+                    if !cancel && (chord || !picker_move(code, &mut probe, picker.options.len())) {
                         self.interaction = interaction;
                         self.toast = Some((
                             "key ignored: the highlighted choice changed".into(),
@@ -564,19 +538,21 @@ impl Model {
                         return InputResult::Draw;
                     }
                 }
-                if let PickerAction::Sessions { choices } = &picker.action
+                // Tab moves a session palette's ops to the next harness.
+                if code == KeyCode::Tab
                     && !control
-                    && !key.modifiers.contains(KeyModifiers::SHIFT)
+                    && let PickerAction::Actions {
+                        sessions: Some(ops),
+                        ..
+                    } = &picker.action
                 {
-                    let choices = choices.clone();
-                    if let Some((result, keep_open)) =
-                        self.sessions_picker_key(code, picker, &choices)
-                    {
-                        if keep_open {
-                            self.interaction = interaction;
-                        }
-                        return result;
+                    let ops = (**ops).clone();
+                    let (result, keep_open) =
+                        self.session_op(&ops, crate::menus::sessions::OP_HARNESS, None);
+                    if keep_open {
+                        self.interaction = interaction;
                     }
+                    return result;
                 }
                 let quick_pick = match code {
                     KeyCode::Char(digit @ '1'..='9') if !control => {
@@ -670,12 +646,19 @@ impl Model {
                     PickerAction::Host { .. } => KeyCode::Enter,
                     PickerAction::Actions {
                         surface: crate::ActionSurface::Row { .. },
+                        sessions: Some(_),
+                    } => KeyCode::Char(';'),
+                    PickerAction::Actions {
+                        surface: crate::ActionSurface::Row { .. },
+                        sessions: None,
                     } => KeyCode::Char('!'),
                     PickerAction::Actions {
                         surface: crate::ActionSurface::Manager { .. },
+                        ..
                     } => KeyCode::Char('M'),
                     PickerAction::Actions {
                         surface: crate::ActionSurface::Slot { target },
+                        ..
                     } => KeyCode::Char(match target {
                         SessionTarget::WtSource => '<',
                         SessionTarget::Main => '>',
@@ -688,7 +671,6 @@ impl Model {
                     PickerAction::Notify { .. } => KeyCode::Char('W'),
                     PickerAction::Section { .. } => KeyCode::Char('l'),
                     PickerAction::Output { .. } => KeyCode::Char('\''),
-                    PickerAction::Sessions { .. } => KeyCode::Char(';'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
                 };
@@ -731,36 +713,6 @@ impl Model {
                     return InputResult::Unchanged;
                 };
                 match &picker.action {
-                    PickerAction::Sessions { choices } => {
-                        let Some(selection) = option
-                            .value
-                            .as_deref()
-                            .and_then(|value| choice_for_value(choices, value))
-                            .cloned()
-                        else {
-                            return InputResult::Unchanged;
-                        };
-                        if selection
-                            .key
-                            .as_deref()
-                            .is_some_and(|key| self.removal_active_for(key))
-                        {
-                            return self.notify(super::input::REMOVAL_IN_PROGRESS);
-                        }
-                        if selection.mode == crate::SessionMode::New
-                            && selection.harness == wt_core::HarnessId::Claude
-                        {
-                            self.interaction = Interaction::Text(TextPrompt {
-                                action: TextAction::SessionName { selection },
-                                prompt: "Session name (empty for automatic): ".into(),
-                                editor: LineEditor::new(""),
-                                allow_empty: true,
-                            });
-                            InputResult::Draw
-                        } else {
-                            InputResult::Action(UiAction::SelectSession { selection })
-                        }
-                    }
                     PickerAction::Output { choices } => {
                         if let Some(target) = option
                             .value
@@ -836,7 +788,37 @@ impl Model {
                             InputResult::Draw
                         }
                     }
-                    PickerAction::Actions { surface } => {
+                    PickerAction::Actions { surface, sessions } => {
+                        use crate::menus::sessions::{OP_UNAVAILABLE, OTHER_SESSION};
+                        if let Some(value) = option.value.as_deref().filter(|value| {
+                            value.starts_with("op:") || value.starts_with(OTHER_SESSION)
+                        }) {
+                            let Some(ops) = sessions.as_deref().cloned() else {
+                                // Listed with why; the warm read brings them.
+                                if value == OP_UNAVAILABLE {
+                                    self.reread.domain(wt_core::Domain::Sessions, None);
+                                    let why = option
+                                        .detail
+                                        .as_deref()
+                                        .map(|detail| detail.trim_matches(['(', ')']))
+                                        .unwrap_or("not available");
+                                    self.toast =
+                                        Some((format!("sessions: {why}"), ToastTone::Notice));
+                                }
+                                self.interaction = interaction;
+                                return InputResult::Draw;
+                            };
+                            let cursor = picker
+                                .options
+                                .get(picker.selected)
+                                .and_then(|option| option.value.clone());
+                            let (result, keep_open) =
+                                self.session_op(&ops, value, cursor.as_deref());
+                            if keep_open {
+                                self.interaction = interaction;
+                            }
+                            return result;
+                        }
                         let pick = self.pick_action(surface, option.value.as_deref());
                         if pick.keep_open {
                             self.interaction = interaction;
@@ -930,83 +912,69 @@ impl Model {
 }
 
 impl Model {
-    /// Sessions picker letters (TS `modal-keys/sessions.ts:105-203`). `x`
-    /// on a session row kills it directly; elsewhere `c`/`x`/`o` jump to
-    /// the matching `New` row without committing. `d` closes a live session
-    /// gracefully. Returns the result and whether the picker stays open.
-    pub(super) fn sessions_picker_key(
+    /// A session op chosen on a session palette (`;`, a slot palette, `M`):
+    /// the commit the palette prepared for it, sent unchanged so it carries
+    /// what the palette showed. `cursor` is the highlighted option's value:
+    /// close and kill act on a highlighted other session, else on the slot.
+    /// Returns the result and whether the palette stays open.
+    pub(super) fn session_op(
         &mut self,
-        code: KeyCode,
-        picker: &mut PickerPrompt,
-        choices: &[crate::SessionSelection],
-    ) -> Option<(InputResult, bool)> {
-        let KeyCode::Char(letter) = code else {
-            return None;
+        ops: &crate::actions::SessionOps,
+        value: &str,
+        cursor: Option<&str>,
+    ) -> (InputResult, bool) {
+        use crate::menus::sessions::{
+            OP_ATTACH, OP_BACK, OP_CLOSE, OP_FRESH, OP_HARNESS, OP_KILL, other_session,
         };
-        let current = picker
-            .options
-            .get(picker.selected)
-            .and_then(|option| option.value.as_deref())
-            .and_then(|value| choice_for_value(choices, value))
-            .filter(|choice| choice.mode == crate::SessionMode::Resume)
-            .cloned();
-        match (letter, current) {
-            ('x', Some(selection)) => {
-                let (label, _) = harness_label(selection.harness);
-                if selection.live {
-                    Some((
-                        InputResult::Action(UiAction::KillSession { selection }),
-                        false,
-                    ))
-                } else if selection.harness == wt_core::HarnessId::Claude {
-                    // Forget a dead session's stored name; nothing to forget
-                    // for the unnamed primary conversation.
-                    if selection.managed_name.is_some() {
-                        Some((
-                            InputResult::Action(UiAction::KillSession { selection }),
-                            false,
-                        ))
-                    } else {
-                        Some((InputResult::Draw, false))
-                    }
-                } else {
-                    let result = self.notify(format!(
-                        "{label} session is dead; remove via {} CLI",
-                        selection.harness.as_str()
-                    ));
-                    Some((result, true))
-                }
-            }
-            ('d', Some(selection)) => {
-                if selection.live {
-                    Some((
-                        InputResult::Action(UiAction::StopSession { selection }),
-                        false,
-                    ))
-                } else {
-                    Some((self.notify("session isn't live, nothing to close"), true))
-                }
-            }
-            ('d', None) => Some((InputResult::Unchanged, true)),
-            _ => {
-                let harness = wt_core::HarnessId::ALL
-                    .into_iter()
-                    .find(|harness| harness_label(*harness).1 == letter)?;
-                let target = picker.options.iter().position(|option| {
-                    option
-                        .value
-                        .as_deref()
-                        .and_then(|value| choice_for_value(choices, value))
-                        .is_some_and(|choice| {
-                            choice.mode == crate::SessionMode::New && choice.harness == harness
-                        })
-                });
-                if let Some(target) = target {
-                    picker.selected = target;
-                }
-                Some((InputResult::Draw, true))
-            }
+        if value == OP_HARNESS {
+            // The palette stays: the switch is projected onto the board and
+            // the palette rebuilds on that harness.
+            return match ops.next {
+                Some(harness) => (
+                    InputResult::Action(UiAction::SetSessionHarness {
+                        key: ops.key.clone(),
+                        target: ops.target,
+                        harness,
+                    }),
+                    true,
+                ),
+                None => (self.notify("only one agent harness is visible"), true),
+            };
         }
+        if ops
+            .key
+            .as_deref()
+            .is_some_and(|key| self.removal_active_for(key))
+        {
+            return (self.notify(super::input::REMOVAL_IN_PROGRESS), false);
+        }
+        let slot = || ops.own.clone().unwrap_or_else(|| ops.start.clone());
+        let action = match value {
+            OP_ATTACH => UiAction::SelectSession { selection: slot() },
+            OP_FRESH => UiAction::FreshSession { selection: slot() },
+            OP_BACK => UiAction::BackSession { selection: slot() },
+            OP_CLOSE | OP_KILL => {
+                let Some(selection) = cursor
+                    .and_then(|cursor| other_session(ops, cursor))
+                    .or(ops.own.as_ref())
+                    .cloned()
+                else {
+                    return (self.notify("session isn't live, nothing to close"), true);
+                };
+                if value == OP_CLOSE {
+                    UiAction::StopSession { selection }
+                } else {
+                    UiAction::KillSession { selection }
+                }
+            }
+            value => match other_session(ops, value) {
+                Some(selection) => UiAction::SelectSession {
+                    selection: selection.clone(),
+                },
+                None => return (InputResult::Unchanged, true),
+            },
+        };
+        (InputResult::Action(action), false)
     }
 }
 
@@ -1014,16 +982,6 @@ pub(super) fn parse_harness(value: &str) -> Option<wt_core::HarnessId> {
     wt_core::HarnessId::ALL
         .into_iter()
         .find(|harness| harness.as_str() == value)
-}
-
-/// Display label and picker letter for each harness (TS `VISIBLE_HARNESSES`).
-fn harness_label(harness: wt_core::HarnessId) -> (&'static str, char) {
-    match harness {
-        wt_core::HarnessId::Claude => ("Claude", 'c'),
-        wt_core::HarnessId::Codex => ("Codex", 'x'),
-        wt_core::HarnessId::Opencode => ("OpenCode", 'o'),
-        wt_core::HarnessId::Pi => ("Pi", 'p'),
-    }
 }
 
 /// The name prompt behind "+ new section". It keeps the section the picker
@@ -1122,11 +1080,6 @@ pub(crate) fn digit_rows(picker: &PickerPrompt) -> Vec<usize> {
         .filter(|&index| match &picker.action {
             PickerAction::Actions { .. } => false,
             PickerAction::ActionArg { .. } => picker.options[index].value.is_some(),
-            PickerAction::Sessions { choices } => picker.options[index]
-                .value
-                .as_deref()
-                .and_then(|value| choice_for_value(choices, value))
-                .is_some_and(|choice| choice.mode == crate::SessionMode::Resume),
             // A row with its own letter keeps the letter, as in TS.
             _ => picker.options[index].chord.is_none(),
         })

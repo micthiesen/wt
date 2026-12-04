@@ -1,5 +1,6 @@
-//! `;` session picker, `Shift+F12` harness picker, and `Shift+F10`/`F11`
-//! terminal stop, built from the prepared board.
+//! The session palette (`;` on a row, and the session ops of the slot
+//! palettes and `M`), the `Shift+F12` harness picker, and
+//! `Shift+F10`/`F11` terminal stop, built from the prepared board.
 //!
 //! Each host prepares [`Board::session_menus`] and [`Board::terminals`] from
 //! its discovery snapshot and one tmux inventory, and the fleet board lists
@@ -9,97 +10,199 @@
 
 use super::{LocalMenu, host_unknown, row_display};
 use crate::{
-    Board, ConfirmAction, PickerAction, PickerOption, SessionMenuEntry, SessionMode,
-    SessionSelection, SessionTarget, UiAction, UiModal, session_menu_key,
+    ActionSurface, Board, ConfirmAction, PickerAction, PickerOption, SessionMenuEntry, SessionMode,
+    SessionSelection, SessionTarget, UiAction, UiModal, actions::SessionOps, session_menu_key,
 };
+use wt_core::HarnessId;
 
 const ROW_GONE: &str = "worktree is no longer on the board";
 
-/// `;`: the resumable conversations and live slots for a worktree or slot,
-/// then one `new` row per visible harness.
-pub(super) fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
-    // A worktree's picker belongs to its row; a slot's to this machine.
-    let row = match (target, key) {
-        (SessionTarget::Harness, Some(key)) => {
-            let Some(row) = board.rows.iter().find(|row| row.key == key) else {
-                return LocalMenu::Notice(ROW_GONE.into());
-            };
-            if row.is_main {
-                return LocalMenu::Notice("the main checkout has its own session: press .".into());
-            }
-            Some(row)
-        }
-        _ => None,
-    };
-    let menu_key = session_menu_key(key, target);
-    let Some(entries) = board.session_menus.get(&menu_key) else {
-        return match row {
-            Some(row) => host_unknown(board, row, "session list", Some(wt_core::Domain::Sessions)),
-            None => LocalMenu::NotYet(
-                "session list not loaded yet".into(),
-                Some(wt_core::Domain::Sessions),
-            ),
-        };
-    };
+/// Option values of the session ops. Values identify choices, so a rebuild
+/// keeps the cursor on the same op.
+pub const OP_ATTACH: &str = "op:attach";
+pub const OP_FRESH: &str = "op:fresh";
+pub const OP_BACK: &str = "op:back";
+pub const OP_CLOSE: &str = "op:close";
+pub const OP_KILL: &str = "op:kill";
+pub const OP_HARNESS: &str = "op:harness";
+/// The session row of a palette whose ops cannot be offered yet.
+pub const OP_UNAVAILABLE: &str = "op:unavailable";
+/// Prefix of an other live session's value, before its [`session_value`].
+pub const OTHER_SESSION: &str = "session:";
 
-    let harnesses = match row {
-        Some(row) => row_display(board, row).harnesses.clone(),
-        None => board.display.harnesses.clone(),
+/// `;`: a worktree row's session palette. A slot's sessions are its own
+/// palette's (`<` `>` `\\` and `M`), so a slot target opens that.
+pub(super) fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
+    let key = match (target, key) {
+        (SessionTarget::Harness, Some(key)) => key,
+        (SessionTarget::Manager, _) => {
+            return super::palette::local(board, &ActionSurface::Manager { key: None });
+        }
+        (SessionTarget::Main | SessionTarget::WtSource | SessionTarget::Dotfiles, _) => {
+            return super::palette::local(board, &ActionSurface::Slot { target });
+        }
+        _ => return LocalMenu::Notice("no session palette for this target".into()),
     };
-    LocalMenu::Modal {
-        modal: Box::new(session_picker(
-            key.map(str::to_owned),
-            target,
+    let Some(row) = board.rows.iter().find(|row| row.key == key) else {
+        return LocalMenu::Notice(ROW_GONE.into());
+    };
+    if row.is_main {
+        return LocalMenu::Notice("the main checkout has its own session: press .".into());
+    }
+    if !board
+        .session_menus
+        .contains_key(&session_menu_key(Some(key), target))
+    {
+        return host_unknown(board, row, "session list", Some(wt_core::Domain::Sessions));
+    }
+    if row_display(board, row).harnesses.is_empty() {
+        return LocalMenu::Notice("all agent harnesses are hidden in configuration".into());
+    }
+    let surface = ActionSurface::Row {
+        key: key.to_owned(),
+    };
+    palette(
+        board,
+        &surface,
+        format!("Sessions · {}", wt_core::worktree_ledger_label(key)),
+        super::palette::session_row_actions(board, key),
+    )
+}
+
+/// The one session palette: the surface's session ops, its other live
+/// sessions, then `actions` (the surface's catalog rows, prepared by the
+/// caller). `;` passes a row surface, the slot palettes a slot and `M` the
+/// manager's. Total over any board: ops it cannot offer yet are one
+/// unavailable row that says why, and the warm read brings them.
+pub(super) fn palette(
+    board: &Board,
+    surface: &ActionSurface,
+    title: String,
+    actions: Vec<PickerOption>,
+) -> LocalMenu {
+    let (key, target) = session_target(surface);
+    let menu_key = session_menu_key(key.as_deref(), target);
+    let harnesses = visible_harnesses(board, surface);
+    let built = match board.session_menus.get(&menu_key) {
+        None => Err("session list not loaded yet"),
+        Some(_) if harnesses.0.is_empty() => Err("all agent harnesses are hidden in configuration"),
+        Some(entries) => Ok((
+            ops(board, key.clone(), target, entries, &harnesses),
             entries,
-            &harnesses,
         )),
-        // Discovery finishes after the picker opens; a background read lets
-        // saved conversations join it without a loading row.
-        warm: Some(Box::new(UiAction::DiscoverSessions {
-            key: key.map(str::to_owned),
-            target,
-        })),
+    };
+    let mut options = Vec::new();
+    let title = match &built {
+        Ok(((ops, state), entries)) => {
+            options.extend(op_options(ops, entries, surface));
+            format!("{title} · {} · {state}", harness_label(ops.harness))
+        }
+        Err(reason) => {
+            options.push(option(
+                OP_UNAVAILABLE,
+                "session: Sessions".into(),
+                None,
+                Some(format!("({reason})")),
+            ));
+            title
+        }
+    };
+    options.extend(actions);
+    LocalMenu::Modal {
+        modal: Box::new(UiModal::Picker {
+            action: PickerAction::Actions {
+                surface: surface.clone(),
+                sessions: built.ok().map(|((ops, _), _)| Box::new(ops)),
+            },
+            title,
+            options,
+            selected: 0,
+        }),
+        // Discovery finishes after the palette opens; a background read
+        // lets sessions that started meanwhile join it.
+        warm: Some(Box::new(UiAction::DiscoverSessions { key, target })),
         host: None,
     }
 }
 
-/// The picker over prepared entries. Entry order is the board's order; each
-/// option value is a stable identity, so a rebuild keeps the same choice.
-pub fn session_picker(
+/// The session a palette surface's ops act on.
+fn session_target(surface: &ActionSurface) -> (Option<String>, SessionTarget) {
+    match surface {
+        ActionSurface::Row { key } => (Some(key.clone()), SessionTarget::Harness),
+        ActionSurface::Manager { .. } => (None, SessionTarget::Manager),
+        ActionSurface::Slot { target } => (None, *target),
+    }
+}
+
+/// The harnesses visible where the surface's session runs, and that host's
+/// primary.
+fn visible_harnesses(
+    board: &Board,
+    surface: &ActionSurface,
+) -> (Vec<HarnessId>, Option<HarnessId>) {
+    let display = match surface {
+        ActionSurface::Row { key } => board
+            .rows
+            .iter()
+            .find(|row| row.key == *key)
+            .map_or(&board.display, |row| row_display(board, row)),
+        _ => &board.display,
+    };
+    (display.harnesses.clone(), display.primary)
+}
+
+/// The harness a target's palette acts on: the one its host says `F12`
+/// uses there, else the primary, else the first visible one.
+pub(crate) fn target_harness(
+    board: &Board,
+    menu_key: &str,
+    (visible, primary): &(Vec<HarnessId>, Option<HarnessId>),
+) -> Option<HarnessId> {
+    board
+        .session_harness
+        .get(menu_key)
+        .copied()
+        .into_iter()
+        .chain(*primary)
+        .find(|harness| visible.contains(harness))
+        .or_else(|| visible.first().copied())
+}
+
+/// The ops and their witnesses for the target's harness, and the words the
+/// title gives its slot's state.
+fn ops(
+    board: &Board,
     key: Option<String>,
     target: SessionTarget,
     entries: &[SessionMenuEntry],
-    harnesses: &[wt_core::HarnessId],
-) -> UiModal {
-    let mut choices = Vec::new();
-    let mut options = Vec::new();
-    for entry in entries {
-        options.push(PickerOption {
-            value: Some(session_value(&entry.selection)),
-            label: session_row_label(
-                entry.selection.harness,
-                &entry.display_name,
-                &entry.session(),
-                entry.is_live,
-            ),
-            chord: None,
-            note: None,
-            verify_after_merge: None,
-            verify_in: None,
-            detail: None,
-        });
-        choices.push(entry.selection.clone());
-    }
-    // A new session commits the live slots it was offered beside, so the host
+    harnesses: &(Vec<HarnessId>, Option<HarnessId>),
+) -> (SessionOps, String) {
+    let menu_key = session_menu_key(key.as_deref(), target);
+    let visible = &harnesses.0;
+    let harness = target_harness(board, &menu_key, harnesses).unwrap_or(HarnessId::Claude);
+    let next = visible
+        .iter()
+        .position(|id| *id == harness)
+        .map(|index| visible[(index + 1) % visible.len()])
+        .filter(|next| *next != harness);
+    let own = entries
+        .iter()
+        .filter(|entry| entry.slot && entry.selection.harness == harness)
+        .max_by_key(|entry| entry.is_live);
+    let state = match own.filter(|entry| entry.is_live) {
+        Some(entry) => crate::session_state::words_live(&entry.session(), true, None),
+        None => "not running".to_owned(),
+    };
+    // Starting commits the live slots it was offered beside, so the host
     // can refuse one that started after this board was prepared.
     let shown_live: Vec<String> = entries
         .iter()
-        .filter(|entry| entry.is_live)
+        .filter(|entry| entry.is_live && entry.selection.harness == harness)
         .filter_map(|entry| entry.selection.live_slot.as_ref())
         .map(|slot| slot.id.clone())
         .collect();
-    for &harness in harnesses {
-        let selection = SessionSelection {
+    let ops = SessionOps {
+        start: SessionSelection {
             key: key.clone(),
             target,
             harness,
@@ -108,36 +211,133 @@ pub fn session_picker(
             managed_name: None,
             mode: SessionMode::New,
             live: false,
-            seen_live: Some(crate::Seen(shown_live.clone())),
-        };
-        options.push(PickerOption {
-            value: Some(session_value(&selection)),
-            label: format!("new {} session", harness_label(harness)),
-            // The letter jumps to this row (the model's sessions key
-            // handler); it never commits, as in TS.
-            chord: Some(harness_letter(harness)),
-            note: None,
-            verify_after_merge: None,
-            verify_in: None,
-            detail: None,
-        });
-        choices.push(selection);
-    }
-    UiModal::Picker {
-        action: PickerAction::Sessions { choices },
-        title: match (&key, target) {
-            (Some(key), SessionTarget::Harness) => {
-                format!("Sessions · {}", wt_core::worktree_ledger_label(key))
-            }
-            _ => "Sessions".into(),
+            seen_live: Some(crate::Seen(shown_live)),
         },
-        options,
-        selected: 0,
+        key,
+        target,
+        harness,
+        next,
+        own: own
+            .filter(|entry| entry.is_live)
+            .map(|entry| entry.selection.clone()),
+        others: entries
+            .iter()
+            .filter(|entry| !entry.slot && entry.is_live)
+            .map(|entry| entry.selection.clone())
+            .collect(),
+    };
+    (ops, state)
+}
+
+/// The keys of the close, kill, fresh and back ops on a surface. `M` keeps
+/// its lowercase letters for its fleet plays (`d` digest, `r` ask about
+/// the row), so its ops take the capitals.
+pub fn op_keys(surface: &ActionSurface) -> [char; 4] {
+    match surface {
+        ActionSurface::Manager { .. } => ['N', 'R', 'D', 'K'],
+        _ => ['n', 'r', 'd', 'k'],
     }
 }
 
-/// The stable identity of a picker choice: the conversation, else the live
-/// slot, else the harness's next new session. Rebuilds match on this value.
+fn option(value: &str, label: String, chord: Option<char>, detail: Option<String>) -> PickerOption {
+    PickerOption {
+        value: Some(value.into()),
+        label,
+        chord,
+        note: None,
+        verify_after_merge: None,
+        verify_in: None,
+        detail,
+    }
+}
+
+fn op_options(
+    ops: &SessionOps,
+    entries: &[SessionMenuEntry],
+    surface: &ActionSurface,
+) -> Vec<PickerOption> {
+    let [fresh, back, close, kill] = op_keys(surface);
+    let live = ops.own.is_some();
+    let stop_detail = |word: &str| {
+        Some(if live {
+            word.to_owned()
+        } else if ops.others.is_empty() {
+            "(not running)".to_owned()
+        } else {
+            "the highlighted session".to_owned()
+        })
+    };
+    let mut options = vec![
+        option(
+            OP_ATTACH,
+            if live {
+                "session: Attach"
+            } else {
+                "session: Start"
+            }
+            .into(),
+            None,
+            Some("⏎".into()),
+        ),
+        option(
+            OP_FRESH,
+            "session: Fresh conversation".into(),
+            Some(fresh),
+            Some("new conversation in this slot".into()),
+        ),
+        option(
+            OP_BACK,
+            "session: Back to the previous conversation".into(),
+            Some(back),
+            Some("before the last fresh start".into()),
+        ),
+        option(
+            OP_CLOSE,
+            "session: Close".into(),
+            Some(close),
+            stop_detail("graceful"),
+        ),
+        option(
+            OP_KILL,
+            "session: Kill".into(),
+            Some(kill),
+            stop_detail("force"),
+        ),
+    ];
+    if let Some(next) = ops.next {
+        options.push(option(
+            OP_HARNESS,
+            format!("session: Switch to {}", harness_label(next)),
+            None,
+            Some("Tab".into()),
+        ));
+    }
+    options.extend(
+        entries
+            .iter()
+            .filter(|entry| ops.others.contains(&entry.selection))
+            .map(|entry| {
+                option(
+                    &format!("{OTHER_SESSION}{}", session_value(&entry.selection)),
+                    format!(
+                        "other sessions: {}",
+                        session_row_label(
+                            entry.selection.harness,
+                            &entry.display_name,
+                            &entry.session(),
+                            entry.is_live,
+                        )
+                    ),
+                    None,
+                    None,
+                )
+            }),
+    );
+    options
+}
+
+/// The stable identity of a session: the conversation, else the live slot,
+/// else the harness's next new session.
 pub fn session_value(selection: &SessionSelection) -> String {
     let harness = selection.harness.as_str();
     match (&selection.mode, &selection.session_id, &selection.live_slot) {
@@ -151,12 +351,12 @@ pub fn session_value(selection: &SessionSelection) -> String {
     }
 }
 
-/// The choice an option value names. Values, not positions, identify choices.
-pub(crate) fn choice_for_value<'a>(
-    choices: &'a [SessionSelection],
-    value: &str,
-) -> Option<&'a SessionSelection> {
-    choices.iter().find(|choice| session_value(choice) == value)
+/// The other live session an option value names.
+pub(crate) fn other_session<'a>(ops: &'a SessionOps, value: &str) -> Option<&'a SessionSelection> {
+    let value = value.strip_prefix(OTHER_SESSION)?;
+    ops.others
+        .iter()
+        .find(|selection| session_value(selection) == value)
 }
 
 /// `Shift+F12`: the harnesses visible on the row's host, cursor on that
@@ -305,6 +505,7 @@ mod tests {
 
     fn entry(harness: HarnessId, id: &str, live: bool, slot: Option<&str>) -> SessionMenuEntry {
         SessionMenuEntry {
+            slot: false,
             selection: SessionSelection {
                 key: Some("one".into()),
                 target: SessionTarget::Harness,
@@ -424,10 +625,7 @@ mod tests {
         );
         assert_eq!(
             sessions_menu(&empty, None, SessionTarget::Manager),
-            LocalMenu::NotYet(
-                "session list not loaded yet".into(),
-                Some(wt_core::Domain::Sessions)
-            )
+            LocalMenu::Notice("actions are still loading".into())
         );
         assert_eq!(
             sessions_menu(&unread, Some("one"), SessionTarget::Harness),
@@ -467,33 +665,104 @@ mod tests {
         ));
     }
 
+    fn ops(modal: &UiModal) -> &SessionOps {
+        let UiModal::Picker {
+            action:
+                PickerAction::Actions {
+                    sessions: Some(ops),
+                    ..
+                },
+            ..
+        } = modal
+        else {
+            panic!("expected session ops, got {modal:?}")
+        };
+        ops
+    }
+
+    fn title(modal: &UiModal) -> &str {
+        let UiModal::Picker { title, .. } = modal else {
+            panic!()
+        };
+        title
+    }
+
+    fn own(harness: HarnessId, live: bool, slot: Option<&str>) -> SessionMenuEntry {
+        SessionMenuEntry {
+            slot: true,
+            ..entry(harness, harness.as_str(), live, slot)
+        }
+    }
+
+    fn row_menu(board: &Board) -> UiModal {
+        picker(sessions_menu(board, Some("one"), SessionTarget::Harness)).0
+    }
+
     #[test]
-    fn picker_lists_entries_then_new_rows_with_stable_values() {
-        let live = entry(HarnessId::Codex, "abc", true, Some("$1"));
-        let old = entry(HarnessId::Claude, "old", false, None);
-        let (modal, warm) = picker(sessions_menu(
-            &board(vec![live.clone(), old.clone()]),
-            Some("one"),
-            SessionTarget::Harness,
-        ));
+    fn row_palette_lists_ops_then_other_live_sessions_with_stable_values() {
+        let mut board = board(vec![
+            own(HarnessId::Claude, true, Some("$1")),
+            own(HarnessId::Codex, false, None),
+            entry(HarnessId::Claude, "named", true, Some("$2")),
+            // An old conversation: no longer offered.
+            entry(HarnessId::Claude, "old", false, None),
+        ]);
+        board
+            .session_harness
+            .insert("one".into(), HarnessId::Claude);
+        let (modal, warm) = picker(sessions_menu(&board, Some("one"), SessionTarget::Harness));
         assert_eq!(
             values(&modal),
             vec![
-                "session:codex:abc",
-                "session:claude:old",
-                "new:claude",
-                "new:codex"
+                OP_ATTACH,
+                OP_FRESH,
+                OP_BACK,
+                OP_CLOSE,
+                OP_KILL,
+                OP_HARNESS,
+                "session:session:claude:named",
+                crate::OPEN_EDITOR_ACTION_ID,
             ]
         );
-        let UiModal::Picker { options, title, .. } = &modal else {
+        assert!(!values(&modal).iter().any(|value| value.starts_with("new:")));
+        assert_eq!(
+            title(&modal),
+            format!(
+                "Sessions · {} · Claude Code · working",
+                wt_core::worktree_ledger_label("one")
+            )
+        );
+        let UiModal::Picker { options, .. } = &modal else {
             panic!()
         };
-        assert_eq!(options[0].label, "Codex / abc · working");
-        assert_eq!(options[1].label, "Claude Code / old · not running");
-        assert_eq!(options[3].chord, Some('x'));
+        assert_eq!(options[0].label, "session: Attach");
+        assert_eq!(options[5].label, "session: Switch to Codex");
         assert_eq!(
-            title,
-            &format!("Sessions · {}", wt_core::worktree_ledger_label("one"))
+            options[6].label,
+            "other sessions: Claude Code / named · working"
+        );
+        let chords: Vec<_> = options.iter().filter_map(|option| option.chord).collect();
+        assert_eq!(chords, ['n', 'r', 'd', 'k', 'z']);
+        let ops = ops(&modal);
+        assert_eq!(ops.harness, HarnessId::Claude);
+        assert_eq!(ops.next, Some(HarnessId::Codex));
+        assert_eq!(
+            ops.own
+                .as_ref()
+                .and_then(|own| own.live_slot.as_ref())
+                .map(|slot| slot.id.as_str()),
+            Some("$1")
+        );
+        // Starting is offered beside every live Claude slot shown.
+        assert_eq!(
+            ops.start.seen_live,
+            Some(crate::Seen(vec!["$1".to_owned(), "$2".to_owned()]))
+        );
+        assert_eq!(ops.others.len(), 1);
+        assert_eq!(
+            other_session(ops, "session:session:claude:named")
+                .and_then(|s| s.session_id.as_deref()),
+            Some("named")
         );
         assert_eq!(
             warm.as_deref(),
@@ -505,23 +774,61 @@ mod tests {
     }
 
     #[test]
+    fn row_palette_targets_the_sticky_harness_then_the_primary_then_the_first() {
+        let mut board = board(vec![own(HarnessId::Claude, true, Some("$1"))]);
+        // No recorded harness: the row's primary, whose slot is not running.
+        let modal = row_menu(&board);
+        let ops = ops(&modal).clone();
+        assert_eq!(ops.harness, HarnessId::Codex);
+        assert_eq!(ops.own, None);
+        assert_eq!(ops.next, Some(HarnessId::Claude));
+        assert_eq!(ops.start.mode, SessionMode::New);
+        assert_eq!(ops.start.seen_live, Some(crate::Seen(Vec::new())));
+        assert!(title(&modal).ends_with(" · Codex · not running"));
+        let UiModal::Picker { options, .. } = &modal else {
+            panic!()
+        };
+        assert_eq!(options[0].label, "session: Start");
+        assert_eq!(options[3].detail.as_deref(), Some("(not running)"));
+        // The harness its host says F12 uses there wins.
+        board
+            .session_harness
+            .insert("one".into(), HarnessId::Claude);
+        assert_eq!(ops_of(&board).harness, HarnessId::Claude);
+        // A recorded harness this host hides is not targeted.
+        board.display.harnesses = vec![HarnessId::Codex];
+        assert_eq!(ops_of(&board).harness, HarnessId::Codex);
+        assert_eq!(ops_of(&board).next, None);
+        // No primary: the first visible harness.
+        board.session_harness.clear();
+        board.display.harnesses = vec![HarnessId::Pi, HarnessId::Claude];
+        board.display.primary = None;
+        assert_eq!(ops_of(&board).harness, HarnessId::Pi);
+        // Every harness hidden: nothing to target.
+        board.display.harnesses.clear();
+        assert!(matches!(
+            sessions_menu(&board, Some("one"), SessionTarget::Harness),
+            LocalMenu::Notice(_)
+        ));
+    }
+
+    fn ops_of(board: &Board) -> SessionOps {
+        ops(&row_menu(board)).clone()
+    }
+
+    #[test]
     fn a_remote_rows_menus_use_its_hosts_entries_and_harnesses() {
-        let live = entry(HarnessId::Pi, "abc", true, Some("$1"));
+        let live = own(HarnessId::Pi, true, Some("$1"));
         let board = remote(board(vec![live]));
         let (modal, warm) = picker(sessions_menu(&board, Some("one"), SessionTarget::Harness));
         // That host hides every harness but Pi; this machine's list is not
-        // offered for its rows.
-        assert_eq!(values(&modal), vec!["session:pi:abc", "new:pi"]);
-        let UiModal::Picker {
-            action: PickerAction::Sessions { choices },
-            ..
-        } = &modal
-        else {
-            panic!()
-        };
-        // A new session beside the live slot it was shown with.
+        // offered for its rows, and with one harness there is no switch.
+        let ops = ops(&modal);
+        assert_eq!(ops.harness, HarnessId::Pi);
+        assert_eq!(ops.next, None);
+        assert!(!values(&modal).contains(&OP_HARNESS.to_owned()));
         assert_eq!(
-            choices[1].seen_live,
+            ops.start.seen_live,
             Some(crate::Seen(vec!["$1".to_owned()]))
         );
         // The background read is routed to the row's host by its key.
@@ -550,70 +857,151 @@ mod tests {
     }
 
     #[test]
-    fn values_survive_reordering_and_liveness_changes() {
-        let live = entry(HarnessId::Codex, "abc", true, Some("$1"));
-        let (before, _) = picker(sessions_menu(
-            &board(vec![live.clone()]),
-            Some("one"),
-            SessionTarget::Harness,
-        ));
-        let (after, _) = picker(sessions_menu(
-            &board(vec![entry(HarnessId::Claude, "new", true, None), live]),
-            Some("one"),
-            SessionTarget::Harness,
-        ));
-        let UiModal::Picker { action, .. } = &before else {
+    fn a_rows_palette_offers_its_continue_editor_and_custom_actions() {
+        let mut board = board(vec![]);
+        board.display.actions = crate::menus::palette::tests::catalog();
+        let modal = row_menu(&board);
+        let UiModal::Picker { options, .. } = &modal else {
             panic!()
         };
-        let PickerAction::Sessions { choices: first } = action else {
-            panic!()
-        };
-        let UiModal::Picker {
-            action: PickerAction::Sessions { choices: second },
-            ..
-        } = &after
-        else {
-            panic!()
-        };
-        let value = values(&before)[0].clone();
+        let tail: Vec<_> = options
+            .iter()
+            .skip_while(|option| {
+                option
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with("op:"))
+            })
+            .map(|option| (option.value.clone().unwrap(), option.chord))
+            .collect();
+        // No compact is configured for rows; teardown and the rest stay on `!`.
         assert_eq!(
-            choice_for_value(first, &value),
-            choice_for_value(second, &value)
+            tail,
+            [
+                ("agent-continue".to_owned(), Some('g')),
+                (crate::OPEN_EDITOR_ACTION_ID.to_owned(), Some('z')),
+                (crate::CUSTOM_ACTION_ID.to_owned(), Some('c')),
+            ]
         );
-        assert_eq!(
-            choice_for_value(second, &value)
-                .unwrap()
-                .session_id
-                .as_deref(),
-            Some("abc")
-        );
-        assert!(choice_for_value(second, "session:codex:gone").is_none());
     }
 
     #[test]
-    fn special_slots_use_their_own_menu_key_and_no_key() {
-        let mut board = board(vec![]);
-        board.session_menus.insert(
-            session_menu_key(None, SessionTarget::Manager),
-            vec![entry(HarnessId::Codex, "m", false, None)],
-        );
-        let (modal, warm) = picker(sessions_menu(&board, None, SessionTarget::Manager));
-        let UiModal::Picker { title, .. } = &modal else {
-            panic!()
+    fn slot_palettes_and_m_carry_the_same_ops_beside_their_actions() {
+        let mut board = crate::menus::palette::tests::board();
+        board.display.harnesses = vec![HarnessId::Claude, HarnessId::Codex];
+        let main = ActionSurface::Slot {
+            target: SessionTarget::Main,
         };
-        assert_eq!(title, "Sessions");
-        assert!(values(&modal).contains(&"session:codex:m".to_owned()));
-        assert_eq!(
-            warm.as_deref(),
-            Some(&UiAction::DiscoverSessions {
-                key: None,
-                target: SessionTarget::Manager,
-            })
+        let manager = ActionSurface::Manager {
+            key: Some("one".into()),
+        };
+        // Before the slot's sessions are read: the actions, and one row
+        // that says why there are no ops yet.
+        for surface in [&main, &manager] {
+            let LocalMenu::Modal { modal, warm, .. } =
+                super::super::palette::local(&board, surface)
+            else {
+                panic!()
+            };
+            let UiModal::Picker {
+                action: PickerAction::Actions { sessions, .. },
+                options,
+                ..
+            } = *modal
+            else {
+                panic!()
+            };
+            assert_eq!(sessions, None);
+            assert_eq!(options[0].value.as_deref(), Some(OP_UNAVAILABLE));
+            assert_eq!(
+                options[0].detail.as_deref(),
+                Some("(session list not loaded yet)")
+            );
+            assert!(warm.is_some());
+        }
+        for target in [SessionTarget::Main, SessionTarget::Manager] {
+            board.session_menus.insert(
+                session_menu_key(None, target),
+                vec![SessionMenuEntry {
+                    selection: SessionSelection {
+                        key: None,
+                        target,
+                        ..own(HarnessId::Claude, true, Some("$9")).selection
+                    },
+                    ..own(HarnessId::Claude, true, Some("$9"))
+                }],
+            );
+        }
+        let chords = |surface: &ActionSurface| {
+            let LocalMenu::Modal { modal, .. } = super::super::palette::local(&board, surface)
+            else {
+                panic!()
+            };
+            let UiModal::Picker { options, title, .. } = &*modal else {
+                panic!()
+            };
+            let ops = ops(&modal).clone();
+            (
+                title.clone(),
+                options
+                    .iter()
+                    .filter_map(|option| Some((option.chord?, option.value.clone()?)))
+                    .collect::<Vec<_>>(),
+                ops,
+            )
+        };
+        let (title, keys, ops) = chords(&main);
+        assert_eq!(title, "main commands · Claude Code · working");
+        assert_eq!(ops.key, None);
+        assert_eq!(ops.target, SessionTarget::Main);
+        assert!(ops.own.is_some());
+        let letters: String = keys.iter().map(|(chord, _)| *chord).collect();
+        assert_eq!(letters, "nrdkgmzc");
+        let (title, keys, ops) = chords(&manager);
+        assert_eq!(title, "Manager commands · Claude Code · working");
+        assert_eq!(ops.target, SessionTarget::Manager);
+        // The fleet plays keep their letters; the ops take capitals.
+        let find = |id: &str| keys.iter().find(|(_, value)| value == id).map(|(c, _)| *c);
+        assert_eq!(find(OP_FRESH), Some('N'));
+        assert_eq!(find(OP_BACK), Some('R'));
+        assert_eq!(find(OP_CLOSE), Some('D'));
+        assert_eq!(find(OP_KILL), Some('K'));
+        assert_eq!(find("manager-digest"), Some('d'));
+        assert_eq!(find("manager-ask-row"), Some('r'));
+        assert_eq!(find("manager-compact"), Some('m'));
+        assert_eq!(find(crate::CUSTOM_ACTION_ID), Some('c'));
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(
+            keys.iter().all(|(chord, _)| seen.insert(*chord)),
+            "{keys:?}"
         );
-        assert!(matches!(
-            sessions_menu(&board, None, SessionTarget::Dotfiles),
-            LocalMenu::NotYet(..)
-        ));
+        // `PrepareSessions` for a slot opens that slot's palette.
+        assert_eq!(
+            sessions_menu(&board, None, SessionTarget::Main),
+            super::super::palette::local(&board, &main)
+        );
+    }
+
+    #[test]
+    fn values_survive_reordering_and_liveness_changes() {
+        let named = entry(HarnessId::Codex, "abc", true, Some("$1"));
+        let mut before = board(vec![named.clone()]);
+        let mut after = board(vec![own(HarnessId::Codex, true, Some("$3")), named]);
+        before
+            .session_harness
+            .insert("one".into(), HarnessId::Codex);
+        after.session_harness.insert("one".into(), HarnessId::Codex);
+        let (before, after) = (row_menu(&before), row_menu(&after));
+        let value = "session:session:codex:abc";
+        assert!(values(&before).contains(&value.to_owned()));
+        assert!(values(&after).contains(&value.to_owned()));
+        assert_eq!(
+            other_session(ops(&before), value),
+            other_session(ops(&after), value)
+        );
+        assert!(other_session(ops(&after), "session:session:codex:gone").is_none());
+        // The attach row is the same choice whether it starts or attaches.
+        assert_eq!(values(&before)[0], values(&after)[0]);
     }
 
     #[test]

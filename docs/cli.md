@@ -820,7 +820,7 @@ quietly reading as "nothing is live".
 | `send <target> --hold <id> [text...]` | validate an existing resource-hold reference and send its immutable metadata plus recipient check; never renews it |
 | `start <slug>` | ensure that session exists and invoke the bundled `start` skill using that harness's native prefix (`/start` for Claude, `$start` for Codex/OpenCode, `/skill:start` for Pi) |
 | `start <slug> --model <name>` | as `start`, with the Claude Code session started on that model family (`fable`, `opus`; its latest version). Claude Code only, family names only (a version or full model id is refused), and refused when the worktree's Claude session is already running, because a running session keeps the model it started with. For when a specific model was asked for; otherwise leave it out |
-| `ls [--json]` | list the complete address book with target kind, cwd, live harnesses, selected harness, and whether selection was live or the primary fallback |
+| `ls [--json]` | list the complete address book with target kind, cwd, live harnesses, selected harness, and why it was selected: `pinned`, `live`, `last-used` (the harness last attached to or started there, with none live), or the `primary` fallback |
 
 Both commands are fire-and-forget with respect to the receiving agent's work,
 but fail when delivery is known not to have reached the conversation or its

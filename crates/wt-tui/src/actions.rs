@@ -334,6 +334,26 @@ pub enum UiAction {
     StopSession {
         selection: SessionSelection,
     },
+    /// `; n`: close the slot's session gracefully, as `; d` does, and start
+    /// its harness again on a new conversation. `selection` names the slot
+    /// and carries what the palette showed: the live session's identity, or
+    /// the live slots it listed when none ran.
+    FreshSession {
+        selection: SessionSelection,
+    },
+    /// `; r`: close the slot's current conversation and resume the one it
+    /// had before the last fresh start, with the same witness as
+    /// [`UiAction::FreshSession`].
+    BackSession {
+        selection: SessionSelection,
+    },
+    /// `; Tab`: the harness a row's (or slot's) `F12`, palette and messages
+    /// use from now on. Recorded durably by the owning host.
+    SetSessionHarness {
+        key: Option<String>,
+        target: SessionTarget,
+        harness: wt_core::HarnessId,
+    },
     /// `C`: where to close idle agent sessions, the section under the
     /// cursor (its board key) or the whole board.
     PrepareIdleSessions {
@@ -758,19 +778,44 @@ pub struct SessionSelection {
     pub seen_live: Option<Seen<Vec<String>>>,
 }
 
+/// What a session palette's ops commit, prepared from the board it showed.
+/// Each op sends one of these selections unchanged, so its witness (the
+/// live slot's identity, or the live slots shown when none ran) is what the
+/// person saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOps {
+    pub key: Option<String>,
+    pub target: SessionTarget,
+    /// The harness the ops act on.
+    pub harness: wt_core::HarnessId,
+    /// The harness `Tab` switches to; `None` with one visible harness.
+    pub next: Option<wt_core::HarnessId>,
+    /// The target's own slot for `harness`, when it is live.
+    pub own: Option<SessionSelection>,
+    /// Starts (or attaches) the slot when none was live: a `New`
+    /// selection carrying the live slots shown for `harness`.
+    pub start: SessionSelection,
+    /// Other live sessions on the target (named ones from before one
+    /// session per harness), listed until closed.
+    pub others: Vec<SessionSelection>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PickerAction {
-    Sessions {
-        choices: Vec<SessionSelection>,
-    },
     Output {
         choices: Vec<crate::output::OutputTarget>,
     },
     Host {
         action: Box<UiAction>,
     },
+    /// A palette of the surface's actions. `sessions` carries the session
+    /// ops `;`, the slot palettes and `M` offer beside them (`None` on
+    /// `!`, and where the session list is not read yet); its option values
+    /// are `op:*` and `session:<session_value>`.
     Actions {
         surface: ActionSurface,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sessions: Option<Box<SessionOps>>,
     },
     ActionArg {
         surface: ActionSurface,
@@ -812,9 +857,6 @@ pub enum PickerAction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAction {
-    SessionName {
-        selection: SessionSelection,
-    },
     ActionArg {
         surface: ActionSurface,
         id: String,

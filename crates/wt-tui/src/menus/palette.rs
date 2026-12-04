@@ -362,15 +362,19 @@ static EMPTY_STATE: std::sync::LazyLock<ActionState> =
 static NO_FACTS: std::sync::LazyLock<ActionFacts> = std::sync::LazyLock::new(ActionFacts::default);
 
 pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
+    Menu::Local(local(board, surface))
+}
+
+/// `!` lists a row's actions; a slot's and the manager's palettes add the
+/// session ops in front (the session palette builder).
+pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
     let Some(scope) = Scope::of(board, surface) else {
-        return Menu::Local(LocalMenu::Notice(
-            "worktree is no longer on the board".into(),
-        ));
+        return LocalMenu::Notice("worktree is no longer on the board".into());
     };
     let entries = scope.entries(surface);
     if entries.is_empty() {
         // Every host lists at least its custom prompt once its board is read.
-        return Menu::Local(LocalMenu::Notice("actions are still loading".into()));
+        return LocalMenu::Notice("actions are still loading".into());
     }
     let blocked = scope.slot_blocked(surface);
     let slug = match (surface, scope.row) {
@@ -386,7 +390,7 @@ pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
             (ActionSurface::Row { .. }, Some(row)) => row.key.clone(),
             _ => run.action_key.clone(),
         };
-        return Menu::Local(LocalMenu::modal(UiModal::Confirm {
+        return LocalMenu::modal(UiModal::Confirm {
             action: ConfirmAction::KillAction {
                 action_key,
                 run_id: run.run_id.clone(),
@@ -397,39 +401,21 @@ pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
                 "Stopping it terminates its worker and descendants. Partial changes remain in the worktree.".into(),
             ],
             cancel_key: Some('!'),
-        }));
+        });
     }
     let keys = assign_keys(entries, reserved_keys(surface));
-    let facts = scope.facts();
-    let option = |value: &str, label: String, chord: Option<char>, detail: String| PickerOption {
-        value: Some(value.into()),
-        label,
-        chord,
-        note: None,
-        verify_after_merge: None,
-        verify_in: None,
-        detail: Some(detail),
-    };
-    let unavailable = |reason: &str| format!("({reason})");
     let mut groups: Vec<(&str, Vec<PickerOption>)> = Vec::new();
     for entry in entries.iter().filter(|entry| entry.id != CUSTOM_ACTION_ID) {
-        let reason = blocked.or_else(|| {
-            blocker(entry, surface, facts).map(|blocker| blocker.reason_on(scope.display))
-        });
-        let group = entry.group.as_deref().unwrap_or_default();
-        let label = if group.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{group}: {}", entry.name)
-        };
-        let detail = reason.map_or_else(
-            || action_detail(entry, &scope.display.primary_harness),
-            unavailable,
-        );
         push(
             &mut groups,
-            group,
-            option(&entry.id, label, keys.get(&entry.id).copied(), detail),
+            entry.group.as_deref().unwrap_or_default(),
+            entry_option(
+                &scope,
+                surface,
+                entry,
+                keys.get(&entry.id).copied(),
+                blocked,
+            ),
         );
     }
     if let (ActionSurface::Row { .. }, Some(row)) = (surface, scope.row)
@@ -500,19 +486,106 @@ pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
         Some('c'),
         blocked.map_or_else(|| "freeform".into(), unavailable),
     ));
-    let title = match surface {
-        ActionSurface::Row { .. } => format!("{slug} actions"),
-        ActionSurface::Manager { .. } => "Manager commands".into(),
-        ActionSurface::Slot { .. } => format!("{slug} commands"),
+    match surface {
+        ActionSurface::Row { .. } => LocalMenu::modal(UiModal::Picker {
+            action: PickerAction::Actions {
+                surface: surface.clone(),
+                sessions: None,
+            },
+            title: format!("{slug} actions"),
+            options,
+            selected: 0,
+        }),
+        ActionSurface::Manager { .. } => {
+            super::sessions::palette(board, surface, "Manager commands".into(), options)
+        }
+        ActionSurface::Slot { .. } => {
+            super::sessions::palette(board, surface, format!("{slug} commands"), options)
+        }
+    }
+}
+
+fn option(value: &str, label: String, chord: Option<char>, detail: String) -> PickerOption {
+    PickerOption {
+        value: Some(value.into()),
+        label,
+        chord,
+        note: None,
+        verify_after_merge: None,
+        verify_in: None,
+        detail: Some(detail),
+    }
+}
+
+fn unavailable(reason: &str) -> String {
+    format!("({reason})")
+}
+
+/// One configured entry as a palette lists it: `group: name`, and what it
+/// runs, or why it cannot run on this surface now.
+fn entry_option(
+    scope: &Scope<'_>,
+    surface: &ActionSurface,
+    entry: &ActionEntry,
+    chord: Option<char>,
+    blocked: Option<&str>,
+) -> PickerOption {
+    let reason = blocked.or_else(|| {
+        blocker(entry, surface, scope.facts()).map(|blocker| blocker.reason_on(scope.display))
+    });
+    let group = entry.group.as_deref().unwrap_or_default();
+    let label = if group.is_empty() {
+        entry.name.clone()
+    } else {
+        format!("{group}: {}", entry.name)
     };
-    Menu::Local(LocalMenu::modal(UiModal::Picker {
-        action: PickerAction::Actions {
-            surface: surface.clone(),
-        },
-        title,
-        options,
-        selected: 0,
-    }))
+    let detail = reason.map_or_else(
+        || action_detail(entry, &scope.display.primary_harness),
+        unavailable,
+    );
+    option(&entry.id, label, chord, detail)
+}
+
+/// The row actions `;` lists beside a row's session ops: the configured
+/// entries keyed `g` (continue) and `m` (compact) when the row's catalog
+/// has them, open in editor (`z`) and the custom prompt (`c`). Their
+/// commits are the row palette's (`!`), so each is checked the same way.
+pub(super) fn session_row_actions(board: &Board, key: &str) -> Vec<PickerOption> {
+    let surface = ActionSurface::Row {
+        key: key.to_owned(),
+    };
+    let Some(scope) = Scope::of(board, &surface) else {
+        return Vec::new();
+    };
+    let entries = scope.entries(&surface);
+    let mut options: Vec<_> = ['g', 'm']
+        .into_iter()
+        .filter_map(|letter| {
+            let entry = entries.iter().find(|entry| {
+                entry.id != CUSTOM_ACTION_ID
+                    && entry
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(&letter.to_string()))
+            })?;
+            Some(entry_option(&scope, &surface, entry, Some(letter), None))
+        })
+        .collect();
+    options.push(option(
+        OPEN_EDITOR_ACTION_ID,
+        "Open in editor".into(),
+        Some('z'),
+        "local".into(),
+    ));
+    if entries.iter().any(|entry| entry.id == CUSTOM_ACTION_ID) {
+        options.push(option(
+            CUSTOM_ACTION_ID,
+            "Custom prompt…".into(),
+            Some('c'),
+            "freeform".into(),
+        ));
+    }
+    options
 }
 
 fn push<'g>(groups: &mut Vec<(&'g str, Vec<PickerOption>)>, group: &'g str, option: PickerOption) {
@@ -616,12 +689,15 @@ fn action_detail(entry: &ActionEntry, primary: &str) -> String {
 
 /// Letters a surface keeps for its fixed rows, so configured actions never
 /// take them: custom prompt and movement everywhere, then merge and dev logs
-/// on rows and open-in-editor on slots.
+/// on rows, and open-in-editor and the session ops (fresh, back, close,
+/// kill) on slots. A row's session ops live on `;`, which lists only its
+/// fixed letters, and the manager's take capitals, which no configured key
+/// can (keys are lowercased).
 pub fn reserved_keys(surface: &ActionSurface) -> &'static [char] {
     match surface {
         ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l'],
         ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q'],
-        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z'],
+        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd'],
     }
 }
 
@@ -785,7 +861,9 @@ pub(crate) mod tests {
     fn picker(board: &Board, surface: &ActionSurface) -> (String, Vec<PickerOption>) {
         match menu(board, surface) {
             Menu::Local(LocalMenu::Modal { modal, warm, host }) => {
-                assert!(warm.is_none() && host.is_none());
+                // Slot and manager palettes read their sessions as they open.
+                assert!(host.is_none());
+                assert_eq!(warm.is_none(), matches!(surface, ActionSurface::Row { .. }));
                 match *modal {
                     UiModal::Picker {
                         action,
@@ -796,7 +874,8 @@ pub(crate) mod tests {
                         assert_eq!(
                             action,
                             PickerAction::Actions {
-                                surface: surface.clone()
+                                surface: surface.clone(),
+                                sessions: None,
                             }
                         );
                         assert_eq!(selected, 0);
@@ -989,6 +1068,8 @@ pub(crate) mod tests {
         assert!(
             options
                 .iter()
+                .filter(|option| option.value.as_deref()
+                    != Some(super::super::sessions::OP_UNAVAILABLE))
                 .all(|option| option.detail.as_deref() == Some("(paths.wt_source not set)"))
         );
         assert_eq!(options.last().unwrap().label, "Custom message…");

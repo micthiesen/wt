@@ -644,6 +644,9 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::DeleteSection { .. } => "delete section",
         A::Session { .. } | A::EnterHarness { .. } | A::SelectSession { .. } => "open session",
         A::StopTerminal { .. } | A::StopSession { .. } => "stop session",
+        A::FreshSession { .. } => "start a fresh conversation",
+        A::BackSession { .. } => "resume the earlier conversation",
+        A::SetSessionHarness { .. } => "choose session harness",
         A::KillSession { .. } => "kill session",
     })
 }
@@ -718,7 +721,10 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::ToggleAutomations { key, .. } => key.clone()?,
         A::SelectSession { selection }
         | A::StopSession { selection }
+        | A::FreshSession { selection }
+        | A::BackSession { selection }
         | A::KillSession { selection } => selection.key.clone()?,
+        A::SetSessionHarness { key, .. } => key.clone()?,
         A::CreateResolved { plan } => plan.key.clone(),
         A::CleanupTargets { .. } => {
             return cleanup_target_summary(action);

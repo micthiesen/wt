@@ -661,7 +661,7 @@ fn transcript_has_prompt(
     let cwd = canonical(&target.cwd);
     let id = match live_id {
         Some(id) => id.to_owned(),
-        None => crate::claude_session_id(&cwd, target.managed_name.as_deref()),
+        None => target.conversation_id(&cwd),
     };
     let path = session_jsonl_path(&paths.home, &cwd, &id);
     let Ok(mut file) = File::open(path) else {
@@ -810,6 +810,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "manager".into(),
             cwd: home.path().join("repo"),
             managed_name: Some("manager".into()),
@@ -856,6 +857,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "task".into(),
             cwd: home.path().join("repo"),
             managed_name: Some("task".into()),
@@ -890,6 +892,7 @@ mod tests {
         let link = home_path.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let resolved = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd: real,
             managed_name: None,
@@ -947,6 +950,7 @@ mod tests {
             ClaudeSessionManager::new(super::super::ClaudeHarness::new(paths.clone()), tmux);
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: Some("review".into()),
@@ -1020,6 +1024,7 @@ mod tests {
         .with_start_timeout(Duration::from_millis(300));
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: Some("review".into()),
@@ -1083,6 +1088,7 @@ exec /bin/sleep 30
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir))
             .with_turn_limits(limit, Duration::from_secs(30));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: Some("review".into()),
@@ -1123,6 +1129,7 @@ exec /bin/sleep 30
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir))
             .with_turn_limits(Duration::from_millis(400), Duration::from_millis(1500));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: Some("review".into()),

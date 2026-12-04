@@ -130,6 +130,7 @@ impl CodexMessenger {
         let stamped_id = slot.as_ref().and_then(|s| s.harness_session_id.clone());
         let harness = CodexHarness::new(self.paths.clone(), self.runner.clone(), self.tmux.clone());
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: target.slug.clone(),
             worktree_path: target.cwd.clone(),
             live_session_id: None,
@@ -196,6 +197,7 @@ impl CodexMessenger {
         }
 
         let spawn = HarnessSpawnRequest {
+            generation: 0,
             worktree_path: target.cwd.clone(),
             slug: target.slug.clone(),
             managed_name: None,

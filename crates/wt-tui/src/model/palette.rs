@@ -95,6 +95,12 @@ impl Model {
                     key: key.clone(),
                 }));
             }
+            // `;` lists it beside a row's session ops.
+            (ActionSurface::Row { key }, OPEN_EDITOR_ACTION_ID) => {
+                return Pick::close(InputResult::Action(UiAction::OpenEditor {
+                    key: key.clone(),
+                }));
+            }
             (ActionSurface::Slot { target }, OPEN_EDITOR_ACTION_ID) => {
                 return Pick::close(InputResult::Action(UiAction::OpenSlotEditor {
                     target: *target,
@@ -260,7 +266,7 @@ impl Model {
         else {
             return;
         };
-        if !matches!(&picker.action, PickerAction::Actions { surface } if *surface == wait.surface)
+        if !matches!(&picker.action, PickerAction::Actions { surface, .. } if *surface == wait.surface)
         {
             return;
         }
@@ -283,7 +289,7 @@ impl Model {
         let open = matches!(
             &self.interaction,
             Interaction::Picker(picker)
-                if matches!(&picker.action, PickerAction::Actions { surface } if *surface == wait.surface)
+                if matches!(&picker.action, PickerAction::Actions { surface, .. } if *surface == wait.surface)
         );
         // The rebuild that precedes this already dropped the waiting mark.
         if !open || wait.generation != self.ui_generation {

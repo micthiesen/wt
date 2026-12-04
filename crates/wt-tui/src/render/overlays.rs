@@ -377,18 +377,23 @@ enum PickRow {
     Note(String, bool),
 }
 
-/// The highlighted resumable session's summary, from the prepared board.
-/// `Some("")` means a resumable session with no summary yet.
+/// The highlighted session's summary, from the prepared board: the slot's
+/// own on its attach row, or a highlighted other session's. `Some("")`
+/// means a session with no summary yet.
 fn session_summary(board: &crate::Board, picker: &PickerPrompt) -> Option<String> {
-    let PickerAction::Sessions { choices } = &picker.action else {
+    let PickerAction::Actions {
+        sessions: Some(ops),
+        ..
+    } = &picker.action
+    else {
         return None;
     };
-    let choice = picker
-        .options
-        .get(picker.selected)?
-        .value
-        .as_deref()
-        .and_then(|value| crate::menus::sessions::choice_for_value(choices, value))?;
+    let value = picker.options.get(picker.selected)?.value.as_deref()?;
+    let choice = if value == crate::menus::sessions::OP_ATTACH {
+        ops.own.as_ref()
+    } else {
+        crate::menus::sessions::other_session(ops, value)
+    }?;
     if choice.mode != SessionMode::Resume {
         return None;
     }
@@ -416,7 +421,7 @@ fn picker(
     let digits = !digit_rows.is_empty() && picker.options.len() <= 9;
     let glyphs = matches!(
         picker.action,
-        PickerAction::Status { .. } | PickerAction::Sessions { .. } | PickerAction::Harness { .. }
+        PickerAction::Status { .. } | PickerAction::Harness { .. }
     );
 
     // Action palettes group their entries as `group: name`; the group
@@ -469,23 +474,17 @@ fn picker(
             title = title.strip_suffix(" · n new").unwrap_or(title);
             extra.push(hint("n", "new section"));
         }
-        PickerAction::Sessions { choices }
-            if choices
-                .iter()
-                .any(|choice| choice.mode == SessionMode::Resume) =>
-        {
-            extra.extend([
-                hint("c / o / p", "new …"),
-                hint("d", "close"),
-                hint("x", "kill (on a new row: Codex)"),
-            ]);
-        }
+        PickerAction::Actions {
+            sessions: Some(ops),
+            ..
+        } if ops.next.is_some() => extra.push(hint("tab", "harness")),
         _ => {}
     }
     // The key that opened this picker re-presses to confirm (see the
     // model's opener table), so the hint names the surface's own key.
     let opener = match &picker.action {
-        PickerAction::Actions { surface } => Some(match surface {
+        PickerAction::Actions { surface, sessions } => Some(match surface {
+            crate::ActionSurface::Row { .. } if sessions.is_some() => ";",
             crate::ActionSurface::Row { .. } => "!",
             crate::ActionSurface::Manager { .. } => "M",
             crate::ActionSurface::Slot { target } => match target {
@@ -500,7 +499,6 @@ fn picker(
         PickerAction::Notify { .. } => Some("W"),
         PickerAction::Section { .. } => Some("l"),
         PickerAction::Output { .. } => Some("'"),
-        PickerAction::Sessions { .. } => Some(";"),
         _ => None,
     };
     let mut hints = vec![hint("j/k", "move")];
@@ -720,17 +718,6 @@ fn picker_glyph(
                 // Clearing has no state to draw, as in TS.
                 None => (" ", theme::FG_DIM),
             }
-        }
-        PickerAction::Sessions { choices } => {
-            let harness = option
-                .value
-                .as_deref()
-                .and_then(|value| crate::menus::sessions::choice_for_value(choices, value))
-                .map_or(primary, |choice| choice.harness.as_str());
-            (
-                badges::harness_glyph(harness),
-                badges::harness_color(harness),
-            )
         }
         PickerAction::Harness { .. } => {
             let harness = option.value.as_deref().unwrap_or(primary);
@@ -3009,7 +2996,7 @@ mod tests {
     }
 
     #[test]
-    fn sessions_picker_shows_the_highlighted_session_summary() {
+    fn sessions_palette_shows_the_highlighted_session_summary() {
         use crate::{SessionMode, SessionSelection, SessionTarget};
         let choice = |mode, id: Option<&str>| SessionSelection {
             key: Some("one".into()),
@@ -3019,7 +3006,7 @@ mod tests {
             live_slot: None,
             managed_name: None,
             mode,
-            live: false,
+            live: true,
             seen_live: None,
         };
         let board = crate::Board {
@@ -3034,20 +3021,32 @@ mod tests {
             }],
             ..Default::default()
         };
-        let choices = vec![
-            choice(SessionMode::Resume, Some("s1")),
-            choice(SessionMode::Resume, Some("s2")),
-            choice(SessionMode::New, None),
+        let other = choice(SessionMode::Resume, Some("s2"));
+        let ops = crate::actions::SessionOps {
+            key: Some("one".into()),
+            target: SessionTarget::Harness,
+            harness: wt_core::HarnessId::Claude,
+            next: None,
+            own: Some(choice(SessionMode::Resume, Some("s1"))),
+            start: choice(SessionMode::New, None),
+            others: vec![other.clone()],
+        };
+        let values = [
+            crate::menus::sessions::OP_ATTACH.to_owned(),
+            format!("session:{}", crate::session_value(&other)),
+            crate::menus::sessions::OP_FRESH.to_owned(),
         ];
         let mut picker = PickerPrompt {
-            action: PickerAction::Sessions {
-                choices: choices.clone(),
+            action: PickerAction::Actions {
+                surface: crate::ActionSurface::Row { key: "one".into() },
+                sessions: Some(Box::new(ops)),
             },
             title: "sessions · one".into(),
-            options: (0..3)
-                .map(|index| PickerOption {
-                    value: Some(crate::session_value(&choices[index])),
-                    label: format!("row {index}"),
+            options: values
+                .iter()
+                .map(|value| PickerOption {
+                    value: Some(value.clone()),
+                    label: value.clone(),
                     chord: None,
                     note: None,
                     verify_after_merge: None,
@@ -3253,6 +3252,7 @@ mod tests {
             interaction: Interaction::Picker(PickerPrompt {
                 action: PickerAction::Actions {
                     surface: crate::ActionSurface::Row { key: "one".into() },
+                    sessions: None,
                 },
                 title: "one actions".into(),
                 options: vec![
@@ -3411,7 +3411,10 @@ mod tests {
     fn action_model(surface: crate::ActionSurface) -> Model {
         Model {
             interaction: Interaction::Picker(PickerPrompt {
-                action: PickerAction::Actions { surface },
+                action: PickerAction::Actions {
+                    surface,
+                    sessions: None,
+                },
                 title: "actions".into(),
                 options: vec![
                     action_option("Agent: Update status", Some('u'), Some("claude update")),

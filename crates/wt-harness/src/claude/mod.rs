@@ -21,7 +21,7 @@ pub use auth::{
     CLAUDE_OAUTH_TOKEN_ENV, ClaudeAuthError, ClaudeLaunchAuth, LAUNCH_AUTH_OPTION,
     OVERRIDING_AUTH_ENV, TOKEN_HELPER_TIMEOUT,
 };
-pub use identity::{claude_session_id, project_dir, session_jsonl_path};
+pub use identity::{claude_conversation_id, claude_session_id, project_dir, session_jsonl_path};
 pub use injection::{
     ClaudeInjectFailureKind, ClaudeInjectOutcome, ClaudeInjector, ClaudeSelftestOutcome,
 };

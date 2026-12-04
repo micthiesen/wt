@@ -249,6 +249,7 @@ mod tests {
 
     fn entry(key: &str, harness: HarnessId, name: &str, state: Option<&str>) -> SessionMenuEntry {
         SessionMenuEntry {
+            slot: false,
             selection: SessionSelection {
                 key: Some(key.into()),
                 target: SessionTarget::Harness,

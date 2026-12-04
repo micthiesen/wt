@@ -143,9 +143,11 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         | A::GithubShip { key, .. }
         | A::SetBase { key, .. } => Lane::Target(host, key),
         A::StopTerminal { key, .. } => Lane::SessionControl(host, Some(key)),
-        A::StopSession { selection } | A::KillSession { selection } => {
-            Lane::SessionControl(host, selection.key)
-        }
+        A::StopSession { selection }
+        | A::KillSession { selection }
+        | A::FreshSession { selection }
+        | A::BackSession { selection } => Lane::SessionControl(host, selection.key),
+        A::SetSessionHarness { key, .. } => Lane::SessionControl(host, key),
         A::RunAction { surface, .. } => Lane::Action(
             host,
             match surface {

@@ -195,6 +195,7 @@ fn board() -> Board {
         board.session_menus.insert(
             case.key.into(),
             vec![SessionMenuEntry {
+                slot: true,
                 selection: SessionSelection {
                     key: Some(case.key.into()),
                     target: SessionTarget::Harness,
@@ -319,16 +320,17 @@ fn print_session_renders() {
         );
     }
     println!();
-    println!("=== picker (;) for each row");
+    println!("=== palette (;) title for each row");
+    let mut shown = board.clone();
+    shown.display.harnesses = vec![HarnessId::Claude];
     for case in cases() {
-        let menu = super::sessions::session_picker(
-            Some(case.key.into()),
-            SessionTarget::Harness,
-            &board.session_menus[case.key],
-            &[],
-        );
-        if let UiModal::Picker { options, .. } = menu {
-            println!("{}", options[0].label);
+        match super::sessions::sessions_menu(&shown, Some(case.key), SessionTarget::Harness) {
+            LocalMenu::Modal { modal, .. } => {
+                if let UiModal::Picker { title, .. } = *modal {
+                    println!("{title}");
+                }
+            }
+            other => println!("{other:?}"),
         }
     }
     println!();

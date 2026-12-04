@@ -61,20 +61,6 @@ fn model_with(keys: &[&str]) -> Model {
     model
 }
 
-fn selection(harness: wt_core::HarnessId, mode: SessionMode, live: bool) -> SessionSelection {
-    SessionSelection {
-        key: Some("one".into()),
-        target: SessionTarget::Harness,
-        harness,
-        session_id: (mode == SessionMode::Resume).then(|| "id".into()),
-        live_slot: None,
-        managed_name: None,
-        mode,
-        live,
-        seen_live: None,
-    }
-}
-
 fn option(index: usize, label: &str) -> PickerOption {
     PickerOption {
         value: Some(index.to_string()),
@@ -87,201 +73,11 @@ fn option(index: usize, label: &str) -> PickerOption {
     }
 }
 
-/// A session picker row, valued by its choice's stable identity.
-fn session_option(choice: &SessionSelection, label: &str) -> PickerOption {
-    PickerOption {
-        value: Some(crate::session_value(choice)),
-        ..option(0, label)
-    }
-}
-
-/// Sessions picker: live Claude, dead Codex, then the three `New` rows.
-fn open_sessions(model: &mut Model) -> Vec<SessionSelection> {
-    use wt_core::HarnessId::*;
-    let choices = vec![
-        selection(Claude, SessionMode::Resume, true),
-        selection(Codex, SessionMode::Resume, false),
-        selection(Claude, SessionMode::New, false),
-        selection(Codex, SessionMode::New, false),
-        selection(Opencode, SessionMode::New, false),
-    ];
-    let options = choices
-        .iter()
-        .map(|choice| session_option(choice, "row"))
-        .collect();
-    model.reply(UiReply {
-        modal: Some(UiModal::Picker {
-            action: PickerAction::Sessions {
-                choices: choices.clone(),
-            },
-            title: "Sessions".into(),
-            options,
-            selected: 0,
-        }),
-        ..Default::default()
-    });
-    choices
-}
-
 fn picker_selected(model: &Model) -> Option<usize> {
     match &model.interaction {
         Interaction::Picker(picker) => Some(picker.selected),
         _ => None,
     }
-}
-
-#[test]
-fn unidentified_live_session_keeps_its_witness_for_attach_and_stop() {
-    let mut choice = selection(wt_core::HarnessId::Codex, SessionMode::Resume, true);
-    choice.session_id = None;
-    choice.live_slot = Some(crate::LiveSessionIdentity {
-        id: "$42".into(),
-        created_at: 100,
-    });
-    for key in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('x')] {
-        let mut model = model_with(&["one"]);
-        model.reply(UiReply {
-            modal: Some(UiModal::Picker {
-                action: PickerAction::Sessions {
-                    choices: vec![choice.clone()],
-                },
-                title: "Sessions".into(),
-                options: vec![session_option(
-                    &choice,
-                    "current session (conversation not identified)",
-                )],
-                selected: 0,
-            }),
-            ..Default::default()
-        });
-        let expected = match key {
-            KeyCode::Enter => UiAction::SelectSession {
-                selection: choice.clone(),
-            },
-            KeyCode::Char('d') => UiAction::StopSession {
-                selection: choice.clone(),
-            },
-            _ => UiAction::KillSession {
-                selection: choice.clone(),
-            },
-        };
-        assert_eq!(press(&mut model, key), InputResult::Action(expected));
-    }
-}
-
-#[test]
-fn sessions_d_closes_live_directly_and_refuses_dead_rows() {
-    let mut model = model_with(&["one"]);
-    let choices = open_sessions(&mut model);
-    assert_eq!(
-        ch(&mut model, 'd'),
-        InputResult::Action(UiAction::StopSession {
-            selection: choices[0].clone()
-        })
-    );
-    assert!(matches!(model.interaction, Interaction::None));
-
-    let mut model = model_with(&["one"]);
-    open_sessions(&mut model);
-    ch(&mut model, 'j');
-    assert_eq!(ch(&mut model, 'd'), InputResult::Draw);
-    assert_eq!(toast(&model), Some("session isn't live, nothing to close"));
-    assert_eq!(picker_selected(&model), Some(1));
-}
-
-#[test]
-fn sessions_x_kills_session_rows_and_jumps_elsewhere() {
-    let mut model = model_with(&["one"]);
-    let choices = open_sessions(&mut model);
-    assert_eq!(
-        ch(&mut model, 'x'),
-        InputResult::Action(UiAction::KillSession {
-            selection: choices[0].clone()
-        })
-    );
-
-    // A dead Codex row cannot be killed from wt.
-    let mut model = model_with(&["one"]);
-    open_sessions(&mut model);
-    ch(&mut model, 'j');
-    ch(&mut model, 'x');
-    assert_eq!(
-        toast(&model),
-        Some("Codex session is dead; remove via codex CLI")
-    );
-    assert_eq!(picker_selected(&model), Some(1));
-
-    // On a `New` row the harness letters move the cursor without
-    // committing: `o` lands on new OpenCode, `x` on new Codex.
-    ch(&mut model, 'o');
-    assert_eq!(picker_selected(&model), Some(4));
-    assert_eq!(ch(&mut model, 'x'), InputResult::Draw);
-    assert_eq!(picker_selected(&model), Some(3));
-    ch(&mut model, 'c');
-    assert_eq!(picker_selected(&model), Some(2));
-}
-
-#[test]
-fn sessions_digits_count_session_rows_and_space_never_confirms() {
-    let mut model = model_with(&["one"]);
-    let choices = open_sessions(&mut model);
-    assert_eq!(ch(&mut model, ' '), InputResult::Unchanged);
-    assert!(matches!(model.interaction, Interaction::Picker(_)));
-    // `3` would be the new-Claude row by position; only two session rows
-    // exist, so it does nothing.
-    assert_eq!(ch(&mut model, '3'), InputResult::Unchanged);
-    assert_eq!(
-        ch(&mut model, '2'),
-        InputResult::Action(UiAction::SelectSession {
-            selection: choices[1].clone()
-        })
-    );
-}
-
-#[test]
-fn new_claude_name_prompt_allows_auto_name_filters_and_backs_out() {
-    let mut model = Model::default();
-    let mut shown = ready(board(&["one"]));
-    shown
-        .test_data_mut()
-        .session_menus
-        .insert("one".into(), Vec::new());
-    model.apply(shown);
-    open_sessions(&mut model);
-    ch(&mut model, 'c');
-    press(&mut model, KeyCode::Enter);
-    assert!(matches!(model.interaction, Interaction::Text(_)));
-    // Only the Claude name charset is accepted.
-    ch(&mut model, '!');
-    ch(&mut model, 'a');
-    let Interaction::Text(prompt) = &model.interaction else {
-        panic!("name prompt closed");
-    };
-    assert_eq!(prompt.editor.text(), "a");
-    press(&mut model, KeyCode::Backspace);
-    // Backspace on empty input returns to the sessions picker, which the
-    // board rebuilds at once.
-    assert_eq!(press(&mut model, KeyCode::Backspace), InputResult::Draw);
-    assert!(matches!(
-        &model.interaction,
-        Interaction::Picker(PickerPrompt {
-            action: PickerAction::Sessions { .. },
-            ..
-        })
-    ));
-    assert!(model.pending_request.is_none());
-
-    let mut model = model_with(&["one"]);
-    open_sessions(&mut model);
-    ch(&mut model, 'c');
-    press(&mut model, KeyCode::Enter);
-    let InputResult::Action(UiAction::SelectSession { selection }) =
-        press(&mut model, KeyCode::Enter)
-    else {
-        panic!("empty name did not start a session");
-    };
-    assert_eq!(selection.managed_name, None);
-    assert_eq!(selection.mode, SessionMode::New);
 }
 
 #[test]
@@ -349,13 +145,10 @@ fn confirm_cancels_on_n() {
 
 #[test]
 fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
-    // The first entry of each palette: a manager and a slot prompt open
-    // their instructions, a row's shell action commits.
-    for (opener, first) in [
-        ('M', "manager-digest"),
-        ('<', "slot-continue"),
-        ('!', "teardown"),
-    ] {
+    // The first entry of each palette: a row's shell action commits; the
+    // manager's and a slot's is their session, which says why it cannot be
+    // offered before its sessions are read.
+    for (opener, first) in [('M', ""), ('<', ""), ('!', "teardown")] {
         let mut shown = crate::menus::palette::tests::board();
         shown.rows[0].action_facts.tracker_id = true;
         let mut model = Model::default();
@@ -367,6 +160,15 @@ fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
         assert_eq!(ch(&mut model, opener), InputResult::Draw);
         assert_eq!(ch(&mut model, '1'), InputResult::Unchanged);
         let committed = ch(&mut model, opener);
+        if first.is_empty() {
+            assert_eq!(committed, InputResult::Draw, "{opener}");
+            assert_eq!(
+                toast(&model),
+                Some("sessions: session list not loaded yet"),
+                "{opener}"
+            );
+            continue;
+        }
         match &model.interaction {
             Interaction::Text(prompt) => assert!(
                 matches!(&prompt.action, TextAction::ActionExtras { id, .. } if id == first),
@@ -1213,111 +1015,6 @@ fn deferred_remote_create_confirms_sign_in_with_original_input_and_host() {
 }
 
 #[test]
-fn sessions_commits_follow_the_value_not_the_row_position() {
-    let mut model = model_with(&["one"]);
-    let choices = open_sessions(&mut model);
-    // The board reorders the same conversations; the cursor stays on Claude.
-    let mut reordered = choices.clone();
-    reordered.reverse();
-    let claude = reordered
-        .iter()
-        .position(|choice| {
-            choice.harness == wt_core::HarnessId::Claude && choice.mode == SessionMode::Resume
-        })
-        .unwrap();
-    model.reply(UiReply {
-        modal: Some(UiModal::Picker {
-            action: PickerAction::Sessions {
-                choices: reordered.clone(),
-            },
-            title: "Sessions".into(),
-            options: reordered
-                .iter()
-                .map(|choice| session_option(choice, "row"))
-                .collect(),
-            selected: claude,
-        }),
-        ..Default::default()
-    });
-    assert_eq!(
-        press(&mut model, KeyCode::Char('d')),
-        InputResult::Action(UiAction::StopSession {
-            selection: choices[0].clone(),
-        })
-    );
-    let mut model = model_with(&["one"]);
-    open_sessions(&mut model);
-    let stale = PickerOption {
-        value: Some("session:claude:gone".into()),
-        ..option(0, "gone")
-    };
-    model.reply(UiReply {
-        modal: Some(UiModal::Picker {
-            action: PickerAction::Sessions {
-                choices: choices.clone(),
-            },
-            title: "Sessions".into(),
-            options: vec![stale],
-            selected: 0,
-        }),
-        ..Default::default()
-    });
-    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Unchanged);
-}
-
-#[test]
-fn board_built_session_picker_keeps_the_live_row_under_the_cursor() {
-    use wt_core::HarnessId::*;
-    let live = crate::SessionMenuEntry {
-        selection: crate::SessionSelection {
-            key: Some("one".into()),
-            target: SessionTarget::Harness,
-            harness: Codex,
-            session_id: None,
-            live_slot: Some(crate::LiveSessionIdentity {
-                id: "$1".into(),
-                created_at: 0,
-            }),
-            managed_name: None,
-            mode: SessionMode::Resume,
-            live: true,
-            seen_live: None,
-        },
-        display_name: "current session (conversation not identified)".into(),
-        state: None,
-        is_live: true,
-        last_active_ms: None,
-        attached: false,
-        live_status: false,
-        session_state: None,
-    };
-    let mut prepared = board(&["one"]);
-    prepared.display.harnesses = vec![Claude, Codex];
-    prepared.session_menus.insert(
-        crate::session_menu_key(Some("one"), SessionTarget::Harness),
-        vec![live.clone()],
-    );
-    let mut model = Model::default();
-    model.apply(ready(prepared.clone()));
-    let InputResult::Draw = model.input(KeyEvent::from(KeyCode::Char(';')), 20) else {
-        panic!("the picker opens from the board without a host request")
-    };
-    assert_eq!(picker_selected(&model), Some(0));
-    // A fresh snapshot with the same rows must not move the cursor.
-    model.apply(ready(prepared));
-    assert_eq!(picker_selected(&model), Some(0));
-    let InputResult::Action(action) = press(&mut model, KeyCode::Enter) else {
-        panic!("Enter on the live row commits it")
-    };
-    assert_eq!(
-        action,
-        UiAction::SelectSession {
-            selection: live.selection,
-        }
-    );
-}
-
-#[test]
 fn delete_opens_a_dirty_remote_confirmation_without_a_host_request() {
     let mut snapshot = board(&["one"]);
     let row = &mut snapshot.rows[0];
@@ -1442,46 +1139,322 @@ fn missing_remote_build_dialog_dismisses_and_copies_on_this_device() {
     }
 }
 
-#[test]
-fn a_vanished_picker_option_drops_the_next_commit_key() {
-    use wt_core::HarnessId::Claude;
-    let entry = |name: &str| crate::SessionMenuEntry {
-        selection: crate::SessionSelection {
+fn menu_entry(
+    harness: wt_core::HarnessId,
+    id: &str,
+    live: bool,
+    tmux: Option<&str>,
+    slot: bool,
+) -> crate::SessionMenuEntry {
+    crate::SessionMenuEntry {
+        slot,
+        selection: SessionSelection {
             key: Some("one".into()),
             target: SessionTarget::Harness,
-            harness: Claude,
-            session_id: Some(name.into()),
-            live_slot: None,
-            managed_name: Some(name.into()),
+            harness,
+            session_id: Some(id.into()),
+            live_slot: tmux.map(|id| crate::LiveSessionIdentity {
+                id: id.into(),
+                created_at: 1,
+            }),
+            managed_name: (!slot).then(|| id.into()),
             mode: SessionMode::Resume,
-            live: true,
+            live,
             seen_live: None,
         },
-        display_name: name.into(),
-        state: None,
-        is_live: true,
+        display_name: id.into(),
+        state: live.then(|| "Working".into()),
+        is_live: live,
         last_active_ms: None,
         attached: false,
         live_status: false,
         session_state: None,
-    };
-    let menu_key = crate::session_menu_key(Some("one"), SessionTarget::Harness);
-    let mut before = board(&["one"]);
-    before.display.harnesses = vec![Claude];
-    before.session_menus.insert(
-        menu_key.clone(),
-        vec![entry("s1"), entry("s2"), entry("s3")],
+    }
+}
+
+/// Row `one` showing Claude and Codex, with these session entries.
+fn session_board(entries: Vec<crate::SessionMenuEntry>) -> Board {
+    use wt_core::HarnessId::*;
+    let mut prepared = board(&["one", "two"]);
+    prepared.display.harnesses = vec![Claude, Codex];
+    prepared.display.primary = Some(Claude);
+    prepared.session_menus.insert(
+        crate::session_menu_key(Some("one"), SessionTarget::Harness),
+        entries,
     );
+    prepared
+}
+
+/// `;` on row `one`, opened from the board without a host request.
+fn open_session_palette(prepared: &Board) -> Model {
+    let mut model = Model::default();
+    model.apply(ready(prepared.clone()));
+    assert_eq!(ch(&mut model, ';'), InputResult::Draw);
+    assert!(model.pending_request.is_none());
+    assert!(
+        matches!(
+            &model.interaction,
+            Interaction::Picker(PickerPrompt {
+                action: PickerAction::Actions {
+                    sessions: Some(_),
+                    ..
+                },
+                ..
+            })
+        ),
+        "; opened no session palette"
+    );
+    model
+}
+
+/// Press `code` on a fresh palette, after moving the cursor to `value`.
+fn palette_key(prepared: &Board, on: Option<&str>, code: KeyCode) -> (InputResult, Model) {
+    let mut model = open_session_palette(prepared);
+    if let Some(on) = on {
+        let Interaction::Picker(picker) = &mut model.interaction else {
+            panic!()
+        };
+        picker.selected = picker
+            .options
+            .iter()
+            .position(|option| option.value.as_deref() == Some(on))
+            .unwrap_or_else(|| panic!("{on} is not listed"));
+    }
+    (press(&mut model, code), model)
+}
+
+#[test]
+fn a_live_slots_ops_commit_its_own_selection_and_witness() {
+    use wt_core::HarnessId::*;
+    let own = menu_entry(Claude, "own", true, Some("$1"), true);
+    let named = menu_entry(Claude, "named", true, Some("$2"), false);
+    let prepared = session_board(vec![own.clone(), named.clone()]);
+    let mine = own.selection.clone();
+    for (code, expected) in [
+        (
+            KeyCode::Enter,
+            UiAction::SelectSession {
+                selection: mine.clone(),
+            },
+        ),
+        (
+            KeyCode::Char(';'),
+            UiAction::SelectSession {
+                selection: mine.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('n'),
+            UiAction::FreshSession {
+                selection: mine.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('r'),
+            UiAction::BackSession {
+                selection: mine.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('d'),
+            UiAction::StopSession {
+                selection: mine.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('k'),
+            UiAction::KillSession {
+                selection: mine.clone(),
+            },
+        ),
+    ] {
+        let (result, model) = palette_key(&prepared, None, code);
+        assert_eq!(result, InputResult::Action(expected), "{code:?}");
+        assert!(matches!(model.interaction, Interaction::None), "{code:?}");
+    }
+    // On a named session listed beside the slot, Enter attaches it and
+    // close and kill act on it, never on the slot.
+    let value = format!("session:{}", crate::session_value(&named.selection));
+    for (code, expected) in [
+        (
+            KeyCode::Enter,
+            UiAction::SelectSession {
+                selection: named.selection.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('d'),
+            UiAction::StopSession {
+                selection: named.selection.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('k'),
+            UiAction::KillSession {
+                selection: named.selection.clone(),
+            },
+        ),
+    ] {
+        let (result, _) = palette_key(&prepared, Some(&value), code);
+        assert_eq!(result, InputResult::Action(expected), "{code:?}");
+    }
+}
+
+#[test]
+fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
+    use wt_core::HarnessId::*;
+    let prepared = session_board(vec![
+        menu_entry(Claude, "own", false, None, true),
+        menu_entry(Claude, "named", true, Some("$2"), false),
+        menu_entry(Codex, "codex", true, Some("$5"), true),
+    ]);
+    let start = SessionSelection {
+        key: Some("one".into()),
+        target: SessionTarget::Harness,
+        harness: Claude,
+        session_id: None,
+        live_slot: None,
+        managed_name: None,
+        mode: SessionMode::New,
+        live: false,
+        // Only Claude's live slots: Codex's is another harness's.
+        seen_live: Some(crate::Seen(vec!["$2".into()])),
+    };
+    for (code, expected) in [
+        (
+            KeyCode::Enter,
+            UiAction::SelectSession {
+                selection: start.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('n'),
+            UiAction::FreshSession {
+                selection: start.clone(),
+            },
+        ),
+        (
+            KeyCode::Char('r'),
+            UiAction::BackSession {
+                selection: start.clone(),
+            },
+        ),
+    ] {
+        let (result, model) = palette_key(&prepared, None, code);
+        assert_eq!(result, InputResult::Action(expected), "{code:?}");
+        // No name prompt: one session per harness.
+        assert!(matches!(model.interaction, Interaction::None), "{code:?}");
+    }
+    for close in ['d', 'k'] {
+        let (result, model) = palette_key(&prepared, None, KeyCode::Char(close));
+        assert_eq!(result, InputResult::Draw);
+        assert_eq!(toast(&model), Some("session isn't live, nothing to close"));
+        assert!(matches!(model.interaction, Interaction::Picker(_)));
+    }
+}
+
+#[test]
+fn tab_switches_the_harness_and_the_open_palette_rebuilds_on_it() {
+    use wt_core::HarnessId::*;
+    let prepared = session_board(vec![
+        menu_entry(Claude, "own", true, Some("$1"), true),
+        menu_entry(Codex, "codex", true, Some("$5"), true),
+    ]);
+    let mut model = open_session_palette(&prepared);
+    let ops = |model: &Model| match &model.interaction {
+        Interaction::Picker(PickerPrompt {
+            action:
+                PickerAction::Actions {
+                    sessions: Some(ops),
+                    ..
+                },
+            title,
+            ..
+        }) => (ops.harness, title.clone()),
+        other => panic!("the palette closed: {}", matches!(other, Interaction::None)),
+    };
+    assert_eq!(ops(&model).0, Claude);
+    let action = UiAction::SetSessionHarness {
+        key: Some("one".into()),
+        target: SessionTarget::Harness,
+        harness: Codex,
+    };
+    assert_eq!(
+        press(&mut model, KeyCode::Tab),
+        InputResult::Action(action.clone())
+    );
+    // The palette stays open, and once the host accepts the switch its
+    // projection retargets the ops before any read confirms it.
+    assert!(matches!(model.interaction, Interaction::Picker(_)));
+    model.begin_action(1, &action);
+    let (harness, title) = ops(&model);
+    assert_eq!(harness, Codex);
+    assert!(title.ends_with(" · Codex · working"), "{title}");
+    assert_eq!(model.board.session_harness.get("one"), Some(&Codex));
+    // Enter now attaches Codex's own slot.
+    let InputResult::Action(UiAction::SelectSession { selection }) =
+        press(&mut model, KeyCode::Enter)
+    else {
+        panic!("Enter did not attach")
+    };
+    assert_eq!(selection.harness, Codex);
+    assert_eq!(
+        selection.live_slot.map(|slot| slot.id),
+        Some("$5".to_owned())
+    );
+}
+
+#[test]
+fn board_built_session_palette_keeps_the_cursor_on_its_choice() {
+    use wt_core::HarnessId::*;
+    let named = menu_entry(Codex, "named", true, Some("$2"), false);
+    let prepared = session_board(vec![named.clone()]);
+    let value = format!("session:{}", crate::session_value(&named.selection));
+    let (_, mut model) = palette_key(&prepared, Some(&value), KeyCode::Null);
+    let selected = picker_selected(&model);
+    // A fresh snapshot that adds a session above keeps the same choice.
+    let mut grown = prepared.clone();
+    grown
+        .session_menus
+        .get_mut("one")
+        .unwrap()
+        .insert(0, menu_entry(Claude, "other", true, Some("$3"), false));
+    model.apply(ready(grown));
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!()
+    };
+    assert_eq!(
+        picker.options[picker.selected].value.as_deref(),
+        Some(value.as_str())
+    );
+    assert_ne!(Some(picker.selected), selected);
+    assert_eq!(
+        press(&mut model, KeyCode::Enter),
+        InputResult::Action(UiAction::SelectSession {
+            selection: named.selection,
+        })
+    );
+}
+
+#[test]
+fn a_vanished_picker_option_drops_the_next_commit_key() {
+    use wt_core::HarnessId::Claude;
+    let named = |name: &str, tmux: &str| menu_entry(Claude, name, true, Some(tmux), false);
+    let before = session_board(vec![
+        named("s1", "$1"),
+        named("s2", "$2"),
+        named("s3", "$3"),
+    ]);
     let mut after = before.clone();
     after
         .session_menus
-        .insert(menu_key, vec![entry("s1"), entry("s3")]);
-    for commit in [KeyCode::Char('x'), KeyCode::Enter] {
-        let mut model = Model::default();
-        model.apply(ready(before.clone()));
-        ch(&mut model, ';');
-        ch(&mut model, 'j');
-        assert_eq!(picker_selected(&model), Some(1));
+        .insert("one".into(), vec![named("s1", "$1"), named("s3", "$3")]);
+    let s2 = format!(
+        "session:{}",
+        crate::session_value(&named("s2", "$2").selection)
+    );
+    for commit in [KeyCode::Char('k'), KeyCode::Enter] {
+        let (_, mut model) = palette_key(&before, Some(&s2), KeyCode::Null);
         // s2 exits; s3 now sits where the cursor was.
         model.apply(ready(after.clone()));
         let result = press(&mut model, commit);
@@ -1499,6 +1472,108 @@ fn a_vanished_picker_option_drops_the_next_commit_key() {
             ) if selection.session_id.as_deref() == Some("s3")
         ));
     }
+}
+
+#[test]
+fn a_rows_palette_opens_its_editor_and_continues_through_the_row_actions() {
+    let mut prepared = session_board(Vec::new());
+    prepared.display.actions = crate::menus::palette::tests::catalog();
+    let (result, _) = palette_key(&prepared, None, KeyCode::Char('z'));
+    assert_eq!(
+        result,
+        InputResult::Action(UiAction::OpenEditor { key: "one".into() })
+    );
+    // `g` is the row's own continue entry, committed as `!` would.
+    let (result, model) = palette_key(&prepared, None, KeyCode::Char('g'));
+    assert_eq!(result, InputResult::Draw);
+    assert!(matches!(
+        &model.interaction,
+        Interaction::Text(TextPrompt {
+            action: TextAction::ActionExtras { id, surface, .. },
+            ..
+        }) if id == "agent-continue" && *surface == ActionSurface::Row { key: "one".into() }
+    ));
+}
+
+#[test]
+fn m_keeps_its_fleet_plays_beside_capital_session_ops() {
+    use wt_core::HarnessId::*;
+    let mut prepared = session_board(Vec::new());
+    prepared.display.actions = crate::menus::palette::tests::catalog();
+    let own = crate::SessionMenuEntry {
+        selection: SessionSelection {
+            key: None,
+            target: SessionTarget::Manager,
+            ..menu_entry(Claude, "mgr", true, Some("$7"), true).selection
+        },
+        ..menu_entry(Claude, "mgr", true, Some("$7"), true)
+    };
+    prepared.session_menus.insert(
+        crate::session_menu_key(None, SessionTarget::Manager),
+        vec![own.clone()],
+    );
+    let open = || {
+        let mut model = Model::default();
+        model.apply(ready(prepared.clone()));
+        assert_eq!(ch(&mut model, 'M'), InputResult::Draw);
+        model
+    };
+    for (letter, expected) in [
+        (
+            'N',
+            UiAction::FreshSession {
+                selection: own.selection.clone(),
+            },
+        ),
+        (
+            'R',
+            UiAction::BackSession {
+                selection: own.selection.clone(),
+            },
+        ),
+        (
+            'D',
+            UiAction::StopSession {
+                selection: own.selection.clone(),
+            },
+        ),
+        (
+            'K',
+            UiAction::KillSession {
+                selection: own.selection.clone(),
+            },
+        ),
+    ] {
+        let mut model = open();
+        assert_eq!(
+            press_with(&mut model, KeyCode::Char(letter), KeyModifiers::SHIFT),
+            InputResult::Action(expected),
+            "{letter}"
+        );
+    }
+    // `d` is still the digest and `m` compacts; `M M` confirms the
+    // highlighted row, the manager's attach.
+    let mut model = open();
+    let InputResult::Action(UiAction::RunAction { id, .. }) = ch(&mut model, 'm') else {
+        panic!("m did not compact")
+    };
+    assert_eq!(id, "manager-compact");
+    let mut model = open();
+    assert_eq!(ch(&mut model, 'd'), InputResult::Draw);
+    assert!(matches!(
+        &model.interaction,
+        Interaction::Text(TextPrompt {
+            action: TextAction::ActionExtras { id, .. },
+            ..
+        }) if id == "manager-digest"
+    ));
+    let mut model = open();
+    assert_eq!(
+        ch(&mut model, 'M'),
+        InputResult::Action(UiAction::SelectSession {
+            selection: own.selection,
+        })
+    );
 }
 
 #[test]

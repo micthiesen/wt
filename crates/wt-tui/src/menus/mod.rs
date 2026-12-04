@@ -229,6 +229,9 @@ impl UiAction {
             | A::EnterHarness { .. }
             | A::StopTerminal { .. }
             | A::StopSession { .. }
+            | A::FreshSession { .. }
+            | A::BackSession { .. }
+            | A::SetSessionHarness { .. }
             | A::CloseIdleSessions { .. }
             | A::RestackIdle { .. }
             | A::DiscoverSessions { .. }

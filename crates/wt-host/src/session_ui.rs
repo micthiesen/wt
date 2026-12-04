@@ -1,5 +1,6 @@
 //! Host-owned session actions: terminal stop, live session stop and kill,
-//! and closing the idle sessions a board confirmation showed.
+//! a slot's fresh start and back step, the target's harness choice, and
+//! closing the idle sessions a board confirmation showed.
 //! Their pickers and confirmations are built from the board
 //! (`wt_tui::menus::sessions`) for local and remote rows alike; the host
 //! compares what a commit says it was shown with tmux as it is now.
@@ -9,6 +10,7 @@ use wt_app_core::harness::IdleClose;
 use wt_tui::{UiAction, UiReply};
 
 pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> {
+    let action_swap = matches!(action, UiAction::FreshSession { .. });
     match action {
         UiAction::StopTerminal {
             key,
@@ -97,6 +99,31 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
                 }
             }
             Ok(report.reply())
+        }
+        UiAction::FreshSession { selection } | UiAction::BackSession { selection } => {
+            let swap = match action_swap {
+                true => wt_app_core::harness::ConversationSwap::Fresh,
+                false => wt_app_core::harness::ConversationSwap::Back,
+            };
+            let message =
+                wt_app_core::harness::swap_conversation(context, &selection, swap).await?;
+            Ok(UiReply {
+                message,
+                ..Default::default()
+            })
+        }
+        UiAction::SetSessionHarness {
+            key,
+            target,
+            harness,
+        } => {
+            let message =
+                wt_app_core::harness::set_session_harness(context, key.as_deref(), target, harness)
+                    .await?;
+            Ok(UiReply {
+                message,
+                ..Default::default()
+            })
         }
         _ => anyhow::bail!("not a session action"),
     }

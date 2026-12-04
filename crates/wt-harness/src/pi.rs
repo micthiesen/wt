@@ -615,6 +615,7 @@ impl PiHarness {
     ) -> Result<PiSendOutcome, PiError> {
         self.send_to(
             &HarnessSpawnRequest {
+                generation: 0,
                 slug: slug.into(),
                 worktree_path: cwd.into(),
                 managed_name: None,
@@ -1279,6 +1280,7 @@ mod tests {
         let rows = harness
             .discover(
                 &DiscoveryRequest {
+                    claude_generations: Default::default(),
                     slug: "fixture".into(),
                     worktree_path: "/fixture".into(),
                     live_session_id: Some("live-new".into()),
@@ -1355,6 +1357,7 @@ mod tests {
         .unwrap();
         let harness = PiHarness::new(paths, runner, tmux.clone());
         let request = HarnessSpawnRequest {
+            generation: 0,
             slug: "fixture".into(),
             worktree_path: "/wrong-checkout".into(),
             managed_name: None,
@@ -1448,6 +1451,7 @@ mod tests {
         let started = PiHarness::new(paths, runner, tmux.clone())
             .start(
                 &HarnessSpawnRequest {
+                    generation: 0,
                     slug: "fixture".into(),
                     worktree_path: "/checkout".into(),
                     managed_name: None,
@@ -1561,6 +1565,7 @@ mod tests {
         let runner = ProcessRunner::default();
         let paths = PiPaths::new(dir.path(), dir.path()).with_sessions(&sessions);
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "fixture".into(),
             worktree_path: checkout.clone(),
             live_session_id: Some("thread".into()),
@@ -1638,6 +1643,7 @@ mod tests {
             TmuxClient::new(runner, wt_tmux::TmuxServer::at(dir.path().join("missing"))),
         );
         let command = harness.build_spawn_command(&HarnessSpawnRequest {
+            generation: 0,
             worktree_path: "/fixture".into(),
             slug: "fixture".into(),
             managed_name: Some("named".into()),
@@ -1699,6 +1705,7 @@ mod tests {
         );
         let rows = harness
             .discover_sync(&DiscoveryRequest {
+                claude_generations: Default::default(),
                 slug: "fixture".into(),
                 worktree_path: "/fixture".into(),
                 live_session_id: None,

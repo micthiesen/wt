@@ -752,6 +752,7 @@ impl OpenCodeHarness {
         let cold_started = self
             .start(
                 &HarnessSpawnRequest {
+                    generation: 0,
                     worktree_path: cwd.into(),
                     slug: slug.into(),
                     managed_name: None,
@@ -1401,6 +1402,7 @@ mod tests {
         db.execute_batch("INSERT INTO session_v2(id,slug,title,directory,parent_id,time_updated,time_archived,time_idle,time_compacting) VALUES ('ses_a','a','A','/repo',NULL,10,NULL,10,NULL),('ses_child','c','child','/repo','ses_a',20,NULL,NULL,NULL),('ses_other','o','Other','/else',NULL,30,NULL,NULL,NULL),('ses_archived','z','Old','/repo',NULL,40,40,NULL,NULL);").unwrap();
         let found = harness
             .discover_sync(&DiscoveryRequest {
+                claude_generations: Default::default(),
                 slug: "r".into(),
                 worktree_path: "/repo".into(),
                 live_session_id: None,
@@ -1516,6 +1518,7 @@ mod tests {
         let read = |live: Option<&str>| {
             harness
                 .discover_sync(&DiscoveryRequest {
+                    claude_generations: Default::default(),
                     slug: "r".into(),
                     worktree_path: "/repo".into(),
                     live_session_id: live.map(str::to_owned),
@@ -1718,6 +1721,7 @@ else:
         )
         .unwrap();
         let request = HarnessSpawnRequest {
+            generation: 0,
             worktree_path: dir.path().into(),
             slug: "ready".into(),
             resume_session_id: Some("ses_ready".into()),
@@ -1773,6 +1777,7 @@ else:
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         harness.program = program;
         let request = HarnessSpawnRequest {
+            generation: 0,
             worktree_path: dir.path().into(),
             slug: "rejected".into(),
             resume_session_id: None,
@@ -1832,6 +1837,7 @@ else:
         // local identity error. No executable or API process exists here.
         harness.program = dir.path().join("must-not-execute");
         let request = HarnessSpawnRequest {
+            generation: 0,
             worktree_path: dir.path().into(),
             slug: "invalid".into(),
             resume_session_id: Some("ses_missing".into()),

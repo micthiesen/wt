@@ -10,7 +10,7 @@ use std::{
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::{identity::claude_session_id, transcript::SessionTail};
+use super::{identity::claude_conversation_id, transcript::SessionTail};
 use crate::{DerivedState, SessionSummary};
 
 const NAME_FILE: &str = "claude-sessions.json";
@@ -195,9 +195,11 @@ pub fn next_auto_name(cache_dir: &Path, slug: &str) -> Result<String, NamesError
     unreachable!("integer iterator is unbounded")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_claude_session_entries(
     slug: &str,
     worktree_path: &Path,
+    generation: &dyn Fn(Option<&str>) -> u32,
     persisted_names: &[String],
     live_names: &[Option<String>],
     tails: &HashMap<Option<String>, SessionTail>,
@@ -217,7 +219,8 @@ pub fn build_claude_session_entries(
     let mut out: Vec<_> = all
         .into_iter()
         .map(|name| {
-            let id = claude_session_id(worktree_path, name.as_deref());
+            let id =
+                claude_conversation_id(worktree_path, name.as_deref(), generation(name.as_deref()));
             let tail = tails
                 .get(&name)
                 .cloned()
@@ -296,6 +299,7 @@ mod tests {
             build_claude_session_entries(
                 "demo",
                 path,
+                &|_| 0,
                 &[],
                 live,
                 tails,

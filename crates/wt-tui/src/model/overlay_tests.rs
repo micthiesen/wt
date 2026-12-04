@@ -599,6 +599,7 @@ fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
         session_menus: [(
             key.clone(),
             vec![crate::SessionMenuEntry {
+                slot: true,
                 selection,
                 display_name: "primary".into(),
                 state: Some("working".into()),

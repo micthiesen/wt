@@ -851,9 +851,17 @@ Id parsing itself is driven by the slug shape, independent of `[branch] id_patte
 ## `[harness]` — coding-agent default
 
 The initial primary harness used by F12, agent messages, prompt actions, and
-`harness = "primary"` integrations. An intentional selection made with Tab
-is stored per repository and wins until changed; repositories with no saved
-selection use this configured default.
+`harness = "primary"` integrations. An intentional selection made with
+Shift+Tab is stored per repository and wins until changed; repositories with
+no saved selection use this configured default.
+
+Each worktree and special slot also remembers the harness last attached to or
+started there (F12, the session palette, `; Tab`), in wt's state database.
+F12 and the session palette use that harness on that target, live or not; the
+primary decides only for a target with none recorded. A message goes to a live
+session first (the remembered harness, then the primary, when several are
+live), else the remembered harness, else the primary. `wt_session` pins the
+`wt` slot over all of these, and a `hidden` harness is never used from memory.
 
 ```toml
 [harness]

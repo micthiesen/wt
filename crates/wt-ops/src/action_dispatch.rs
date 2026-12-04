@@ -934,18 +934,26 @@ async fn delivery_route(
     } else {
         AgentTargetKind::Worktree
     };
-    let choice = wt_app_core::harness::select_harness(app.pinned(&slug, kind), primary, live);
-    Ok(AgentRoute {
-        target: AgentTarget {
-            slug,
-            kind,
-            branch,
-            cwd,
-            managed_name,
-            remote: false,
-        },
-        choice,
-    })
+    let stored = wt_app_core::harness::read_target_sessions(context)
+        .await?
+        .remove(&slug)
+        .unwrap_or_default();
+    let target = AgentTarget {
+        sessions: stored,
+        slug,
+        kind,
+        branch,
+        cwd,
+        managed_name,
+        remote: false,
+    };
+    let choice = wt_app_core::harness::select_harness(
+        app.pinned(&target.slug, kind),
+        target.sticky_harness(&context.config.harness.hidden),
+        primary,
+        live,
+    );
+    Ok(AgentRoute { target, choice })
 }
 
 fn harness_kind(id: HarnessId) -> ActionHarness {

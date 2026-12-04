@@ -998,6 +998,7 @@ mod tests {
     #[test]
     fn a_landed_row_is_kept_until_its_agents_are_idle_or_closed() {
         let entry = |state: &str, attached| crate::SessionMenuEntry {
+            slot: false,
             selection: crate::SessionSelection {
                 key: Some("done".into()),
                 target: crate::SessionTarget::Harness,

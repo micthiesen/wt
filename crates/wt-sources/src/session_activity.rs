@@ -1564,6 +1564,7 @@ mod tests {
                 session_id: id.into(),
             },
             target: AgentTarget {
+                sessions: Default::default(),
                 slug: "fixture".into(),
                 kind: wt_app_core::harness::AgentTargetKind::Worktree,
                 branch: Some("feature/fixture".into()),

@@ -40,7 +40,18 @@ They also never fire on the manager's *own* status writes. Triage ends by sharpe
 
 ## The command palette (`M`)
 
-`M` opens a picker of manager plays, built from the same two-screen machinery as the `!` action picker (letter quick-picks, an extras screen before launch, `M` re-press / Enter confirms). Builtins, in order:
+`M` opens a picker of manager plays, built from the same two-screen machinery as the `!` action picker (letter quick-picks, an extras screen before launch, `M` re-press / Enter confirms the highlighted row). Its title names the manager session's harness and state (`Manager commands · Claude Code · working`). It is the same session palette as `;` and the slot palettes, so it starts with the manager session's own ops. Their letters are capitals, because the fleet plays keep the lowercase ones; nothing asks for confirmation:
+
+| key | session op |
+|---|---|
+| `Enter` | Attach the manager session, or start it (the highlighted row when the palette opens) |
+| `Tab` | Switch the harness the manager slot uses; the palette stays open on it |
+| `N` | Fresh conversation |
+| `R` | Back to the conversation before the last fresh start |
+| `D` | Close the highlighted other live session gracefully, else the manager's |
+| `K` | Kill the highlighted other live session, else the manager's |
+
+Then the plays. Builtins, in order:
 
 | key | command | what it asks for |
 |---|---|---|
@@ -147,7 +158,7 @@ the tmux session started, and only while the slot's pane runs the one Codex TUI
 in that checkout (no other Codex process outside stamped slots runs there or
 names it). A stamp that names another checkout's conversation, several new
 conversations, a foreign Codex process, or no conversation with history on
-screen fails at once with "Nothing was sent", so a retry is safe; resume the conversation from the session picker
+screen fails at once with "Nothing was sent", so a retry is safe; resume the conversation from the session palette
 so wt records its UUID. Only an empty new-conversation composer
 (`Ask Codex to do anything`) accepts typed input without a UUID. Exact-thread
 terminal input accepts either empty composer, including Codex 0.163's

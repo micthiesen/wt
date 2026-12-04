@@ -91,7 +91,7 @@ fn detail(model: &Model, id: &str) -> String {
 fn open_palette(model: &Model) -> Option<&ActionSurface> {
     match &model.interaction {
         Interaction::Picker(picker) => match &picker.action {
-            PickerAction::Actions { surface } => Some(surface),
+            PickerAction::Actions { surface, .. } => Some(surface),
             _ => None,
         },
         _ => None,
@@ -141,7 +141,20 @@ fn every_palette_key_opens_its_menu_in_the_same_input_without_a_request() {
         );
         assert_eq!(open_palette(&model), Some(&surface));
         assert!(model.pending_request.is_none());
-        assert!(model.background.is_empty());
+        // Slot and manager palettes read their sessions behind the open
+        // palette, without waiting for it.
+        let warm: Vec<_> = match &surface {
+            ActionSurface::Row { .. } => Vec::new(),
+            ActionSurface::Manager { .. } => vec![UiAction::DiscoverSessions {
+                key: None,
+                target: SessionTarget::Manager,
+            }],
+            ActionSurface::Slot { target } => vec![UiAction::DiscoverSessions {
+                key: None,
+                target: *target,
+            }],
+        };
+        assert_eq!(model.background, warm);
         assert!(!model.reread.asked());
     }
 }

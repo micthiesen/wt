@@ -37,6 +37,12 @@ pub enum RowChange {
     Notify {
         change: NotifyChange,
     },
+    /// The harness a row or slot uses from now on (`; Tab`), keyed like
+    /// `Board::session_harness`.
+    SessionHarness {
+        menu_key: String,
+        harness: wt_core::HarnessId,
+    },
 }
 
 impl Family for RowChange {
@@ -48,6 +54,7 @@ impl Family for RowChange {
             Self::Issue { .. } => "issue",
             Self::Automations { .. } => "automations",
             Self::Primary { .. } => "primary",
+            Self::SessionHarness { .. } => "session-harness",
             // Each watch is its own change: two can be pending at once.
             Self::Notify { change } => return format!("notify:{}", change.value()),
         }
@@ -63,6 +70,7 @@ impl Family for RowChange {
             Self::Automations { paused: true } => "pausing automations".into(),
             Self::Automations { paused: false } => "resuming automations".into(),
             Self::Primary { .. } => "switching harness".into(),
+            Self::SessionHarness { .. } => "switching harness".into(),
             Self::Notify {
                 change: NotifyChange::Add { .. },
             } => "setting notification".into(),
@@ -74,7 +82,7 @@ impl Family for RowChange {
 
     fn domains(&self) -> &'static [Domain] {
         match self {
-            Self::Primary { .. } => &[Domain::Sessions],
+            Self::Primary { .. } | Self::SessionHarness { .. } => &[Domain::Sessions],
             _ => &[Domain::Metadata],
         }
     }
@@ -92,6 +100,9 @@ impl Family for RowChange {
                 if let Some(harness) = harness {
                     board.display.primary_harness = harness.clone();
                 }
+            }
+            Self::SessionHarness { menu_key, harness } => {
+                board.session_harness.insert(menu_key.clone(), *harness);
             }
             _ => {
                 let paused_everywhere = board.automations_paused;
@@ -139,7 +150,7 @@ impl Family for RowChange {
                     Self::Notify {
                         change: NotifyChange::Cancel { id },
                     } => row.watches.retain(|watch| watch.id != *id),
-                    Self::Primary { .. } => {}
+                    Self::Primary { .. } | Self::SessionHarness { .. } => {}
                 }
             }
         }
@@ -176,6 +187,9 @@ impl Family for RowChange {
             Self::Notify {
                 change: NotifyChange::Cancel { id },
             } => row.is_none_or(|row| row.watches.iter().all(|watch| watch.id != *id)),
+            Self::SessionHarness { menu_key, harness } => {
+                board.session_harness.get(menu_key) == Some(harness)
+            }
         }
     }
 }

@@ -323,7 +323,7 @@ fn list(routes: &[AgentRoute], json: bool) -> Result<i32> {
                     "cwd": route.target.cwd,
                     "active_harnesses": route.choice.live,
                     "selected_harness": route.choice.selected.map(|id| id.as_str()),
-                    "selection": match route.choice.source { SelectionSource::Live => "live", SelectionSource::Primary => "primary", SelectionSource::Pinned => "pinned", SelectionSource::Unavailable => "unavailable", SelectionSource::RemoteUnavailable => "remote-unavailable" },
+                    "selection": match route.choice.source { SelectionSource::Live => "live", SelectionSource::Primary => "primary", SelectionSource::Pinned => "pinned", SelectionSource::Sticky => "last-used", SelectionSource::Unavailable => "unavailable", SelectionSource::RemoteUnavailable => "remote-unavailable" },
                 })
             })
             .collect::<Vec<_>>();
@@ -353,6 +353,7 @@ fn list(routes: &[AgentRoute], json: bool) -> Result<i32> {
                 SelectionSource::Live => "active session",
                 SelectionSource::Primary => "configured primary; no active session",
                 SelectionSource::Pinned => "pinned by harness.wt_session",
+                SelectionSource::Sticky => "last used here; no active session",
                 SelectionSource::Unavailable => "tmux inventory unavailable",
                 SelectionSource::RemoteUnavailable => "remote runtime unavailable",
             };
@@ -773,6 +774,7 @@ mod tests {
     fn special_session_start_is_not_accepted_as_worktree_start() {
         let route = AgentRoute {
             target: wt_app_core::harness::AgentTarget {
+                sessions: Default::default(),
                 slug: "manager".into(),
                 kind: AgentTargetKind::Special,
                 branch: None,

@@ -559,6 +559,9 @@ fn list_sessions(board: &mut Board, host: &str, remote: &Board) {
                 entry
             })
             .collect();
+        if let Some(harness) = remote.session_harness.get(key) {
+            board.session_harness.insert(listed.clone(), *harness);
+        }
         board.session_menus.insert(listed, entries);
     }
     for (key, terminals) in &remote.terminals {
@@ -880,6 +883,7 @@ mod tests {
             seen_live: None,
         };
         let entry = |key: Option<&str>, target| wt_tui::SessionMenuEntry {
+            slot: true,
             selection: selection(key, target),
             display_name: "pri\u{1b}[31mmary".into(),
             state: Some("work\u{1b}[31ming".into()),
@@ -891,7 +895,7 @@ mod tests {
         };
         let harness = wt_tui::SessionTarget::Harness;
         let manager = wt_tui::SessionTarget::Manager;
-        let remote = Board {
+        let mut remote = Board {
             rows: vec![wt_tui::BoardRow {
                 key: "one".into(),
                 slug: "one".into(),
@@ -904,6 +908,14 @@ mod tests {
                 (
                     wt_tui::session_menu_key(None, manager),
                     vec![entry(None, manager)],
+                ),
+            ]
+            .into(),
+            session_harness: [
+                ("one".to_owned(), wt_core::HarnessId::Codex),
+                (
+                    wt_tui::session_menu_key(None, manager),
+                    wt_core::HarnessId::Pi,
                 ),
             ]
             .into(),
@@ -928,6 +940,8 @@ mod tests {
             }),
             ..Default::default()
         };
+        // The palette offers the harnesses that host shows.
+        remote.display.harnesses = vec![wt_core::HarnessId::Claude, wt_core::HarnessId::Codex];
         let snapshot = |board: &Board| HostSnapshot {
             board: Some(board.clone()),
             state: HostState::Ready,
@@ -964,6 +978,12 @@ mod tests {
             "another host's slot picker replaced this machine's"
         );
         assert_eq!(board.session_menus.len(), 2);
+        // The host's harness choice for its row comes with the row's picker;
+        // its slot's choice is not this machine's.
+        assert_eq!(
+            board.session_harness,
+            [(listed.clone(), wt_core::HarnessId::Codex)].into()
+        );
         let terminal = &board.terminals[&listed][0];
         assert_eq!(
             (

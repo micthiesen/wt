@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::{
     claude_tmux_name,
-    identity::{claude_session_id, session_jsonl_path},
+    identity::{claude_conversation_id, session_jsonl_path},
     names::{NamesError, build_claude_session_entries, list_claude_names},
     registry::{live_entry_for, read_registry},
     summaries::read_session_summaries,
@@ -101,8 +101,13 @@ impl ClaudeHarness {
         &self.paths
     }
 
-    pub fn session_id(&self, worktree_path: &Path, managed_name: Option<&str>) -> String {
-        claude_session_id(worktree_path, managed_name)
+    pub fn session_id(
+        &self,
+        worktree_path: &Path,
+        managed_name: Option<&str>,
+        generation: u32,
+    ) -> String {
+        claude_conversation_id(worktree_path, managed_name, generation)
     }
 
     pub fn tmux_session_name(&self, slug: &str, managed_name: Option<&str>) -> String {
@@ -115,7 +120,11 @@ impl ClaudeHarness {
             .as_deref()
             .map(str::to_owned)
             .unwrap_or_else(|| claude_tmux_name(&request.slug, request.managed_name.as_deref()));
-        let session_id = claude_session_id(&request.worktree_path, request.managed_name.as_deref());
+        let session_id = claude_conversation_id(
+            &request.worktree_path,
+            request.managed_name.as_deref(),
+            request.generation,
+        );
         let transcript = session_jsonl_path(&self.paths.home, &request.worktree_path, &session_id);
         let mut args = vec!["--name".to_owned(), display_name];
         // A conversation Claude Code already has is resumed: it refuses
@@ -166,7 +175,11 @@ impl ClaudeHarness {
         let mut tails = HashMap::new();
         let mut status = ClaudeStatus::default();
         for name in &unique {
-            let id = claude_session_id(&request.worktree_path, name.as_deref());
+            let id = claude_conversation_id(
+                &request.worktree_path,
+                name.as_deref(),
+                request.claude_generation(name.as_deref()),
+            );
             let path = session_jsonl_path(&self.paths.home, &request.worktree_path, &id);
             let tail = read_session_tail(&path, name.clone());
             if tail.has_jsonl {
@@ -183,7 +196,11 @@ impl ClaudeHarness {
             unique
                 .iter()
                 .map(|name| {
-                    let id = claude_session_id(&request.worktree_path, name.as_deref());
+                    let id = claude_conversation_id(
+                        &request.worktree_path,
+                        name.as_deref(),
+                        request.claude_generation(name.as_deref()),
+                    );
                     let tmux_name = claude_tmux_name(&request.slug, name.as_deref());
                     let found = live_entry_for(&entries, &cwd, &id, &tmux_name, name.is_none())
                         .map(|entry| entry.cloned());
@@ -195,14 +212,24 @@ impl ClaudeHarness {
             .filter_map(|(name, entry)| {
                 let entry = entry.as_ref().ok()?.as_ref()?;
                 Some((
-                    claude_session_id(&request.worktree_path, name.as_deref()),
+                    claude_conversation_id(
+                        &request.worktree_path,
+                        name.as_deref(),
+                        request.claude_generation(name.as_deref()),
+                    ),
                     entry.status,
                 ))
             })
             .collect();
         let ids: Vec<_> = unique
             .iter()
-            .map(|name| claude_session_id(&request.worktree_path, name.as_deref()))
+            .map(|name| {
+                claude_conversation_id(
+                    &request.worktree_path,
+                    name.as_deref(),
+                    request.claude_generation(name.as_deref()),
+                )
+            })
             .collect();
         let summaries: HashMap<_, _> =
             read_session_summaries(&self.paths.home, &request.worktree_path, &ids)
@@ -211,6 +238,7 @@ impl ClaudeHarness {
         let mut entries = build_claude_session_entries(
             &request.slug,
             &request.worktree_path,
+            &|name| request.claude_generation(name),
             &unique.iter().flatten().cloned().collect::<Vec<_>>(),
             &live_names,
             &tails,
@@ -224,9 +252,10 @@ impl ClaudeHarness {
             if entries.iter().any(|entry| &entry.name == name) {
                 continue;
             }
-            let launched = claude_session_id(
+            let launched = claude_conversation_id(
                 &super::lifecycle::canonical(&request.worktree_path),
                 name.as_deref(),
+                request.claude_generation(name.as_deref()),
             );
             if self.process_gone(request, &launched, name).is_some() {
                 let tail = tails
@@ -235,7 +264,11 @@ impl ClaudeHarness {
                     .unwrap_or_else(|| super::SessionTail::empty(name.clone()));
                 entries.push(super::names::ClaudeSessionPickerEntry {
                     name: name.clone(),
-                    session_id: claude_session_id(&request.worktree_path, name.as_deref()),
+                    session_id: claude_conversation_id(
+                        &request.worktree_path,
+                        name.as_deref(),
+                        request.claude_generation(name.as_deref()),
+                    ),
                     is_live: false,
                     state: crate::derive_session_state(&tail, false, None),
                     last_entry_ms: None,
@@ -328,11 +361,16 @@ impl ClaudeHarness {
         slot_tail: Option<&super::SessionTail>,
         name: &Option<String>,
     ) -> wt_core::SessionState {
-        let launched = claude_session_id(
+        let launched = claude_conversation_id(
             &super::lifecycle::canonical(&request.worktree_path),
             name.as_deref(),
+            request.claude_generation(name.as_deref()),
         );
-        let slot_id = claude_session_id(&request.worktree_path, name.as_deref());
+        let slot_id = claude_conversation_id(
+            &request.worktree_path,
+            name.as_deref(),
+            request.claude_generation(name.as_deref()),
+        );
         match live {
             Some(entry) => {
                 let slot_path =
@@ -432,7 +470,11 @@ impl ClaudeHarness {
         let names = self.names(&request.slug)?;
         let mut status = ClaudeStatus::default();
         for name in std::iter::once(None).chain(names.into_iter().map(Some)) {
-            let id = claude_session_id(&request.worktree_path, name.as_deref());
+            let id = claude_conversation_id(
+                &request.worktree_path,
+                name.as_deref(),
+                request.claude_generation(name.as_deref()),
+            );
             let path = session_jsonl_path(&self.paths.home, &request.worktree_path, &id);
             let tail = read_session_tail(&path, name);
             if tail.has_jsonl {
@@ -533,7 +575,7 @@ mod tests {
             let worktree = tmp.path().join("repo-a");
             fs::create_dir_all(&worktree).unwrap();
             let cwd = fs::canonicalize(&worktree).unwrap();
-            let own = claude_session_id(&cwd, None);
+            let own = crate::claude_session_id(&cwd, None);
             let transcript = session_jsonl_path(&paths.home, &cwd, &own);
             fs::create_dir_all(transcript.parent().unwrap()).unwrap();
             fs::write(
@@ -564,6 +606,7 @@ mod tests {
                 .unwrap();
             }
             let request = DiscoveryRequest {
+                claude_generations: Default::default(),
                 slug: "repo-a".into(),
                 worktree_path: cwd.clone(),
                 live_session_id: None,
@@ -598,6 +641,7 @@ mod tests {
         fs::create_dir_all(&worktree).unwrap();
         let cwd = fs::canonicalize(&worktree).unwrap();
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "repo-a".into(),
             worktree_path: cwd.clone(),
             live_session_id: None,
@@ -610,7 +654,7 @@ mod tests {
                 .find(|s| s.extras.managed_name.is_none())
         };
         assert!(primary().is_none(), "a slot that never ran is not listed");
-        let own = claude_session_id(&cwd, None);
+        let own = crate::claude_session_id(&cwd, None);
         let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
         let start = serde_json::json!({"hook_event_name": "SessionStart", "session_id": own, "source": "startup"});
         super::super::hooks::record(&dir, start.to_string().as_bytes(), dead, 1).unwrap();
@@ -697,6 +741,7 @@ mod tests {
         let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
         let harness = ClaudeHarness::new(paths.clone());
         let req = HarnessSpawnRequest {
+            generation: 0,
             worktree_path: PathBuf::from("/tmp/wt/demo"),
             slug: "demo".into(),
             managed_name: Some("review".into()),
@@ -706,7 +751,7 @@ mod tests {
         let fresh = harness.build_spawn_command(&req);
         assert_eq!(fresh.args[0..2], ["--name", "demo~review"]);
         assert_eq!(fresh.args[2], "--session-id");
-        let id = claude_session_id(&req.worktree_path, Some("review"));
+        let id = crate::claude_session_id(&req.worktree_path, Some("review"));
         let transcript = session_jsonl_path(&paths.home, &req.worktree_path, &id);
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         fs::write(&transcript, "{}").unwrap();
@@ -729,7 +774,7 @@ mod tests {
         let cwd = fs::canonicalize(&worktree).unwrap();
         // The slot's own conversation ended its turn; the live process now
         // works in another one.
-        let own = claude_session_id(&cwd, None);
+        let own = crate::claude_session_id(&cwd, None);
         let old = session_jsonl_path(&paths.home, &cwd, &own);
         fs::create_dir_all(old.parent().unwrap()).unwrap();
         fs::write(
@@ -745,6 +790,7 @@ mod tests {
         )
         .unwrap();
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "repo-a".into(),
             worktree_path: worktree,
             live_session_id: None,
@@ -787,6 +833,7 @@ mod tests {
         )
         .unwrap();
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "repo-a".into(),
             worktree_path: cwd.clone(),
             live_session_id: None,
@@ -809,6 +856,7 @@ mod tests {
         super::super::names::add_claude_name(&paths.cache_dir, "repo-a", "review").unwrap();
         super::super::names::add_claude_name(&paths.cache_dir, "repo-b", "other").unwrap();
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "repo-a".into(),
             worktree_path: PathBuf::from("/tmp/repo-a"),
             live_session_id: None,
@@ -871,6 +919,7 @@ mod tests {
             panic!("isolated tmux server failed to start: {error}");
         }
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "repo-a".into(),
             worktree_path: PathBuf::from("/tmp/repo-a"),
             live_session_id: None,

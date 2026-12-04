@@ -1335,6 +1335,7 @@ mod tests {
         let paths = CodexPaths::new(dir.path(), dir.path().join("cache"));
         let harness = harness(paths, dir.path());
         let request = DiscoveryRequest {
+            claude_generations: Default::default(),
             slug: "feature".into(),
             worktree_path: cwd,
             live_session_id: None,
@@ -1425,6 +1426,7 @@ mod tests {
         let started = CodexHarness::new(paths, runner.clone(), client(&socket))
             .start(
                 &HarnessSpawnRequest {
+                    generation: 0,
                     worktree_path: dir.path().into(),
                     slug: "fixture".into(),
                     managed_name: None,
@@ -1466,6 +1468,7 @@ mod tests {
         let started = CodexHarness::new(paths, runner, tmux.clone())
             .start(
                 &HarnessSpawnRequest {
+                    generation: 0,
                     worktree_path: dir.path().into(),
                     slug: "fixture".into(),
                     managed_name: None,

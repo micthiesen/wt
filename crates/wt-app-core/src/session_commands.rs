@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use wt_core::HarnessId;
-use wt_harness::{DiscoveryRequest, HarnessSession, HarnessSpawnRequest};
+use wt_harness::{HarnessSession, HarnessSpawnRequest};
 use wt_platform::lock::FileLock;
 use wt_tmux::PaneTarget;
 use wt_tui::{LiveSessionIdentity, SessionMenuEntry, SessionMode, SessionSelection, SessionTarget};
@@ -85,13 +85,9 @@ pub fn picker_entries(
                 slot.name == entry.session.tmux_session_name
                     && slot_matches_selection(harness, slot, &entry.session.session_id)
             });
-            options.push(option_for(
-                target,
-                key.clone(),
-                harness,
-                entry.session.clone(),
-                slot,
-            ));
+            let mut option = option_for(target, key.clone(), harness, entry.session.clone(), slot);
+            option.slot = entry.session.tmux_session_name == session_name(agent, harness);
+            options.push(option);
         }
         if harness == HarnessId::Claude {
             let prefix = format!("{}~", agent.slug);
@@ -108,6 +104,7 @@ pub fn picker_entries(
                 });
                 if !shown {
                     let mut option = live_slot_option(target, key.clone(), harness, slot);
+                    option.slot = slot.name == session_name(agent, harness);
                     option.selection.managed_name = slot
                         .name
                         .strip_prefix(&prefix)
@@ -130,7 +127,9 @@ pub fn picker_entries(
                 .iter()
                 .any(|option| option.selection.harness == harness && option.is_live)
         {
-            options.push(live_slot_option(target, key.clone(), harness, slot));
+            let mut option = live_slot_option(target, key.clone(), harness, slot);
+            option.slot = true;
+            options.push(option);
         }
     }
     options.sort_by(|left, right| {
@@ -250,19 +249,6 @@ pub(super) async fn prepare_selected(
     if agent.remote {
         bail!("session preparation must run on the worktree host");
     }
-    // A fresh Claude session from the picker or harness chooser without a
-    // typed name takes the next automatic name, as the TS picker did.
-    if selection.harness == HarnessId::Claude
-        && selection.mode == SessionMode::New
-        && selection.target == SessionTarget::Harness
-        && selection.managed_name.is_none()
-        && agent.managed_name.is_none()
-    {
-        agent.managed_name = Some(wt_harness::next_auto_name(
-            &context.config.paths.cache_root,
-            &agent.slug,
-        )?);
-    }
     if selection.harness == HarnessId::Claude
         && let Some(name) = selection.managed_name.as_deref()
         && name != "manager"
@@ -274,8 +260,13 @@ pub(super) async fn prepare_selected(
         .managed_name
         .as_deref()
         .or(agent.managed_name.as_deref());
-    let expected_claude_id = (selection.harness == HarnessId::Claude)
-        .then(|| wt_harness::claude_session_id(&agent.cwd, managed_name));
+    let expected_claude_id = (selection.harness == HarnessId::Claude).then(|| {
+        wt_harness::claude_conversation_id(
+            &agent.cwd,
+            managed_name,
+            agent.claude_generation_of(managed_name),
+        )
+    });
     let wanted_id = selection
         .session_id
         .as_deref()
@@ -303,6 +294,7 @@ pub(super) async fn prepare_selected(
         if selection.harness == HarnessId::Pi {
             app.validate_live_pi(
                 &HarnessSpawnRequest {
+                    generation: 0,
                     worktree_path: agent.cwd.clone(),
                     slug: agent.slug.clone(),
                     managed_name: None,
@@ -356,6 +348,23 @@ pub(super) async fn prepare_selected(
             )));
         }
     }
+    // A new session is the harness's own slot, entered as `F12` enters it:
+    // Claude starts its stored conversation, the others their latest one.
+    if selection.mode == SessionMode::New && !live.iter().any(|slot| slot.name == tmux_name) {
+        // Boxed: the F12 path can come back here to adopt a live slot.
+        let attached = Box::pin(super::start_agent_slot(
+            context,
+            app,
+            &agent,
+            selection.key.clone(),
+            selection.target,
+            selection.harness,
+            live,
+        ))
+        .await?;
+        super::record_target_harness(context, &agent, selection.harness).await;
+        return Ok(attached);
+    }
     // A Claude slot whose agent pane is dead (killed, crashed) while a
     // window a person opened in it still runs is started again through
     // `ensure_started`, not opened on its crash screen.
@@ -373,6 +382,7 @@ pub(super) async fn prepare_selected(
             if selection.harness == HarnessId::Pi {
                 app.validate_live_pi(
                     &HarnessSpawnRequest {
+                        generation: 0,
                         worktree_path: agent.cwd.clone(),
                         slug: agent.slug.clone(),
                         managed_name: None,
@@ -403,11 +413,7 @@ pub(super) async fn prepare_selected(
             .service
             .discover(
                 selection.harness,
-                &DiscoveryRequest {
-                    slug: agent.slug.clone(),
-                    worktree_path: agent.cwd.clone(),
-                    live_session_id: wanted_id.map(str::to_owned),
-                },
+                &agent.discovery_request(wanted_id.map(str::to_owned)),
                 &[],
                 &context.cancellation,
             )
@@ -466,6 +472,7 @@ pub(super) async fn prepare_selected(
         )?;
     }
     let request = HarnessSpawnRequest {
+        generation: agent.claude_generation_of(managed_name),
         worktree_path: agent.cwd.clone(),
         slug: agent.slug.clone(),
         managed_name: managed_name.map(str::to_owned),
@@ -560,14 +567,13 @@ pub async fn stop_managed_session(
         }
         return close_exact_pane(context, &app, &agent, selection, live).await;
     }
+    let claude_name = selection
+        .managed_name
+        .clone()
+        .or_else(|| agent.managed_name.clone());
+    let generation = agent.claude_generation_of(claude_name.as_deref());
     let expected = if selection.harness == HarnessId::Claude {
-        wt_harness::claude_session_id(
-            &agent.cwd,
-            selection
-                .managed_name
-                .as_deref()
-                .or(agent.managed_name.as_deref()),
-        )
+        wt_harness::claude_conversation_id(&agent.cwd, claude_name.as_deref(), generation)
     } else {
         selection
             .session_id
@@ -581,9 +587,10 @@ pub async fn stop_managed_session(
         app.claude_sessions
             .stop_exact(
                 &wt_harness::ClaudeSessionTarget {
+                    generation,
                     slug: agent.slug,
                     cwd: agent.cwd,
-                    managed_name: selection.managed_name.clone().or(agent.managed_name),
+                    managed_name: claude_name,
                 },
                 &expected,
                 &context.cancellation,
@@ -680,7 +687,7 @@ fn idle_now(
 
 /// The lock a harness's message delivery holds for this slot, when it has
 /// one. A close tries it and keeps the session while it is held.
-fn send_lock_key(harness: HarnessId, tmux_name: &str) -> Option<String> {
+pub(super) fn send_lock_key(harness: HarnessId, tmux_name: &str) -> Option<String> {
     match harness {
         HarnessId::Codex => Some(wt_harness::locks::codex_send_lock_key(tmux_name)),
         HarnessId::Pi => Some(wt_harness::locks::pi_send_lock_key(tmux_name)),
@@ -814,6 +821,7 @@ async fn close_idle_session_with(
             .claude_sessions
             .close_if_idle(
                 &wt_harness::ClaudeSessionTarget {
+                    generation: agent.claude_generation(),
                     slug: agent.slug.clone(),
                     cwd: agent.cwd.clone(),
                     managed_name: agent.managed_name.clone(),
@@ -921,11 +929,7 @@ async fn agent_evidence(
         .service
         .discover(
             harness,
-            &DiscoveryRequest {
-                slug: agent.slug.clone(),
-                worktree_path: agent.cwd.clone(),
-                live_session_id: live.harness_session_id.clone(),
-            },
+            &agent.discovery_request(live.harness_session_id.clone()),
             &names,
             &context.cancellation,
         )
@@ -1013,6 +1017,7 @@ async fn hold_idle_agents_with(
         .collect::<Vec<_>>();
     for managed_name in std::iter::once(None).chain(named.into_iter().map(Some)) {
         let target = wt_harness::ClaudeSessionTarget {
+            generation: agent.claude_generation_of(managed_name.as_deref()),
             slug: agent.slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name: managed_name.clone(),
@@ -1126,11 +1131,7 @@ pub async fn last_activity_ms(context: &AppContext, slug: &str) -> Result<Option
             .service
             .discover(
                 harness,
-                &DiscoveryRequest {
-                    slug: agent.slug.clone(),
-                    worktree_path: agent.cwd.clone(),
-                    live_session_id: None,
-                },
+                &agent.discovery_request(None),
                 &names,
                 &context.cancellation,
             )
@@ -1292,6 +1293,7 @@ fn option_for(
         },
     );
     SessionMenuEntry {
+        slot: false,
         selection: SessionSelection {
             key,
             target,
@@ -1330,6 +1332,7 @@ fn live_slot_option(
     slot: &wt_tmux::SessionInfo,
 ) -> SessionMenuEntry {
     SessionMenuEntry {
+        slot: false,
         selection: SessionSelection {
             key,
             target,
@@ -1374,12 +1377,14 @@ async fn validate_live_selection(
         return Ok(());
     };
     if selection.harness == HarnessId::Claude {
-        let expected = wt_harness::claude_session_id(
+        let managed_name = selection
+            .managed_name
+            .as_deref()
+            .or(agent.managed_name.as_deref());
+        let expected = wt_harness::claude_conversation_id(
             &agent.cwd,
-            selection
-                .managed_name
-                .as_deref()
-                .or(agent.managed_name.as_deref()),
+            managed_name,
+            agent.claude_generation_of(managed_name),
         );
         if id != expected {
             return Err(crate::host_errors::stale(
@@ -1419,7 +1424,7 @@ pub(super) async fn resolve_target(
     key: Option<&str>,
     target: SessionTarget,
 ) -> Result<AgentTarget> {
-    match target {
+    let mut agent = match target {
         SessionTarget::Harness | SessionTarget::Shell | SessionTarget::Diff => {
             let key = key.context("worktree session requires a target key")?;
             let inventory = context.repository.inventory(&context.cancellation).await?;
@@ -1442,7 +1447,9 @@ pub(super) async fn resolve_target(
                 _ => "session slot is unavailable",
             })
         }
-    }
+    }?;
+    super::load_target_sessions(context, std::slice::from_mut(&mut agent)).await?;
+    Ok(agent)
 }
 
 /// The local worktree a target key names in an inventory already taken.
@@ -1464,6 +1471,7 @@ pub(super) fn worktree_target(
         bail!("remote session operation must be dispatched to its host");
     }
     Ok(AgentTarget {
+        sessions: Default::default(),
         slug: record.target.slug().to_owned(),
         kind: super::AgentTargetKind::Worktree,
         branch: Some(record.target.branch.clone()),

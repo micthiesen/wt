@@ -12,6 +12,29 @@ pub fn claude_session_id(worktree_path: &Path, managed_name: Option<&str>) -> St
     Uuid::new_v5(&WT_SESSION_NAMESPACE, key.as_bytes()).to_string()
 }
 
+/// The conversation a Claude slot holds at `generation`. Generation 0 is
+/// [`claude_session_id`], the id every slot had before conversations could
+/// be replaced; each later one is derived from the same key and the number,
+/// so every host and process computes the same id from the stored count.
+pub fn claude_conversation_id(
+    worktree_path: &Path,
+    managed_name: Option<&str>,
+    generation: u32,
+) -> String {
+    if generation == 0 {
+        return claude_session_id(worktree_path, managed_name);
+    }
+    let key = match managed_name {
+        Some(name) => format!("{} {name}", worktree_path.to_string_lossy()),
+        None => worktree_path.to_string_lossy().into_owned(),
+    };
+    Uuid::new_v5(
+        &WT_SESSION_NAMESPACE,
+        format!("{key}\0generation {generation}").as_bytes(),
+    )
+    .to_string()
+}
+
 /// Claude slugifies every non-ASCII-alphanumeric character in cwd to `-`.
 pub fn project_dir(home: &Path, worktree_path: &Path) -> PathBuf {
     home.join(".claude")
@@ -186,6 +209,32 @@ mod tests {
             claude_session_id(path, Some("review")),
             claude_session_id(Path::new("/other"), Some("review"))
         );
+    }
+
+    /// Generation 0 is the id slots always had, so no live or saved
+    /// conversation moves when generations are introduced; every later one
+    /// is distinct per slot and stable.
+    #[test]
+    fn generation_zero_keeps_the_original_conversation_id() {
+        let path = Path::new("/Users/michael/.wt");
+        // The literal pins the id existing sessions already run on.
+        assert_eq!(
+            claude_conversation_id(path, None, 0),
+            "5101bbb6-95aa-5f57-81ee-c9897c360974"
+        );
+        assert_eq!(
+            claude_conversation_id(path, None, 0),
+            claude_session_id(path, None)
+        );
+        assert_eq!(
+            claude_conversation_id(path, Some("review"), 0),
+            claude_session_id(path, Some("review"))
+        );
+        let first = claude_conversation_id(path, None, 1);
+        assert_ne!(first, claude_session_id(path, None));
+        assert_eq!(first, claude_conversation_id(path, None, 1));
+        assert_ne!(first, claude_conversation_id(path, None, 2));
+        assert_ne!(first, claude_conversation_id(path, Some("review"), 1));
     }
 
     #[test]

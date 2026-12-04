@@ -190,6 +190,9 @@ pub async fn execute_with_shutdown(
         action @ (UiAction::StopTerminal { .. }
         | UiAction::StopSession { .. }
         | UiAction::KillSession { .. }
+        | UiAction::FreshSession { .. }
+        | UiAction::BackSession { .. }
+        | UiAction::SetSessionHarness { .. }
         | UiAction::CloseIdleSessions { .. }) => crate::session_ui::execute(ctx, action).await,
         UiAction::SelectSession { .. }
         | UiAction::EnterHarness { .. }

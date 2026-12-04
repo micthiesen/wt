@@ -27,12 +27,15 @@ use crate::context::AppContext;
 
 #[path = "session_commands.rs"]
 mod session_commands;
+#[path = "session_swap.rs"]
+mod session_swap;
 pub use session_commands::{
     IdleClose, RestackHold, SessionEnd, close_idle_session, forget_claude_session,
     hold_idle_agents, idle_kind, last_activity_ms, prepare_session, stop_managed_session,
 };
 pub use session_commands::{picker_entries, picker_slug, visible_harnesses};
 use session_commands::{session_name, slot_name};
+pub use session_swap::{ConversationSwap, set_session_harness, swap_conversation};
 
 /// How a delivered message reads in the target worktree's history.
 #[derive(Clone, Copy, Debug, Default)]
@@ -112,6 +115,112 @@ pub struct AgentTarget {
     pub cwd: PathBuf,
     pub managed_name: Option<String>,
     pub remote: bool,
+    /// What the target's host has recorded about its sessions: the harness
+    /// last used there and each slot's conversation. Empty until read
+    /// ([`load_target_sessions`]); a remote target's live on its host.
+    pub sessions: wt_store::TargetSessions,
+}
+
+impl AgentTarget {
+    /// The stored conversation generation of this target's Claude slot
+    /// named `managed_name`.
+    pub fn claude_generation_of(&self, managed_name: Option<&str>) -> u32 {
+        self.sessions
+            .conversations
+            .get(&wt_store::conversation_key(
+                HarnessId::Claude.as_str(),
+                managed_name,
+            ))
+            .map_or(0, |conversation| conversation.generation)
+    }
+
+    /// The stored conversation generation of the target's own Claude slot.
+    pub fn claude_generation(&self) -> u32 {
+        self.claude_generation_of(self.managed_name.as_deref())
+    }
+
+    /// Every stored Claude slot generation, keyed as
+    /// [`wt_harness::DiscoveryRequest::claude_generations`] is.
+    pub fn claude_generations(&self) -> std::collections::BTreeMap<String, u32> {
+        claude_generations(&self.sessions)
+    }
+
+    /// The harness last attached to or started here, when it is one this
+    /// host still offers.
+    pub fn sticky_harness(&self, hidden: &BTreeSet<HarnessId>) -> Option<HarnessId> {
+        let recorded = self.sessions.harness.as_deref()?;
+        HarnessId::ALL
+            .into_iter()
+            .find(|id| id.as_str() == recorded && !hidden.contains(id))
+    }
+
+    /// A discovery request for this target's sessions of one harness.
+    pub fn discovery_request(&self, live_session_id: Option<String>) -> DiscoveryRequest {
+        DiscoveryRequest {
+            slug: self.slug.clone(),
+            worktree_path: self.cwd.clone(),
+            live_session_id,
+            claude_generations: self.claude_generations(),
+        }
+    }
+}
+
+/// Every stored Claude slot generation of one target, keyed as
+/// [`wt_harness::DiscoveryRequest::claude_generations`] is.
+pub fn claude_generations(
+    sessions: &wt_store::TargetSessions,
+) -> std::collections::BTreeMap<String, u32> {
+    let claude = HarnessId::Claude.as_str();
+    sessions
+        .conversations
+        .iter()
+        .filter_map(|(key, conversation)| {
+            let name = match key.strip_prefix(claude)? {
+                "" => "",
+                rest => rest.strip_prefix('~')?,
+            };
+            Some((name.to_owned(), conversation.generation))
+        })
+        .collect()
+}
+
+/// Every target's stored session choices on this host.
+pub async fn read_target_sessions(
+    context: &AppContext,
+) -> Result<std::collections::BTreeMap<String, wt_store::TargetSessions>> {
+    context
+        .database
+        .read(|store| Ok(store.read_target_sessions()?))
+        .await
+        .context("read stored session choices")
+}
+
+/// Fill in the stored session choices of targets this host owns.
+pub async fn load_target_sessions(context: &AppContext, targets: &mut [AgentTarget]) -> Result<()> {
+    if targets.iter().all(|target| target.remote) {
+        return Ok(());
+    }
+    let mut stored = read_target_sessions(context).await?;
+    for target in targets.iter_mut().filter(|target| !target.remote) {
+        target.sessions = stored.remove(&target.slug).unwrap_or_default();
+    }
+    Ok(())
+}
+
+/// Remember the harness a person just attached to or started on a target, so
+/// its next `F12` uses it. A failure is logged, never the attach's.
+pub async fn record_target_harness(context: &AppContext, target: &AgentTarget, harness: HarnessId) {
+    if target.remote || target.sessions.harness.as_deref() == Some(harness.as_str()) {
+        return;
+    }
+    let slug = target.slug.clone();
+    if let Err(error) = context
+        .database
+        .call(move |store| Ok(store.set_target_harness(&slug, harness.as_str())?))
+        .await
+    {
+        tracing::warn!(slug = %target.slug, error = %format!("{error:#}"), "could not record the session harness");
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +244,8 @@ pub enum SelectionSource {
     /// wins over the primary, a persisted Tab selection and live sessions of
     /// other harnesses, which are left running and still listed in `live`.
     Pinned,
+    /// The harness last attached to or started on this target.
+    Sticky,
     Unavailable,
     RemoteUnavailable,
 }
@@ -716,6 +827,7 @@ impl AppHarness {
         self.claude_sessions
             .stop(
                 &ClaudeSessionTarget {
+                    generation: 0,
                     slug: slug.into(),
                     cwd: cwd.to_owned(),
                     managed_name,
@@ -779,6 +891,10 @@ impl AppHarness {
     }
 
     /// The harness configuration pins for this target, if any.
+    pub fn harness_config(&self) -> &wt_config::HarnessConfig {
+        &self.harness_config
+    }
+
     pub fn pinned(&self, slug: &str, kind: AgentTargetKind) -> Option<HarnessId> {
         pinned_harness(&self.harness_config, slug, kind)
     }
@@ -790,7 +906,8 @@ impl AppHarness {
             crate::session_overrides::list_running_sessions(&self.tmux, &context.cancellation)
                 .await
                 .ok();
-        Ok(self.routes_from(&records, sessions.as_deref()))
+        let stored = read_target_sessions(context).await?;
+        Ok(self.routes_from(&records, sessions.as_deref(), &stored))
     }
 
     /// Routes for an inventory and a tmux listing the caller already holds.
@@ -799,8 +916,12 @@ impl AppHarness {
         &self,
         records: &[wt_vcs::WorktreeRecord],
         sessions: Option<&[SessionInfo]>,
+        stored: &std::collections::BTreeMap<String, wt_store::TargetSessions>,
     ) -> Vec<AgentRoute> {
-        let targets = self.targets_from_records(records.iter());
+        let mut targets = self.targets_from_records(records.iter());
+        for target in targets.iter_mut().filter(|target| !target.remote) {
+            target.sessions = stored.get(&target.slug).cloned().unwrap_or_default();
+        }
         let names = sessions.map(|sessions| {
             sessions
                 .iter()
@@ -826,7 +947,12 @@ impl AppHarness {
                     },
                     Some(names) => {
                         let live = live_harnesses(&target.slug, names, &known, ids);
-                        select_harness(self.pinned(&target.slug, target.kind), primary, live)
+                        select_harness(
+                            self.pinned(&target.slug, target.kind),
+                            target.sticky_harness(&self.harness_config.hidden),
+                            primary,
+                            live,
+                        )
                     }
                 };
                 AgentRoute { target, choice }
@@ -888,6 +1014,7 @@ impl AppHarness {
                 .filter(|record| !record.is_main)
                 .filter(|record| !reserved.contains(record.target.slug()))
                 .map(|record| AgentTarget {
+                    sessions: Default::default(),
                     slug: record.target.slug().to_owned(),
                     kind: AgentTargetKind::Worktree,
                     branch: Some(record.target.branch.clone()),
@@ -1011,9 +1138,18 @@ impl AppHarness {
         self.prepare_start(id, &route.target.slug, &route.target.cwd, context)
             .await
             .map_err(|error| error.context(NotSent))?;
+        // Read the slot's conversation generation as late as possible: a
+        // fresh or back swap that committed since routing names the new one.
+        let mut target = route.target.clone();
+        if !target.remote {
+            load_target_sessions(context, std::slice::from_mut(&mut target))
+                .await
+                .map_err(|error| error.context(NotSent))?;
+        }
         self.service
             .send(
                 &HarnessTarget {
+                    generation: target.claude_generation(),
                     id,
                     slug: route.target.slug.clone(),
                     cwd: route.target.cwd.clone(),
@@ -1041,6 +1177,7 @@ impl AppHarness {
         self.service
             .claude_launch_auth_restart_notice(
                 &HarnessSpawnRequest {
+                    generation: route.target.claude_generation(),
                     worktree_path: route.target.cwd.clone(),
                     slug: route.target.slug.clone(),
                     managed_name: route.target.managed_name.clone(),
@@ -1140,11 +1277,7 @@ impl AppHarness {
         self.service
             .discover(
                 id,
-                &DiscoveryRequest {
-                    slug: route.target.slug.clone(),
-                    worktree_path: route.target.cwd.clone(),
-                    live_session_id: live_id,
-                },
+                &route.target.discovery_request(live_id),
                 &sessions
                     .into_iter()
                     .map(|session| session.name)
@@ -1203,6 +1336,7 @@ pub fn pinned_slot_harness(
 
 fn special_target(slug: &str, cwd: PathBuf, managed_name: Option<String>) -> AgentTarget {
     AgentTarget {
+        sessions: Default::default(),
         slug: slug.into(),
         kind: AgentTargetKind::Special,
         branch: None,
@@ -1398,6 +1532,7 @@ async fn enter(
             (special_target("dotfiles", path.clone(), None), None)
         }
     };
+    let mut agent = agent;
     if matches!(target, SessionTarget::Shell | SessionTarget::Diff) {
         let prepared = terminal_session(context, app, &agent, target).await?;
         return Ok(Entered {
@@ -1406,6 +1541,7 @@ async fn enter(
             slot: None,
         });
     }
+    load_target_sessions(context, std::slice::from_mut(&mut agent)).await?;
     let attached =
         agent_session(context, app, &agent, key, target, selected_harness, records).await?;
     Ok(Entered {
@@ -1488,21 +1624,71 @@ async fn agent_session(
         Some(id) => id,
         None => {
             // Another worktree's slug can equal one of this target's slot
-            // names, so the choice needs every slug, not only this one.
+            // names, so the live harnesses need every slug, not only this one.
             let records = match records {
                 Some(records) => records,
                 None => context.repository.inventory(&context.cancellation).await?,
             };
-            app.routes_from(&records, Some(&live))
+            let live_here = app
+                .routes_from(&records, Some(&live), &Default::default())
                 .into_iter()
                 .find(|route| route.target.slug == agent.slug)
                 .context("selected session target is unavailable")?
                 .choice
-                .selected
-                .context("could not inspect wt's tmux sessions; no session was started")?
+                .live
+                .context("could not inspect wt's tmux sessions; no session was started")?;
+            entry_harness(
+                app.pinned(&agent.slug, agent.kind),
+                agent.sticky_harness(&app.harness_config.hidden),
+                app.primary(),
+                &live_here,
+            )
+            .0
         }
     };
-    if selected_harness.is_none()
+    let attached = agent_slot_session(
+        context,
+        app,
+        agent,
+        key,
+        target,
+        harness_id,
+        selected_harness.is_none(),
+        live,
+    )
+    .await?;
+    record_target_harness(context, agent, harness_id).await;
+    Ok(attached)
+}
+
+/// Start (or open) `harness`'s own slot on `agent`, as `F12` does once the
+/// harness is chosen, without adopting a live slot by identity.
+async fn start_agent_slot(
+    context: &AppContext,
+    app: &AppHarness,
+    agent: &AgentTarget,
+    key: Option<String>,
+    target: SessionTarget,
+    harness: HarnessId,
+    live: Vec<SessionInfo>,
+) -> Result<session_commands::Attached> {
+    agent_slot_session(context, app, agent, key, target, harness, false, live).await
+}
+
+/// [`agent_session`] once the harness is chosen. `adopt_live` lets a live
+/// slot of the chosen harness be resumed with the picker's identity checks.
+#[allow(clippy::too_many_arguments)]
+async fn agent_slot_session(
+    context: &AppContext,
+    app: &AppHarness,
+    agent: &AgentTarget,
+    key: Option<String>,
+    target: SessionTarget,
+    harness_id: HarnessId,
+    adopt_live: bool,
+    live: Vec<SessionInfo>,
+) -> Result<session_commands::Attached> {
+    if adopt_live
         && let Some(attached) = session_commands::prepare_live_session(
             context, app, agent, key, target, harness_id, &live,
         )
@@ -1511,6 +1697,7 @@ async fn agent_session(
         return Ok(attached);
     }
     let request = HarnessSpawnRequest {
+        generation: agent.claude_generation(),
         worktree_path: agent.cwd.clone(),
         slug: agent.slug.clone(),
         managed_name: agent.managed_name.clone(),
@@ -1538,11 +1725,7 @@ async fn agent_session(
             .service
             .discover(
                 harness_id,
-                &DiscoveryRequest {
-                    slug: agent.slug.clone(),
-                    worktree_path: agent.cwd.clone(),
-                    live_session_id: None,
-                },
+                &agent.discovery_request(None),
                 &[],
                 &context.cancellation,
             )
@@ -1601,38 +1784,60 @@ fn resolve_diff_command(template: &str, base: &str) -> String {
     template.replace("{{base}}", &quoted)
 }
 
-/// Route selection for one target. A configured pin decides outright and
+/// Where a message to a target goes. A configured pin decides outright and
 /// never touches a live session of another harness; otherwise a live session
-/// wins, preferring the primary when several are live.
+/// wins, preferring the target's last-used harness and then the primary when
+/// several are live; with none live, the last-used harness, else the primary.
 pub fn select_harness(
     pinned: Option<HarnessId>,
+    sticky: Option<HarnessId>,
     primary: HarnessId,
     live: Vec<HarnessId>,
 ) -> HarnessChoice {
-    match pinned {
-        Some(id) => HarnessChoice {
-            selected: Some(id),
-            source: SelectionSource::Pinned,
-            live: Some(live),
+    let (selected, source) = match pinned {
+        Some(id) => (id, SelectionSource::Pinned),
+        None => match [sticky, Some(primary)]
+            .into_iter()
+            .flatten()
+            .find(|id| live.contains(id))
+            .or_else(|| live.first().copied())
+        {
+            Some(id) => (id, SelectionSource::Live),
+            None => match sticky {
+                Some(id) => (id, SelectionSource::Sticky),
+                None => (primary, SelectionSource::Primary),
+            },
         },
-        None => choose_live_harness(primary, live),
-    }
-}
-
-fn choose_live_harness(primary: HarnessId, live: Vec<HarnessId>) -> HarnessChoice {
-    let selected = if live.contains(&primary) {
-        primary
-    } else {
-        live.first().copied().unwrap_or(primary)
     };
     HarnessChoice {
         selected: Some(selected),
-        source: if live.is_empty() {
-            SelectionSource::Primary
-        } else {
-            SelectionSource::Live
-        },
+        source,
         live: Some(live),
+    }
+}
+
+/// The harness `F12` and the session palette use on a target: a configured
+/// pin, else the harness last used there, live or not, else a live one
+/// (the primary first), else the primary. The primary only decides for a
+/// target with no recorded harness.
+pub fn entry_harness(
+    pinned: Option<HarnessId>,
+    sticky: Option<HarnessId>,
+    primary: HarnessId,
+    live: &[HarnessId],
+) -> (HarnessId, SelectionSource) {
+    if let Some(id) = pinned {
+        return (id, SelectionSource::Pinned);
+    }
+    if let Some(id) = sticky {
+        return (id, SelectionSource::Sticky);
+    }
+    if live.contains(&primary) {
+        return (primary, SelectionSource::Live);
+    }
+    match live.first() {
+        Some(id) => (*id, SelectionSource::Live),
+        None => (primary, SelectionSource::Primary),
     }
 }
 
@@ -1753,6 +1958,60 @@ mod tests {
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), fork);
     }
 
+    /// Messages go to a live session first (the last-used harness, then the
+    /// primary, when several are live), then the last-used harness, then the
+    /// primary. `F12` takes the last-used harness even when another is live.
+    #[test]
+    fn the_last_used_harness_decides_where_no_pin_does() {
+        use HarnessId::{Claude, Codex, Pi};
+        let message = |sticky, live: Vec<HarnessId>| {
+            let choice = select_harness(None, sticky, Claude, live);
+            (choice.selected.unwrap(), choice.source)
+        };
+        assert_eq!(message(None, vec![]), (Claude, SelectionSource::Primary));
+        assert_eq!(
+            message(Some(Codex), vec![]),
+            (Codex, SelectionSource::Sticky)
+        );
+        assert_eq!(message(Some(Codex), vec![Pi]), (Pi, SelectionSource::Live));
+        assert_eq!(
+            message(Some(Codex), vec![Claude, Codex]),
+            (Codex, SelectionSource::Live)
+        );
+        assert_eq!(
+            message(None, vec![Pi, Claude]),
+            (Claude, SelectionSource::Live)
+        );
+        assert_eq!(
+            select_harness(Some(Pi), Some(Codex), Claude, vec![Codex]).selected,
+            Some(Pi)
+        );
+
+        assert_eq!(
+            entry_harness(None, None, Claude, &[]),
+            (Claude, SelectionSource::Primary)
+        );
+        assert_eq!(
+            entry_harness(None, None, Claude, &[Pi]),
+            (Pi, SelectionSource::Live)
+        );
+        assert_eq!(
+            entry_harness(None, Some(Codex), Claude, &[Claude]),
+            (Codex, SelectionSource::Sticky)
+        );
+        assert_eq!(
+            entry_harness(Some(Pi), Some(Codex), Claude, &[Codex]),
+            (Pi, SelectionSource::Pinned)
+        );
+
+        let mut target = special_target("one", PathBuf::from("/one"), None);
+        assert_eq!(target.sticky_harness(&BTreeSet::new()), None);
+        target.sessions.harness = Some("codex".into());
+        assert_eq!(target.sticky_harness(&BTreeSet::new()), Some(Codex));
+        // A hidden harness is no longer offered, so it is not used either.
+        assert_eq!(target.sticky_harness(&BTreeSet::from([Codex])), None);
+    }
+
     #[test]
     fn only_the_wt_special_session_is_pinned_and_unset_keeps_live_selection() {
         let mut config = wt_config::HarnessConfig::default();
@@ -1760,10 +2019,9 @@ mod tests {
             pinned_harness(&config, "wt", AgentTargetKind::Special),
             None
         );
-        assert_eq!(
-            select_harness(None, HarnessId::Codex, vec![HarnessId::Claude]),
-            choose_live_harness(HarnessId::Codex, vec![HarnessId::Claude])
-        );
+        let unpinned = select_harness(None, None, HarnessId::Codex, vec![HarnessId::Claude]);
+        assert_eq!(unpinned.selected, Some(HarnessId::Claude));
+        assert_eq!(unpinned.source, SelectionSource::Live);
         config.wt_session = Some(HarnessId::Claude);
         assert_eq!(
             pinned_harness(&config, "wt", AgentTargetKind::Special),
@@ -1787,6 +2045,7 @@ mod tests {
         // A live session of another harness is reported, never selected.
         let choice = select_harness(
             Some(HarnessId::Claude),
+            Some(HarnessId::Codex),
             HarnessId::Codex,
             vec![HarnessId::Codex],
         );
@@ -2876,7 +3135,9 @@ mod tests {
         let names = serde_json::from_value(input["names"].clone()).unwrap();
         let known = serde_json::from_value(input["knownSlugs"].clone()).unwrap();
         let primary = serde_json::from_value(input["primary"].clone()).unwrap();
-        let choice = choose_live_harness(
+        let choice = select_harness(
+            None,
+            None,
             primary,
             live_harnesses(input["slug"].as_str().unwrap(), &names, &known, &[]),
         );
@@ -2893,6 +3154,7 @@ mod tests {
     fn exact_branch_match_wins_over_an_earlier_last_segment_slug() {
         let route = |slug: &str, branch: &str| AgentRoute {
             target: AgentTarget {
+                sessions: Default::default(),
                 slug: slug.into(),
                 kind: AgentTargetKind::Worktree,
                 branch: Some(branch.into()),
@@ -3021,6 +3283,7 @@ mod tests {
         let ctx = &fixture.ctx;
         let auth = claude_launch_auth(ctx).expect("configured selector");
         let target = |slug: &str, cwd: &Path| wt_harness::ClaudeSessionTarget {
+            generation: 0,
             slug: slug.into(),
             cwd: cwd.to_owned(),
             managed_name: None,

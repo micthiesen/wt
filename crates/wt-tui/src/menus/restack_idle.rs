@@ -501,6 +501,7 @@ mod tests {
     /// one paused on a question or an approval.
     fn session(key: &str, state: &str, live_status: bool) -> SessionMenuEntry {
         SessionMenuEntry {
+            slot: false,
             selection: SessionSelection {
                 key: Some(key.into()),
                 target: SessionTarget::Harness,

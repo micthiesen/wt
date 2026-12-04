@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
 use wt_core::HarnessId;
-use wt_harness::{ClaudePaths, DiscoveryRequest, HarnessService, HarnessSession, OpenCodePaths};
+use wt_harness::{ClaudePaths, HarnessService, HarnessSession, OpenCodePaths};
 use wt_runtime::{
     Confirmed, DiskCache, LeafHandle, LeafPublisher, Persistence, RefreshPolicy, SourceHandle,
     SourceSnapshot, SourceSpec, SourceState, Stamp, TaskScope, leaf_channel,
@@ -360,6 +360,11 @@ pub struct SessionInventory {
     /// one.
     #[serde(default)]
     pub retained: BTreeMap<String, SessionDescriptor>,
+    /// Each target's recorded harness and slot conversations (`wt-store`),
+    /// read with every poll so the board and discovery name the
+    /// conversation a fresh start or back step moved a slot to.
+    #[serde(default)]
+    pub stored: BTreeMap<String, wt_store::TargetSessions>,
 }
 
 impl SessionInventory {
@@ -428,7 +433,7 @@ pub fn start(
             policy: RefreshPolicy::default(),
         },
     );
-    spawn_inventory(scope, tmux, inventory_publisher);
+    spawn_inventory(scope, tmux, context.database.clone(), inventory_publisher);
 
     // Last known discoveries are shown at launch; automations still require a
     // live discovery pass (`confirmed()`) before treating a slug as idle.
@@ -485,6 +490,7 @@ pub fn start(
 fn spawn_inventory(
     scope: &TaskScope,
     tmux: TmuxClient,
+    database: wt_app_core::database::Database,
     mut publisher: LeafPublisher<SessionInventory>,
 ) {
     let cancel = scope.token();
@@ -492,6 +498,7 @@ fn spawn_inventory(
         let mut previous: Option<SessionInventory> = None;
         let mut failed_panes = BTreeSet::new();
         let mut healthy = false;
+        let mut stored = BTreeMap::new();
         let mut requests = tokio::time::interval(INVENTORY_INTERVAL);
         requests.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -536,7 +543,14 @@ fn spawn_inventory(
                         }
                     }
                     failed_panes = now_failed;
-                    let inventory = running_session_inventory(sessions, &panes);
+                    let mut inventory = running_session_inventory(sessions, &panes);
+                    // An unreadable store keeps what was last read: it only
+                    // names conversations and harnesses, never liveness.
+                    match database.call(|store| Ok(store.read_target_sessions()?)).await {
+                        Ok(read) => stored = read,
+                        Err(error) => tracing::warn!("read recorded session choices: {error:#}"),
+                    }
+                    inventory.stored = stored.clone();
                     if previous.as_ref() != Some(&inventory) || !healthy || asked {
                         previous = Some(inventory.clone());
                         publisher.publish_live(inventory, observed);
@@ -864,7 +878,10 @@ fn spawn_discoveries(
                 continue;
             };
 
-            let targets = app.targets(&worktrees);
+            let mut targets = app.targets(&worktrees);
+            for target in &mut targets {
+                target.sessions = inv.stored.get(&target.slug).cloned().unwrap_or_default();
+            }
             let known_slugs = targets
                 .iter()
                 .map(|target| target.slug.clone())
@@ -1114,11 +1131,7 @@ async fn discover_target(
     service
         .discover(
             harness,
-            &DiscoveryRequest {
-                slug: target.slug.clone(),
-                worktree_path: target.cwd.clone(),
-                live_session_id,
-            },
+            &target.discovery_request(live_session_id),
             live_tmux_names,
             cancel,
         )

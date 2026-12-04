@@ -386,6 +386,32 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         UiAction::StopSession { .. } => {
             unprojected(host, None, "stopping session", &[Domain::Sessions])
         }
+        UiAction::FreshSession { selection } => unprojected(
+            host,
+            selection.key.as_deref(),
+            "starting a fresh conversation",
+            &[Domain::Sessions],
+        ),
+        UiAction::BackSession { selection } => unprojected(
+            host,
+            selection.key.as_deref(),
+            "resuming the earlier conversation",
+            &[Domain::Sessions],
+        ),
+        UiAction::SetSessionHarness {
+            key,
+            target,
+            harness,
+        } => {
+            let change = RowChange::SessionHarness {
+                menu_key: crate::session_menu_key(key.as_deref(), *target),
+                harness: *harness,
+            };
+            match (target, key) {
+                (crate::SessionTarget::Harness, Some(key)) => on_row(board, host, key, change),
+                _ => on_board(host, change),
+            }
+        }
         UiAction::CloseIdleSessions { sessions } => {
             let owner = owning_host(
                 host,

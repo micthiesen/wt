@@ -374,7 +374,8 @@ fn special_palettes_open_without_a_selected_worktree() {
     assert_eq!(
         opened('M'),
         PickerAction::Actions {
-            surface: crate::ActionSurface::Manager { key: None }
+            surface: crate::ActionSurface::Manager { key: None },
+            sessions: None,
         }
     );
     for (key, target) in [
@@ -385,7 +386,8 @@ fn special_palettes_open_without_a_selected_worktree() {
         assert_eq!(
             opened(key),
             PickerAction::Actions {
-                surface: crate::ActionSurface::Slot { target }
+                surface: crate::ActionSurface::Slot { target },
+                sessions: None,
             }
         );
     }

@@ -374,12 +374,20 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
     // The live Claude primaries' typed states, from the same classifier the
     // board and the automations read. Each is a discovery of its own
     // checkout, so they run side by side.
+    let stored = wt_app_core::harness::read_target_sessions(ctx).await?;
     let mut session_states = primary_session_states(
         &claude_paths,
         rows.iter()
             .map(|row| row.worktree.target.slug().to_owned())
             .zip(rows.iter().map(|row| row.worktree.target.path.clone()))
             .filter(|(slug, _)| session_names.is_some_and(|names| has_live_primary(names, slug)))
+            .map(|(slug, path)| {
+                let generations = stored
+                    .get(&slug)
+                    .map(wt_app_core::harness::claude_generations)
+                    .unwrap_or_default();
+                (slug, path, generations)
+            })
             .collect(),
         session_names,
     )
@@ -819,7 +827,7 @@ const FLEET_DISCOVERY_WORKERS: usize = 8;
 /// whose discovery fails or finds no live primary is absent.
 async fn primary_session_states(
     paths: &ClaudePaths,
-    rows: Vec<(String, String)>,
+    rows: Vec<(String, String, std::collections::BTreeMap<String, u32>)>,
     live: Option<&std::collections::HashSet<String>>,
 ) -> std::collections::HashMap<String, wt_core::SessionState> {
     use futures_util::StreamExt;
@@ -828,11 +836,12 @@ async fn primary_session_states(
     };
     let live = std::sync::Arc::new(live.iter().cloned().collect::<Vec<_>>());
     futures_util::stream::iter(rows)
-        .map(|(slug, worktree_path)| {
+        .map(|(slug, worktree_path, claude_generations)| {
             let harness = wt_harness::ClaudeHarness::new(paths.clone());
             let live = live.clone();
             tokio::task::spawn_blocking(move || {
                 let request = wt_harness::DiscoveryRequest {
+                    claude_generations,
                     slug: slug.clone(),
                     worktree_path: worktree_path.into(),
                     live_session_id: None,
@@ -928,11 +937,15 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-            rows.push((slug, path.to_string_lossy().into_owned()));
+            rows.push((
+                slug,
+                path.to_string_lossy().into_owned(),
+                Default::default(),
+            ));
         }
         let live = rows
             .iter()
-            .map(|(slug, _)| slug.clone())
+            .map(|(slug, _, _)| slug.clone())
             .collect::<std::collections::HashSet<_>>();
         // Concurrent first: the first read of each transcript is the cold one.
         let started = std::time::Instant::now();

@@ -20,6 +20,8 @@ pub struct HarnessTarget {
     pub slug: String,
     pub cwd: PathBuf,
     pub managed_name: Option<String>,
+    /// A Claude slot's stored conversation generation.
+    pub generation: u32,
     pub sender: Option<String>,
     pub text: String,
     /// Codex only: deliver into a running turn instead of queueing.
@@ -165,6 +167,7 @@ impl HarnessService {
             .claude_sessions
             .launch_auth_restart_notice(
                 &ClaudeSessionTarget {
+                    generation: request.generation,
                     slug: request.slug.clone(),
                     cwd: request.worktree_path.clone(),
                     managed_name: request.managed_name.clone(),
@@ -188,8 +191,11 @@ impl HarnessService {
     }
 
     pub fn claude_session_id(&self, request: &HarnessSpawnRequest) -> String {
-        self.claude
-            .session_id(&request.worktree_path, request.managed_name.as_deref())
+        self.claude.session_id(
+            &request.worktree_path,
+            request.managed_name.as_deref(),
+            request.generation,
+        )
     }
 
     pub fn claude_tmux_session_name(&self, request: &HarnessSpawnRequest) -> String {
@@ -261,6 +267,7 @@ impl HarnessService {
         match id {
             HarnessId::Claude => {
                 let target = ClaudeSessionTarget {
+                    generation: request.generation,
                     slug: request.slug.clone(),
                     cwd: request.worktree_path.clone(),
                     managed_name: request.managed_name.clone(),
@@ -287,6 +294,7 @@ impl HarnessService {
                 self.claude_messenger
                     .send_with_sender(
                         &ClaudeSessionTarget {
+                            generation: target.generation,
                             slug: target.slug.clone(),
                             cwd: target.cwd.clone(),
                             managed_name: target.managed_name.clone(),
@@ -320,6 +328,7 @@ impl HarnessService {
                 self.pi
                     .send_to(
                         &HarnessSpawnRequest {
+                            generation: 0,
                             worktree_path: target.cwd.clone(),
                             slug: target.slug.clone(),
                             managed_name: target.managed_name.clone(),
@@ -439,6 +448,7 @@ mod tests {
         let outcome = service
             .send(
                 &HarnessTarget {
+                    generation: 0,
                     id: HarnessId::Claude,
                     slug: "wt".into(),
                     cwd: wt_source,
@@ -504,6 +514,7 @@ mod tests {
             let sent = service
                 .send(
                     &HarnessTarget {
+                        generation: 0,
                         id,
                         slug: "one".into(),
                         cwd: dir.path().to_owned(),

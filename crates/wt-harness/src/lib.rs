@@ -28,12 +28,12 @@ pub use claude::{
     ClaudeStatus, ClaudeUsage, GH_GUARD_REFUSED, InspectorClient, InspectorError,
     LAUNCH_AUTH_OPTION, LastEntryKind, OVERRIDING_AUTH_ENV, RegistrySession, RegistryStatus,
     SessionContextUsage, SessionTail, TOKEN_HELPER_TIMEOUT, TranscriptFollower, TrustError,
-    UsagePeriod, add_claude_name, build_claude_session_entries, claude_session_id,
-    claude_tmux_name, ensure_trusted_paths, ensure_trusted_paths_retry, inspector_socket_path,
-    list_claude_names, next_auto_name, parse_claude_tmux_name, parse_claude_usage, project_dir,
-    read_claude_usage, read_session_summaries, reap_claude_names, remove_claude_name,
-    session_jsonl_path, sibling_paths_to_repair, stale_harness_shims, usage_window_key,
-    validate_session_name,
+    UsagePeriod, add_claude_name, build_claude_session_entries, claude_conversation_id,
+    claude_session_id, claude_tmux_name, ensure_trusted_paths, ensure_trusted_paths_retry,
+    inspector_socket_path, list_claude_names, next_auto_name, parse_claude_tmux_name,
+    parse_claude_usage, project_dir, read_claude_usage, read_session_summaries, reap_claude_names,
+    remove_claude_name, session_jsonl_path, sibling_paths_to_repair, stale_harness_shims,
+    usage_window_key, validate_session_name,
 };
 pub use codex::{
     CodexActivityBatch, CodexActivityTracker, CodexAppServerError, CodexAppServerFailureKind,
@@ -54,6 +54,7 @@ pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, Ha
 pub use status::{DerivedState, derive_session_state, registry_status_to_state, session_state_of};
 pub use types::{
     DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCheck,
-    IdleCloseOutcome, LiveWitness, SessionSummary, SessionSummarySource, SpawnCommand,
+    IdleCloseOutcome, LiveWitness, ReplaceOutcome, SessionSummary, SessionSummarySource,
+    SpawnCommand,
 };
 pub use wt_core::HarnessId;

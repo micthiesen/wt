@@ -86,6 +86,12 @@ pub struct Board {
     /// Entries only nominate choices; attachment revalidates live identity.
     #[serde(default)]
     pub session_menus: std::collections::BTreeMap<String, Vec<SessionMenuEntry>>,
+    /// The harness `F12` and the session palette use for each target, keyed
+    /// like `session_menus`: the configured pin, else the harness last used
+    /// there, else a live one, else the primary. Absent until its host has
+    /// read the target's sessions.
+    #[serde(default)]
+    pub session_harness: std::collections::BTreeMap<String, wt_core::HarnessId>,
     /// Shell and diff terminals keyed by row key, with the tmux identity a
     /// stop request must match. A row its host's inventory covers has an
     /// entry even with no terminal, so a missing one means not read yet.
@@ -160,6 +166,10 @@ pub struct SessionMenuEntry {
     /// `live_status`, which [`SessionMenuEntry::session`] reads instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_state: Option<wt_core::SessionState>,
+    /// This is the target's own slot for its harness (the one `F12`
+    /// enters), not a named or leftover session beside it.
+    #[serde(default)]
+    pub slot: bool,
 }
 
 impl SessionMenuEntry {

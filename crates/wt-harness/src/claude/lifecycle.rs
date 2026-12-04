@@ -50,6 +50,16 @@ pub struct ClaudeSessionTarget {
     pub slug: String,
     pub cwd: PathBuf,
     pub managed_name: Option<String>,
+    /// The slot's stored conversation generation
+    /// ([`crate::claude_conversation_id`]); 0 for a slot never refreshed.
+    pub generation: u32,
+}
+
+impl ClaudeSessionTarget {
+    /// The conversation this target's slot holds, for `cwd` as given.
+    pub fn conversation_id(&self, cwd: &Path) -> String {
+        crate::claude_conversation_id(cwd, self.managed_name.as_deref(), self.generation)
+    }
 }
 
 /// Extra `claude` arguments for one exact slot, appended each time a manager
@@ -226,7 +236,7 @@ impl ClaudeSessionManager {
         target: &ClaudeSessionTarget,
     ) -> Result<Option<ClaudeSessionInfo>, ClaudeSessionManagerError> {
         let cwd = canonical(&target.cwd);
-        let session_id = claude_session_id(&cwd, target.managed_name.as_deref());
+        let session_id = target.conversation_id(&cwd);
         let tmux_name = claude_tmux_name(&target.slug, target.managed_name.as_deref());
         let all = self.list();
         let exact: Vec<_> = all
@@ -307,6 +317,96 @@ impl ClaudeSessionManager {
             cancel,
         )
         .await?;
+        self.ensure_slot_locked(target, cancel).await
+    }
+
+    /// Move a slot to another conversation of its own: end the live process
+    /// (`witness` names the one the request saw; `None` means none was
+    /// live), wait for it to leave Claude's registry, `commit` the new
+    /// generation, and start the target it returns as [`Self::ensure_slot`]
+    /// does. The
+    /// slot's session lock and send lock are held throughout, so a message
+    /// reaches either the old process or the new one, never neither. Nothing
+    /// is changed when the witness no longer matches.
+    pub async fn replace_conversation<F>(
+        &self,
+        current: &ClaudeSessionTarget,
+        witness: Option<&crate::LiveWitness>,
+        commit: F,
+        cancel: &CancellationToken,
+    ) -> Result<crate::ReplaceOutcome, ClaudeSessionManagerError>
+    where
+        F: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
+    {
+        let _guard = SessionLock::acquire(
+            &self.paths.lock_dir,
+            &self.lock_key(current),
+            Duration::from_secs(120),
+            cancel,
+        )
+        .await?;
+        let name = self.tmux_name(current);
+        let _sending = SessionLock::acquire(
+            &self.paths.lock_dir,
+            &crate::locks::claude_send_lock_key(&name),
+            Duration::from_secs(120),
+            cancel,
+        )
+        .await?;
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let live = sessions.iter().find(|session| session.name == name);
+        match (live, witness) {
+            (Some(live), Some(witness))
+                if live.id == witness.tmux_id && live.created_at == witness.created_at => {}
+            (None, None) => {}
+            (Some(_), None) => {
+                return Ok(crate::ReplaceOutcome::Stale(format!(
+                    "{name} started since the board showed it"
+                )));
+            }
+            (_, Some(_)) => {
+                return Ok(crate::ReplaceOutcome::Stale(format!(
+                    "{name} was replaced or ended since the board showed it"
+                )));
+            }
+        }
+        if let Some(live) = live {
+            self.refuse_foreign_slot("replace", current, cancel).await?;
+            self.tmux.kill_session_id(&live.id, cancel).await?;
+        } else if self.tmux.session_exists(&name, cancel).await? {
+            // Every pane dead: nothing runs, but the session holds the name.
+            self.refuse_foreign_slot("replace", current, cancel).await?;
+            self.tmux.kill_session(&name, cancel).await?;
+        }
+        let exit_by = tokio::time::Instant::now() + EXIT_GRACE;
+        while let Some(session) = self.find(current)? {
+            if tokio::time::Instant::now() >= exit_by {
+                return Err(operation(
+                    "replace",
+                    format!(
+                        "the Claude process (pid {}) of {name} has not exited; its conversation was kept",
+                        session.pid
+                    ),
+                ));
+            }
+            tokio::select! { biased; _ = cancel.cancelled() => return Err(operation("replace", "cancelled while the previous Claude process exits")), _ = tokio::time::sleep(START_POLL) => {} }
+        }
+        let next = commit.await.map_err(|why| operation("replace", why))?;
+        if self.lock_key(&next) != self.lock_key(current) {
+            return Err(operation(
+                "replace",
+                "the new conversation belongs to another slot",
+            ));
+        }
+        self.ensure_slot_locked(&next, cancel).await?;
+        Ok(crate::ReplaceOutcome::Replaced)
+    }
+
+    async fn ensure_slot_locked(
+        &self,
+        target: &ClaudeSessionTarget,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ClaudeSessionManagerError> {
         let name = self.tmux_name(target);
         let mut dead = None;
         if self.tmux.session_exists(&name, cancel).await? {
@@ -444,6 +544,8 @@ impl ClaudeSessionManager {
             .get_option(&scope, CLAUDE_SLOT_OPTION, cancel)
             .await?
         {
+            // The stamp is the slot's identity, its generation-0 id, which
+            // stays the same while the slot moves between conversations.
             let expected =
                 claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
             return Ok(Some(stamp == expected));
@@ -596,7 +698,7 @@ impl ClaudeSessionManager {
                 "state unknown: Claude Code has not registered it".to_owned()
             ));
         };
-        let launched = claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref());
+        let launched = target.conversation_id(&canonical(&target.cwd));
         let Some(entry) = read_registry(&self.paths.sessions_dir())
             .into_iter()
             .find(|entry| entry.pid == found.pid && entry.session_id == found.session_id)
@@ -1032,6 +1134,7 @@ impl ClaudeSessionManager {
         cancel: &CancellationToken,
     ) -> Result<(), ClaudeSessionManagerError> {
         let create = self.launch(target, tmux_name, handoff)?;
+        // The slot's identity (see `slot_is_own`), not its conversation.
         let slot = claude_session_id(&create.cwd, target.managed_name.as_deref());
         let mut options = vec![(CLAUDE_SLOT_OPTION, slot.as_str())];
         if handoff.is_some() {
@@ -1073,6 +1176,7 @@ impl ClaudeSessionManager {
         let spawn = self
             .harness
             .build_spawn_command(&crate::HarnessSpawnRequest {
+                generation: target.generation,
                 worktree_path: canonical(&target.cwd),
                 slug: target.slug.clone(),
                 managed_name: target.managed_name.clone(),
@@ -1115,7 +1219,7 @@ impl ClaudeSessionManager {
             .join(super::identity::project_slug(&canonical(&target.cwd)))
             .join(format!(
                 "{}.jsonl",
-                claude_session_id(&canonical(&target.cwd), target.managed_name.as_deref())
+                target.conversation_id(&canonical(&target.cwd))
             ));
         let mut command = vec![
             "/bin/sh".to_owned(),
@@ -1620,6 +1724,7 @@ exec /bin/sleep 30
             .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo-test".into(),
             cwd: tmp.path().to_owned(),
             managed_name: Some("review".into()),
@@ -1694,6 +1799,131 @@ exec /bin/sleep 30
         );
         assert_eq!(started_status, RegistryStatus::Idle);
         assert!(exists);
+    }
+
+    /// A fresh start moves the slot to a new conversation id and a back step
+    /// returns it, each only for the live process the request saw. A message
+    /// sent while the swap runs, by a sender that read the old generation,
+    /// waits for the swap and reaches the new process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_and_back_swap_the_slot_conversation_for_the_process_seen() {
+        let tmp = tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(tmp.path().join("home/.claude/sessions")).unwrap();
+        executable(
+            &bin.join("claude"),
+            r##"#!/bin/sh
+id=
+name=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --session-id) id="$2"; shift 2 ;;
+    --name) name="$2"; shift 2 ;;
+    --resume) id="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","name":"%s","status":"idle","startedAt":1,"updatedAt":2}
+' "$$" "$id" "$PWD" "$name" > "$HOME/.claude/sessions/$$.json"
+exec /bin/sleep 30
+"##,
+        );
+        let (manager, tmux, _paths) = fixture_manager(tmp.path());
+        let manager = manager
+            .with_start_timeout(Duration::from_secs(3))
+            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
+        let cancel = CancellationToken::new();
+        let first = ClaudeSessionTarget {
+            generation: 0,
+            slug: "repo-test".into(),
+            cwd: tmp.path().to_owned(),
+            managed_name: None,
+        };
+        let fresh = ClaudeSessionTarget {
+            generation: 1,
+            ..first.clone()
+        };
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let witness = |tmux: TmuxClient| async move {
+            let live = crate::slots::list_running_sessions(&tmux, &CancellationToken::new())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|session| session.name == "repo-test")
+                .unwrap();
+            crate::LiveWitness {
+                tmux_id: live.id,
+                created_at: live.created_at,
+            }
+        };
+        let result = async {
+            let (started, _) = match manager.ensure(&first, &cancel).await {
+                Ok(started) => started,
+                Err(error) => panic!(
+                    "{error}; registry: {:?}",
+                    fs::read_dir(tmp.path().join("home/.claude/sessions"))
+                        .unwrap()
+                        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+                        .collect::<Vec<_>>()
+                ),
+            };
+            assert_eq!(started.session_id, claude_session_id(&cwd, None));
+            let seen = witness(tmux.clone()).await;
+
+            // A request that saw another process changes nothing.
+            let committed = std::sync::atomic::AtomicBool::new(false);
+            let outcome = manager
+                .replace_conversation(
+                    &first,
+                    Some(&crate::LiveWitness {
+                        tmux_id: "$999".into(),
+                        created_at: seen.created_at,
+                    }),
+                    async {
+                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(fresh.clone())
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, crate::ReplaceOutcome::Stale(_)),
+                "{outcome:?}"
+            );
+            assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(witness(tmux.clone()).await, seen);
+
+            let swap = manager.replace_conversation(
+                &first,
+                Some(&seen),
+                async { Ok(fresh.clone()) },
+                &cancel,
+            );
+            let message = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                manager.ensure(&first, &cancel).await
+            };
+            let (swapped, delivered) = tokio::join!(swap, message);
+            assert_eq!(swapped.unwrap(), crate::ReplaceOutcome::Replaced);
+            let (delivered, _) = delivered.unwrap();
+            assert_eq!(delivered.session_id, fresh.conversation_id(&cwd));
+            assert_ne!(delivered.session_id, claude_session_id(&cwd, None));
+
+            let seen = witness(tmux.clone()).await;
+            let back = manager
+                .replace_conversation(&fresh, Some(&seen), async { Ok(first.clone()) }, &cancel)
+                .await
+                .unwrap();
+            assert_eq!(back, crate::ReplaceOutcome::Replaced);
+            let (resumed, _) = manager.ensure(&first, &cancel).await.unwrap();
+            assert_eq!(resumed.session_id, claude_session_id(&cwd, None));
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(20), result).await;
+        let _ = tmux.kill_server(&cancel).await;
+        outcome.unwrap();
     }
 
     #[cfg(unix)]
@@ -1800,17 +2030,20 @@ exec /bin/sleep 30
         };
         let cancel = CancellationToken::new();
         let wt = ClaudeSessionTarget {
+            generation: 0,
             slug: "wt".into(),
             cwd: wt_source.clone(),
             managed_name: None,
         };
         // Same slug, other checkout: an ordinary worktree, not the wt slot.
         let lookalike = ClaudeSessionTarget {
+            generation: 0,
             slug: "wt".into(),
             cwd: other.clone(),
             managed_name: Some("review".into()),
         };
         let ordinary = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo-one".into(),
             cwd: other.clone(),
             managed_name: None,
@@ -2028,6 +2261,7 @@ exec /bin/sleep 30
             runner,
         )));
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "wt".into(),
             cwd: wt_source,
             managed_name: None,
@@ -2103,6 +2337,7 @@ exec /bin/sleep 30
         .with_launch_env([("WT_QA_FEATURE".to_owned(), "on and off".to_owned())]);
         let cancel = CancellationToken::new();
         let target = |slug: &str, cwd: &Path| ClaudeSessionTarget {
+            generation: 0,
             slug: slug.into(),
             cwd: cwd.to_owned(),
             managed_name: None,
@@ -2200,6 +2435,7 @@ exec /bin/sleep 30
         )
         .unwrap();
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: Some("review".into()),
@@ -2274,6 +2510,7 @@ exec /bin/sleep 30
             let board = ClaudeHarness::new(paths.clone())
                 .discover(
                     &DiscoveryRequest {
+                        claude_generations: Default::default(),
                         slug: "repo".into(),
                         worktree_path: worktree.clone(),
                         live_session_id: None,
@@ -2286,6 +2523,7 @@ exec /bin/sleep 30
                 .and_then(|session| session.extras.session_state)
                 .unwrap();
             let target = ClaudeSessionTarget {
+                generation: 0,
                 slug: "repo".into(),
                 cwd: worktree,
                 managed_name: None,
@@ -2335,6 +2573,7 @@ exec /bin/sleep 30
             )
             .unwrap();
             let target = ClaudeSessionTarget {
+                generation: 0,
                 slug: "repo".into(),
                 cwd,
                 managed_name: None,
@@ -2371,6 +2610,7 @@ exec /bin/sleep 30
             tmux_session_id(&tmux, "x-dev").await,
         );
         let target = |slug: &str| ClaudeSessionTarget {
+            generation: 0,
             slug: slug.into(),
             cwd: tmp.path().to_owned(),
             managed_name: None,
@@ -2438,6 +2678,7 @@ exec /bin/sleep 30
         let created = manager
             .ensure_slot(
                 &ClaudeSessionTarget {
+                    generation: 0,
                     slug: "repo".into(),
                     cwd,
                     managed_name: None,
@@ -2556,6 +2797,7 @@ exec /bin/sleep 30
             let cancel = CancellationToken::new();
             let own = claude_session_id(&cwd, None);
             let target = ClaudeSessionTarget {
+                generation: 0,
                 slug: "repo".into(),
                 cwd: cwd.clone(),
                 managed_name: None,
@@ -2652,6 +2894,7 @@ exec /bin/sleep 30
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
             managed_name: None,
@@ -2821,6 +3064,7 @@ exec /bin/sleep 30
             )));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
             managed_name: None,
@@ -2868,6 +3112,7 @@ exec /bin/sleep 30
         let manager = manager.with_spawn_path(unregistered_claude(tmp.path()));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd: tmp.path().to_owned(),
             managed_name: None,
@@ -2949,6 +3194,7 @@ exec /bin/sleep 30
         fixture_session(&tmux, "repo", &cwd, &[(CLAUDE_SLOT_OPTION, &own)]).await;
         let before = tmux_session_id(&tmux, "repo").await;
         let target = ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd,
             managed_name: None,
@@ -3009,6 +3255,7 @@ exec /bin/sleep 30
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let target = |slug: &str| ClaudeSessionTarget {
+            generation: 0,
             slug: slug.into(),
             cwd: cwd.clone(),
             managed_name: None,
@@ -3080,6 +3327,7 @@ exec /bin/sleep 30
             path
         };
         let target = |name: Option<&str>| ClaudeSessionTarget {
+            generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
             managed_name: name.map(str::to_owned),
@@ -3128,6 +3376,7 @@ exec /bin/sleep 30
         let _ = manager
             .ensure(
                 &ClaudeSessionTarget {
+                    generation: 0,
                     slug: "repo".into(),
                     cwd: tmp.path().to_owned(),
                     managed_name: None,

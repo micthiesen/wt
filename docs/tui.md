@@ -886,12 +886,12 @@ armed or the unconfirmed attempt expires.
 | `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
 | `C` | Close idle agent sessions, without a confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
 | `Shift+F12` | Start a new agent session: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
-| `;` | Pick a session. Inside: `d` closes the highlighted live session gracefully and `x` kills it (a dead Claude row is forgotten), both without confirmation; `c`/`x`/`o`/`p` on a New row jump between harnesses; an empty Claude name picks one automatically |
-| `Shift+Tab` | Cycle the primary harness |
+| `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `d` closes gracefully and `k` kills the highlighted other session, else the row's own; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
+| `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
 | `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server, `l` dev logs, `c` custom prompt, and configured actions |
-| `m` / `M` | Enter the manager session / open manager commands (`d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms) |
+| `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `K` kill), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
 | `,` / `.` / `/` | Enter the wt repo / main clone / dotfiles session when configured |
-| `<` / `>` / `\` | Open the corresponding special-session palette (`g` continue, `m` compact, `z` open in editor, `c` custom) |
+| `<` / `>` / `\` | Open the corresponding special-session palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `k` kill), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d k` |
 | `O` | Open the main clone in the editor |
 
 #### Session colours
@@ -922,7 +922,7 @@ approval: Write`, `finished · 1 background command · scheduled wake, next in
 12m`, `stopped: rate limit · resumes in 40m`, `starting`, `state unknown:
 launched without wt's hooks`, `finished · may have a scheduled wake (launched
 without wt's hooks)`, and how old a reading is when it rests on a transcript
-or a saved snapshot (`· as of 5m ago`). The session picker (`;`) names each
+or a saved snapshot (`· as of 5m ago`). The session palette (`;`) names each
 session's state in the same words, and a section header's notes (`V`) give a
 row's agent the line `agent` when it waits on you, stopped on an error, or has
 background or scheduled work.
@@ -1038,8 +1038,8 @@ confirmation says how many finished their turn, lists each session it closes, an
 agent session it keeps with why. Rows whose sessions a host has not listed
 yet are named and left out.
 
-Each session closes as `; d` does, and its conversation stays, so `;`
-resumes it later. The commit names every session by its tmux id and
+Each session closes as `; d` does, and its conversation stays, so F12 or
+`;` Enter resumes it later. The commit names every session by its tmux id and
 creation time, and the host that owns it checks again just before closing
 it (a session now at a question or approval prompt is kept):
 
@@ -1064,11 +1064,20 @@ first five sessions and counting the rest (`Closed 3 idle sessions.
 Kept 7: a: why; b: why; +5 more`). Sessions on remote
 rows are closed by their own host.
 
-F12 opens the existing live agent session even after Shift+Tab changes the
-primary harness. It retains the exact session, including a named Claude session.
-If several harnesses are live, F12 prefers the primary harness among them.
-Use `;` to choose another session. If no session is live, F12 uses the primary
-harness. A configured `harness.wt_session` still selects the `wt` special slot.
+Each worktree (and each special slot) has one session per harness. F12
+enters the session of the row's harness: a configured pin, else the harness
+last used there, else a live one, else the primary. Shift+Tab changes the
+primary, which only rows with no harness used yet follow. `; Tab` switches
+a row's harness, and the palettes of `<` `>` `\` and `M` switch their
+slot's. A configured `harness.wt_session` still selects the `wt` special slot.
+`n` in a session palette ends the slot's process as `; d` does and starts the
+slot on a new conversation; `r` returns it to the conversation it held before
+(one level: a second `r` swaps back). A Claude Code slot keeps the new
+conversation across restarts and F12. Codex, OpenCode and Pi start without
+resuming, and their `r` resumes the conversation that was live at `n`. A
+message sent during the swap waits for it and reaches the new process. A slot
+started, replaced or ended since the palette was drawn is left alone, and the
+notice says so.
 A Claude slot whose process died (killed, crashed) is started again by F12 in
 one press, in its own pane: a window you opened in the slot keeps running,
 and the conversation is resumed when it exists (`--resume`), started when it
@@ -1164,12 +1173,12 @@ Host replies are still applied while a session holds the terminal, so a
 worktree created just before entering a session starts its checkout without
 waiting for you to come back.
 
-The session picker runs on the selected host. A running Codex, OpenCode, or Pi slot
-whose conversation UUID cannot be proven appears as **current session
-(conversation not identified)**. Enter reconnects to that exact terminal;
-historical conversations remain separate. Live selections capture the tmux
-session ID and creation time. If the session changes or ends, attachment and
-stop actions refuse the stale selection and ask you to reopen the picker.
+The session palette runs on the selected host. A running Codex, OpenCode, or
+Pi slot whose conversation UUID cannot be proven is still that harness's
+session: Enter reconnects to that exact terminal. Live selections capture the
+tmux session ID and creation time. If the session changes or ends,
+attachment and stop actions refuse the stale selection and ask you to reopen
+the palette.
 
 While attached to a worktree session, F10 opens its shell, F11 opens its diff,
 and F12 returns to its agent. Press the key for the current session to return
@@ -1270,20 +1279,19 @@ Several behaviors are intentional rather than incidental:
 - The git line leaves out a sync group it has no counts for (a branch with
   no upstream, a base not read yet) instead of drawing an empty pair of brackets.
 
-Session `; d` and `; x` act immediately, without confirmation; the
-review-requests fold is not persisted.
+Session ops (`; n`, `; r`, `; d`, `; k`) act immediately, without
+confirmation; the review-requests fold is not persisted.
 
-The session picker is built from the board: saved conversations from the
-background history snapshot and the live tmux slots. Opening it sends a
-background read, so saved conversations join the open picker when discovery
-finishes, without a loading row. With an empty cache it shows live slots and
-new-session choices. A Claude primary that has never run (no transcript and
-no live session) is not listed, so the picker offers New. A session whose
-process is gone shows no running state. Attachment rechecks the selected live identity; a
-new session chosen beside a live slot the picker did not show is refused and
-the picker reopens. A picker cursor that has not moved follows the newest
-default, so a picker opened before a live slot appeared selects it once it
-does. Shift+F10 and Shift+F11 confirm from the board for local and remote
+The session palette is built from the board: the live tmux slots and the
+harness each target uses. Opening it sends a background read, so sessions
+that started meanwhile join the open palette without a loading row. A slot or
+manager palette opened before its sessions are read lists its actions and one
+`session` row that says so. Old conversations are no longer listed; `r`
+returns to the one before the last fresh start. Every op sends what the
+palette showed: the live session's tmux identity, or, when the harness's
+session is not running, the live slots shown beside it, so a session that
+started since is not duplicated and the palette reopens instead. `Tab`
+shows the new harness at once and the host records it. Shift+F10 and Shift+F11 confirm from the board for local and remote
 rows, including a terminal kept after its process exited (`Its process has
 exited; closing it discards the output kept for inspection.`). The stop
 names the terminal the board showed by its tmux id and creation time; a
