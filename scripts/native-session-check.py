@@ -135,9 +135,10 @@ def main():
         detached = tmux("detach-client", "-s", "bench-000-codex")
         assert detached.returncode == 0, detached.stderr
         wait_for(lambda data: b"Returnedfromsession" in printed(data))
+        # F12 recorded Codex as the row's harness: the palette targets its
+        # live slot, and Enter attaches it.
         os.write(terminal, b";")
-        wait_for(lambda data: b"currentsession(conversationnotidentified)" in printed(data)
-                 and b"live" in printed(data))
+        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
         os.write(terminal, b"\r")
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
         picker_marker = root / "picker-input-received"
@@ -149,29 +150,27 @@ def main():
         assert detached.returncode == 0, detached.stderr
         wait_for(lambda data: b"Returnedfromsession" in printed(data))
         os.write(terminal, b";")
-        wait_for(lambda data: b"currentsession(conversationnotidentified)" in printed(data)
-                 and b"live" in printed(data))
-        os.write(terminal, b"x")  # Kill only the picker row's witnessed live slot.
+        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        os.write(terminal, b"k")  # Kill only the palette's witnessed live slot.
         wait_for(lambda _: tmux("has-session", "-t", "=bench-000-codex").returncode != 0)
         assert session_id("picker-unrelated") == unrelated_id
         assert tmux("has-session", "-t", "=bench-000-shell").returncode == 0
-        # A named Claude session has no default-name slot. F12 must use its
-        # exact live identity after the primary changes to Codex.
+        # A named Claude session from before one session per harness stays
+        # listed in the palette, beside the row's own slot, and untouched.
         named = "bench-000~existing"
         created = tmux("new-session", "-d", "-s", named, "-c",
                        str(root / "worktrees" / "bench-000"), "/bin/sh")
         assert created.returncode == 0, created.stderr
         named_id = session_id(named)
-        os.write(terminal, b"\x1b[Z")
-        wait_for(lambda data: b"Primaryharness:Codex" in printed(data))
-        os.write(terminal, b"\x1b[24~")
-        wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == named_id)
+        os.write(terminal, b";")
+        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data)
+                 and b"othersessions" in printed(data) and b"existing" in printed(data))
+        escaped = time.monotonic()
+        os.write(terminal, b"\x1b")
+        # A lone Esc is told from an escape sequence by the pause after it.
+        wait_for(lambda _: time.monotonic() - escaped >= 0.5)
         assert session_id(named) == named_id
-        assert tmux("has-session", "-t", "=bench-000").returncode != 0
-        assert not unexpected_launch.exists(), "F12 replaced the named Claude session"
-        detached = tmux("detach-client", "-s", named)
-        assert detached.returncode == 0, detached.stderr
-        wait_for(lambda data: b"Returnedfromsession" in printed(data))
+        assert not unexpected_launch.exists(), "the palette started an agent"
         assert tmux("kill-session", "-t", named_id).returncode == 0
         # Graceful close must remain pinned to the original pane. When EOF
         # closes it, tmux activates the second pane; another EOF must not leak
@@ -191,8 +190,7 @@ def main():
         assert selected.returncode == 0, selected.stderr
         graceful_session = session_id("bench-000-codex")
         os.write(terminal, b";")
-        wait_for(lambda data: b"currentsession(conversationnotidentified)" in printed(data)
-                 and b"live" in printed(data))
+        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
         close_started = time.monotonic()
         os.write(terminal, b"d")
         # The picker opens from the board, whose tmux inventory may still name
@@ -204,9 +202,11 @@ def main():
                 wait_for(lambda data: b"ClosedCodexsession" in printed(data), timeout=3)
                 break
             except AssertionError:
-                # Refused as stale: nothing may have closed. A failure toast
-                # stays on screen, so retry on time, never on its text.
-                assert b"Changedsinceyoulooked" in printed(bytes(transcript))
+                # Refused as stale, or the palette was drawn before the board
+                # saw the new slot: nothing may have closed. A notice stays
+                # on screen, so retry on time, never on its text.
+                shown = printed(bytes(transcript)).lower()
+                assert b"changedsinceyoulooked" in shown or b"isn'tlive,nothingtoclose" in shown
                 assert f"{first_pane}|{first_pid}" in tmux(
                     "list-panes", "-s", "-t", graceful_session, "-F", "#{pane_id}|#{pane_pid}"
                 ).stdout.splitlines(), "a stale picker closed a pane"
@@ -246,7 +246,7 @@ def main():
         result = {"shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
                   "shell_survived_ui_exit": True, "clean_shutdown": True,
                   "f12_resumed_codex_after_primary_change": True,
-                  "f12_resumed_named_claude_after_primary_change": True,
+                  "named_claude_listed_in_palette": True,
                   "unidentified_live_picker_attached": True, "picker_received_input": True,
                   "picker_killed_exact_slot": True, "unrelated_session_preserved": True,
                   "graceful_close_preserved_other_pane": True,
