@@ -236,6 +236,10 @@ pub fn rollup_checks(
     let mut pending = false;
     let mut failed = Vec::new();
     let mut counted = 0usize;
+    // Whether any counted check did more than skip. A draft's runs often
+    // skip every job, and a PR marked ready a moment ago shows only those
+    // until GitHub registers the real runs: that is not a pass.
+    let mut ran = false;
     for check in latest_per_context(raw) {
         let name = check_name(check);
         if ignored(name, ignored_patterns, bot_contexts) {
@@ -268,12 +272,19 @@ pub fn rollup_checks(
                 Some("FAILURE" | "ERROR")
             )
         };
+        let skipped = typename == "CheckRun"
+            && !is_pending
+            && check
+                .get("conclusion")
+                .and_then(Value::as_str)
+                .is_some_and(|s| matches!(s, "SKIPPED" | "NEUTRAL"));
+        ran |= !skipped;
         pending |= is_pending;
         if is_failed && let Some(name) = name {
             failed.push(name.to_owned());
         }
     }
-    let state = if counted == 0 {
+    let state = if counted == 0 || !ran {
         PrChecks::None
     } else if !failed.is_empty() {
         PrChecks::Fail
@@ -399,6 +410,20 @@ mod tests {
             rollup_checks(&raw, &[], &[]),
             (PrChecks::Pending, Vec::new())
         );
+    }
+
+    #[test]
+    fn checks_that_only_skipped_are_not_a_pass() {
+        let skipped = |name: &str| json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":"SKIPPED","startedAt":"2026-01-01T00:00:00Z"});
+        // What a PR marked ready a moment ago shows: its draft runs, all skipped.
+        let draft = vec![skipped("Proof"), skipped("CI ok")];
+        assert_eq!(
+            rollup_checks(&draft, &[], &[]),
+            (PrChecks::None, Vec::new())
+        );
+        let mut ran = draft.clone();
+        ran.push(json!({"__typename":"CheckRun","name":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:01:00Z"}));
+        assert_eq!(rollup_checks(&ran, &[], &[]), (PrChecks::Pass, Vec::new()));
     }
 
     #[test]
