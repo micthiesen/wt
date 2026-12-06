@@ -377,7 +377,11 @@ async fn nothing_to_land(ctx: &AppContext, state: &Value, rows: &[WorktreeRecord
 
 /// Whether the row has work of its own: commits beyond its recorded base or
 /// uncommitted changes. `None` when either read fails.
-pub(crate) async fn own_work(ctx: &AppContext, state: &Value, row: &WorktreeRecord) -> Option<bool> {
+pub(crate) async fn own_work(
+    ctx: &AppContext,
+    state: &Value,
+    row: &WorktreeRecord,
+) -> Option<bool> {
     let slug = row.target.slug();
     let base = state["slugs"][slug]["baseBranch"]
         .as_str()
