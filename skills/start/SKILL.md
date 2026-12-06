@@ -90,7 +90,10 @@ brief or user references, sibling PRs (`gh pr list --state all --search
 
 First run `wt dev stop` unless you still need the server. End with `wt status
 ready --risk <r> -m "<note>"` in the shape your wt rules give, or `needs-human`
-for a blocker only the human can clear. Keep the PR body and any change guide
+for a blocker only the human can clear. When the deliverable is not a PR (a
+plan, an investigation, an ops run) and the branch has nothing to merge, end
+with `wt status verified -m "<evidence>"` instead: `ready` would wait for a
+merge that never comes. Keep the PR body and any change guide
 matching the final state. Unless `wt guide` prints `change guides are off`,
 publish a short change guide with the tools your instructions name, put its
 plain URL (not a signed or login link) first in the PR body, and record it with

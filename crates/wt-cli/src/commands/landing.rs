@@ -364,23 +364,7 @@ fn asserted_over(state: &Value, slug: &str) -> bool {
 async fn nothing_to_land(ctx: &AppContext, state: &Value, rows: &[WorktreeRecord]) -> Vec<String> {
     let reads = rows.iter().map(|row| async move {
         let slug = row.target.slug();
-        let base = state["slugs"][slug]["baseBranch"]
-            .as_str()
-            .filter(|base| !base.is_empty())
-            .unwrap_or(&ctx.config.branch.base);
-        let (facts, status) = tokio::join!(
-            wt_ops::worktree_facts::push_facts(
-                ctx,
-                std::path::Path::new(&row.target.path),
-                &row.target.branch,
-                base,
-            ),
-            ctx.repository.status(row, &ctx.cancellation),
-        );
-        let own_work = facts
-            .ahead_of_base
-            .zip(status.ok().map(|status| status.tracked_changes))
-            .map(|(ahead, changes)| ahead > 0 || changes > 0);
+        let own_work = own_work(ctx, state, row).await;
         let record = wt_core::parse_work_status(&state["slugs"][slug]["work"]);
         wt_core::ended_with_nothing_to_land(record.as_ref(), own_work).then(|| slug.to_owned())
     });
@@ -389,6 +373,29 @@ async fn nothing_to_land(ctx: &AppContext, state: &Value, rows: &[WorktreeRecord
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// Whether the row has work of its own: commits beyond its recorded base or
+/// uncommitted changes. `None` when either read fails.
+pub(crate) async fn own_work(ctx: &AppContext, state: &Value, row: &WorktreeRecord) -> Option<bool> {
+    let slug = row.target.slug();
+    let base = state["slugs"][slug]["baseBranch"]
+        .as_str()
+        .filter(|base| !base.is_empty())
+        .unwrap_or(&ctx.config.branch.base);
+    let (facts, status) = tokio::join!(
+        wt_ops::worktree_facts::push_facts(
+            ctx,
+            std::path::Path::new(&row.target.path),
+            &row.target.branch,
+            base,
+        ),
+        ctx.repository.status(row, &ctx.cancellation),
+    );
+    facts
+        .ahead_of_base
+        .zip(status.ok().map(|status| status.tracked_changes))
+        .map(|(ahead, changes)| ahead > 0 || changes > 0)
 }
 
 async fn settle_landings<S, F>(

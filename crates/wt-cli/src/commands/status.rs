@@ -263,6 +263,9 @@ const OPS_PHASE_LINES: [&str; 4] = [
 ];
 const OPS_NONE: &str = "OPS: none";
 
+/// What `ready` says on a branch with no commits or changes of its own.
+const NOTHING_TO_MERGE: &str = "this branch has nothing to merge (no commits or changes of its own). If the task's deliverable is not a PR (a plan, an investigation, an ops run), end it with wt status verified -m \"<evidence>\": the board then shows it under Landed as done and cleanup removes it.";
+
 fn ops_lines_refusal(supplied: &str) -> Option<String> {
     let line = OPS_PHASE_LINES
         .iter()
@@ -1001,6 +1004,14 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                     .await
                     .map(Merged::Pr)
             };
+            // `ready` hands a branch over to be merged. With nothing of its
+            // own to merge, the row would wait for a merge that never comes.
+            let nothing_to_merge = work_state == WorkState::Ready
+                && merged.is_none()
+                && landing::own_work(ctx, &state, &record).await == Some(false);
+            if nothing_to_merge {
+                println!("{NOTHING_TO_MERGE}");
+            }
             let changed = list_asked || clears.is_some() || previous_gate != next.blocked_on;
             if !reads_list(work_state, changed) {
                 super::merged_hint::print(merged.as_ref());
@@ -1019,6 +1030,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                     println!("{STILL_HOLDS}");
                 }
             } else if work_state == WorkState::Ready
+                && !nothing_to_merge
                 && owed.items.is_empty()
                 && !hints_off()
                 && !next

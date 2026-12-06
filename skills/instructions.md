@@ -120,8 +120,8 @@ The ready note is about 400 characters of fragments:
     IF WRONG: <who sees it, where + the symptom>
     UNTESTED: <checks nobody ran, creating no obligation; omit when none>
 
-- A branch that will never land: close its PR, `wt status dropped -m "<why>"`,
-  then `wt watch cancel --mine`.
+- Done, nothing to merge (plan, investigation, ops run): `wt status verified -m`.
+  Never to land: close its PR, `wt status dropped -m`, `wt watch cancel --mine`.
 
 ### Fleet coordination
 
