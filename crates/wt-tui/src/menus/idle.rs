@@ -190,6 +190,27 @@ pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
     })
 }
 
+/// The idle sessions of `rows`, each with the witness its host checks
+/// again under its lock: what `C` closes there, and what the automatic
+/// close of Landed rows (`[harness] close_idle_landed_after`) closes.
+pub fn idle_sessions<'a>(
+    board: &'a Board,
+    rows: impl IntoIterator<Item = &'a BoardRow>,
+) -> Vec<(&'a BoardRow, IdleSession)> {
+    Survey::of(board, rows)
+        .close
+        .into_iter()
+        .map(|(row, entry, kind)| (row, witness(entry, kind)))
+        .collect()
+}
+
+fn witness(entry: &SessionMenuEntry, kind: IdleKind) -> IdleSession {
+    IdleSession {
+        selection: entry.selection.clone(),
+        seen: Seen(kind),
+    }
+}
+
 /// The sessions picking a scope closes, each with the witness the owning
 /// host checks again, or what to say instead when it closes none. Closing
 /// is not confirmed: a closed session's conversation stays and `;` resumes
@@ -205,10 +226,7 @@ pub(crate) fn plan(board: &Board, scope: &IdleScope) -> Result<Vec<IdleSession>,
         return Ok(survey
             .close
             .iter()
-            .map(|(_, entry, kind)| IdleSession {
-                selection: entry.selection.clone(),
-                seen: Seen(*kind),
-            })
+            .map(|(_, entry, kind)| witness(entry, *kind))
             .collect());
     }
     if survey.kept.is_empty()

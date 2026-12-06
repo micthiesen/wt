@@ -306,6 +306,36 @@ fn claude_env_sets_features_but_never_the_account() {
 }
 
 #[test]
+fn closing_idle_landed_sessions_is_an_optional_positive_duration() {
+    let root = tempfile::tempdir().unwrap();
+    let opts = options(root.path(), root.path(), &[]);
+    let base = minimal_config(root.path());
+    let unset = Config::from_raw(toml_value(&base), &opts).unwrap();
+    assert_eq!(unset.harness.close_idle_landed_after, None);
+
+    let set = format!("{base}\n[harness]\nclose_idle_landed_after = '30m'\n");
+    let config = Config::from_raw(toml_value(&set), &opts).unwrap();
+    assert_eq!(
+        config
+            .harness
+            .close_idle_landed_after
+            .map(|after| after.as_ms()),
+        Some(30 * 60 * 1000)
+    );
+
+    for invalid in ["'0m'", "'30'", "'soon'", "''", "'-5m'", "30"] {
+        let raw = format!("{base}\n[harness]\nclose_idle_landed_after = {invalid}\n");
+        let error = Config::from_raw(toml_value(&raw), &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("harness") && error.contains("close_idle_landed_after"),
+            "{invalid}: {error}"
+        );
+    }
+}
+
+#[test]
 fn defaults_are_typed_and_repository_derived() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");

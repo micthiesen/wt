@@ -33,7 +33,7 @@ pub use actions::{
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;
-pub use menus::idle::MANAGER_NAME as IDLE_MANAGER_NAME;
+pub use menus::idle::{MANAGER_NAME as IDLE_MANAGER_NAME, idle_sessions};
 pub use menus::palette::{
     ActionCatalog, ActionDelivery, ActionEntry, ActionFacts, ActionRequirement, ActionRowSeen,
     ActionSeen, ActionState, ActiveRunView, ArgValue, Blocker, CUSTOM_ACTION_ID,

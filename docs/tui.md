@@ -1064,6 +1064,21 @@ first five sessions and counting the rest (`Closed 3 idle sessions.
 Kept 7: a: why; b: why; +5 more`). Sessions on remote
 rows are closed by their own host.
 
+With [`[harness] close_idle_landed_after`](configuration.md#harness--coding-agent-default)
+set (`"30m"`, say), wt also closes idle sessions on its own, on the Landed
+block only. A session `C` would close there is closed once it has been seen
+idle without a break for that long; any turn, a new process or conversation
+in the slot, or a restart of wt starts the time again. It is left running
+while an automation for its row is queued, settling, deferred or running,
+while a wake on the row comes due within that time (a timed `wt wake`, a
+watch waiting out its delay, a check put off to a time), and while
+automations are paused (`A`, or `Ctrl+A` on the row). A wake that waits on
+a condition alone does not keep it: that wake starts the session again when
+it fires. The process that runs automations tries about once a minute,
+through the same recheck as `C`, and puts each close on the activity feed
+(`closed the Claude Code session after 30m idle in Landed`). A session the
+recheck keeps is tried again the next minute.
+
 Each worktree (and each special slot) has one session per harness. F12
 enters the session of the row's harness: a configured pin, else the harness
 last used there, else a live one, else the primary. Shift+Tab changes the

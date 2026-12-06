@@ -480,6 +480,29 @@ impl AutomationEngine {
             .collect()
     }
 
+    /// The worktrees a fire is about while it is queued, settling,
+    /// deferred, being delivered or awaited: what the automatic close of
+    /// idle Landed sessions leaves alone, since the fire would only start
+    /// the session again.
+    pub fn occupied_slugs(&self) -> BTreeSet<String> {
+        let fires = self
+            .intents
+            .values()
+            .map(|intent| &intent.fire)
+            .chain(self.active.values().map(|active| &active.fire))
+            .chain(self.awaited.values().map(|run| &run.fire))
+            .chain(
+                self.deferrals
+                    .values()
+                    .filter_map(|deferral| deferral.dormant.as_ref())
+                    .map(|(_, intent)| &intent.fire),
+            );
+        fires
+            .flat_map(|fire| std::iter::once(&fire.slug).chain(&fire.quiesce_slugs))
+            .cloned()
+            .collect()
+    }
+
     /// Whether the fire `id` waits for nothing but the end of its settle
     /// window: it is about to be decided, on the evidence of that moment.
     pub fn in_settle_window(&self, id: &str) -> bool {
@@ -2249,6 +2272,39 @@ mod tests {
                 .unwrap()
                 .has_handled("test:created:worktree:2026-10-09T12:00:00Z", start + 1)
         );
+    }
+
+    /// A fire that is still settling holds its worktree against the
+    /// automatic close of idle Landed sessions, until it leaves the queue.
+    #[tokio::test]
+    async fn a_queued_fire_occupies_its_worktree_until_it_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [rule("builtin:clean", 600.0)];
+        let context = AutomationEvalContext::default();
+        let requirements = BTreeMap::new();
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+        assert!(engine.occupied_slugs().is_empty());
+        for (step, rows) in [vec![row()], vec![]].into_iter().enumerate() {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &requirements,
+                    &quiescence,
+                    &activity,
+                    start + step as i64,
+                ))
+                .await
+                .unwrap();
+            assert!(tick.claims.is_empty());
+            let expected: BTreeSet<String> = rows.iter().map(|row| row.slug.clone()).collect();
+            assert_eq!(engine.occupied_slugs(), expected, "step {step}");
+        }
     }
 
     /// `wt automations` and the queue log name why each fire still waits.

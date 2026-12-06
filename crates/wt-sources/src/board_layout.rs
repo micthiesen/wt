@@ -48,7 +48,7 @@ pub const INBOX: &str = "\0inbox";
 /// ended with nothing to land (`wt_core::ended_with_nothing_to_land`), whose
 /// only remaining meaning is what it owes. The owed overlay gives exactly
 /// those rows a block; false before it has prepared the row.
-fn in_landed_block(row: &BoardRow) -> bool {
+pub(crate) fn in_landed_block(row: &BoardRow) -> bool {
     row.host.is_none()
         && !row.is_main
         && !row.pending_creation

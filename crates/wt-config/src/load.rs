@@ -305,6 +305,14 @@ impl Config {
             }
         }
 
+        let close_idle_landed_after = harness_raw.close_idle_landed_after.as_deref().and_then(|text| {
+            let delay = wt_core::watch::Delay::parse(text.trim());
+            if delay.is_none() {
+                errors.push(format!("harness.close_idle_landed_after: \"{text}\" is not a duration such as \"30m\", \"2h\" or \"1d\" (more than zero, at most a year)"));
+            }
+            delay
+        });
+
         let mut branch: BranchConfig = section(&raw, "branch", &mut errors);
         required(&branch.prefix, "branch.prefix", &mut errors);
         if branch.base.is_empty() {
@@ -751,6 +759,7 @@ impl Config {
                 wt_session_claude_token_command,
                 wt_session_claude_args,
                 claude_env,
+                close_idle_landed_after,
             },
             diff,
             editor,
@@ -1879,6 +1888,7 @@ struct HarnessRaw {
     wt_session_claude_token_command: Option<Vec<String>>,
     wt_session_claude_args: Vec<String>,
     claude_env: BTreeMap<String, String>,
+    close_idle_landed_after: Option<String>,
 }
 
 /// Why a `harness.claude_env` entry is refused. Account-selecting names would

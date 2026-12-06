@@ -381,6 +381,6 @@ pending, and reports the persistence error in attention.
 
 One identity caveat: the circuit breaker and cooldown for `stack.parent_merged` are keyed by the stack id, which changes when the root lands and is cleaned — their accumulated state starts fresh for the re-rooted stack.
 
-Both persist across restarts. Paused rules still evaluate (so state stays current); they just don't dispatch.
+Both persist across restarts. Paused rules still evaluate (so state stays current); they just don't dispatch. Both pauses also hold the automatic close of idle Landed sessions ([`[harness] close_idle_landed_after`](configuration.md#harness--coding-agent-default)), which runs in the same process as the engine, leaves alone a row any fire is about, and is off wherever the engine is.
 
 There is also a process-level kill switch: `WT_AUTOMATIONS=off` in the environment pins the engine paused for that wt instance regardless of the persisted flags. It exists for probe instances (the TUI test harness, `scripts/tui-test.sh`) running alongside your live one — two engines over the same ledger could double-dispatch. A starting engine leaves another live engine's in-flight claims alone and reconciles only claims whose owner is gone.

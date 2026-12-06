@@ -632,6 +632,9 @@ pub struct HarnessConfig {
     /// slot, such as Claude Code feature switches. Names that select an
     /// account or that wt sets itself are refused at load.
     pub claude_env: BTreeMap<String, String>,
+    /// How long a Landed row's agent session must stay idle before wt
+    /// closes it on its own. `None` (the default) never closes one.
+    pub close_idle_landed_after: Option<wt_core::watch::Delay>,
 }
 impl Default for HarnessConfig {
     fn default() -> Self {
@@ -642,6 +645,7 @@ impl Default for HarnessConfig {
             wt_session_claude_token_command: None,
             wt_session_claude_args: Vec::new(),
             claude_env: BTreeMap::new(),
+            close_idle_landed_after: None,
         }
     }
 }

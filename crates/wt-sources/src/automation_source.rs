@@ -226,6 +226,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut last_run_check = None;
         let mut fresh_asked = None::<tokio::time::Instant>;
         let mut evidence_asks = EvidenceAsks::default();
+        let mut idle_close =
+            crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
+        let mut idle_closes = JoinSet::new();
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -311,6 +314,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             }
                             let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
                         }
+                        None => {}
+                    }
+                    continue;
+                }
+                closed = idle_closes.join_next(), if !idle_closes.is_empty() => {
+                    match closed {
+                        Some(Ok(closed)) => if let Some(sweep) = idle_close.as_mut() { sweep.finish(closed); },
+                        Some(Err(error)) => tracing::warn!(%error, "closing idle Landed sessions stopped"),
                         None => {}
                     }
                     continue;
@@ -703,7 +714,17 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             });
             reported = queued;
             queue_report.write(&context, &reported, facts.globally_paused, latest_error.as_deref());
+            if let (Some(sweep), Some(board)) = (idle_close.as_mut(), base_board.data()) {
+                // One round of closes at a time; a pause holds them all.
+                let hold = facts.globally_paused || board.automations_paused || !idle_closes.is_empty();
+                let due = sweep.pass(board, &engine.occupied_slugs(), hold, facts.context.now_ms);
+                if !due.is_empty() {
+                    idle_closes.spawn(crate::idle_close::close(context.clone(), due));
+                }
+            }
         }
+        // Closes in flight end with the source's cancellation.
+        while idle_closes.join_next().await.is_some() {}
         // The queue ends with the engine: say so, and leave no report of
         // fires that nothing will dispatch.
         report_queue_changes(&engine_id, &reported, &[], now_ms(), |_| "engine stopped");

@@ -19,6 +19,7 @@ pub mod github_pickers;
 pub mod github_source;
 pub mod hard_refresh;
 pub mod history_source;
+mod idle_close;
 pub mod inventory;
 pub mod issue_source;
 pub mod local_source;
