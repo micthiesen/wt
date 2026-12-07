@@ -79,6 +79,13 @@ pub static UNITS: &[Unit] = &[
     },
     Unit {
         kind: UnitKind::Skill,
+        name: "operate",
+        summary: "run a hosted operation: runbook, quoted go for writes, timed checks",
+        source: include_str!("../../../skills/operate/SKILL.md"),
+        vars: NO_VARS,
+    },
+    Unit {
+        kind: UnitKind::Skill,
         name: "handoff",
         summary: "create a follow-up worktree and start its agent",
         source: include_str!("../../../skills/handoff/SKILL.md"),
@@ -118,6 +125,19 @@ mod tests {
     /// (docs/skills.md, "What belongs in the block"). It once grew to 2.5x
     /// this budget one reasonable-looking addition at a time; raising the
     /// number is a deliberate decision, not a formality.
+    /// A skill directory with no unit here is never installed anywhere.
+    #[test]
+    fn every_skill_in_the_source_tree_is_bundled() {
+        let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        for entry in std::fs::read_dir(&skills).unwrap() {
+            let path = entry.unwrap().path();
+            if path.join("SKILL.md").is_file() {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert!(find_unit(name).is_some(), "skills/{name} is not in UNITS");
+            }
+        }
+    }
+
     #[test]
     fn the_always_on_instructions_block_stays_within_its_line_budget() {
         let source = unit_source("instructions").expect("bundled instructions");

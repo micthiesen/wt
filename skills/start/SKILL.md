@@ -70,6 +70,8 @@ brief or user references, sibling PRs (`gh pr list --state all --search
 - **Design-worthy** (the brief says so, the solution space is open, or
   load-bearing unknowns keep appearing): settle the design first through the
   project's design-review flow, and record decisions in a GitHub issue.
+- **A hosted operation, not a PR** (a migration cutover, backfill, infra
+  change, release step): follow the `operate` skill.
 - **Separable pieces** get their own GitHub issues, referenced from PRs.
   Attach one you work here with `wt issue <slug> --gh <n>`. This worktree
   opens one PR: a piece that needs its own goes to a new worktree (`handoff`).
