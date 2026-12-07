@@ -315,8 +315,8 @@ command = ["./scripts/push-to-phone", "{{title}}", "{{body}}"]
 is reported; the notification counts as delivered when either the banner or
 the command succeeded, and is tried again later when neither did. It applies
 to watches only: `builtin:notify` rules keep raising the banner alone. The
-one exception is the notice that timed watches came due while nothing was
-evaluating them (titled `wt · missed wake-ups`), which goes to the attention
+one exception is the notice that timed watches came due while no engine judged
+them (titled `wt · missed wake-ups`), which goes to the attention
 feed and to this command, once per gap.
 
 ## `[history]`: which skill uses a worktree's history records
@@ -680,7 +680,7 @@ command = "npm run dev -- --port {{port}} --strictPort"
 
 Semantics:
 
-- **Survives wt restarts.** The server runs in a tmux session (`<slug>-dev`) on the wt-private server, independent of the TUI process.
+- **Survives wt restarts.** The server runs in a tmux session (`<slug>-dev`) on the wt-private server, independent of the board and the wt service.
 - **Crash restart without thrash.** A supervisor loop restarts the command after an exit, backing off 2s, 4s, 8s… to a 60s ceiling; three runs in a row that fail to last **5 minutes** park it as `crashed`. That window used to be 10 seconds, which made the give-up unreachable for exactly the projects where looping costs most: a command that brings up a container stack and then fails on a migration takes far longer than ten seconds to get there, so every attempt read as a long healthy run, the counter reset every pass, and a deterministically-broken twelve-container stack restarted forever — degrading every other worktree's test runs while its row said `starting`. A fast-failing `vite` parked in six seconds; the slow-failing stack never parked at all. While it is retrying, the row and `wt dev status` say **restarting** with the attempt count and last exit rather than `starting`, and `wt dev status` prints the tail of the failure output inline once it parks. The row turns red and the logs stay readable via `wt dev logs` or by attaching to the pane. When the TUI observes that transition, the attention feed and toast show the last useful application-error line plus the `wt dev logs` command, so a startup dependency failure cannot hide behind a red row. A SIGINT/SIGTERM exit counts as an intentional stop, not a crash.
 - **Start is restart.** Starting an already-running server kills and relaunches it (picking up config edits).
 - **Cleanup is automatic.** The session is killed with the worktree (`wt rm`, `wt clean`) and swept by the startup orphan reaper; the port reservation is freed with the slug's state.
@@ -1161,15 +1161,15 @@ Rows inside each section are always ordered by work status, and landed rows are 
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `enabled` | no | `true` | A running wt removes its leftovers once a day: installed versions nothing runs, old finished action runs, and dev-server files, inspector sockets and session logs of worktrees that are gone. `false` stops the daily pass; `wt doctor --prune` still runs it on demand. See [updates.md](updates.md#leftovers-and-the-daily-maintenance-pass). |
+| `enabled` | no | `true` | wt's engine (the wt service, or a board when `[service] enabled` is false) removes its leftovers once a day: installed versions nothing runs, old finished action runs, and dev-server files, inspector sockets and session logs of worktrees that are gone. `false` stops the daily pass; `wt doctor --prune` still runs it on demand. See [updates.md](updates.md#leftovers-and-the-daily-maintenance-pass). |
 | `state_records` | no | `false` | Let the daily pass also drop the slug records of long-removed worktrees from the repository state. Off, those records go only when you run `wt doctor --prune`. |
 
 ## `[service]`
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `enabled` | no | `false` | Boards connect to this repository's wt service, starting it when none runs, instead of running the engine in their own process. `WT_SERVICE=on` or `off` decides for one run; another value is ignored with a warning. See [cli.md](cli.md#wt-service-sub). |
-| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board when `enabled` is false) holds off the machine's idle sleep, and lets go once none is: on macOS a `caffeinate -i -w <its pid>` child, on Linux `systemd-inhibit --what=idle` where it exists (else nothing, logged once). It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([cli.md](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)). Unset holds nothing. |
+| `enabled` | no | `true` | Boards connect to this repository's wt service, starting it when none runs, so wakes, watches, automations and the GitHub events listener run with no board open ([service.md](service.md)). `false` runs the engine inside each board, as before the service: those then run only while a board is open. `WT_SERVICE=on` or `off` decides for one run; another value is ignored with a warning. `wt service install` reads the configured value, not `WT_SERVICE`. See [cli.md](cli.md#wt-service-sub). |
+| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board when `enabled` is false) holds off the machine's idle sleep, and lets go once none is: on macOS a `caffeinate -i -w <its pid>` child, on Linux `systemd-inhibit --what=idle` where it exists (else nothing, logged once), which holds off logind's idle action (`IdleAction` in `logind.conf`, off by default); a desktop environment's own suspend timer (GNOME's automatic suspend, for example) may not honour it. It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([cli.md](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)). Unset holds nothing. |
 | `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. A service run by a login unit (`wt service install`) keeps running whatever this says, since its manager would start it again. |
 
 Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.

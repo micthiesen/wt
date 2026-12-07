@@ -22,6 +22,8 @@ import termios
 import threading
 import time
 
+import native_service
+
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -76,10 +78,13 @@ def main():
            "HOME": str(home), "SHELL": "/bin/sh", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
            "WT_CONFIG": str(config), "WT_TMUX_SOCKET": socket, "WT_UPDATE": "off", "WT_SKILLS": "off",
            "WT_GITHUB": "off", "WT_AUTOMATIONS": "off", "WT_FETCH_ORIGIN": "off",
+           # The board starts the wt service, as users run it; finish() stops it.
+           "WT_SERVICE": "on",
            "PI_CODING_AGENT_DIR": str(agent), "PI_CODING_AGENT_SESSION_DIR": str(root / "sessions"),
            "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "GIT_CONFIG_NOSYSTEM": "1"}
     transcript, screen = bytearray(), ui.AnsiScreen()
     child, terminal, reaped = None, None, False
+    finished = False
 
     def run(argv, timeout=30, check=True):
         result = subprocess.run(argv, cwd=main_clone, env=env, text=True, capture_output=True, timeout=timeout)
@@ -192,6 +197,8 @@ def main():
         assert not (root / "worktrees/bench-000").exists(), "worktree removal did not complete"
         assert tmux("has-session", "-t", "=bench-000-pi", check=False).returncode != 0
         assert identity("bench-001") == second, "removal disturbed the other Pi session"
+        native_service.finish("service", binary, env, main_clone, home)
+        finished = True
         report = {"passed": True, "model_calls": native.Model.calls, "first_session": first,
                   "other_session": second, "checks": ["send", "start skill", "live discovery", "native compaction",
                   "F12 attach/return", "session picker identity", "scoped removal"]}
@@ -221,6 +228,10 @@ def main():
             drain()
             os.close(terminal)
         (root / "terminal.ansi").write_bytes(transcript)
+        if not finished:
+            # A failed check still stops what its board started.
+            subprocess.run([str(binary), "service", "stop"], cwd=main_clone, env=env,
+                           capture_output=True, timeout=90)
         tmux("kill-server", check=False)
         server.shutdown()
         server.server_close()

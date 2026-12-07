@@ -2060,7 +2060,7 @@ struct ServiceSection {
 impl Default for ServiceSection {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             keep_running: true,
             keep_awake: None,
         }

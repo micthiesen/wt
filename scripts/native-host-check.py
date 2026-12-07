@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -609,9 +610,177 @@ def check_removal_completion(root: Path, binary: Path, token: str) -> None:
             process.close()
 
 
+def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
+                               owned_servers: list[subprocess.Popen]) -> dict[str, Any]:
+    """A board's engine connects to a remote worker and reconnects after the
+    connection drops. With the service (the default) the service holds the
+    connection and keeps it after the board quits; in-process the board's
+    own process holds it and it ends with the board."""
+    import native_service
+    import pty
+
+    worker = make_host(root, f"board-worker-{mode}", binary, token)
+    local = make_host(root, f"board-local-{mode}", binary, token)
+    # The controller's own configuration, not the worker-role repository
+    # file make_host leaves in the clone, decides this board.
+    (local["main"] / ".wt.toml").unlink()
+    ssh_root = root / f"board-ssh-{mode}"
+    ssh_root.mkdir()
+    spec = importlib.util.spec_from_file_location("native_remote_check", ROOT / "scripts/native-remote-check.py")
+    assert spec is not None and spec.loader is not None
+    remote_fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(remote_fixture)
+    # The board provisions the worker with its own executable; a stripped
+    # copy of the same build keeps that upload quick.
+    binary = remote_fixture.stripped_fixture_binary(binary, ssh_root / "wt")
+    server, server_log = remote_fixture.start_isolated_sshd(
+        ssh_root, worker["config"], worker["home"], allowed=("_hello", "version", "_host"))
+    if server is None:
+        raise RuntimeError(f"private sshd is required for board remote coverage: {server_log.read_text(errors='replace')}")
+    owned_servers.append(server)
+    ssh_program = shutil.which("ssh")
+    assert ssh_program, "ssh is required for board remote coverage"
+    calls = ssh_root / "ssh-calls.jsonl"
+    bin_dir = ssh_root / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "ssh"
+    # exec keeps the PID, so each record names the ssh process and the
+    # process that started it: the engine.
+    wrapper.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys\n"
+        f"with open({str(calls)!r}, 'a') as log: log.write(json.dumps({{'pid': os.getpid(), 'ppid': os.getppid(), 'argv': sys.argv[1:]}}) + '\\n')\n"
+        f"os.execve({ssh_program!r}, [{ssh_program!r}, '-F', {str(ssh_root / 'ssh_config')!r}, *sys.argv[1:]], os.environ)\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    home = root / f"board-controller-{mode}"
+    home.mkdir()
+    config = home / "config.toml"
+    config.write_text("\n".join([
+        "[paths]",
+        f"main_clone = {toml_string(str(local['main']))}",
+        f"worktree_root = {toml_string(str(local['checkout'].parent))}",
+        f"cache_db = {toml_string(str(home / 'cache.sqlite'))}",
+        f"state_db = {toml_string(str(home / 'state.sqlite'))}",
+        f"lock_dir = {toml_string(str(home / 'locks'))}",
+        f"log_dir = {toml_string(str(home / 'logs'))}",
+        "", "[branch]", "prefix = 'fixture'", "base = 'main'", "",
+        "[[remotes]]", "host = 'fixture-host'", "label = 'Fixture worker'",
+        f"wt_path = {toml_string(str(binary))}", "",
+    ]), encoding="utf-8")
+    env = dict(local["env"])
+    for key in ("WT_REPO_CONFIG", "TMUX", "TMUX_PANE"):
+        env.pop(key, None)
+    env.update({
+        "HOME": str(home), "WT_CONFIG": str(config), "TERM": "xterm-256color",
+        "WT_TMUX_SOCKET": f"wt-host-board-{token}-{mode}",
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+        "XDG_CONFIG_HOME": str(home / "xdg-config"), "XDG_CACHE_HOME": str(home / "xdg-cache"),
+        "XDG_STATE_HOME": str(home / "xdg-state"),
+    })
+    for key in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+
+    def host_connections() -> list[dict[str, Any]]:
+        found = []
+        if not calls.exists():
+            return found
+        for line in calls.read_text().splitlines():
+            record = json.loads(line)
+            command = record["argv"][-1] if record["argv"] else ""
+            if " _remote " not in command:
+                continue
+            payload = shlex.split(command)[-1]
+            decoded = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            if decoded == ["_host"]:
+                found.append(record)
+        return found
+
+    def wait_until(predicate, timeout: float, label: str):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            drain()
+            value = predicate()
+            if value:
+                return value
+            time.sleep(0.05)
+        raise AssertionError(f"timed out: {label}; see {calls} and {home / 'logs'}")
+
+    def alive(pid: int) -> bool:
+        return native_service.alive(pid)
+
+    board_pid, terminal = pty.fork()
+    if board_pid == 0:
+        os.chdir(local["main"])
+        os.execve(str(binary), [str(binary)], native_service.board_env(env, mode))
+    os.set_blocking(terminal, False)
+    reaped = finished = False
+
+    def drain() -> None:
+        while select.select([terminal], [], [], 0)[0]:
+            try:
+                if not os.read(terminal, 65536):
+                    return
+            except OSError:
+                return
+
+    try:
+        # Provisioning copies the runtime to the worker first; a loaded
+        # machine needs a while for a debug-sized binary.
+        first = wait_until(lambda: (host_connections() or [None])[0], 180, "the engine connected to the worker")
+        engine = board_pid if mode == "in-process" else next(iter(native_service.recorded_pids(home)), None)
+        assert first["ppid"] == engine, f"the remote connection belongs to pid {first['ppid']}, not the engine {engine} ({mode})"
+        os.kill(first["pid"], signal.SIGTERM)
+        second = wait_until(lambda: next((record for record in host_connections() if record["pid"] != first["pid"]), None),
+                            30, "the engine reconnected to the worker")
+        assert second["ppid"] == engine, (second, engine)
+        drain()
+        os.write(terminal, b"q")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not reaped:
+            drain()
+            done, status = os.waitpid(board_pid, os.WNOHANG)
+            if done:
+                reaped = True
+                assert os.waitstatus_to_exitcode(status) == 0, status
+            time.sleep(0.05)
+        assert reaped, "the board did not quit"
+        if mode == "in-process":
+            wait_until(lambda: not alive(second["pid"]), 10, "the in-process board's remote connection ended with it")
+        else:
+            time.sleep(1)
+            assert alive(second["pid"]), "the service dropped its remote connection when the board quit"
+        native_service.finish(mode, binary, env, local["main"], home)
+        finished = True
+        wait_until(lambda: not alive(second["pid"]), 10, "the remote connection ended with the engine")
+        return {"mode": mode, "remote_connection_owner": "board" if mode == "in-process" else "service",
+                "reconnected": True, "survived_board_quit": mode == "service"}
+    finally:
+        if not reaped:
+            try:
+                os.kill(board_pid, signal.SIGKILL)
+                os.waitpid(board_pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        os.close(terminal)
+        if not finished and mode == "service":
+            subprocess.run([str(binary), "service", "stop"], cwd=local["main"], env=env,
+                           capture_output=True, timeout=90)
+        tmux = shutil.which("tmux")
+        for socket_name in (env["WT_TMUX_SOCKET"], worker["socket"], local["socket"]):
+            if tmux:
+                subprocess.run([tmux, "-L", socket_name, "kill-server"], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/wt")
+    parser.add_argument("--mode", choices=("service", "in-process"), default="service",
+                        help="how the board in the remote-connection phase runs its engine")
+    parser.add_argument("--board-only", action="store_true",
+                        help="run only the board's remote connection and reconnect phase")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -625,6 +794,10 @@ def main() -> None:
         owned_servers: list[subprocess.Popen] = []
         tmux_sockets: set[str] = {host["socket"] for host in hosts}
         try:
+            board = check_board_through_remote(root, binary, token, args.mode, owned_servers)
+            print(json.dumps(board), flush=True)
+            if args.board_only:
+                return
             first, second = (HostProcess(host) for host in hosts)
             processes.extend([first, second])
             for host_process in (first, second):

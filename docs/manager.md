@@ -102,7 +102,7 @@ Fleet-scoped commands (`d`/`t`/`o`/`n`/`a`/`s` and custom text) send with no row
 wt manager report [--ok|--warn|--err] "<one or two lines>"
 ```
 
-The report lands on the TUI's **attention feed** (source `manager`, with a toast) via a watched spool file — so the human sees the outcome of a palette command without attaching, and a missed toast is still in the pane record. Reports written while no TUI is running are not replayed at the next boot (stale triage isn't news); the daily log keeps the durable copy of everything that surfaced.
+The report lands on the TUI's **attention feed** (source `manager`, with a toast) via a watched spool file — so the human sees the outcome of a palette command without attaching, and a missed toast is still in the pane record. Reports written while wt's engine is not running (the wt service stopped, or with the service off no board open) are not replayed when it starts (stale triage isn't news); the daily log keeps the durable copy of everything that surfaced.
 
 **Context %.** The footer shows the manager conversation's context occupancy immediately left of `[m]` (from the session tail's per-turn usage; dim, warn ≥70%, red ≥85%). Claude auto-compacts in the low 90s, so red means "run `M m` now, on your terms". The number appears once a live manager claude session has produced a turn.
 

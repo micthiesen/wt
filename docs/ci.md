@@ -126,6 +126,17 @@ flaky on the 3-core macOS runner. Do not lengthen those deadlines to make a
 check pass in parallel; they are the regression signal. A new check that uses a
 fixed path, port or global service must be made isolated or marked exclusive.
 
+Boards default to the wt service, so the checks run in service mode. A check
+whose subject differs between modes (terminal liveness, session handoff,
+creation and navigation, removal menus and quit, remote host reconnect) also
+runs as a `(in-process)` variant with `--mode in-process`, with the same
+exclusivity as its service twin. Each check stops the services it started
+(`scripts/native_service.py`) and asserts none is left; the runner also tags
+each check's environment with `WT_NATIVE_CHECK` and fails a check that leaves
+a `service run` process carrying its tag, so a leak is caught by the check
+that caused it rather than by the service's own idle exit. The runner prints
+each check's elapsed time.
+
 ## Concurrency
 
 `release.yml` cancels a superseded run on the same branch

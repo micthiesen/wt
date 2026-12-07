@@ -69,9 +69,10 @@ def git(argv: list[str], *, cwd: Path, env: dict[str, str]) -> None:
 
 
 def start_isolated_sshd(
-    root: Path, worker_config: Path, worker_home: Path
+    root: Path, worker_config: Path, worker_home: Path, allowed: tuple[str, ...] = ("_hello", "version")
 ) -> tuple[subprocess.Popen, Path] | tuple[None, Path]:
-    """Start an unprivileged, key-only SSH server; return None if unavailable."""
+    """Start an unprivileged, key-only SSH server; return None if unavailable.
+    The worker runs only the encoded wt commands named in `allowed`."""
     log = root / "sshd.log"
     sshd = shutil.which("sshd")
     if not sshd:
@@ -110,7 +111,7 @@ def start_isolated_sshd(
         "elif ' _remote ' in command:\n"
         "    payload = argv[-1]\n"
         "    decoded = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))\n"
-        "    if decoded not in (['_hello'], ['version']): raise SystemExit('unexpected encoded worker argv')\n"
+        f"    if decoded not in {[[name] for name in allowed]!r}: raise SystemExit('unexpected encoded worker argv')\n"
         "    record.update(kind='remote', decoded=decoded)\n"
         "else:\n"
         "    raise SystemExit('unexpected remote command')\n"

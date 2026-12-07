@@ -9,7 +9,11 @@ wt is a native Rust terminal application for managing Git worktrees. The
 workspace is under `crates/`; the production binary is `wt-app`, a shim over
 the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
 `wt-host`, `wt-cli`), and its presentation model and terminal driver live in
-`wt-tui`.
+`wt-tui`. The engine (state database, sources, controller, automations,
+maintenance, remote hosts, events listener) runs in one wt service process
+per repository; the board is a client of it over a Unix socket, or composes
+the same engine itself with `[service] enabled = false` (`docs/service.md`,
+`docs/architecture.md` "Terminal service").
 
 ## Working in this repository
 
@@ -180,6 +184,22 @@ the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
   the settle window; moves and Esc pass. After a confirmation closes, only a
   second tap of Enter, `y`, `n` or `q` is absorbed. A layer opened by key
   ends the window and takes its keys by its own rules.
+- The board/service boundary carries data only: every frame type
+  round-trips, proven on a populated board (`terminal_protocol_tests`).
+  Board connections require the exact build; control connections
+  (`CONTROL_PROTOCOL`: Status, Restart, Shutdown) stay readable across
+  builds. A lost reply is never permission to send again: requests in flight
+  at a dropped connection resolve as Uncertain. Nothing on the input path
+  waits on the socket. A client-mode board opens no state database and
+  starts no source, engine or controller.
+- One engine per repository: the service lock, which an in-process fallback
+  board also holds. Restart is in place (same pid, exec of the successor);
+  only a starting board or the CLI may ask for one, never a reconnecting
+  board. The terminal runs session clients and only the terminal ends them.
+  With the service enabled the engine retires an owned legacy
+  `com.wt.events` agent before binding (a foreign one is left alone); with
+  it disabled the agent stays, reconcile moves it onto the installed build,
+  and an in-process listener does not bind while it is loaded.
 - Hold state is self-expiring and resource-scoped. Recheck the exact hold ID
   immediately before honoring it; an unknown or stale copy creates no freeze.
 

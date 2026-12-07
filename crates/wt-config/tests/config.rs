@@ -682,8 +682,8 @@ fn environment_wins_for_config_path_and_tmux_socket() {
     assert_eq!(config.tmux.socket, "custom-socket");
 }
 
-/// `[service]` defaults to an in-process board that would keep a started
-/// service running; `WT_SERVICE` decides `enabled` for one run.
+/// `[service]` defaults to boards using a service that outlives them;
+/// `WT_SERVICE` decides `enabled` for one run.
 #[test]
 fn service_section_defaults_and_the_environment_override() {
     let root = tempfile::tempdir().unwrap();
@@ -691,14 +691,14 @@ fn service_section_defaults_and_the_environment_override() {
     fs::create_dir_all(&home).unwrap();
     let base = minimal_config(root.path());
     let config = Config::from_raw(toml_value(&base), &options(root.path(), &home, &[])).unwrap();
-    assert!(!config.service.enabled);
+    assert!(config.service.enabled);
     assert!(config.service.keep_running);
     assert_eq!(config.service.keep_awake, None);
 
     let text =
-        format!("{base}\n[service]\nenabled = true\nkeep_running = false\nkeep_awake = \"90m\"\n");
+        format!("{base}\n[service]\nenabled = false\nkeep_running = false\nkeep_awake = \"90m\"\n");
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
-    assert!(config.service.enabled);
+    assert!(!config.service.enabled);
     assert!(!config.service.keep_running);
     assert_eq!(
         config.service.keep_awake.map(wt_core::watch::Delay::as_ms),
@@ -711,25 +711,25 @@ fn service_section_defaults_and_the_environment_override() {
     assert!(error.contains("service.keep_awake"), "{error}");
     let off = options(root.path(), &home, &[("WT_SERVICE", "off")]);
     assert!(
-        !Config::from_raw(toml_value(&text), &off)
+        !Config::from_raw(toml_value(&base), &off)
             .unwrap()
             .service
             .enabled
     );
     let on = options(root.path(), &home, &[("WT_SERVICE", "on")]);
-    let overridden = Config::from_raw(toml_value(&base), &on).unwrap().service;
+    let overridden = Config::from_raw(toml_value(&text), &on).unwrap().service;
     assert!(overridden.enabled);
     // What boards run without the variable do: wt service install reads it.
     assert!(!overridden.configured_enabled);
     assert!(
-        Config::from_raw(toml_value(&text), &off)
+        Config::from_raw(toml_value(&base), &off)
             .unwrap()
             .service
             .configured_enabled
     );
     let odd = options(root.path(), &home, &[("WT_SERVICE", "yes")]);
     let config = Config::from_raw(toml_value(&text), &odd).unwrap();
-    assert!(config.service.enabled);
+    assert!(!config.service.enabled);
     assert!(
         config
             .warnings

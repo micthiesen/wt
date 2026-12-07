@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,16 +40,25 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
         return Check(name, (sys.executable, f"scripts/native-{script}-check.py", *args), env or {},
                      exclusive)
 
+    def both(name: str, script: str, *args: str, output_leaf: str, exclusive=False) -> list[Check]:
+        """A check whose subject differs between the board's modes: as users
+        run it (the board starts the wt service), then in-process."""
+        return [
+            check(name, script, *args, "--output", str(output / output_leaf), exclusive=exclusive),
+            check(f"{name} (in-process)", script, *args, "--mode", "in-process",
+                  "--output", str(output / f"{output_leaf}-in-process"), exclusive=exclusive),
+        ]
+
     checks = [
         check("bootstrap installation and launcher recovery", "install"),
         check("release installation, update and rollback", "release", "--binary", binary,
               "--launcher", str(Path(binary).with_name("wt-launcher"))),
-        check("terminal liveness and filesystem refresh", "ui", "--binary", binary,
-              "--sections", "--feeds", "--output", str(output / "wt-native-ui"), exclusive=True),
-        check("shutdown with Git children in flight", "ui", "--binary", binary,
-              "--exit-signal", "TERM", "--output", str(output / "wt-native-signal"), exclusive=True),
-        check("terminal handoff and return", "session", "--binary", binary,
-              "--output", str(output / "wt-native-session"), exclusive=True),
+        *both("terminal liveness and filesystem refresh", "ui", "--binary", binary,
+              "--sections", "--feeds", output_leaf="wt-native-ui", exclusive=True),
+        *both("shutdown with Git children in flight", "ui", "--binary", binary,
+              "--exit-signal", "TERM", output_leaf="wt-native-signal", exclusive=True),
+        *both("terminal handoff and return", "session", "--binary", binary,
+              output_leaf="wt-native-session", exclusive=True),
         check("detached lifecycle and CLI prompts", "lifecycle",
               env={"WT_NATIVE_BIN": binary, "WT_GITHUB": "off"}),
         check("cleanup safety", "cleanup", env={"WT_NATIVE_BIN": binary}),
@@ -60,11 +71,15 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
               "--launcher", str(Path(binary).with_name("wt-launcher")), "--output", str(output / "wt-native-service")),
         check("worker protocol and SSH forwarding", "remote", "--binary", binary),
         check("host reconnect and runtime updates", "host", "--binary", binary),
+        # The worker protocol checks are the same in either mode; only the
+        # board's own remote connection phase differs.
+        check("remote host connection and reconnect (in-process)", "host", "--binary", binary,
+              "--mode", "in-process", "--board-only"),
         check("CLI commands and diagnostics", "command", binary),
-        check("optimistic creation and navigation", "ui", "--binary", binary,
-              "--create", "--create-section", "--output", str(output / "wt-native-create"), exclusive=True),
-        check("overlapping removal and prompt responsiveness", "ui", "--binary", binary,
-              "--removal", "--output", str(output / "wt-native-removal"), exclusive=True),
+        *both("optimistic creation and navigation", "ui", "--binary", binary,
+              "--create", "--create-section", output_leaf="wt-native-create", exclusive=True),
+        *both("overlapping removal and prompt responsiveness", "ui", "--binary", binary,
+              "--removal", output_leaf="wt-native-removal", exclusive=True),
     ]
     if system == "Linux":
         checks.append(check("Linux CPU and RAM workload limits", "workload", "--binary", binary,
@@ -74,16 +89,50 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
     return checks
 
 
-def run_check(check: Check, environment: dict[str, str], run, **kwargs):
+def services_of(token: str) -> dict[int, str]:
+    """`wt service run` processes that carry this check's token, which a
+    service inherits from the board that started it."""
+    listed = subprocess.run(["ps", "-Aww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+    found = {}
+    for line in listed.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if " service run" not in command:
+            continue
+        environment = subprocess.run(["ps", "eww", "-o", "command=", "-p", pid],
+                                     capture_output=True, text=True).stdout
+        if f"WT_NATIVE_CHECK={token}" in environment.split():
+            found[int(pid)] = command
+    return found
+
+
+def run_check(check: Check, environment: dict[str, str], run, leaks=services_of, **kwargs):
     """Run one check with its own tmux socket directory, removed afterwards.
     tmux never deletes a socket file, so checks would otherwise leave one in
-    the user's /tmp/tmux-<uid> per server; a check may still set its own."""
+    the user's /tmp/tmux-<uid> per server; a check may still set its own.
+
+    A check must stop every wt service its boards started. Each check's
+    environment carries its own token, so a service it left running is
+    found by that token even while other checks run beside it."""
     tmux_tmp = tempfile.mkdtemp(prefix="wt-tmux-", dir="/tmp")
+    token = uuid.uuid4().hex
+    started = time.monotonic()
     try:
-        env = {**environment, "TMUX_TMPDIR": tmux_tmp, **check.env}
-        return run(check.args, cwd=ROOT, env=env, check=False, **kwargs)
+        env = {**environment, "TMUX_TMPDIR": tmux_tmp, "WT_NATIVE_CHECK": token, **check.env}
+        result = run(check.args, cwd=ROOT, env=env, check=False, **kwargs)
     finally:
         shutil.rmtree(tmux_tmp, ignore_errors=True)
+    left = leaks(token)
+    if left:
+        message = f"{check.name} left wt services running: " + ", ".join(
+            f"pid {pid} ({command})" for pid, command in sorted(left.items()))
+        print(message, file=sys.stderr, flush=True)
+        if result.returncode == 0:
+            result = subprocess.CompletedProcess(result.args, 1, getattr(result, "stdout", None))
+    try:
+        result.elapsed = time.monotonic() - started
+    except AttributeError:
+        pass
+    return result
 
 
 def run_parallel(checks: list[Check], environment: dict[str, str], jobs: int,
@@ -112,7 +161,7 @@ def run_parallel(checks: list[Check], environment: dict[str, str], jobs: int,
                 failed = failed or 127
                 continue
             sys.stdout.write((result.stdout or b"").decode(errors="replace"))
-            sys.stdout.flush()
+            print(f"({check.name}: {getattr(result, 'elapsed', 0):.1f} s)", flush=True)
             if result.returncode:
                 print(f"FAILED: {check.name} (exit {result.returncode})", file=sys.stderr, flush=True)
                 failed = failed or (result.returncode if result.returncode > 0 else 128 - result.returncode)
@@ -134,6 +183,7 @@ def run_checks(checks: list[Check], environment: dict[str, str], run=subprocess.
         except OSError as error:
             print(f"FAILED to start {check.name}: {error}", file=sys.stderr, flush=True)
             return 127
+        print(f"({check.name}: {getattr(result, 'elapsed', 0):.1f} s)", flush=True)
         if result.returncode:
             print(f"FAILED: {check.name} (exit {result.returncode})", file=sys.stderr, flush=True)
             return result.returncode if result.returncode > 0 else 128 - result.returncode

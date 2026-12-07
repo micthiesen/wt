@@ -33,7 +33,10 @@
 #     first-paint wait and could pull new code mid-probe), and
 #     WT_SKILLS=off (the skills y/n has no probe-safe answer: yes
 #     writes the human's dotfiles, no is remembered and consumes
-#     their prompt for that version).
+#     their prompt for that version), and WT_SERVICE=off (a probe of the
+#     live configuration runs the engine in its own process: as a client
+#     its different settings would restart the person's wt service with
+#     automations and GitHub off, and that service outlives the probe).
 #     All can be overridden by exporting them before `start`, but ONLY
 #     for a sealed second instance (own WT_CONFIG + WT_TMUX_SOCKET,
 #     cache_db relocated) — never against the live config. WT_CONFIG
@@ -57,6 +60,7 @@ case "$cmd" in
     environment=(
       -e "WT_AUTOMATIONS=${WT_AUTOMATIONS:-off}" -e "WT_GITHUB=${WT_GITHUB:-off}"
       -e "WT_UPDATE=${WT_UPDATE:-off}" -e "WT_SKILLS=${WT_SKILLS:-off}"
+      -e "WT_SERVICE=${WT_SERVICE:-off}"
       -e "WT_REPO_CONFIG=${WT_REPO_CONFIG:-}" -e "PATH=$PATH"
     )
     for variable in WT_CONFIG WT_TMUX_SOCKET HOME; do

@@ -1,6 +1,6 @@
 # GitHub webhooks
 
-The optional events daemon uses a repository webhook to refresh the same batched GitHub query used by wt. It does not build pull request state from webhook payloads. A signed delivery is only a signal to fetch current state through the user's existing `gh` authentication.
+The optional events listener uses a repository webhook to refresh the same batched GitHub query used by wt. It does not build pull request state from webhook payloads. A signed delivery is only a signal to fetch current state through the user's existing `gh` authentication.
 
 Without `[github.events]`, wt uses its normal GitHub refresh backstop and no listener runs. With it, the listener runs inside the wt service, or inside an open board when the service is off (see [Where the listener runs](#where-the-listener-runs)).
 
@@ -109,7 +109,7 @@ The listener is part of the repository's engine. With the wt service enabled
 ([`wt service`](cli.md#wt-service-sub)) it runs as a task inside the service
 whenever `[github.events]` is configured, so it is up while the service is,
 with or without a board open. With the service off (`[service] enabled =
-false`, the default for now) the per-user launch agent
+false`) the per-user launch agent
 `~/Library/LaunchAgents/com.wt.events.plist`, when installed, still hosts it
 as it did before the service, so webhooks keep arriving with no board open;
 without one, each board that runs the engine in-process hosts it while it is
@@ -177,7 +177,7 @@ restarts any wt service of this install in place on the new build, which
 binds the port; with the service disabled it reloads the agent on the new
 build instead. Boards of the
 previous release, which run the engine in-process, keep working without a
-listener until they are restarted; the TUI's normal GitHub refresh covers
+listener until they are restarted; the board's normal GitHub refresh covers
 the gap.
 
 The daemon starts an origin fetch beside a GitHub query, one at a time, only when something since the last fetch could have moved origin's refs: its first refresh, a `push` or `merge_group` delivery, a `pull_request` delivery other than label, assignment, review-request, draft, lock, milestone, auto-merge or merge-queue changes, and a coalesced queue overflow. Check, status, review and comment deliveries refresh GitHub without fetching origin. The GitHub query and the snapshot do not wait for the fetch. A ref-changing delivery that arrives during a fetch gets its own fetch when that one ends; after a failed fetch the request is kept and retried at the next refresh. The log records each origin fetch once at `info` (trigger `events daemon`) with how long it took, including any wait for a fetch already in progress; the delivery that prompted it is logged at `debug`. A failed `git fetch origin --prune` is logged and does not prevent the GitHub refresh. Updating safe local base/`keep_fresh` refs remains owned by the shared repository freshness service and is not part of this daemon's refresh operation.

@@ -1536,6 +1536,9 @@ struct StatusView {
     /// comes from its state file and a lock probe.
     source: Option<&'static str>,
     answering: bool,
+    /// It holds its lock but does not answer yet, and began moments ago
+    /// (or has not recorded itself yet): a service starting, not a hung one.
+    starting: bool,
     pid: Option<u32>,
     version: Option<String>,
     build: Option<String>,
@@ -1554,6 +1557,8 @@ struct StatusView {
     /// The lock is held by a board that runs the engine in-process.
     in_process_board: bool,
     enabled: bool,
+    /// What `[service] enabled` says before `WT_SERVICE` overrides it.
+    configured_enabled: bool,
     socket: PathBuf,
     log: PathBuf,
 }
@@ -1565,6 +1570,7 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         running: false,
         source: None,
         answering: false,
+        starting: false,
         pid: None,
         version: None,
         build: None,
@@ -1580,6 +1586,7 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         config_matches: None,
         in_process_board: false,
         enabled: config.service.enabled,
+        configured_enabled: config.service.configured_enabled,
         socket: paths.socket.clone(),
         log: paths.log.clone(),
     };
@@ -1606,7 +1613,12 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
     if lock_held_settled(&paths).await {
         view.running = true;
         view.source = Some("state file");
-        if let Some(state) = read_state(&paths.state) {
+        let state = read_state(&paths.state);
+        view.starting = state.as_ref().is_none_or(|state| {
+            !state.in_process_board
+                && now_ms().saturating_sub(state.started_at_ms) < START_WAIT.as_millis() as u64
+        });
+        if let Some(state) = state {
             view.in_process_board = state.in_process_board;
             view.pid = Some(state.pid);
             view.version = Some(state.version);
@@ -1660,25 +1672,38 @@ pub(crate) async fn doctor_line(options: &LoadOptions, config: &Config) -> Strin
             "warning service: a board running in-process (pid {pid}) holds the service lock; boards use the service once it quits"
         );
     }
+    if view.starting {
+        return format!("info service: starting (pid {pid}); boards connect once it answers");
+    }
     if !view.answering {
         return format!(
             "warning service: pid {pid} holds the service lock but does not answer; run `wt service restart`"
         );
     }
+    if let Some(stopping) = view.stopping {
+        return format!(
+            "info service: stopping, pid {pid}: {}{}",
+            stopping.describe(),
+            finishing(view.in_flight)
+        );
+    }
     let build = view.build.as_deref().unwrap_or("unknown");
-    let build_note = if build == wt_app_core::build_info::build_id() {
+    let this_build = build == wt_app_core::build_info::build_id();
+    let build_note = if this_build {
         "this build".to_owned()
     } else {
-        format!("build {build}, not this one")
+        format!("build {build}, not this one (`wt service restart` replaces it with this build)")
     };
-    let config_note = if view.config_matches == Some(true) {
+    // Another build may fingerprint the same file differently, so only a
+    // service of this build can be said to have loaded another configuration.
+    let config_note = if !this_build || view.config_matches == Some(true) {
         ""
     } else {
         ", loaded another configuration (restart wt to pick it up)"
     };
     format!(
         "{} service: running, pid {pid}, {build_note}, manager {}{unit_note}, environment: {}, keep_running {}, {} board(s){config_note}; {mode}{}",
-        if config_note.is_empty() && build == wt_app_core::build_info::build_id() {
+        if config_note.is_empty() && this_build {
             "ok"
         } else {
             "warning"
@@ -2214,6 +2239,14 @@ async fn uninstall(options: &LoadOptions, config: &Config, paths: &ServicePaths)
     Ok(0)
 }
 
+/// What a stopping service still finishes before it exits.
+fn finishing(in_flight: Option<usize>) -> String {
+    match in_flight {
+        Some(count) if count > 0 => format!("; finishing {count} accepted action(s) first"),
+        _ => String::new(),
+    }
+}
+
 fn print_status(view: &StatusView) {
     if !view.running {
         println!("wt service: not running");
@@ -2221,8 +2254,16 @@ fn print_status(view: &StatusView) {
         println!(
             "wt service: not running; a board running in-process holds its lock, so none starts beside it"
         );
+    } else if let (true, Some(stopping)) = (view.answering, view.stopping) {
+        println!(
+            "wt service: stopping ({}){}",
+            stopping.describe(),
+            finishing(view.in_flight)
+        );
     } else if view.answering {
         println!("wt service: running (answered on its socket)");
+    } else if view.starting {
+        println!("wt service: starting (holds its lock, not answering yet)");
     } else {
         println!(
             "wt service: holds its lock but does not answer (from its state file); run `wt service restart`"
@@ -2234,18 +2275,23 @@ fn print_status(view: &StatusView) {
     if let (Some(version), Some(build)) = (&view.version, &view.build) {
         let this = if build == wt_app_core::build_info::build_id() {
             " (this build)"
-        } else {
+        } else if view.in_process_board {
             " (not this build)"
+        } else {
+            " (not this build; `wt service restart` replaces it with this one)"
         };
         println!("  version       wt {version}, build {build}{this}");
     }
     if let Some(uptime) = view.uptime_seconds {
         println!("  uptime        {}", duration_text(uptime));
     }
-    if let Some(keep) = view.keep_running {
+    // A board running the engine in-process records itself in the
+    // service's state file; what follows describes services only.
+    let service = !view.in_process_board;
+    if let (true, Some(keep)) = (service, view.keep_running) {
         println!("  keep_running  {keep}");
     }
-    if let Some(manager) = view.manager {
+    if let (true, Some(manager)) = (service, view.manager) {
         println!("  manager       {}", manager_name(manager));
     }
     if let Some(environment) = &view.environment {
@@ -2263,7 +2309,8 @@ fn print_status(view: &StatusView) {
     if let Some(stopping) = view.stopping {
         println!("  stopping      {}", stopping.describe());
     }
-    if let Some(matches) = view.config_matches {
+    let same_build = view.build.as_deref() == Some(wt_app_core::build_info::build_id());
+    if let (true, Some(matches)) = (service && same_build, view.config_matches) {
         println!(
             "  config        {}",
             if matches {
@@ -2275,10 +2322,11 @@ fn print_status(view: &StatusView) {
     }
     println!(
         "  boards use it {}",
-        if view.enabled {
-            "yes ([service] enabled)"
-        } else {
-            "no (in-process boards; [service] enabled = false)"
+        match (view.enabled, view.configured_enabled) {
+            (true, true) => "yes ([service] enabled)",
+            (true, false) => "yes (WT_SERVICE=on overrides [service] enabled = false)",
+            (false, true) => "no (in-process boards; WT_SERVICE=off)",
+            (false, false) => "no (in-process boards; [service] enabled = false)",
         }
     );
     println!("  socket        {}", view.socket.display());

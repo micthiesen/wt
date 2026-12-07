@@ -682,7 +682,7 @@ same summary and timeline for a removed row that has recorded events.
 | `V` | Show or hide long text in the details pane in full: on a section header, each row's ask, gate, failing checks, failed removal or what it owes, beneath the row; on a row, every notification with its whole headline. Closes when the cursor moves; with nothing to show it says so |
 | `Ctrl+E` / `Ctrl+Y` | Scroll output |
 | `r` / `Ctrl+R` | Refresh / ask for confirmation, then clear derived caches and refresh |
-| `?` | Open searchable help; its title shows the running wt version and, with `[github.events]`, the events daemon's (`stale build` when it runs another build, so its snapshot is unused) |
+| `?` | Open searchable help; its title shows the running wt version and, with `[github.events]`, the events listener's (`stale build` when it runs another build, so its snapshot is unused) |
 | `Esc` | Return the bottom pane to its default feed |
 | `q` / `Ctrl+C` | Quit |
 

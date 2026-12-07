@@ -11,10 +11,10 @@ tree; its behavior baseline is commit `d9cd2f4`.
 |---|---|
 | `wt-app` | The `wt` binary: passes its release version and build identity to `wt-cli` and nothing else, so a release recompiles only this crate ([ci.md](ci.md)) |
 | `wt-app-core` | Foundation of the application: `AppContext`, database, build identity, harness glue, host wire protocol and lane classification, feed helpers. Depends on no other application crate |
-| `wt-ops` | Operations both the CLI and the host run: removal and its background worker, creation, fork bases, landing evidence, restacking, the events daemon, updates, managed workers and remote dispatch, plus the command implementations they reuse. Depends on `wt-app-core` |
+| `wt-ops` | Operations both the CLI and the host run: removal and its background worker, creation, fork bases, landing evidence, restacking, the GitHub events listener, updates, managed workers and remote dispatch, plus the command implementations they reuse. Depends on `wt-app-core` |
 | `wt-sources` | Everything that feeds the board: the host-local source graph (`sources::start`), its leaves and derived stages. Depends on `wt-app-core` and `wt-ops` |
-| `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, remote hosts and the fleet board, the terminal palette loop. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
-| `wt-cli` (library crate `wt`) | Process composition (`wt::main`) and the CLI command implementations |
+| `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, remote hosts and the fleet board, the terminal palette loop, and the terminal hub, server and client that carry boards to the controller. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
+| `wt-cli` (library crate `wt`) | Process composition (`wt::main`, the engine shared by the wt service and the in-process board) and the CLI command implementations, `wt service` included |
 | `wt-tui` | Board and modal models, input state machine, terminal rendering and action protocol |
 | `wt-config` | Config discovery, merge, validation, resolved process configuration |
 | `wt-core` | Pure identity, work-status, section and safety rules shared across domains |
@@ -47,7 +47,7 @@ duplicates.
 - `wt-ops`: operations the CLI and the host both run, and the command
   implementations they reuse (`wt_ops::commands::{_destroy, new, remove, ...}`).
   `wt_ops::maintenance` is the only code that removes leftover files and old
-  slug records, and never a lock file; the TUI process runs it daily ([updates.md](updates.md#leftovers-and-the-daily-maintenance-pass)).
+  slug records, and never a lock file; the engine runs it daily ([updates.md](updates.md#leftovers-and-the-daily-maintenance-pass)).
 - `wt-sources`: the source graph that prepares the board.
 - `wt-host`: the controller, host service and dispatch, remote hosts, palettes.
 - `wt-cli`: `wt::main` and the remaining CLI commands.
@@ -67,8 +67,9 @@ a target must use the module's current crate.
 `crates/wt-cli/src/lib.rs` (`wt::main`) is the composition root; the binary
 only installs its build identity (`build_info.rs`) and calls it. It resolves one
 configuration for the process, opens the repository-scoped database, builds an
-`AppContext`, and starts either a CLI operation, the local host, or the remote
-worker protocol. `wt-sources`' `sources.rs` composes the host-local source
+`AppContext`, and starts either a CLI operation, the engine (in the wt service,
+or in a board when the service is off), a board that is a client of the
+service, or the remote worker protocol. `wt-sources`' `sources.rs` composes the host-local source
 graph; the GitHub leaf's fetch scheduling (rate floor, budget pacing,
 events-daemon arbitration, deferred reads) lives in `github_source.rs`. A remote
 host runs the same source and action pipeline as a local host; the controller
@@ -553,6 +554,12 @@ test). While a write waits, `hold_for_settlement` lets identical refetches carry
 their newer stamps through derived stages and remote frames, which otherwise
 skip republishing when nothing visible changed. An older or out-of-order
 fetch, a restored value or a stamp from another process can never settle it.
+A board that is a client of the wt service judges stamps on the service's
+clock: the service's hello carries its clock epoch, which the board's
+`ControllerClock` adopts (again at each reconnect), and the service holds
+for settlement when it relays an accepted or uncertain reply, so settlement
+behaves across the socket as it does in process. Changes accepted on an
+earlier service's clock expire by their deadline.
 An expiry while confirmed data still disagrees shows one notice.
 
 - The TUI model begins a `UiMutation` for every write at keypress. Each
@@ -993,8 +1000,8 @@ One controller serves any number of terminals, none included: it keeps
 running with no terminal attached. `wt_host::terminal_hub::TerminalHub`
 (`Controller::hub`) attaches a terminal and returns its `TerminalId` and its
 own `wt_tui::UiActions`; dropping that endpoint detaches it. The in-process
-board attaches through the same call (`AttachOptions::in_process`), so a
-single terminal and later socket clients share one code path. An endpoint
+board attaches through the same call (`AttachOptions::in_process`), so it
+and the service's socket clients share one code path. An endpoint
 holds only channels, so a server can carry it across a process boundary
 together with a clone of the board's `SourceHandle`.
 
@@ -1033,10 +1040,10 @@ resolves as declined. Its accepted writes run to the end. Every failed or
 uncertain outcome is already on the attention feed as it is made; a refusal
 or a worker failure answered to a terminal that left goes there too. The
 in-process board (`report_to_stderr`) prints what it missed on stderr on its
-way out, as before; for other terminals a missed success is logged at info.
+way out; for other terminals a missed success is logged at info.
 
 Reply bounds: the in-process board's replies wait in a 16-reply queue and
-the controller waits for room (`ReplyBound::Wait`), as it always has; that
+the controller waits for room (`ReplyBound::Wait`); that
 board shares the controller's process, so a board that stops reading has
 stopped the process. Any other terminal gets `ReplyBound::Detach` (256
 replies for `AttachOptions::client`): the reply that finds the queue full
@@ -1046,21 +1053,35 @@ terminal. A `Wait` terminal must be alone on its controller.
 
 Shutdown closes the hub: no terminal attaches, attached terminals' request
 channels are closed and drained, and the controller drains accepted work
-exactly as before once every terminal's channels are drained.
+once every terminal's channels are drained.
 
 ### Terminal service
 
-The engine can run as its own process, `wt service run`, with boards as its
-clients over a Unix stream socket. A board uses it with `[service] enabled`
-(`WT_SERVICE=on|off` overrides; off by default for now) and starts it when
-none runs. Both modes compose the engine through one function
-(`wt_cli::start_engine`, drained by `drain_engine`); the in-process board
-attaches to the hub directly and a socket client attaches through
-`wt_host::terminal_server`. The engine includes the GitHub events listener
-(`wt_ops::events::host_listener`) when `[github.events]` is configured: it
-retires an owned legacy `com.wt.events` launch agent, binds, and, when the
-port is taken (another in-process board), logs once and retries every
-minute while readers use the existing snapshot.
+The engine (database, sources and host service, remote hosts and the fleet
+board, automations, controller and terminal hub, the daily maintenance pass,
+the GitHub events listener) runs in its own process per repository, the wt
+service (`wt service run`; [service.md](service.md) for users), and a board
+(`wt` with no subcommand) is a client of it over a Unix stream socket. In
+client mode a board opens no state database and starts no source, engine,
+controller or maintenance task; it keeps only what belongs to the person's
+terminal: the skills prompt, the display-time overlay, the palette probe and
+the session clients it runs. With `[service] enabled = false` (or
+`WT_SERVICE=off`) the board composes the engine itself. Both modes go
+through one composition, `wt_cli::start_engine`, stopped by `drain_engine`
+in one order (cancel the scope, drain the controller's accepted work, drain
+the scope's tasks within 5 s, checkpoint and close the database), so they
+cannot drift apart. The in-process board attaches to the hub directly; a
+socket client attaches through `wt_host::terminal_server`, which gives each
+connection a hub endpoint. The cut is the terminal/controller boundary, not
+`HostService`, so accept stamps, settlement and every controller-owned
+write stay in one process on one clock.
+
+The events listener (`wt_ops::events::host_listener`) runs when
+`[github.events]` is configured. With the service enabled it first retires
+an owned legacy `com.wt.events` launch agent (a foreign one is left alone);
+with it disabled the agent stays, and the in-process listener does not bind
+while the agent is loaded. A process that cannot bind the port logs once and
+retries every minute while readers use the existing snapshot.
 
 The protocol is `wt_app_core::terminal_protocol`: NDJSON frames with the
 worker protocol's framing and size bound. A board sends `Hello`, then
@@ -1115,6 +1136,14 @@ stream even after a write to it failed, and answers a background request
 with an id that finds its queue full, so the board never holds it in flight.
 Both ends trust the socket only when the peer runs as this user, and the
 board also requires the socket's directory to be private to this user.
+
+Nothing on the terminal's input path waits on the socket: requests leave
+through the same bounded channels as in process, frames are decoded on the
+connection's own task, and a menu that needs host data opens as a loading
+overlay. `terminal_protocol_tests` round-trips every client, server and
+control frame, and a populated board (with a remote host's domains) through
+encode and decode; a field the board reads that a frame does not carry is a
+bug in the boundary, not something to fill locally.
 
 Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
 `wt_app_core::service_lifecycle`, tested as tables):

@@ -79,7 +79,7 @@ The full reference — every option, default, the `[[actions]]` menu, and `[[aut
 
 ## Use
 
-`wt` with no arguments launches the TUI; press `?` inside for the full keymap and glyph legend. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
+`wt` with no arguments launches the TUI; press `?` inside for the full keymap and glyph legend. The board is a client of the repository's [wt service](docs/service.md), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
 
 The bottom pane defaults to a curated **attention feed** (status transitions, needs-you signals, errors); `"` cycles to the full event firehose. `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
 
@@ -93,7 +93,7 @@ clone, GitHub credentials, and Codex setup, asking for a sign-in only when one
 is first needed; `Tab` in the `n` prompt picks where a worktree runs. See
 [`docs/remote.md`](docs/remote.md#managed-remotes).
 
-State is push-based: filesystem watchers on git refs, worktree dirs, and wt's own state feed the UI, so it tracks commits, pushes, installs, and deploys without manual refreshing. An optional webhook daemon extends that to GitHub-side events.
+State is push-based: filesystem watchers on git refs, worktree dirs, and wt's own state feed the UI, so it tracks commits, pushes, installs, and deploys without manual refreshing. An optional webhook listener extends that to GitHub-side events.
 
 ## Docs
 
@@ -105,6 +105,7 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/automations.md](docs/automations.md) | the `[[automations]]` engine: triggers, settle windows, breaker |
 | [docs/fleet.md](docs/fleet.md) | the philosophy: minimal human work, work statuses, and the agency levels |
 | [docs/skills.md](docs/skills.md) | agent skills & instructions distribution: startup updates, rulesync/symlink awareness |
+| [docs/service.md](docs/service.md) | the wt service: the background engine boards share, start at login, troubleshooting |
 | [docs/updates.md](docs/updates.md) | self-updates: CI-green targeting, boot probe, crash rollback, data migrations |
 | [docs/manager.md](docs/manager.md) | the manager session: the singleton fleet coordinator (`m` / `wt manager`) |
 | [docs/github-events.md](docs/github-events.md) | push-based PR/CI updates via a repo webhook |

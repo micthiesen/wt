@@ -15,7 +15,14 @@
 #   scripts/fixture.sh probe [name] [w] [h]   # build if needed + start a TUI probe
 #   scripts/fixture.sh wt <args...>       # run any wt command against it
 #   scripts/fixture.sh env                # path to a sourceable env.sh
-#   scripts/fixture.sh rm                 # delete it (and kill its tmux servers)
+#   scripts/fixture.sh rm                 # stop its wt service, delete it, kill its tmux servers
+#
+# Mode: a probe's board starts the fixture's own wt service and is its
+# client, as users run wt. For the in-process board (the engine in the
+# board's own process) run `WT_SERVICE=off scripts/fixture.sh probe`;
+# `scripts/fixture.sh wt service status` says what is running. The
+# service outlives the probe (keep_running), so `rm` and `build` stop it
+# with `wt service stop` before deleting anything.
 #
 # Everything lives under $TMPDIR/wt-fixture (override: WT_FIXTURE_ROOT).
 # It is sealed the way docs/configuration.md describes — own config, own
@@ -102,6 +109,14 @@ land_in_trunk() { # slug — merge the worktree's branch into origin/main
   )
 }
 
+stop_service() {
+  # A service left running would serve a deleted fixture until its own
+  # self-check noticed; stop it while its configuration still exists.
+  if [ -f "$CONFIG" ] && [ -x "$BINARY" ]; then
+    wtfx service stop >/dev/null || die "could not stop the fixture's wt service: scripts/fixture.sh wt service status"
+  fi
+}
+
 check_owned_directory() {
   # Refuse to rm -rf a path that isn't ours. "Ours" is judged per entry
   # rather than by origin.git alone, because the corpse of a torn-down
@@ -128,6 +143,7 @@ build() {
   # directory this is about to delete, and races the rebuild for index
   # locks. Stop it first.
   bash "$ROOT/scripts/tui-test.sh" stop "$PROBE" >/dev/null 2>&1 || true
+  stop_service
   tmux -L "$SOCKET" kill-server >/dev/null 2>&1 || true
   rm -rf "$FX"
   mkdir -p "$FX/cache" "$FX/wts" "$FX/home"
@@ -372,7 +388,7 @@ case "$cmd" in
     name="${1:-$PROBE}" w="${2:-200}" h="${3:-50}"
     [ -f "$CONFIG" ] || build
     HOME="$FX/home" WT_CONFIG="$CONFIG" WT_REPO_CONFIG="$CONFIG" WT_TMUX_SOCKET="$SOCKET" WT_NATIVE_BIN="$BINARY" \
-      bash "$ROOT/scripts/tui-test.sh" start "$name" "$w" "$h"
+      WT_SERVICE="${WT_SERVICE:-on}" bash "$ROOT/scripts/tui-test.sh" start "$name" "$w" "$h"
     echo "snap:  scripts/tui-test.sh snap $name"
     echo "keys:  scripts/tui-test.sh keys $name j j Tab   (anything goes — it's sealed)"
     ;;
@@ -387,6 +403,7 @@ case "$cmd" in
   rm)
     check_owned_directory
     bash "$ROOT/scripts/tui-test.sh" stop "$PROBE" >/dev/null 2>&1 || true
+    stop_service
     tmux -L "$SOCKET" kill-server >/dev/null 2>&1 || true
     rm -rf "$FX"
     echo "removed $FX"

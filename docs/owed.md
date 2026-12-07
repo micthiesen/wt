@@ -284,8 +284,9 @@ Sessions keep the build that started them for days and share the state.
 - **Earlier pull requests' checks.** An older `wt next` does not set
   `forPr` or `forCommit`, so a check set after it replaces the one in its
   stage, as before. The wake a check became carries `owedOnDelivery`, which
-  an older engine carries but does not read: the engine is the running wt
-  (the TUI process), which keeps its build until it is restarted, and one
+  an older engine carries but does not read: the engine is a long-lived
+  process (the wt service, or a board with the service off) that keeps its
+  build until it restarts, and one
   from before this delivers the wake to a worktree whose current work has
   not landed and closes it. So each such check is also kept in a top-level
   `keptChecks` array (the wake's id, the check, the step's text), which

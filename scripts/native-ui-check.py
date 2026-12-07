@@ -30,6 +30,8 @@ import termios
 import time
 import unicodedata
 
+import native_service
+
 # The list marks the cursor row with the selection background, not a glyph.
 SELECTED_ROW = b"48;2;59;66;82m"
 # Freshness probes file metadata once per second. Observe a full interval plus
@@ -264,8 +266,12 @@ def main():
     parser.add_argument("--create", action="store_true", help="verify immediate creation feedback and background setup")
     parser.add_argument("--create-section", action="store_true", help="create below the cursor in a custom section")
     parser.add_argument("--removal", action="store_true", help="verify overlapping removal menus and quit while a durable removal is held")
-    parser.add_argument("--service", action="store_true", help="run the engine as `wt service run` and the board as its client (WT_SERVICE=on)")
+    native_service.add_mode_argument(parser)
+    parser.add_argument("--warm", action="store_true",
+                        help="service mode: start the service with `wt service start` and let it read the fleet before the board starts")
     args = parser.parse_args()
+    if args.warm and args.mode != "service":
+        parser.error("--warm needs --mode service")
     if args.removal and (args.create or args.sections or args.exit_signal != "quit"):
         parser.error("--removal uses its own quit scenario; do not combine with --create, --sections or --exit-signal")
     if args.create_section and not args.create:
@@ -348,16 +354,18 @@ def main():
         subprocess.run([str(binary), "section", "mv", "--only", "--",
                         "bench-000", "bench-001", "bench-002", "Creation batch"],
                        env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
-    service = None
-    board_env = env
-    if args.service:
-        service = fixture.start_service(binary, env, main_clone, root)
-        # Warm: the service has read the fleet before the board starts.
+    board_env = native_service.board_env(env, args.mode)
+    if args.warm:
+        subprocess.run([str(binary), "service", "start"], env=board_env, cwd=main_clone,
+                       check=True, capture_output=True, text=True, timeout=30)
         deadline = time.monotonic() + 15
-        while not startup_metadata_sample_seen(app_logs.glob("wt-native.*.log")):
+        # Warm means the service has read the fixture before the board
+        # connects: its watcher's baseline and a finished Git sweep.
+        while not (startup_metadata_sample_seen(app_logs.glob("wt-native.*.log"))
+                   and any('"sweep completed","source":"git"' in path.read_text(errors="replace")
+                           for path in app_logs.glob("wt-native.*.log"))):
             assert time.monotonic() < deadline, "the service never scanned the fixture"
             time.sleep(0.05)
-        board_env = dict(env, WT_SERVICE="on")
     launched = time.monotonic()
     pid, master = pty.fork()
     if pid == 0:
@@ -441,6 +449,7 @@ def main():
         return next((record.get("slugs", {}).get(slug, {}) for record in records
                      if slug in record.get("slugs", {})), {})
 
+    finished = False
     try:
         # Ratatui patches just the changed digit when an empty board was
         # painted first; raw terminal bytes need not contain "3 worktrees".
@@ -729,8 +738,9 @@ def main():
             os.write(master, b"q")
         elif args.exit_signal == "quit":
             # The action has been admitted but its inventory read has not
-            # completed. Quitting must drain that action, not drop its write.
+            # completed. Quitting must not drop its write.
             delay_inventory.touch()
+            quit_started = time.monotonic()
             os.write(master, b"t\x15Queued title survives quit\rq")
         else:
             started.unlink(missing_ok=True)
@@ -747,10 +757,20 @@ def main():
                 assert os.waitstatus_to_exitcode(status) == 0
                 break
         assert reaped, "native terminal did not shut down"
+        accepted_quit_ms = None
         if args.exit_signal == "quit" and not args.create and not args.removal:
-            # In service mode the write runs on in the service after the
-            # board has gone, so it may land a moment after the board exits.
-            deadline = time.monotonic() + (10 if args.service else 0)
+            accepted_quit_ms = (time.monotonic() - quit_started) * 1000
+            landed_at_exit = stored_slug("bench-001").get("manualTitle") == "Queued title survives quit"
+            if args.mode == "in-process":
+                # The board's own process runs the engine, so quitting drains
+                # the accepted write before the process exits.
+                assert landed_at_exit, "the in-process board exited before draining an accepted write"
+            else:
+                # The service runs the write and the board leaves without
+                # waiting for it; the write lands in the service.
+                assert accepted_quit_ms < 1500, \
+                    f"quitting a service board took {accepted_quit_ms:.0f} ms"
+            deadline = time.monotonic() + 10
             while stored_slug("bench-001").get("manualTitle") != "Queued title survives quit" \
                     and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -779,10 +799,9 @@ def main():
             created = next(row for row in json.loads(reopened.stdout) if row["slug"] == "created-feedback")
             assert created["section"] == "Creation batch", "a new process lost the creation section"
         assert b"\x1b[?1049l" in capture, "alternate screen was not restored"
-        if service is not None:
-            assert fixture.stop_service(service) == 0, "the wt service did not shut down cleanly"
-            assert not list(root.glob("home/.local/state/wt/service/*/state.json")), "service state outlived it"
-        result = dict(service=args.service, launch_to_titles_ms=launch_to_titles_ms, slow_git_seconds=2, injected_key_to_output_ms=latency_ms,
+        native_service.finish(args.mode, binary, env, main_clone, home)
+        finished = True
+        result = dict(mode=args.mode, warm=args.warm, launch_to_titles_ms=launch_to_titles_ms, slow_git_seconds=2, injected_key_to_output_ms=latency_ms,
                       idle_no_unexpected_frames=True, idle_clock_frames=idle_clock_frames,
                       external_edit_refreshed=True, title_persisted=True,
                       title_edit_git_scans=0, background_origin_fetches=0,
@@ -792,6 +811,7 @@ def main():
                       searchable_help=args.feeds,
                       delayed_palette_chord=True,
                       accepted_write_survived_quit=args.exit_signal == "quit" and not args.create and not args.removal,
+                      accepted_write_quit_ms=accepted_quit_ms,
                       overlapping_removal_menu_ms=removal_menu_ms,
                       initial_removal_menu_ms=first_menu_ms if args.removal else None,
                       held_removal_quit_ms=removal_quit_ms,
@@ -803,8 +823,6 @@ def main():
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
-        if service is not None and service.poll() is None:
-            fixture.stop_service(service)
         if args.removal:
             removal_release.touch()
         if args.create:
@@ -829,6 +847,11 @@ def main():
                 if not done:
                     os.kill(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
+        if not finished and args.mode == "service":
+            # A failed check still stops what its board started; the
+            # assertion that failed is the one to report.
+            subprocess.run([str(binary), "service", "stop"], env=env, cwd=main_clone,
+                           capture_output=True, timeout=90)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ Results include waited process-tree CPU, terminal bytes, and wt's own latency lo
 """
 
 import argparse
+import calendar
 import errno
 import fcntl
 import json
@@ -25,45 +26,61 @@ import time
 import uuid
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_service  # noqa: E402
 
 
 def run(argv, cwd=None, env=None):
     return subprocess.run(argv, cwd=cwd, env=env, check=True, capture_output=True).stdout
 
 
-def start_service(binary, env, cwd, root, timeout=30):
-    """Start `wt service run` for a fixture and return it once it serves.
-
-    Boards that should connect to it need WT_SERVICE=on in their own
-    environment. Its output goes to service.log in the fixture.
-    """
-    log_path = root / "service.log"
-    with log_path.open("wb") as log:
-        service = subprocess.Popen([str(binary), "service", "run"], env=env, cwd=cwd,
-                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if b"wt service: serving" in log_path.read_bytes():
-            return service
-        if service.poll() is not None:
-            raise AssertionError(f"wt service exited with {service.returncode}; see {log_path}")
-        time.sleep(0.05)
-    stop_service(service)
-    raise AssertionError(f"wt service did not start serving; see {log_path}")
+def cpu_seconds(pid):
+    """Accumulated CPU time of a live process, from ps ([[dd-]hh:]mm:ss.ss)."""
+    text = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not text:
+        return None
+    days, _, clock = text.rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + (int(days) * 86400 if days else 0)
 
 
-def stop_service(service, timeout=20):
-    """Stop a service as its manager would (SIGTERM) and return its exit code."""
-    if service.poll() is None:
-        service.send_signal(signal.SIGTERM)
-        try:
-            service.wait(timeout)
-        except subprocess.TimeoutExpired:
-            service.kill()
-            service.wait()
-            raise AssertionError("wt service did not stop after SIGTERM")
-    return service.returncode
+def rss_bytes(pid):
+    text = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return int(text) * 1024 if text else None
+
+
+def input_latency(root, since):
+    """wt's own input-latency records (one per window: n, p50_ms, p90_ms)
+    logged since `since` (epoch seconds), combined weighted by n."""
+    windows = []
+    for path in root.rglob("*.log"):
+        for line in path.read_text(errors="replace").splitlines():
+            if '"input-latency"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+                stamp = calendar.timegm(time.strptime(record["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+            except (ValueError, KeyError):
+                continue
+            if stamp >= since - 1:
+                windows.append(record["fields"])
+
+    def weighted(key):
+        samples = sorted((float(w[key]), int(w["n"])) for w in windows)
+        total = sum(n for _, n in samples)
+        if not total:
+            return None
+        seen = 0
+        for value, n in samples:
+            seen += n
+            if seen * 2 >= total:
+                return value
+
+    return dict(windows=len(windows), samples=sum(int(w["n"]) for w in windows),
+                p50_ms=weighted("p50_ms"), p90_ms=weighted("p90_ms"),
+                max_ms=max((float(w["max_ms"]) for w in windows), default=None))
 
 
 def fixture(root, rows):
@@ -126,14 +143,14 @@ def fixture(root, rows):
     return main, home, config
 
 
-def measure(root, command, main, home, config, scenario, seconds, ui):
+def measure(root, command, main, home, config, scenario, seconds, ui, mode="service"):
     socket = f"wt-perf-{os.getpid()}-{scenario}"
     tmux_tmp = root / f"tmux-{scenario}"
     tmux_tmp.mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home), TERM="xterm-256color", COLORTERM="truecolor",
                WT_CONFIG=str(config), WT_TMUX_SOCKET=socket, WT_UPDATE="off",
                WT_SKILLS="off", WT_GITHUB="off", WT_AUTOMATIONS="off", WT_PERF="1",
-               TMUX_TMPDIR=str(tmux_tmp))
+               TMUX_TMPDIR=str(tmux_tmp), WT_SERVICE="on" if mode == "service" else "off")
     env['PATH'] = str(root / 'fixture-bin') + os.pathsep + env.get('PATH', '')
     for key in ("BUN_INSPECT", "WT_REPO_CONFIG", "WT_AGENT", "WT_REPO_ID",
                 "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMUX", "TMUX_PANE",
@@ -193,6 +210,7 @@ def measure(root, command, main, home, config, scenario, seconds, ui):
         except Exception:
             subprocess.run(["tmux", "-L", socket, "kill-server"], env=env, capture_output=True)
             raise
+    wall_start = time.time()
     pid, master = pty.fork()
     if pid == 0:
         os.chdir(main)
@@ -225,6 +243,10 @@ def measure(root, command, main, home, config, scenario, seconds, ui):
     writer_usage = None
     writer_status = None
     writer_pid = None
+    # Steady idle: CPU of the board and the service across the run after
+    # startup, read from ps, so startup work does not count as idle.
+    steady = None
+    steady_end = None
     capture = root / f"{scenario}.ansi"
     capture_bytes = bytearray()
     try:
@@ -356,6 +378,14 @@ with open(report, 'w') as output:
                         writer_pid = None
                         if os.waitstatus_to_exitcode(writer_status) != 0:
                             raise RuntimeError("synthetic Codex rollout writer failed")
+                if scenario == "idle" and steady is None and elapsed >= min(10.0, seconds / 3):
+                    steady = (time.monotonic(), cpu_seconds(pid) or 0.0,
+                              sum(cpu_seconds(p) or 0.0 for p in native_service.recorded_pids(home)))
+                if scenario == "idle" and steady is not None and steady_end is None and elapsed >= seconds:
+                    service_now = native_service.recorded_pids(home)
+                    steady_end = (time.monotonic(), cpu_seconds(pid) or 0.0,
+                                  sum(cpu_seconds(p) or 0.0 for p in service_now),
+                                  rss_bytes(pid), sum(rss_bytes(p) or 0 for p in service_now))
                 if not quitting and elapsed >= seconds:
                     os.write(master, b"\x1bq" if codex_picker_opened and not codex_picker_selected else b"q")
                     quitting = True
@@ -397,13 +427,35 @@ with open(report, 'w') as output:
             except ProcessLookupError:
                 pass
             os.waitpid(writer_pid.pid, 0)
+        service_pids = native_service.recorded_pids(home)
+        service_cpu = sum(cpu_seconds(p) or 0.0 for p in service_pids)
+        service_rss = sum(rss_bytes(p) or 0 for p in service_pids)
+        if mode == "service":
+            # Each scenario starts its own service (its tmux socket is part
+            # of the configuration) and stops it, so none outlives the run.
+            native_service.stop_services(command[0], env, main, home)
         subprocess.run(["tmux", "-L", socket, "kill-server"], env=env, capture_output=True)
     elapsed = time.monotonic() - start
-    result = dict(scenario=scenario, elapsed_seconds=elapsed, first_output_seconds=first_output,
+    result = dict(scenario=scenario, mode=mode, elapsed_seconds=elapsed, first_output_seconds=first_output,
                   terminal_bytes=total_bytes, input_keys=sent, exit_code=os.waitstatus_to_exitcode(status),
                   process_tree_cpu_seconds=usage.ru_utime + usage.ru_stime,
                   process_tree_cpu_percent=100 * (usage.ru_utime + usage.ru_stime) / elapsed,
                   peak_rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024))
+    # The service is not a child of the board, so its CPU is read from ps
+    # just before it stops: everything it used since it started.
+    result["service_cpu_seconds"] = service_cpu if mode == "service" else None
+    result["service_rss_bytes"] = service_rss if mode == "service" else None
+    result["engine_cpu_seconds"] = result["process_tree_cpu_seconds"] + (service_cpu if mode == "service" else 0.0)
+    result["engine_cpu_percent"] = 100 * result["engine_cpu_seconds"] / elapsed
+    result["input_latency"] = input_latency(root, wall_start)
+    if steady is not None and steady_end is not None:
+        window = steady_end[0] - steady[0]
+        result["steady_idle"] = dict(
+            window_seconds=window,
+            board_cpu_percent=100 * (steady_end[1] - steady[1]) / window,
+            service_cpu_percent=100 * (steady_end[2] - steady[2]) / window if mode == "service" else None,
+            board_rss_bytes=steady_end[3],
+            service_rss_bytes=steady_end[4] if mode == "service" else None)
     result["driver_cpu_seconds"] = max(0.0, time.process_time() - driver_cpu_start)
     result["fixture_writer_cpu_seconds"] = child_cpu["fixture_writer"]
     result["lifecycle_cli_process_tree_cpu_seconds"] = child_cpu["lifecycle"]
@@ -434,6 +486,9 @@ def main():
     parser.add_argument("--scenarios", default="idle,navigation,refresh")
     parser.add_argument("--ui", choices=("native", "legacy"), default="native",
                         help="Picker protocol used only for the active-output scenario")
+    parser.add_argument("--mode", choices=native_service.MODES, default="service",
+                        help="service: the board starts the wt service and is its client (WT_SERVICE=on); "
+                             "in-process: WT_SERVICE=off. A build without the service ignores it.")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -449,10 +504,10 @@ def main():
         parser.error("scenarios: idle,navigation,refresh,lifecycle,codex_output")
     root = args.output.resolve()
     main_clone, home, config = fixture(root, args.rows)
-    results = [measure(root, command, main_clone, home, config, s, args.seconds, args.ui) for s in scenarios]
+    results = [measure(root, command, main_clone, home, config, s, args.seconds, args.ui, args.mode) for s in scenarios]
     (root / "results.json").write_text(json.dumps(dict(
-        command=command, rows=args.rows, platform=sys.platform, scenarios=results,
-        notes=["CPU includes the waited process tree; intentionally detached daemons are excluded.",
+        command=command, rows=args.rows, platform=sys.platform, mode=args.mode, scenarios=results,
+        notes=["process_tree CPU is the board's waited process tree; in service mode engine_cpu adds the service's CPU read from ps before it stops.",
                "first_output measures terminal activity, not a verified complete first frame.",
                "Navigation latency must come from wt's input-latency instrumentation in the isolated app log.",
                "Driver, fixture-writer, and lifecycle CLI CPU are reported separately from wt's waited process-tree CPU.",

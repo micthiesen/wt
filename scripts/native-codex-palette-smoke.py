@@ -20,6 +20,8 @@ import termios
 import tempfile
 import time
 
+import native_service
+
 
 def require(name: str) -> str:
     value = shutil.which(name)
@@ -124,6 +126,8 @@ def observe_from_native_tui(binary: pathlib.Path, scratch: pathlib.Path) -> path
         WT_SKILLS="off",
         WT_GITHUB="off",
         WT_AUTOMATIONS="off",
+        # The board starts the wt service, as users run it; finish() stops it.
+        WT_SERVICE="on",
         SHELL="/bin/sh",
     )
     for key in (
@@ -146,6 +150,7 @@ def observe_from_native_tui(binary: pathlib.Path, scratch: pathlib.Path) -> path
     os.set_blocking(terminal, False)
     transcript = bytearray()
     reaped = False
+    finished = False
     responded = False
 
     def read(timeout: float = 0.02) -> bytes:
@@ -215,6 +220,8 @@ def observe_from_native_tui(binary: pathlib.Path, scratch: pathlib.Path) -> path
             time.sleep(0.02)
         if not reaped:
             raise AssertionError("native TUI did not exit after quit")
+        native_service.finish("service", binary, env, main_clone, home)
+        finished = True
         return generated_config
     finally:
         if not reaped:
@@ -223,6 +230,10 @@ def observe_from_native_tui(binary: pathlib.Path, scratch: pathlib.Path) -> path
                 os.waitpid(pid, 0)
             except ChildProcessError:
                 pass
+        if not finished:
+            # A failed check still stops what its board started.
+            subprocess.run([str(binary), "service", "stop"], cwd=main_clone, env=env,
+                           capture_output=True, timeout=90)
         subprocess.run(["tmux", "-L", socket, "kill-server"], env=env, timeout=5, capture_output=True)
 
 

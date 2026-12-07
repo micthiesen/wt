@@ -122,8 +122,9 @@ class AnsiScreenTests(unittest.TestCase):
 class NativeCheckTests(unittest.TestCase):
     def test_complete_order_and_platform_selection(self):
         linux = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
-        expected = ["install", "release", "ui", "ui", "session", "lifecycle", "cleanup",
-                    "resource-cleanup", "dev", "actions", "controller", "service", "remote", "host", "command", "ui", "ui", "workload"]
+        expected = ["install", "release", "ui", "ui", "ui", "ui", "session", "session", "lifecycle", "cleanup",
+                    "resource-cleanup", "dev", "actions", "controller", "service", "remote", "host", "host", "command",
+                    "ui", "ui", "ui", "ui", "workload"]
         self.assertEqual([check.args[1] for check in linux],
                          [f"scripts/native-{name}-check.py" for name in expected])
         mac = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
@@ -134,17 +135,56 @@ class NativeCheckTests(unittest.TestCase):
 
     def test_binary_environment_and_diagnostic_paths(self):
         checks = runner.plan(Path("/candidate path/wt"), Path("/diagnostic path"), "Linux")
-        self.assertEqual(checks[5].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
-        self.assertEqual(checks[6].env["WT_NATIVE_BIN"], "/candidate path/wt")
+        self.assertEqual(checks[8].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
+        self.assertEqual(checks[9].env["WT_NATIVE_BIN"], "/candidate path/wt")
         self.assertEqual(checks[1].args[-2:], ("--launcher", "/candidate path/wt-launcher"))
         self.assertIn("--sections", checks[2].args)
         self.assertIn("--feeds", checks[2].args)
-        self.assertIn("--create", checks[-3].args)
+        self.assertIn("--create", checks[-5].args)
+        self.assertIn("--create", checks[-4].args)
+        self.assertIn("--removal", checks[-3].args)
         self.assertIn("--removal", checks[-2].args)
         self.assertEqual(checks[-1].args[-1], "/diagnostic path/wt-native-workload")
-        self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
-        for index, leaf in [(2, "ui"), (4, "session"), (9, "actions"), (11, "service")]:
+        self.assertEqual(checks[4].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
+        for index, leaf in [(2, "ui"), (6, "session"), (12, "actions"), (14, "service")]:
             self.assertEqual(checks[index].args[-1], f"/diagnostic path/wt-native-{leaf}")
+
+    def test_mode_sensitive_checks_also_run_in_process(self):
+        # The default run uses the service as users do; each check whose
+        # subject differs between the modes runs again with WT_SERVICE=off.
+        checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
+        in_process = [check for check in checks if "--mode" in check.args]
+        self.assertEqual([check.name for check in in_process], [
+            "terminal liveness and filesystem refresh (in-process)",
+            "shutdown with Git children in flight (in-process)",
+            "terminal handoff and return (in-process)",
+            "remote host connection and reconnect (in-process)",
+            "optimistic creation and navigation (in-process)",
+            "overlapping removal and prompt responsiveness (in-process)",
+        ])
+        remote = in_process.pop(3)
+        self.assertEqual(remote.args[-3:], ("--mode", "in-process", "--board-only"))
+        for check in in_process:
+            self.assertEqual(check.args[check.args.index("--mode") + 1], "in-process")
+            self.assertTrue(check.args[-1].endswith("-in-process"), check.args)
+            default = next(other for other in checks if other.name == check.name.removesuffix(" (in-process)"))
+            self.assertEqual(default.exclusive, check.exclusive)
+            self.assertNotIn("--mode", default.args)
+
+    def test_a_check_that_leaves_a_service_running_fails(self):
+        tokens = []
+
+        def leaks(token):
+            tokens.append(token)
+            return {4242: "/candidate/wt service run"}
+
+        result = runner.run_check(runner.Check("leaky", ("child",)), {},
+                                  lambda args, **kwargs: subprocess.CompletedProcess(args, 0), leaks)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(tokens), 1)
+        clean = runner.run_check(runner.Check("clean", ("child",)), {},
+                                 lambda args, **kwargs: subprocess.CompletedProcess(args, 0), lambda token: {})
+        self.assertEqual(clean.returncode, 0)
 
     def test_failure_stops_suite_and_inherits_streams_and_environment(self):
         calls = []
@@ -161,6 +201,7 @@ class NativeCheckTests(unittest.TestCase):
         self.assertEqual(calls[0][1], {"cwd": runner.ROOT, "check": False})
         # Each check gets its own tmux socket directory, removed afterwards.
         tmux_tmp = env.pop("TMUX_TMPDIR")
+        self.assertRegex(env.pop("WT_NATIVE_CHECK"), "^[0-9a-f]{32}$")
         self.assertTrue(tmux_tmp.startswith("/tmp/wt-tmux-"))
         self.assertFalse(Path(tmux_tmp).exists())
         self.assertEqual(env, {"WT_BUILD_ID": "a" * 40, "WT_GITHUB": "off"})
@@ -232,10 +273,15 @@ class NativeCheckTests(unittest.TestCase):
         linux = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
         self.assertEqual([check.name for check in linux if check.exclusive], [
             "terminal liveness and filesystem refresh",
+            "terminal liveness and filesystem refresh (in-process)",
             "shutdown with Git children in flight",
+            "shutdown with Git children in flight (in-process)",
             "terminal handoff and return",
+            "terminal handoff and return (in-process)",
             "optimistic creation and navigation",
+            "optimistic creation and navigation (in-process)",
             "overlapping removal and prompt responsiveness",
+            "overlapping removal and prompt responsiveness (in-process)",
             "Linux CPU and RAM workload limits",
         ])
 

@@ -248,7 +248,7 @@ enum Command {
     /// Serve explicitly configured controller capabilities to managed workers.
     Controller(commands::controller_bridge::ControllerArgs),
     /// This repository's wt service: the engine in a process of its own,
-    /// which boards use with [service] enabled (or WT_SERVICE=on).
+    /// which boards use unless [service] enabled = false (or WT_SERVICE=off).
     Service(commands::service::ServiceArgs),
     /// Execute one acknowledged, durable action job.
     #[command(name = "_action-worker", hide = true)]

@@ -18,8 +18,9 @@ release for testing, including `rust-test-*` tags. Those test tags are never
 selected by normal stable or preview discovery. `wt update log` prints local
 update history. The old `--head` source-update option is rejected.
 
-An update takes effect for new processes only. A running board keeps its
-binary until it restarts. So does every agent session wt started before the
+An update takes effect for new processes only, except the wt service, which
+restarts in place onto the new build (below), and boards on an install, which
+then relaunch themselves. So does every agent session wt started before the
 update: wt puts the running version's own `bin` directory
 (`~/.local/share/wt/versions/<version>/bin`) first on each session's `PATH`, so
 the session's agents and the commands they run keep using the wt build that
@@ -243,9 +244,10 @@ wt processes when changing versions that alter storage contracts.
 
 ## Leftovers and the daily maintenance pass
 
-wt writes files that outlive what they were for, and one pass removes them. A
-running wt (the TUI process) runs it five minutes after it starts and then at
-most once a day for each repository, whichever process gets there first
+wt writes files that outlive what they were for, and one pass removes them. wt's
+engine (the wt service, or a board with the service off) runs it five minutes
+after it starts and then at most once a day for each repository, whichever
+process gets there first
 (`<cache root>/maintenance.json` records when, and a pass holds the
 `__maintenance__` lock so two never run together). `wt doctor` counts what
 `wt doctor --prune` would remove, and `wt doctor --prune` runs the pass now:
@@ -319,7 +321,7 @@ came due at a deploy that history does not record. The log line and
 Every pass checkpoints the state database. Each writable connection sets
 `journal_size_limit` to 1 MiB, so the write-ahead log is cut back once a
 checkpoint has emptied it instead of keeping the size of its largest burst,
-and the TUI process checkpoints once more as it exits.
+and the process that runs the engine checkpoints once more as it exits.
 
 Never removed, and sized once by `wt doctor`: the dated `wt-YYYY-MM-DD.log`
 files and `state.json.bak*` / `archive.json.bak*` backups from before the
