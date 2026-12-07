@@ -414,6 +414,91 @@ fn what_is_printed_parses_back_to_the_same_condition() {
 }
 
 #[test]
+fn a_time_may_name_its_zone() {
+    let at = |arg: &str, clock| match parse(arg, clock).unwrap_or_else(|error| panic!("{error}")) {
+        WatchCondition {
+            cond: Condition::At { at_ms },
+            delay: None,
+            ..
+        } => at_ms,
+        other => panic!("{arg}: {other:?}"),
+    };
+    // 07:00 local: 17:00 UTC is five hours away wherever the caller is.
+    for utc in ["17:00Z", "17:00z", "17:00 UTC", "17:00 utc", "5pm UTC"] {
+        assert_eq!(at(utc, WEST), NOON + 5 * HOUR_MS, "{utc}");
+    }
+    // `tomorrow` is the named zone's day.
+    assert_eq!(at("tomorrow 09:00 UTC", WEST), NOON + 21 * HOUR_MS);
+    assert_eq!(at("today 13:00Z", WEST), NOON + HOUR_MS);
+    assert_eq!(at("2030-01-15T09:00Z", WEST), at("2030-01-15T09:00", UTC));
+    assert_eq!(at("2026-11-25T09:00-07:00", UTC), NOON + 28 * HOUR_MS);
+    assert_eq!(
+        at("2026-11-25 09:00:30+02:00", UTC),
+        NOON + 19 * HOUR_MS + 30_000
+    );
+    assert_eq!(at("2026-11-25T09:00 UTC", WEST), NOON + 21 * HOUR_MS);
+    // A clock time with an offset is its next occurrence there: it is
+    // 14:00 at +02:00, so 11:00 there is tomorrow's.
+    assert_eq!(at("11:00+02:00", UTC), NOON + 21 * HOUR_MS);
+    assert_eq!(at("07:30-05:00", UTC), NOON + 30 * MINUTE_MS);
+    // What reads back is the same instant, in the reader's own zone.
+    let zoned = cond("2026-11-25T09:00-07:00");
+    for clock in [UTC, WEST] {
+        let printed = zoned.to_arg(clock.utc_offset_minutes);
+        assert_eq!(parse(&printed, clock).as_ref(), Ok(&zoned), "{printed}");
+    }
+    // An offset is never read as a delay, nor a delay as an offset.
+    assert!(problem("merged+02:00").contains("a delay looks like"));
+    assert!(problem("17:00Z+1h").contains("a time takes no delay"));
+    assert!(problem("2026-11-25T09:00+15:00").contains("-14:00 to +14:00"));
+    assert!(problem("+02:00").contains("+90m"));
+    assert_eq!(cond("merged+2h").delay, Delay::parse("2h"));
+    // Only a time takes a zone.
+    let problem = problem("3h UTC");
+    assert!(problem.starts_with("a time is a clock time"), "{problem}");
+    assert!(problem.contains("17:00Z"), "{problem}");
+}
+
+#[test]
+fn a_time_shown_now_says_its_utc_and_kept_text_does_not() {
+    let west = |arg: &str| parse(arg, WEST).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(west("17:00").describe_with_utc(WEST), "17:00 (22:00 UTC)");
+    // 19:00 tomorrow here is midnight UTC the day after.
+    let late = west("2026-11-25T19:00");
+    assert_eq!(late.describe_with_utc(WEST), "19:00 tomorrow (00:00 UTC)");
+    assert_eq!(late.describe(WEST), "19:00 tomorrow");
+    assert_eq!(late.label(WEST), "Wed 19:00");
+    let mut set_west = watch(&[]);
+    set_west.utc_offset_minutes = WEST.utc_offset_minutes;
+    set_west.when = vec![late];
+    assert_eq!(
+        set_west.when_summary_with_utc(),
+        "at 19:00 tomorrow (00:00 UTC)"
+    );
+    set_west.when = vec![cond("merged"), west("17:00")];
+    assert_eq!(
+        set_west.when_summary_with_utc(),
+        "when merged and 17:00 (22:00 UTC)"
+    );
+    assert_eq!(set_west.when_summary(), "when merged and 17:00");
+    assert_eq!(
+        describe_instant_with_utc(NOON + 3 * DAY_MS, WEST),
+        "Nov 27 07:00 (12:00 UTC)"
+    );
+    // Where local time is UTC, it is said once.
+    assert_eq!(cond("17:00").describe_with_utc(UTC), "17:00");
+    assert_eq!(describe_instant_with_utc(NOON, UTC), "12:00");
+    // The setter's confirmation adds UTC; the kept summary stays a phrase
+    // history reads back as a time.
+    let mut set = watch(&["17:00"]);
+    set.utc_offset_minutes = 60;
+    assert_eq!(set.when_summary_with_utc(), "at 18:00 (17:00 UTC)");
+    assert_eq!(set.summary(), "18:00");
+    assert!(is_time_phrase(&set.summary()));
+    assert_eq!(set.summary_with_utc(), "18:00 (17:00 UTC)");
+}
+
+#[test]
 fn conditions_read_in_words() {
     for (arg, words) in [
         ("#3806:production", "#3806 in production"),

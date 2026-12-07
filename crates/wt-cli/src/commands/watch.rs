@@ -488,13 +488,13 @@ async fn report_set(ctx: &AppContext, set: &SetWatch, does: &str, read: &ReadCon
     }
 }
 
-/// `✓ watch abc234: wakes one at 01:01 tomorrow`.
+/// `✓ watch abc234: wakes one at 01:01 tomorrow (00:01 UTC)`.
 fn set_text(watch: &Watch, does: &str, already: bool) -> String {
     format!(
         "{} watch {}: {does} {}",
         if already { "already set:" } else { "✓" },
         watch.id,
-        watch.when_summary()
+        watch.when_summary_with_utc()
     )
 }
 
@@ -648,7 +648,7 @@ fn duplicates_check(record: Option<&wt_core::WorkStatusRecord>, wake: &Watch) ->
 
 /// What cancelling a watch leaves behind that its setter may not expect.
 fn print_cancelled(watch: &Watch) {
-    println!("✓ cancelled {} ({})", watch.id, watch.summary());
+    println!("✓ cancelled {} ({})", watch.id, watch.summary_with_utc());
     if let Some(gate) = &watch.then.unblock {
         println!(
             "  the gate \"{gate}\" stays set and no longer clears by itself; clear it with: wt status {} --unblock",
@@ -777,7 +777,7 @@ fn listing_text(watch: &Watch, clock: LocalClock, evaluating: bool) -> String {
         out.push_str(&format!(
             "\n  {:<8} {}{}",
             state.word(),
-            cond.describe(clock),
+            cond.describe_with_utc(clock),
             state
                 .reason()
                 .map(|reason| format!(" ({reason})"))
@@ -989,7 +989,7 @@ async fn check(ctx: &AppContext, conditions: &[String]) -> Result<i32> {
                 continue;
             }
         };
-        println!("{arg}: {}", cond.describe(clock));
+        println!("{arg}: {}", cond.describe_with_utc(clock));
         if let Condition::At { .. } = cond.cond {
             println!("  at {} local time", cond.to_arg(clock.utc_offset_minutes));
         }
@@ -1164,7 +1164,7 @@ mod tests {
         };
         assert_eq!(
             listing_text(&watch, clock, true),
-            "aaaaaa  one  set by one, 1m ago\n  not yet  17:00\n  holds    merged\n  not evaluated yet #7 in production (the wt TUI evaluates watches)\n  not evaluated yet PR checks green (the wt TUI evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
+            "aaaaaa  one  set by one, 1m ago\n  not yet  17:00 (16:00 UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt TUI evaluates watches)\n  not evaluated yet PR checks green (the wt TUI evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
         );
         let listed = listing_json(&watch, clock, true);
         // A condition prints as it can be typed back, without a # for a
@@ -1237,7 +1237,7 @@ mod tests {
         let timed = stored(&["01:01"]);
         assert_eq!(
             set_text(&timed, "wakes wake-demo", false),
-            "✓ watch aaaaaa: wakes wake-demo at 01:01 tomorrow"
+            "✓ watch aaaaaa: wakes wake-demo at 01:01 tomorrow (00:01 UTC)"
         );
         assert_eq!(
             set_text(&stored(&["check:flag=go"]), "wakes one", true),
@@ -1245,7 +1245,7 @@ mod tests {
         );
         assert_eq!(
             set_text(&stored(&["merged", "17:00"]), "tells you", false),
-            "✓ watch aaaaaa: tells you when merged and 17:00"
+            "✓ watch aaaaaa: tells you when merged and 17:00 (16:00 UTC)"
         );
     }
 

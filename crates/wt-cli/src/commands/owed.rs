@@ -949,7 +949,7 @@ async fn put_off(
                     continue;
                 };
                 let when = wt_core::watch::when_described(&read.when, clock);
-                let (owner, stage, words, by) = (slug.to_owned(), *stage, when.clone(), agent());
+                let (owner, stage, words, by) = (slug.to_owned(), *stage, when, agent());
                 let deferred = ctx
                     .database
                     .call(move |store| {
@@ -960,7 +960,7 @@ async fn put_off(
                     Some(_) => println!(
                         "✓ {slug} still owes the check in {}, not before {}",
                         stage.as_str(),
-                        when.trim_start_matches("at ")
+                        wt_core::watch::describe_instant_with_utc(at_ms, clock)
                     ),
                     None => {
                         eprintln!("{slug} owes no check in {}", stage.as_str());
@@ -994,7 +994,7 @@ async fn put_off(
                     Some(Ok(watch)) => {
                         println!(
                             "✓ {slug} set {id} again: wakes {slug} {} (watch {})",
-                            watch.when_summary(),
+                            watch.when_summary_with_utc(),
                             watch.id
                         );
                         read.print();

@@ -211,7 +211,7 @@ impl Outcome {
             let state = state.replace('_', " ");
             // The argument is named beside its reading only where the
             // reading says more than the argument did.
-            let described = self.when[index].describe(clock);
+            let described = self.when[index].describe_with_utc(clock);
             let named = if *arg == described {
                 described
             } else {

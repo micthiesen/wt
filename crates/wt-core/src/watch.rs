@@ -356,10 +356,14 @@ impl WatchCondition {
     /// `09:00 tomorrow`, `Nov 26 17:00`, `#3806 in production`, `PR checks
     /// green for 1h`.
     pub fn describe(&self, clock: LocalClock) -> String {
-        self.describe_in(Local {
-            utc_offset_minutes: clock.utc_offset_minutes,
-            now_ms: Some(clock.now_ms),
-        })
+        self.describe_in(Local::reading(clock, false))
+    }
+
+    /// [`Self::describe`] with a time's UTC beside it, for a line printed
+    /// to a reader now: `17:00 (00:00 UTC)`. Never for kept text, which
+    /// [`is_time_phrase`] must read back.
+    pub fn describe_with_utc(&self, clock: LocalClock) -> String {
+        self.describe_in(Local::reading(clock, true))
     }
 
     /// The condition in as few words as name it, for a narrow column:
@@ -651,19 +655,26 @@ impl Watch {
     /// The conditions in words for text that is kept, with times in the
     /// setter's local time and relative to the day the watch was set.
     pub fn summary(&self) -> String {
-        self.summary_on(self.created_at_ms)
+        self.summary_on(self.created_at_ms, false)
+    }
+
+    /// [`Self::summary`] with a time's UTC beside it, for the line that
+    /// confirms the watch to its setter. Not kept.
+    pub fn summary_with_utc(&self) -> String {
+        self.summary_on(self.created_at_ms, true)
     }
 
     /// [`Self::summary`] for text about what the watch did once it was met,
     /// with times relative to that day.
     pub fn summary_met(&self) -> String {
-        self.summary_on(self.met_at_ms.unwrap_or(self.created_at_ms))
+        self.summary_on(self.met_at_ms.unwrap_or(self.created_at_ms), false)
     }
 
-    fn summary_on(&self, day_ms: i64) -> String {
+    fn summary_on(&self, day_ms: i64, utc: bool) -> String {
         let local = Local {
             utc_offset_minutes: self.utc_offset_minutes,
             now_ms: Some(day_ms),
+            utc,
         };
         self.join(|cond| cond.describe_in(local))
     }
@@ -677,6 +688,12 @@ impl Watch {
     /// [`Self::summary`] led by its connective: `at 17:00`, `when merged`.
     pub fn when_summary(&self) -> String {
         self.connected(self.summary())
+    }
+
+    /// [`Self::summary_with_utc`] led by its connective: `at 17:00 (00:00
+    /// UTC)`.
+    pub fn when_summary_with_utc(&self) -> String {
+        self.connected(self.summary_with_utc())
     }
 
     /// [`Self::describe`] led by its connective.
@@ -790,8 +807,9 @@ impl fmt::Display for GrammarError {
 impl std::error::Error for GrammarError {}
 
 /// Read one condition argument. Times are local wall clock at the caller's
-/// offset; `17:00` is its next occurrence, and a time that has passed is
-/// refused.
+/// offset unless they name another (`17:00Z`, `17:00 UTC`,
+/// `2030-01-15T09:00-07:00`); `17:00` is its next occurrence in that
+/// zone, `tomorrow` is that zone's, and a time that has passed is refused.
 pub fn parse(arg: &str, clock: LocalClock) -> Result<WatchCondition, GrammarError> {
     let fail = |problem: String| GrammarError {
         arg: arg.to_owned(),
@@ -825,7 +843,7 @@ fn absolute_ms(text: &str) -> Option<i64> {
     digits(text.strip_prefix("at:")?)
 }
 
-const TIME_FORMS: &str = "a time is a clock time (17:00, 5pm, 5:30pm), a time from now (3h, 90m, 2d), \"tomorrow 09:00\" as one quoted argument, or a date and time (2030-01-15T09:00)";
+const TIME_FORMS: &str = "a time is a clock time (17:00, 5pm, 5:30pm), a time from now (3h, 90m, 2d), \"tomorrow 09:00\" as one quoted argument, or a date and time (2030-01-15T09:00); add Z, UTC or an offset (17:00Z, \"tomorrow 09:00 UTC\", 2030-01-15T09:00-07:00) for a time not in your own zone";
 
 /// Whether text that is no condition was probably meant as a time, so its
 /// refusal should say how a time is written.
@@ -881,7 +899,6 @@ fn clock_of_day(text: &str) -> Result<Option<i64>, String> {
 }
 
 fn parse_time(text: &str, clock: LocalClock) -> Result<Option<i64>, String> {
-    let offset_ms = i64::from(clock.utc_offset_minutes) * MINUTE_MS;
     // `3h` is `+3h`: nothing else in the grammar is digits and a unit.
     let from_now = text.strip_prefix('+').or_else(|| {
         Some(text).filter(|text| {
@@ -898,6 +915,63 @@ fn parse_time(text: &str, clock: LocalClock) -> Result<Option<i64>, String> {
     if let Some(at_ms) = absolute_ms(text) {
         return Ok(Some(at_ms));
     }
+    if let Some((body, utc_offset_minutes)) = split_zone(text) {
+        let zoned = LocalClock {
+            utc_offset_minutes,
+            ..clock
+        };
+        // Text that is no time before its zone is no time: `merged+02:00`
+        // goes on to be read, and refused, as a delay.
+        let Some(at_ms) = wall_time(body, zoned)? else {
+            return Ok(None);
+        };
+        if utc_offset_minutes.abs() > 14 * 60 {
+            return Err("a UTC offset runs from -14:00 to +14:00".into());
+        }
+        return Ok(Some(at_ms));
+    }
+    wall_time(text, clock)
+}
+
+/// A zone written after a time: `17:00Z`, `17:00 UTC`, `tomorrow 09:00
+/// UTC`, `2030-01-15T09:00-07:00`. The text before it and the offset in
+/// minutes. A `Z` or an offset follows a digit directly, so a slug or a
+/// delay is never one.
+fn split_zone(text: &str) -> Option<(&str, i32)> {
+    let ends_in_digit = |body: &str| body.ends_with(|last: char| last.is_ascii_digit());
+    if let Some(at) = text.len().checked_sub(4)
+        && text.is_char_boundary(at)
+        && text[at..].eq_ignore_ascii_case(" utc")
+    {
+        return Some((text[..at].trim_end(), 0));
+    }
+    if let Some(body) = text
+        .strip_suffix(['Z', 'z'])
+        .filter(|body| ends_in_digit(body))
+    {
+        return Some((body, 0));
+    }
+    let at = text.len().checked_sub(6)?;
+    let (body, zone) = (text.get(..at)?, text.get(at..)?.as_bytes());
+    let sign = match zone[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let two = |at: usize| {
+        (zone[at].is_ascii_digit() && zone[at + 1].is_ascii_digit())
+            .then(|| i32::from(zone[at] - b'0') * 10 + i32::from(zone[at + 1] - b'0'))
+    };
+    let (Some(hours), b':', Some(minutes)) = (two(1), zone[3], two(4)) else {
+        return None;
+    };
+    (ends_in_digit(body) && minutes < 60).then_some((body, sign * (hours * 60 + minutes)))
+}
+
+/// A time written as a wall clock at `clock`'s offset: `17:00`, `tomorrow
+/// 09:00`, `2030-01-15T09:00`.
+fn wall_time(text: &str, clock: LocalClock) -> Result<Option<i64>, String> {
+    let offset_ms = i64::from(clock.utc_offset_minutes) * MINUTE_MS;
     let local_now = clock.now_ms + offset_ms;
     let midnight = local_now - local_now.rem_euclid(DAY_MS);
     let lower = text.to_ascii_lowercase();
@@ -1144,6 +1218,10 @@ fn parse_untimed(text: &str, spelling: Spelling) -> Result<Condition, String> {
 struct Local {
     utc_offset_minutes: i32,
     now_ms: Option<i64>,
+    /// Add the UTC clock to a described time when local time is not UTC.
+    /// Only for text read now: kept text is parsed back by
+    /// [`is_time_phrase`].
+    utc: bool,
 }
 
 const MONTHS: [&str; 12] = [
@@ -1155,6 +1233,15 @@ impl Local {
         Self {
             utc_offset_minutes,
             now_ms: None,
+            utc: false,
+        }
+    }
+
+    fn reading(clock: LocalClock, utc: bool) -> Self {
+        Self {
+            utc_offset_minutes: clock.utc_offset_minutes,
+            now_ms: Some(clock.now_ms),
+            utc,
         }
     }
 
@@ -1185,9 +1272,19 @@ impl Local {
     }
 
     /// `17:00` on the reference day, `09:00 tomorrow`, else `Nov 26 17:00`,
-    /// with the year when it is another one. Never seconds: this is read,
-    /// not typed back.
+    /// with the year when it is another one, then `(00:00 UTC)` when asked
+    /// for and local time is not UTC. Never seconds: this is read, not typed
+    /// back.
     fn describe(self, at_ms: i64) -> String {
+        let local = self.describe_local(at_ms);
+        if self.utc && self.utc_offset_minutes != 0 {
+            format!("{local} ({} UTC)", Self::absolute(0).clock(at_ms))
+        } else {
+            local
+        }
+    }
+
+    fn describe_local(self, at_ms: i64) -> String {
         let day = |ms| self.local(ms).div_euclid(DAY_MS);
         let clock = self.clock(at_ms);
         let (year, month, date) = civil_from_days(day(at_ms));
@@ -1218,10 +1315,7 @@ fn clipped(text: &str, max: usize) -> String {
 /// An instant in the fewest words that place it for a reader now: `22:32`
 /// today, `Fri 18:12` within six days either way, else `Dec 2 09:24`.
 pub fn terse_instant(at_ms: i64, clock: LocalClock) -> String {
-    let local = Local {
-        utc_offset_minutes: clock.utc_offset_minutes,
-        now_ms: Some(clock.now_ms),
-    };
+    let local = Local::reading(clock, false);
     let day = |ms| local.local(ms).div_euclid(DAY_MS);
     let time = local.clock(at_ms);
     match day(at_ms) - day(clock.now_ms) {
@@ -1263,11 +1357,13 @@ pub fn countdown(ms: i64) -> String {
 /// An instant in words for a reader now: `17:00`, `09:00 tomorrow`,
 /// `Nov 26 17:00`.
 pub fn describe_instant(at_ms: i64, clock: LocalClock) -> String {
-    Local {
-        utc_offset_minutes: clock.utc_offset_minutes,
-        now_ms: Some(clock.now_ms),
-    }
-    .describe(at_ms)
+    Local::reading(clock, false).describe(at_ms)
+}
+
+/// [`describe_instant`] with its UTC beside it: `09:00 tomorrow (16:00
+/// UTC)`.
+pub fn describe_instant_with_utc(at_ms: i64, clock: LocalClock) -> String {
+    Local::reading(clock, true).describe(at_ms)
 }
 
 /// Conditions in words for a reader now, led by their connective:
