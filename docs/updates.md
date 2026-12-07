@@ -126,7 +126,7 @@ a board starts, carrying the environment of whichever terminal spawned it.
 `wt service install` adds a launchd agent (macOS) or systemd user unit
 (Linux) that starts the service at login with no board, so watches, wakes,
 automations and the GitHub events listener run after a reboot; restarts it
-after a crash; gives it the login shell's environment; and runs the
+after a crash (not after a clean stop); gives it the login shell's environment; and runs the
 install's stable launcher, so updates move it as they move a spawned
 service (`wt service reconcile` restarts it in place, in the manager's
 process). See [cli.md](cli.md#login-unit) for the unit and its rules.

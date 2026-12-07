@@ -812,18 +812,21 @@ attention feed, naming `wt service stop`.
   and a later restart request is answered with that stop. A service that holds the lock but does not
   answer is sent SIGTERM, but only once its pid is proven: the lock is held
   and that process began no later than the start time it recorded. With a
-  login unit installed the manager stops it (`launchctl bootout`,
-  `systemctl --user stop`), since a service stopped any other way would be
-  started straight back; it stays stopped until the next login, `wt service
-  start`, or a board that starts.
+  login unit installed the manager stops it (`launchctl bootout`, then
+  waiting until launchd no longer lists the job, which it does until the
+  drain ends; `systemctl --user stop`); it stays stopped until the next
+  login, `wt service start`, or a board that starts.
 - `wt service restart`: stop it the same way and start it again from this
   shell, so the new service takes this shell's environment; attached boards
   reconnect to the new one. With a login unit installed the manager
-  restarts it (`launchctl bootout` then `bootstrap`, so it drains first;
+  restarts it (`launchctl bootout`, a wait until the drained job is gone,
+  then `bootstrap`;
   `systemctl --user restart`) and the new process reads the login shell's
   environment again.
 - `wt service install [--force]`: start this repository's service at login
   and after a crash (below). A current unit is left alone unless `--force`.
+  It refuses while `[service] enabled` is false, saying to set it to true
+  (`WT_SERVICE=on` decides for one run only).
 - `wt service uninstall`: stop the service and remove the unit; `wt` or
   `wt service start` starts it again, spawned as without a unit.
 - `wt service logs [-n N]`: the last lines of `service.log`, the spawned
@@ -911,7 +914,8 @@ binary or a `versions/` path, so the service follows updates; it refuses
 when no install exists. The unit is named by the service directory's digest:
 
 - macOS: `~/Library/LaunchAgents/com.wt.host.<digest>.plist`, loaded with
-  `launchctl bootstrap gui/<uid>`: `RunAtLoad` and `KeepAlive` true,
+  `launchctl bootstrap gui/<uid>`: `RunAtLoad` true, `KeepAlive` with
+  `SuccessfulExit` false (restarted after a crash, not after a clean exit),
   `ProcessType` Interactive, `LimitLoadToSessionType` Aqua, `ExitTimeOut`
   70 s (the drain's minute plus margin), the main clone as working
   directory, stdout and stderr to `service.log`, and `EnvironmentVariables`
@@ -919,9 +923,12 @@ when no install exists. The unit is named by the service directory's digest:
   `WT_REPO_CONFIG`, and `WT_INSTALL_ROOT` when the install is not the
   default one.
 - Linux: `~/.config/systemd/user/wt-host-<digest>.service` (under
-  `$XDG_CONFIG_HOME` when set), `Restart=always`, `RestartSec=2`,
-  `TimeoutStopSec=70`, output appended to `service.log`, the same
-  environment, `WantedBy=default.target`; installed with `systemctl --user
+  `$XDG_CONFIG_HOME` when set), `Restart=on-failure`, `RestartSec=2`,
+  `TimeoutStopSec=70`, `KillMode=process` (a stop signals only the
+  service, so wt's tmux server and its agent sessions survive a restart
+  when the service started that server), output
+  appended to `service.log`, the same environment (`$` is doubled only in
+  `ExecStart`, where systemd expands it), `WantedBy=default.target`; installed with `systemctl --user
   daemon-reload` and `enable --now`.
 
 Install and uninstall hold a per-user lock (`~/.cache/wt/service-units`).
@@ -931,13 +938,24 @@ log path and the pinned `WT_CONFIG`/`WT_REPO_CONFIG` must match. A unit of
 another configuration, or one that cannot be read, is named and left
 alone. A changed unit is unloaded, rewritten atomically and loaded again;
 a service a board spawned is stopped first, so the manager's takes the lock.
-Install returns once the service answers.
+Every `launchctl bootout` (stop, restart, a reinstall, uninstall) is
+followed by a wait, up to the 70 s exit timeout plus 10 s, until launchd no
+longer lists the job: bootout returns while the job still drains, and a
+`bootstrap` meanwhile fails. Install returns once the service answers.
+
+A service that exits cleanly (a stop, or its socket or state directory gone)
+is not started again by the manager; one that crashes or is killed is.
 
 While a unit is installed nothing spawns the service: a starting board asks
 the manager to start it (at most every 5 seconds) and waits 15 seconds,
 then exits naming the manager, `service.log` and `WT_SERVICE=off` rather
-than running in-process; a reconnecting board after a crash asks the
-manager too. A manager's SIGTERM is a stop: boards show the stop notice
+than running in-process. A board asks only under the unit lock, after
+checking the unit is still installed, so a board racing `wt service
+uninstall` spawns the service instead of asking a manager that no longer
+has it. On macOS, a board with no GUI login session (over ssh, no one logged
+in at the Mac) exits at once saying launchd runs the unit only in that
+session and that `WT_SERVICE=off` runs the engine in-process. A
+reconnecting board after a crash asks the manager too. A manager's SIGTERM is a stop: boards show the stop notice
 and reconnect when the manager starts it again. A restart in place still
 execs the launcher in the same process, which the manager keeps as its job.
 A development board that finds the managed service on another build

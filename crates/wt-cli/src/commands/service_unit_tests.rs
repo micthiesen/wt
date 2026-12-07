@@ -67,7 +67,10 @@ fn the_launch_agent_renders_these_keys() {
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>LimitLoadToSessionType</key>
@@ -89,7 +92,8 @@ fn the_systemd_unit_renders_these_keys() {
     let dir = tempfile::tempdir().unwrap();
     let mut unit = unit(ServiceManager::Systemd, dir.path());
     unit.environment
-        .insert("WT_INSTALL_ROOT".into(), "/opt/wt 100%".into());
+        .insert("WT_INSTALL_ROOT".into(), "/opt/wt 100% $5".into());
+    unit.launcher = PathBuf::from("/home/a/$wt/bin/wt");
     assert_eq!(
         unit.render(),
         r#"[Unit]
@@ -97,15 +101,16 @@ Description=wt service for /home/a/src/repo
 
 [Service]
 Type=simple
-ExecStart="/home/a/.local/share/wt/bin/wt" "service" "run" "--manager" "systemd"
+ExecStart="/home/a/$$wt/bin/wt" "service" "run" "--manager" "systemd"
 WorkingDirectory=/home/a/src/repo
 Environment="HOME=/home/a"
 Environment="WT_CONFIG=/home/a/.config/wt/config.toml"
-Environment="WT_INSTALL_ROOT=/opt/wt 100%%"
+Environment="WT_INSTALL_ROOT=/opt/wt 100%% $5"
 Environment="WT_REPO_CONFIG="
 Environment="XDG_CONFIG_HOME=/home/a/.config"
-Restart=always
+Restart=on-failure
 RestartSec=2
+KillMode=process
 TimeoutStopSec=70
 StandardOutput=append:/home/a/.local/state/wt/service/0123456789abcdef/service.log
 StandardError=append:/home/a/.local/state/wt/service/0123456789abcdef/service.log
@@ -188,7 +193,25 @@ fn ownership_is_proven_by_arguments_log_and_selectors() {
 fn systemd_words_read_back_what_was_quoted() {
     for value in ["/a b/c", "x\"y\\z", "100% $HOME", ""] {
         assert_eq!(systemd_words(&systemd_quote(value)), [value]);
+        assert_eq!(
+            systemd_words_with(&systemd_quote_environment(value), false),
+            [value]
+        );
     }
+    // Environment= does not expand `$`: it is written once, and read back
+    // as written.
+    assert_eq!(systemd_quote_environment("A=$x"), "\"A=$x\"");
+}
+
+/// The unit's own environment with a `$` in a selector still proves the
+/// unit ours.
+#[test]
+fn a_dollar_in_the_environment_reads_back_as_owned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unit = unit(ServiceManager::Systemd, dir.path());
+    unit.environment
+        .insert("WT_CONFIG".into(), "/home/a/$cfg/config.toml".into());
+    assert_eq!(systemd_ownership(&unit.render(), &unit), Ownership::Owned);
 }
 
 /// launchctl and systemctl as the manager branches see them.
@@ -377,4 +400,177 @@ async fn plutil_reads_the_rendered_plist_as_owned() {
         unit.ownership(&Processes::new()).await,
         Ownership::Unidentifiable(_)
     ));
+}
+
+/// launchd as measured on a Mac: `bootout` returns at once while the job
+/// drains and `print` still lists it; `bootstrap` fails with exit 5 while
+/// it is listed; `kickstart` of a draining job does nothing; `bootout` of a
+/// job that is not loaded exits 3.
+#[derive(Default)]
+struct Draining {
+    state: Mutex<DrainState>,
+    calls: Mutex<Vec<String>>,
+}
+
+#[derive(Default)]
+struct DrainState {
+    loaded: bool,
+    running: bool,
+    /// Prints that still list the job after a bootout.
+    draining: u32,
+}
+
+impl Commands for Draining {
+    async fn run(&self, program: &'static str, args: Vec<String>) -> Result<Output> {
+        let mut state = self.state.lock().unwrap();
+        let ok = match args.first().map(String::as_str) {
+            Some("print") if args[1] == "gui/501" => true,
+            Some("print") => {
+                if state.draining > 0 {
+                    state.draining -= 1;
+                    if state.draining == 0 {
+                        state.loaded = false;
+                    }
+                    true
+                } else {
+                    state.loaded
+                }
+            }
+            Some("bootout") if !state.loaded => false,
+            Some("bootout") => {
+                state.running = false;
+                state.draining = 3;
+                true
+            }
+            Some("bootstrap") if state.loaded => false,
+            Some("bootstrap") => {
+                state.loaded = true;
+                state.running = true;
+                true
+            }
+            Some("kickstart") => {
+                if state.draining == 0 && state.loaded {
+                    state.running = true;
+                }
+                true
+            }
+            _ => true,
+        };
+        if args.first().map(String::as_str) != Some("print") {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", args.join(" ")));
+        }
+        Ok(Output {
+            ok,
+            ..Output::default()
+        })
+    }
+}
+
+impl Draining {
+    fn running() -> Self {
+        Self {
+            state: Mutex::new(DrainState {
+                loaded: true,
+                running: true,
+                draining: 0,
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn now(&self) -> (bool, bool) {
+        let state = self.state.lock().unwrap();
+        (state.loaded, state.running)
+    }
+}
+
+/// Restart, reinstall (unload then load) and uninstall each wait for the
+/// drained job to be gone before the next step, so each ends as asked.
+#[tokio::test]
+async fn launchd_steps_wait_out_a_draining_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let unit = unit(ServiceManager::Launchd, dir.path());
+    let fake = Draining::running();
+    unit.restart(&fake).await.unwrap();
+    assert_eq!(fake.now(), (true, true), "restart left the service stopped");
+    let fake = Draining::running();
+    unit.unload(&fake).await.unwrap();
+    assert_eq!(fake.now(), (false, false));
+    unit.load(&fake).await.unwrap();
+    assert_eq!(
+        fake.now(),
+        (true, true),
+        "reinstall left the service stopped"
+    );
+    let fake = Draining::running();
+    unit.stop(&fake).await.unwrap();
+    assert_eq!(fake.now(), (false, false));
+    unit.start(&fake).await.unwrap();
+    assert_eq!(fake.now(), (true, true));
+}
+
+/// Gone between the check and the bootout: launchd's exit 3 is the
+/// unloaded state that was asked for. A bootout that fails while the job is
+/// still listed is an error.
+#[tokio::test]
+async fn a_bootout_of_a_job_already_gone_is_a_stop() {
+    struct Vanished {
+        prints: Mutex<u32>,
+        stuck: bool,
+    }
+    impl Commands for Vanished {
+        async fn run(&self, _: &'static str, args: Vec<String>) -> Result<Output> {
+            let ok = match args.first().map(String::as_str) {
+                Some("print") => {
+                    let mut prints = self.prints.lock().unwrap();
+                    *prints += 1;
+                    self.stuck || *prints == 1
+                }
+                _ => false,
+            };
+            Ok(Output {
+                ok,
+                stderr: "Boot-out failed: 3: No such process".into(),
+                ..Output::default()
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let unit = unit(ServiceManager::Launchd, dir.path());
+    let gone = Vanished {
+        prints: Mutex::new(0),
+        stuck: false,
+    };
+    unit.stop(&gone).await.unwrap();
+    let stuck = Vanished {
+        prints: Mutex::new(0),
+        stuck: true,
+    };
+    let error = unit.unload(&stuck).await.unwrap_err();
+    assert!(format!("{error:#}").contains("left in place"), "{error:#}");
+}
+
+/// No GUI login for this user (ssh with nobody at the screen): launchd has
+/// no gui/<uid> domain to load the unit into.
+#[tokio::test]
+async fn a_missing_gui_domain_is_no_gui_session() {
+    struct Domain(bool);
+    impl Commands for Domain {
+        async fn run(&self, _: &'static str, args: Vec<String>) -> Result<Output> {
+            assert_eq!(args, ["print", "gui/501"]);
+            Ok(Output {
+                ok: self.0,
+                ..Output::default()
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let launchd = unit(ServiceManager::Launchd, dir.path());
+    assert!(launchd.no_gui_session(&Domain(false)).await);
+    assert!(!launchd.no_gui_session(&Domain(true)).await);
+    let systemd = unit(ServiceManager::Systemd, dir.path());
+    assert!(!systemd.no_gui_session(&Domain(false)).await);
 }

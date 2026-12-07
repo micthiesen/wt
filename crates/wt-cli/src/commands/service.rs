@@ -829,15 +829,57 @@ impl terminal_client::ServiceStarter for Starter {
             if lock_held(&self.spawner.paths).await {
                 return;
             }
-            let started = match self.unit.as_ref().filter(|unit| unit.installed()) {
-                Some(unit) => unit.start(&Processes::new()).await,
-                None => self.spawner.spawn().await.map(drop),
+            let managed = match self.unit.as_ref().filter(|unit| unit.installed()) {
+                Some(unit) => {
+                    start_managed(&self.spawner.options.home, unit, &Processes::new()).await
+                }
+                None => Ok(ManagedStart::Gone),
+            };
+            let started = match managed {
+                Ok(ManagedStart::Gone) => self.spawner.spawn().await.map(drop),
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
             };
             if let Err(error) = started {
                 tracing::warn!(%error, event_channel = "attention", "could not start the wt service again");
             }
         })
     }
+}
+
+/// What asking the manager to start the service did.
+#[derive(Debug, PartialEq, Eq)]
+enum ManagedStart {
+    Asked,
+    /// An install or uninstall holds the unit lock: ask again later.
+    Busy,
+    /// The unit was removed: there is no manager to ask.
+    Gone,
+}
+
+/// Ask the manager to start the service under the lock install and
+/// uninstall hold, rechecking the unit there: a board must not load a unit
+/// again between uninstall's unload and its removal of the file. Never
+/// waits for that lock; a board asks again a few seconds later.
+async fn start_managed(
+    home: &Path,
+    unit: &Unit,
+    commands: &impl super::service_unit::Commands,
+) -> Result<ManagedStart> {
+    let Some(_lock) = FileLock::try_acquire(
+        &home.join(".cache/wt"),
+        UNITS_LOCK,
+        "start the wt service unit",
+    )
+    .await?
+    else {
+        return Ok(ManagedStart::Busy);
+    };
+    if !unit.installed() {
+        return Ok(ManagedStart::Gone);
+    }
+    unit.start(commands).await?;
+    Ok(ManagedStart::Asked)
 }
 
 /// How often a starting board asks the manager to start the service while
@@ -915,7 +957,8 @@ pub(crate) async fn start_board(
     let unit = unit_for(options, config);
     // While a login unit is installed the manager starts the service; a
     // board never spawns one beside it.
-    let managed = unit.clone().filter(Unit::installed);
+    let mut managed = unit.clone().filter(Unit::installed);
+    let managed_at_start = managed.is_some();
     let processes = Processes::new();
     let build = wt_app_core::build_info::build_id().to_owned();
     let fingerprint = config_fingerprint(config);
@@ -938,9 +981,11 @@ pub(crate) async fn start_board(
     // A managed service reads the login shell's environment before it binds.
     let wait = || {
         start_wait()
-            + managed
-                .as_ref()
-                .map_or(Duration::ZERO, |_| super::service_env::CAPTURE_BOUND)
+            + if managed_at_start {
+                super::service_env::CAPTURE_BOUND
+            } else {
+                Duration::ZERO
+            }
     };
     let mut asked_manager: Option<Instant> = None;
     let mut manager_error: Option<String> = None;
@@ -1047,9 +1092,20 @@ pub(crate) async fn start_board(
                 asked_manager = Some(Instant::now());
                 // Asked again until the deadline: a failure may be a race
                 // with another board or the manager itself.
-                if let Err(error) = unit.start(&processes).await {
-                    tracing::warn!(%error, "could not ask the service manager to start the wt service");
-                    manager_error = Some(format!("{error:#}"));
+                match start_managed(&options.home, unit, &processes).await {
+                    Ok(ManagedStart::Gone) => {
+                        // Uninstalled meanwhile: start it as without one.
+                        managed = None;
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if unit.no_gui_session(&processes).await {
+                            bail!("{}", no_gui_session(unit));
+                        }
+                        tracing::warn!(%error, "could not ask the service manager to start the wt service");
+                        manager_error = Some(format!("{error:#}"));
+                    }
                 }
             }
         } else if !lock_held(&paths).await {
@@ -1143,6 +1199,15 @@ pub(crate) async fn start_board(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Why a board over ssh, with a login unit installed and nobody logged in
+/// at the screen, cannot get a service, and what to do.
+fn no_gui_session(unit: &Unit) -> String {
+    format!(
+        "the wt service is installed as a login item ({}), which launchd runs only in this user's GUI login session, and this login has none (an ssh login with nobody logged in at the screen). Log in at the Mac, or run this board in-process with WT_SERVICE=off",
+        unit.path.display()
+    )
 }
 
 /// Why a lock holder that does not answer is not used, and what to do.
@@ -1937,10 +2002,12 @@ async fn wait_answer(
 }
 
 /// The lock that serializes unit installs and removals for this user.
+const UNITS_LOCK: &str = "service-units";
+
 async fn lock_units(options: &LoadOptions) -> Result<FileLock> {
     Ok(FileLock::acquire(
         &options.home.join(".cache/wt"),
-        "service-units",
+        UNITS_LOCK,
         "install the wt service unit",
         &CancellationToken::new(),
     )
@@ -1962,6 +2029,17 @@ fn require_owned(unit: &Unit, ownership: Ownership) -> Result<()> {
     }
 }
 
+/// A login service while boards run their own engine would be a second
+/// engine beside each of them: automations, wakes and merge retries twice.
+fn require_enabled(enabled: bool) -> Result<()> {
+    if !enabled {
+        bail!(
+            "the wt service is not enabled for this repository, so boards run the engine in their own process and a service started at login would run a second one beside them. Set [service] enabled = true in the configuration first (WT_SERVICE=on decides for one run only), then run wt service install"
+        );
+    }
+    Ok(())
+}
+
 /// `wt service install`.
 async fn install(
     options: &LoadOptions,
@@ -1972,6 +2050,7 @@ async fn install(
     let Some(unit) = unit_for(options, config) else {
         bail!("wt service install supports launchd (macOS) and systemd (Linux) only");
     };
+    require_enabled(config.service.enabled)?;
     // The unit outlives this executable: only the install's stable
     // launcher follows updates, and a development binary would be run at
     // every login whatever it has become.
@@ -2174,6 +2253,61 @@ mod tests {
         // A development binary belongs to no install: it never relaunches
         // and restarts in place as itself.
         assert_eq!(install_root_of(&root_path.join("target/debug/wt")), None);
+    }
+
+    #[test]
+    fn install_refuses_while_the_service_is_disabled() {
+        let error = require_enabled(false).unwrap_err().to_string();
+        assert!(error.contains("[service] enabled = true"), "{error}");
+        assert!(require_enabled(true).is_ok());
+    }
+
+    /// A board asks the manager only under the unit lock, after checking the
+    /// unit is still there: never behind uninstall's back, never waiting.
+    #[tokio::test]
+    async fn a_board_asks_the_manager_only_for_a_unit_still_installed() {
+        struct Ok0;
+        impl super::super::service_unit::Commands for Ok0 {
+            async fn run(
+                &self,
+                _: &'static str,
+                _: Vec<String>,
+            ) -> Result<super::super::service_unit::Output> {
+                Ok(super::super::service_unit::Output {
+                    ok: true,
+                    ..Default::default()
+                })
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let unit = Unit {
+            kind: ServiceManager::Systemd,
+            name: "wt-host-x.service".into(),
+            path: home.path().join("wt-host-x.service"),
+            launcher: PathBuf::from("/x/bin/wt"),
+            main_clone: PathBuf::from("/x/repo"),
+            environment: BTreeMap::new(),
+            log: PathBuf::from("/x/service.log"),
+            uid: 501,
+        };
+        assert_eq!(
+            start_managed(home.path(), &unit, &Ok0).await.unwrap(),
+            ManagedStart::Gone
+        );
+        std::fs::write(&unit.path, "unit").unwrap();
+        assert_eq!(
+            start_managed(home.path(), &unit, &Ok0).await.unwrap(),
+            ManagedStart::Asked
+        );
+        let held = FileLock::try_acquire(&home.path().join(".cache/wt"), UNITS_LOCK, "test")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            start_managed(home.path(), &unit, &Ok0).await.unwrap(),
+            ManagedStart::Busy
+        );
+        drop(held);
     }
 
     /// A state file from a build that wrote fewer fields still reads.

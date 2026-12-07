@@ -195,16 +195,25 @@ def wait(predicate, timeout):
 
 
 def supervise(label, plist_path):
-    """launchd's part: run the job, start it again whenever it exits
-    (KeepAlive), stop it on SIGTERM (bootout), restart it on SIGHUP
-    (kickstart -k)."""
+    """launchd's part, with the timing a real one has: run the job, start
+    it again after a crash (KeepAlive, honouring SuccessfulExit), drain it
+    on SIGTERM (bootout) while still listing it, restart it on SIGHUP
+    (kickstart -k), start it on SIGUSR1 (kickstart)."""
     with open(plist_path, "rb") as handle:
         plist = plistlib.load(handle)
+    keep = plist.get("KeepAlive")
     user = pwd.getpwuid(os.getuid()).pw_name
-    flags = {"stop": False, "restart": False}
+    flags = {"stop": False, "restart": False, "start": True}
     signal.signal(signal.SIGTERM, lambda *_: flags.update(stop=True))
     signal.signal(signal.SIGHUP, lambda *_: flags.update(restart=True))
-    while not flags["stop"]:
+    signal.signal(signal.SIGUSR1, lambda *_: flags.update(start=True))
+
+    def again(code):
+        if keep is True:
+            return True
+        return isinstance(keep, dict) and keep.get("SuccessfulExit") is False and code != 0
+
+    def launch():
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "USER": user, "LOGNAME": user,
                "SHELL": (STATE / "shell").read_text().strip(), "TMPDIR": str(STATE / "tmp"),
                "SSH_AUTH_SOCK": str(STATE / "agent.sock"), "XPC_SERVICE_NAME": label,
@@ -215,19 +224,43 @@ def supervise(label, plist_path):
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         log.close()
         (STATE / f"{label}.pid").write_text(str(child.pid))
-        while child.poll() is None and not flags["stop"] and not flags["restart"]:
-            time.sleep(0.05)
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(plist.get("ExitTimeOut", 20))
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
-        elif not flags["stop"] and not flags["restart"]:
-            time.sleep(1)
-        flags["restart"] = False
+        return child
+
+    def drain(child):
+        child.terminate()
+        try:
+            child.wait(plist.get("ExitTimeOut", 20))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+    child = None
+    while not flags["stop"]:
+        if child is None and (flags["start"] or flags["restart"]):
+            flags["start"] = flags["restart"] = False
+            child = launch()
+        elif child is not None and child.poll() is not None:
+            (STATE / f"{label}.pid").unlink(missing_ok=True)
+            code, child = child.returncode, None
+            with open(STATE / "exits.log", "a") as exits:
+                exits.write(f"{code}\n")
+            if again(code):
+                time.sleep(1)
+                flags["start"] = True
+        elif child is not None and flags["restart"]:
+            drain(child)
+            (STATE / f"{label}.pid").unlink(missing_ok=True)
+            child = None
+        time.sleep(0.05)
+    # bootout returned at once; the job stays listed until it has drained.
+    (STATE / f"{label}.draining").write_text("")
+    if child is not None and child.poll() is None:
+        drain(child)
     (STATE / f"{label}.pid").unlink(missing_ok=True)
+    # launchd lists a booted-out job for seconds after it exits.
+    time.sleep(2)
+    record(label).unlink(missing_ok=True)
+    (STATE / f"{label}.draining").unlink(missing_ok=True)
 
 
 def main(argv):
@@ -237,6 +270,8 @@ def main(argv):
         calls.write(" ".join(argv) + "\n")
     command, rest = argv[0], argv[1:]
     if command == "print":
+        if rest[0].count("/") == 1:
+            return 0  # the gui/<uid> domain: a GUI login exists
         label = rest[0].rsplit("/", 1)[1]
         if loaded(label) is None:
             print(f"Could not find service \"{label}\" in domain", file=sys.stderr)
@@ -264,16 +299,24 @@ def main(argv):
         label = [arg for arg in rest if not arg.startswith("-")][0].rsplit("/", 1)[1]
         data = loaded(label)
         if data is None:
+            if command == "bootout":
+                print("Boot-out failed: 3: No such process", file=sys.stderr)
+                return 3
             print(f"Could not find service \"{label}\" in domain", file=sys.stderr)
             return 113
         if command == "bootout":
             os.kill(data["supervisor"], signal.SIGTERM)
-            wait(lambda: loaded(label) is None, 75)
+            return 0
+        # A job still draining after a bootout ignores a kickstart.
+        if (STATE / f"{label}.draining").exists():
             return 0
         if kill:
             before = child_pid(label)
             os.kill(data["supervisor"], signal.SIGHUP)
             wait(lambda: child_pid(label) not in (None, before), 75)
+        elif child_pid(label) is None:
+            os.kill(data["supervisor"], signal.SIGUSR1)
+            wait(lambda: child_pid(label) is not None, 5)
         return 0
     print(f"fake launchctl: unsupported {argv}", file=sys.stderr)
     return 64

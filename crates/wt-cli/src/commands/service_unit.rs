@@ -22,6 +22,10 @@ pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(70);
 /// Bounds every manager command. `bootout`, `stop` and `restart` wait
 /// for the job to exit, so this outlasts [`EXIT_TIMEOUT`].
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
+/// Beyond [`EXIT_TIMEOUT`], how long launchd may take to drop a job it
+/// killed at that timeout.
+const UNLOAD_MARGIN: Duration = Duration::from_secs(10);
+const UNLOAD_POLL: Duration = Duration::from_millis(200);
 
 /// One repository's unit, whether or not it is installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +143,14 @@ impl Unit {
             format!("<dict>\n{environment}\t</dict>"),
         );
         key("RunAtLoad", "<true/>".into());
-        key("KeepAlive", "<true/>".into());
+        // Restarted after a crash (a non-zero exit or a signal) only. A
+        // deliberate exit 0 (another service holds the lock, its state
+        // directory is gone, a Shutdown) would otherwise be restarted every
+        // 10 s, each start running the login shell first.
+        key(
+            "KeepAlive",
+            "<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>".into(),
+        );
         // Boards wait on this process for every action: launchd must not
         // throttle it as background work.
         key("ProcessType", string("Interactive"));
@@ -168,13 +179,20 @@ impl Unit {
             .map(|(name, value)| {
                 format!(
                     "Environment={}\n",
-                    systemd_quote(&format!("{name}={value}"))
+                    systemd_quote_environment(&format!("{name}={value}"))
                 )
             })
             .collect::<String>();
         let log = systemd_specifiers(&self.log.to_string_lossy());
+        // KillMode=process: stopping or restarting the unit signals the
+        // service alone. wt's tmux server, when this service cold-started
+        // it, stays in the unit's cgroup despite daemonizing; the default
+        // control-group mode would kill it and every agent session in it on
+        // each restart, reinstall, uninstall and logout.
+        // Restart=on-failure: as KeepAlive SuccessfulExit=false on launchd,
+        // a deliberate exit 0 stays down.
         format!(
-            "[Unit]\nDescription=wt service for {clone}\n\n[Service]\nType=simple\nExecStart={exec}\nWorkingDirectory={clone}\n{environment}Restart=always\nRestartSec=2\nTimeoutStopSec={timeout}\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n",
+            "[Unit]\nDescription=wt service for {clone}\n\n[Service]\nType=simple\nExecStart={exec}\nWorkingDirectory={clone}\n{environment}Restart=on-failure\nRestartSec=2\nKillMode=process\nTimeoutStopSec={timeout}\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n",
             clone = systemd_specifiers(&self.main_clone.to_string_lossy()),
             timeout = EXIT_TIMEOUT.as_secs(),
         )
@@ -266,9 +284,7 @@ impl Unit {
     pub async fn stop(&self, commands: &impl Commands) -> Result<()> {
         match self.kind {
             ServiceManager::Systemd => self.systemctl(commands, &["stop", &self.name]).await,
-            _ if self.loaded(commands).await? => {
-                self.launchctl(commands, &["bootout", &self.target()]).await
-            }
+            _ if self.loaded(commands).await? => self.bootout(commands).await,
             _ => Ok(()),
         }
     }
@@ -309,15 +325,9 @@ impl Unit {
             }
             _ => {
                 if self.loaded(commands).await? {
-                    self.launchctl(commands, &["bootout", &self.target()])
-                        .await?;
-                }
-                if self.loaded(commands).await? {
-                    bail!(
-                        "launchd still lists {} after bootout; {} was left in place",
-                        self.name,
-                        self.path.display()
-                    );
+                    self.bootout(commands)
+                        .await
+                        .with_context(|| format!("{} was left in place", self.path.display()))?;
                 }
                 Ok(())
             }
@@ -330,6 +340,49 @@ impl Unit {
             self.systemctl(commands, &["daemon-reload"]).await?;
         }
         Ok(())
+    }
+
+    /// Unload the job and wait until launchd has let it go. `bootout`
+    /// returns at once while the job drains (up to `ExitTimeOut`), and
+    /// launchd refuses to bootstrap, and ignores a kickstart of, a job it
+    /// still lists: a restart, reinstall or uninstall that went on at once
+    /// would leave the service stopped or fail.
+    async fn bootout(&self, commands: &impl Commands) -> Result<()> {
+        if let Err(error) = self.launchctl(commands, &["bootout", &self.target()]).await {
+            // Gone between the caller's check and the bootout (exit 3):
+            // unloaded is what was asked.
+            if self.loaded(commands).await? {
+                return Err(error);
+            }
+        }
+        self.wait_unloaded(commands, UNLOAD_POLL).await
+    }
+
+    async fn wait_unloaded(&self, commands: &impl Commands, poll: Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + EXIT_TIMEOUT + UNLOAD_MARGIN;
+        while self.loaded(commands).await? {
+            if tokio::time::Instant::now() >= deadline {
+                bail!(
+                    "launchd still lists {} {}s after bootout",
+                    self.name,
+                    (EXIT_TIMEOUT + UNLOAD_MARGIN).as_secs()
+                );
+            }
+            tokio::time::sleep(poll).await;
+        }
+        Ok(())
+    }
+
+    /// Whether launchd has no GUI session for this user to load the unit
+    /// into (a login over ssh with nobody logged in at the screen). The
+    /// unit loads only into that session, whose privacy context the user's
+    /// own terminal shares, so no manager can start the service then.
+    pub async fn no_gui_session(&self, commands: &impl Commands) -> bool {
+        self.kind == ServiceManager::Launchd
+            && commands
+                .run("launchctl", vec!["print".into(), self.domain()])
+                .await
+                .is_ok_and(|output| !output.ok)
     }
 
     /// Load the job. Another board, or launchd itself at login, may load it
@@ -478,7 +531,7 @@ fn systemd_ownership(text: &str, expected: &Unit) -> Ownership {
         if let Some(value) = line.strip_prefix("ExecStart=") {
             exec = Some(systemd_words(value));
         } else if let Some(value) = line.strip_prefix("Environment=") {
-            for assignment in systemd_words(value) {
+            for assignment in systemd_words_with(value, false) {
                 if let Some((name, value)) = assignment.split_once('=') {
                     environment.insert(name.to_owned(), value.to_owned());
                 }
@@ -563,9 +616,19 @@ fn systemd_specifiers(value: &str) -> String {
     value.replace('%', "%%")
 }
 
-/// One double-quoted word for `ExecStart=` or `Environment=`, where
-/// systemd also expands `$` variables.
+/// One double-quoted word for `ExecStart=`, where systemd also expands
+/// `$` variables.
 fn systemd_quote(value: &str) -> String {
+    quote_systemd(value, true)
+}
+
+/// One double-quoted assignment for `Environment=`, which expands `%`
+/// specifiers but not `$`: a doubled `$` would reach the service as `$$`.
+fn systemd_quote_environment(value: &str) -> String {
+    quote_systemd(value, false)
+}
+
+fn quote_systemd(value: &str, dollars: bool) -> String {
     let mut quoted = String::from("\"");
     for character in value.chars() {
         match character {
@@ -574,7 +637,7 @@ fn systemd_quote(value: &str) -> String {
                 quoted.push(character);
             }
             '%' => quoted.push_str("%%"),
-            '$' => quoted.push_str("$$"),
+            '$' if dollars => quoted.push_str("$$"),
             other => quoted.push(other),
         }
     }
@@ -584,6 +647,12 @@ fn systemd_quote(value: &str) -> String {
 
 /// The words of a line [`systemd_quote`] wrote (and unquoted ones).
 fn systemd_words(line: &str) -> Vec<String> {
+    systemd_words_with(line, true)
+}
+
+/// `dollars`: whether the line doubled `$` (`ExecStart=`, not
+/// `Environment=`).
+fn systemd_words_with(line: &str, dollars: bool) -> Vec<String> {
     let mut words = Vec::new();
     let mut chars = line.chars().peekable();
     loop {
@@ -606,7 +675,12 @@ fn systemd_words(line: &str) -> Vec<String> {
                 word.push(c);
             }
         }
-        words.push(word.replace("%%", "%").replace("$$", "$"));
+        let word = word.replace("%%", "%");
+        words.push(if dollars {
+            word.replace("$$", "$")
+        } else {
+            word
+        });
     }
 }
 
