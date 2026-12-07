@@ -84,6 +84,8 @@ pub struct ServiceIdentity {
     pub manager: ServiceManager,
     /// The install root the service was started from, if any.
     pub install_root: Option<String>,
+    /// [`ControlStatus::environment`].
+    pub environment: Option<String>,
 }
 
 /// Serves terminals: one hub, one board, any number of connections.
@@ -98,6 +100,7 @@ struct Inner {
     frames: BoardFrames,
     hello: ServiceHello,
     install_root: Option<String>,
+    environment: Option<String>,
     /// Set once the service drains: requests and new boards are refused
     /// with its reason, and goodbyes carry it.
     stopping: watch::Sender<Option<GoodbyeReason>>,
@@ -139,6 +142,7 @@ impl TerminalServer {
                     started_at_ms: identity.started_at_ms,
                 },
                 install_root: identity.install_root,
+                environment: identity.environment,
                 stopping,
                 requested,
                 boards,
@@ -213,6 +217,7 @@ impl TerminalServer {
             in_flight: self.in_flight(),
             stopping: *self.inner.stopping.borrow(),
             install_root: self.inner.install_root.clone(),
+            environment: self.inner.environment.clone(),
             ..ControlStatus::of(&self.inner.hello, wt_app_core::build_info::version())
         }
     }

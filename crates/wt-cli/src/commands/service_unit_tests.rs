@@ -1,0 +1,338 @@
+use super::*;
+use std::sync::Mutex;
+
+fn unit(kind: ServiceManager, dir: &Path) -> Unit {
+    let (name, path) = match kind {
+        ServiceManager::Systemd => (
+            "wt-host-0123456789abcdef.service".to_owned(),
+            dir.join("wt-host-0123456789abcdef.service"),
+        ),
+        _ => (
+            "com.wt.host.0123456789abcdef".to_owned(),
+            dir.join("com.wt.host.0123456789abcdef.plist"),
+        ),
+    };
+    Unit {
+        kind,
+        name,
+        path,
+        launcher: PathBuf::from("/home/a/.local/share/wt/bin/wt"),
+        main_clone: PathBuf::from("/home/a/src/repo"),
+        environment: [
+            ("HOME", "/home/a"),
+            ("WT_CONFIG", "/home/a/.config/wt/config.toml"),
+            ("WT_REPO_CONFIG", ""),
+            ("XDG_CONFIG_HOME", "/home/a/.config"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect(),
+        log: PathBuf::from("/home/a/.local/state/wt/service/0123456789abcdef/service.log"),
+        uid: 501,
+    }
+}
+
+#[test]
+fn the_launch_agent_renders_these_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unit(ServiceManager::Launchd, dir.path()).render(),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wt.host.0123456789abcdef</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/home/a/.local/share/wt/bin/wt</string>
+		<string>service</string>
+		<string>run</string>
+		<string>--manager</string>
+		<string>launchd</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/home/a/src/repo</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/home/a</string>
+		<key>WT_CONFIG</key>
+		<string>/home/a/.config/wt/config.toml</string>
+		<key>WT_REPO_CONFIG</key>
+		<string></string>
+		<key>XDG_CONFIG_HOME</key>
+		<string>/home/a/.config</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ExitTimeOut</key>
+	<integer>70</integer>
+	<key>StandardOutPath</key>
+	<string>/home/a/.local/state/wt/service/0123456789abcdef/service.log</string>
+	<key>StandardErrorPath</key>
+	<string>/home/a/.local/state/wt/service/0123456789abcdef/service.log</string>
+</dict>
+</plist>
+"#
+    );
+}
+
+#[test]
+fn the_systemd_unit_renders_these_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unit = unit(ServiceManager::Systemd, dir.path());
+    unit.environment
+        .insert("WT_INSTALL_ROOT".into(), "/opt/wt 100%".into());
+    assert_eq!(
+        unit.render(),
+        r#"[Unit]
+Description=wt service for /home/a/src/repo
+
+[Service]
+Type=simple
+ExecStart="/home/a/.local/share/wt/bin/wt" "service" "run" "--manager" "systemd"
+WorkingDirectory=/home/a/src/repo
+Environment="HOME=/home/a"
+Environment="WT_CONFIG=/home/a/.config/wt/config.toml"
+Environment="WT_INSTALL_ROOT=/opt/wt 100%%"
+Environment="WT_REPO_CONFIG="
+Environment="XDG_CONFIG_HOME=/home/a/.config"
+Restart=always
+RestartSec=2
+TimeoutStopSec=70
+StandardOutput=append:/home/a/.local/state/wt/service/0123456789abcdef/service.log
+StandardError=append:/home/a/.local/state/wt/service/0123456789abcdef/service.log
+
+[Install]
+WantedBy=default.target
+"#
+    );
+}
+
+/// What `plutil -convert json` prints for a plist.
+fn plist_json(unit: &Unit) -> serde_json::Value {
+    serde_json::json!({
+        "Label": unit.name,
+        "ProgramArguments": std::iter::once(unit.launcher.to_string_lossy().into_owned())
+            .chain(unit.arguments().map(str::to_owned)).collect::<Vec<_>>(),
+        "EnvironmentVariables": unit.environment,
+        "StandardOutPath": unit.log,
+    })
+}
+
+#[test]
+fn ownership_is_proven_by_arguments_log_and_selectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = unit(ServiceManager::Launchd, dir.path());
+    assert_eq!(plist_ownership(&plist_json(&ours), &ours), Ownership::Owned);
+    // A moved install is still ours: install rewrites the launcher.
+    let mut moved = plist_json(&ours);
+    moved["ProgramArguments"][0] = "/elsewhere/bin/wt".into();
+    assert_eq!(plist_ownership(&moved, &ours), Ownership::Owned);
+    let foreign = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut plist = plist_json(&ours);
+        edit(&mut plist);
+        plist_ownership(&plist, &ours)
+    };
+    for edit in [
+        &|plist: &mut serde_json::Value| plist["Label"] = "com.wt.host.other".into(),
+        &|plist: &mut serde_json::Value| {
+            plist["ProgramArguments"] = serde_json::json!(["/bin/wt", "events", "serve"])
+        },
+        &|plist: &mut serde_json::Value| plist["StandardOutPath"] = "/elsewhere/service.log".into(),
+        &|plist: &mut serde_json::Value| {
+            plist["EnvironmentVariables"]["WT_CONFIG"] = "/other/config.toml".into()
+        },
+        &|plist: &mut serde_json::Value| {
+            plist["EnvironmentVariables"]["WT_REPO_CONFIG"] = "/other/.wt.toml".into()
+        },
+    ] as [&dyn Fn(&mut serde_json::Value); 5]
+    {
+        assert!(
+            matches!(foreign(edit), Ownership::Foreign(_)),
+            "{:?}",
+            foreign(edit)
+        );
+    }
+    for unreadable in [
+        serde_json::json!({}),
+        serde_json::json!({"Label": ours.name}),
+    ] {
+        assert!(matches!(
+            plist_ownership(&unreadable, &ours),
+            Ownership::Unidentifiable(_)
+        ));
+    }
+    // A unit file reads the same way, through its own quoting.
+    let unit = unit(ServiceManager::Systemd, dir.path());
+    assert_eq!(systemd_ownership(&unit.render(), &unit), Ownership::Owned);
+    let other = unit.render().replace("config.toml", "other.toml");
+    assert!(matches!(
+        systemd_ownership(&other, &unit),
+        Ownership::Foreign(_)
+    ));
+    assert!(matches!(
+        systemd_ownership("[Service]\n", &unit),
+        Ownership::Unidentifiable(_)
+    ));
+}
+
+#[test]
+fn systemd_words_read_back_what_was_quoted() {
+    for value in ["/a b/c", "x\"y\\z", "100% $HOME", ""] {
+        assert_eq!(systemd_words(&systemd_quote(value)), [value]);
+    }
+}
+
+/// launchctl and systemctl as the manager branches see them.
+#[derive(Default)]
+struct Fake {
+    loaded: Mutex<bool>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn loaded(loaded: bool) -> Self {
+        Self {
+            loaded: Mutex::new(loaded),
+            ..Self::default()
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+impl Commands for Fake {
+    async fn run(&self, program: &'static str, args: Vec<String>) -> Result<Output> {
+        let line = format!("{program} {}", args.join(" "));
+        let mut loaded = self.loaded.lock().unwrap();
+        let ok = match args.first().map(String::as_str) {
+            Some("print") => *loaded,
+            Some("bootstrap") => !std::mem::replace(&mut *loaded, true),
+            Some("bootout") => std::mem::replace(&mut *loaded, false),
+            _ => true,
+        };
+        if args.first().map(String::as_str) != Some("print") {
+            self.calls.lock().unwrap().push(line);
+        }
+        Ok(Output {
+            ok,
+            ..Output::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn launchd_branches_load_start_stop_and_restart_through_the_gui_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let unit = unit(ServiceManager::Launchd, dir.path());
+    let plist = unit.path.to_string_lossy().into_owned();
+    let target = "gui/501/com.wt.host.0123456789abcdef";
+    // Not loaded (stopped until the next login): start and restart load it.
+    let fake = Fake::loaded(false);
+    unit.start(&fake).await.unwrap();
+    assert_eq!(
+        fake.calls(),
+        [format!("launchctl bootstrap gui/501 {plist}")]
+    );
+    unit.start(&fake).await.unwrap();
+    assert_eq!(fake.calls(), [format!("launchctl kickstart {target}")]);
+    unit.restart(&fake).await.unwrap();
+    assert_eq!(fake.calls(), [format!("launchctl kickstart -k {target}")]);
+    unit.stop(&fake).await.unwrap();
+    assert_eq!(fake.calls(), [format!("launchctl bootout {target}")]);
+    // Stopping what is not loaded does nothing; restarting loads it.
+    unit.stop(&fake).await.unwrap();
+    assert!(fake.calls().is_empty());
+    unit.restart(&fake).await.unwrap();
+    assert_eq!(
+        fake.calls(),
+        [format!("launchctl bootstrap gui/501 {plist}")]
+    );
+    unit.unload(&fake).await.unwrap();
+    assert_eq!(fake.calls(), [format!("launchctl bootout {target}")]);
+    unit.load(&fake).await.unwrap();
+    assert_eq!(
+        fake.calls(),
+        [format!("launchctl bootstrap gui/501 {plist}")]
+    );
+}
+
+#[tokio::test]
+async fn systemd_branches_use_the_user_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let unit = unit(ServiceManager::Systemd, dir.path());
+    let fake = Fake::default();
+    let name = "wt-host-0123456789abcdef.service";
+    unit.load(&fake).await.unwrap();
+    assert_eq!(
+        fake.calls(),
+        [
+            "systemctl --user daemon-reload".to_owned(),
+            format!("systemctl --user enable --now {name}")
+        ]
+    );
+    unit.start(&fake).await.unwrap();
+    unit.stop(&fake).await.unwrap();
+    unit.restart(&fake).await.unwrap();
+    unit.unload(&fake).await.unwrap();
+    unit.forget(&fake).await.unwrap();
+    assert_eq!(
+        fake.calls(),
+        [
+            format!("systemctl --user start {name}"),
+            format!("systemctl --user stop {name}"),
+            format!("systemctl --user restart {name}"),
+            format!("systemctl --user disable --now {name}"),
+            "systemctl --user daemon-reload".to_owned(),
+        ]
+    );
+}
+
+/// A failed manager command is an error naming it, never a silent success.
+#[tokio::test]
+async fn a_failed_manager_command_is_reported() {
+    struct Failing;
+    impl Commands for Failing {
+        async fn run(&self, _: &'static str, _: Vec<String>) -> Result<Output> {
+            Ok(Output {
+                ok: false,
+                stderr: "Bootstrap failed: 5: Input/output error".into(),
+                ..Output::default()
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let error = unit(ServiceManager::Launchd, dir.path())
+        .start(&Failing)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("launchctl bootstrap"), "{error}");
+    assert!(error.to_string().contains("Input/output error"), "{error}");
+}
+
+/// The rendered plist is one plutil reads, and it proves itself ours.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn plutil_reads_the_rendered_plist_as_owned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unit = unit(ServiceManager::Launchd, dir.path());
+    unit.environment
+        .insert("WT_INSTALL_ROOT".into(), "/opt/a&b <c>".into());
+    std::fs::write(&unit.path, unit.render()).unwrap();
+    assert_eq!(unit.ownership(&Processes::new()).await, Ownership::Owned);
+    std::fs::write(&unit.path, "not a plist").unwrap();
+    assert!(matches!(
+        unit.ownership(&Processes::new()).await,
+        Ownership::Unidentifiable(_)
+    ));
+}

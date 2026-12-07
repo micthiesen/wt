@@ -258,6 +258,10 @@ pub struct ControlStatus {
     /// installed build. Absent for a development binary, which restarts as
     /// itself.
     pub install_root: Option<String>,
+    /// Where the service's environment came from: inherited from whoever
+    /// spawned it, the login shell (a service manager started it), or a
+    /// minimal one when reading the login shell failed, with why.
+    pub environment: Option<String>,
 }
 
 impl ControlStatus {

@@ -524,6 +524,13 @@ fn board_select() -> Option<String> {
 }
 
 fn run(mut cli: Cli) -> Result<i32> {
+    if let Some(Command::Service(commands::service::ServiceArgs {
+        command: commands::service::ServiceCommand::Run { manager: Some(_) },
+    })) = &cli.command
+    {
+        // SAFETY: the worker runtime below starts the first other thread.
+        unsafe { commands::service_env::adopt_login_environment() };
+    }
     // SAFETY: the worker runtime below starts the first other thread.
     let options = unsafe { startup_options() };
     let boot = if matches!(
@@ -713,8 +720,19 @@ async fn run_application(
     }
     if let Some(Command::Service(args)) = &cli.command {
         return match &args.command {
-            commands::service::ServiceCommand::Run => {
-                commands::service::run(options, config, scope, token, scope_drained).await
+            commands::service::ServiceCommand::Run { manager } => {
+                commands::service::run(
+                    options,
+                    config,
+                    manager.map_or(
+                        wt_app_core::terminal_protocol::ServiceManager::None,
+                        Into::into,
+                    ),
+                    scope,
+                    token,
+                    scope_drained,
+                )
+                .await
             }
             other => commands::service::command(&options, &config, other).await,
         };

@@ -1161,8 +1161,22 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
   `Goodbye` with the reason and the process exits 0.
 - Reconnect (`service_lifecycle::Reconnect`): backoff from 100 ms doubling to
   2 s; after a crash the board starts the service again (at most once per
-  10 s), after `Goodbye { Restart }` only once nothing answered for 10 s,
-  after `Goodbye { Shutdown }` never.
+  10 s), after `Goodbye { Restart }` only once nothing answered for 20 s
+  (`RESTART_GRACE`, past the launcher's boot probe), after
+  `Goodbye { Shutdown }` never.
+- Manager (`wt_cli::commands::service_unit`): with a login unit installed
+  (`wt service install`, a launchd agent or systemd user unit running the
+  stable launcher with `--manager`), "start the service" means asking the
+  manager (`Unit::start`), never spawning, for starting boards, the
+  reconnect starter and the CLI; `wt service stop`/`restart` go through it
+  too. The manager's SIGTERM is a stop. The manager runs through the
+  `service_unit::Commands` trait, so the branches are tested with a fake.
+  Before the runtime starts, a `--manager` service adopts its login shell's
+  environment (`service_env::adopt_login_environment`, bounded, falling back
+  to a minimal one); the outcome is `ControlStatus::environment`. Its boards
+  start wt's tmux server when none answers
+  (`service_lifecycle::board_starts_tmux`, run from
+  `Lifecycle::connected`), so sessions carry the terminal's context.
 - Lifetime: `keep_running = false` exits after 30 s with no board and
   nothing in flight (`TerminalHub::in_flight`); every 30 s the service checks
   that the socket path is still the socket it bound (device and inode) and

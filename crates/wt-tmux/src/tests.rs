@@ -1284,6 +1284,45 @@ async fn missing_current_target_requires_inventory_and_keeps_exact_identity() {
     }
 }
 
+/// A board starts the private server with no session: it loads the
+/// configuration file a first session would and outlives having none.
+#[tokio::test]
+async fn an_empty_server_starts_with_its_config_and_stays() {
+    if std::process::Command::new("tmux")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("tmux.conf");
+    std::fs::write(&config, "set -s @wt-probe loaded\n").unwrap();
+    let client = TmuxClient::new(
+        ProcessRunner::default(),
+        TmuxServer::at(temp.path().join("tmux.sock")).with_config_file(config),
+    );
+    let cancel = CancellationToken::new();
+    assert!(!client.server_answers(&cancel).await);
+    let result = async {
+        client.start_empty_server(&cancel).await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(client.server_answers(&cancel).await, "the server left");
+        assert!(client.list_sessions(&cancel).await?.is_empty());
+        assert_eq!(
+            client
+                .get_option(&crate::OptionScope::Server, "@wt-probe", &cancel)
+                .await?
+                .as_deref(),
+            Some("loaded")
+        );
+        Ok::<(), crate::TmuxError>(())
+    }
+    .await;
+    client.kill_server(&cancel).await.unwrap();
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn exact_session_probes_and_removal_work_on_a_live_empty_server() {
     if std::process::Command::new("tmux")

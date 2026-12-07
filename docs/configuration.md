@@ -1166,7 +1166,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | key | required | default | meaning |
 |---|---|---|---|
 | `enabled` | no | `false` | Boards connect to this repository's wt service, starting it when none runs, instead of running the engine in their own process. `WT_SERVICE=on` or `off` decides for one run; another value is ignored with a warning. See [cli.md](cli.md#wt-service-sub). |
-| `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. |
+| `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. A service run by a login unit (`wt service install`) keeps running whatever this says, since its manager would start it again. |
 
 Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.
 

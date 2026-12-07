@@ -69,6 +69,7 @@ impl Service {
                 keep_running: true,
                 manager: ServiceManager::None,
                 install_root: None,
+                environment: None,
             },
         );
         let dir = private_tempdir();
@@ -1008,6 +1009,7 @@ async fn reconnecting_board(
         config: "fingerprint".into(),
         target: Arc::new(|| wt_app_core::service_lifecycle::Target::Development),
         starter,
+        connected: None,
     };
     (
         crate::terminal_client::attach(scope, link.unwrap(), Some(lifecycle)),

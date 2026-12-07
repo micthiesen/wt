@@ -29,6 +29,8 @@ pub mod restack;
 pub mod rollback;
 pub mod section;
 pub mod service;
+pub(crate) mod service_env;
+pub(crate) mod service_unit;
 pub mod skills;
 pub mod status;
 pub mod title;

@@ -104,7 +104,13 @@ pub struct Lifecycle {
     pub config: String,
     pub target: Arc<dyn Fn() -> Target + Send + Sync>,
     pub starter: Arc<dyn ServiceStarter>,
+    /// Told of each service the board reconnects to. It must return at
+    /// once: it runs on the connection's task.
+    pub connected: Option<OnConnected>,
 }
+
+/// [`Lifecycle::connected`].
+pub type OnConnected = Arc<dyn Fn(&ServiceHello) + Send + Sync>;
 
 /// Starts the service for a board that lost it, unless a process already
 /// holds the service's lock. Returns once the process is spawned; the
@@ -177,6 +183,9 @@ pub fn attach(scope: &TaskScope, link: Link, lifecycle: Option<Lifecycle>) -> Co
                         "reconnected to the wt service"
                     );
                     session.clock.set(next.service.clock_epoch);
+                    if let Some(connected) = &lifecycle.connected {
+                        connected(&next.service);
+                    }
                     link = next;
                 }
                 None => return,

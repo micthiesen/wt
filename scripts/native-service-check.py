@@ -153,6 +153,135 @@ def wait(predicate, timeout, what):
     raise AssertionError(f"timed out: {what}")
 
 
+FAKE_LAUNCHCTL = r'''
+import json, os, plistlib, pwd, signal, subprocess, sys, time
+from pathlib import Path
+
+STATE = Path(__STATE__)
+
+
+def record(label):
+    return STATE / f"{label}.json"
+
+
+def loaded(label):
+    path = record(label)
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text())
+    try:
+        os.kill(data["supervisor"], 0)
+    except OSError:
+        path.unlink()
+        return None
+    return data
+
+
+def child_pid(label):
+    try:
+        return int((STATE / f"{label}.pid").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def wait(predicate, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def supervise(label, plist_path):
+    """launchd's part: run the job, start it again whenever it exits
+    (KeepAlive), stop it on SIGTERM (bootout), restart it on SIGHUP
+    (kickstart -k)."""
+    with open(plist_path, "rb") as handle:
+        plist = plistlib.load(handle)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    flags = {"stop": False, "restart": False}
+    signal.signal(signal.SIGTERM, lambda *_: flags.update(stop=True))
+    signal.signal(signal.SIGHUP, lambda *_: flags.update(restart=True))
+    while not flags["stop"]:
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "USER": user, "LOGNAME": user,
+               "SHELL": (STATE / "shell").read_text().strip(), "TMPDIR": str(STATE / "tmp"),
+               "SSH_AUTH_SOCK": str(STATE / "agent.sock"), "XPC_SERVICE_NAME": label,
+               **plist.get("EnvironmentVariables", {})}
+        (STATE / "tmp").mkdir(exist_ok=True)
+        log = open(plist["StandardOutPath"], "ab")
+        child = subprocess.Popen(plist["ProgramArguments"], env=env, cwd=plist["WorkingDirectory"],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        log.close()
+        (STATE / f"{label}.pid").write_text(str(child.pid))
+        while child.poll() is None and not flags["stop"] and not flags["restart"]:
+            time.sleep(0.05)
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(plist.get("ExitTimeOut", 20))
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        elif not flags["stop"] and not flags["restart"]:
+            time.sleep(1)
+        flags["restart"] = False
+    (STATE / f"{label}.pid").unlink(missing_ok=True)
+
+
+def main(argv):
+    if argv[0] == "__supervise":
+        return supervise(argv[1], argv[2])
+    with open(STATE / "calls.log", "a") as calls:
+        calls.write(" ".join(argv) + "\n")
+    command, rest = argv[0], argv[1:]
+    if command == "print":
+        label = rest[0].rsplit("/", 1)[1]
+        if loaded(label) is None:
+            print(f"Could not find service \"{label}\" in domain", file=sys.stderr)
+            return 113
+        print(f"{rest[0]} = {{ state = running; pid = {child_pid(label)} }}")
+        return 0
+    if command == "bootstrap":
+        plist_path = rest[1]
+        with open(plist_path, "rb") as handle:
+            plist = plistlib.load(handle)
+        label = plist["Label"]
+        assert plist.get("LimitLoadToSessionType") == "Aqua" and rest[0].startswith("gui/"), plist
+        if loaded(label) is not None:
+            print("Bootstrap failed: 5: Input/output error", file=sys.stderr)
+            return 5
+        (STATE / f"{label}.pid").unlink(missing_ok=True)
+        supervisor = subprocess.Popen([sys.executable, __file__, "__supervise", label, plist_path],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+        record(label).write_text(json.dumps({"plist": plist_path, "supervisor": supervisor.pid}))
+        wait(lambda: child_pid(label) is not None, 5)
+        return 0
+    if command in ("bootout", "kickstart"):
+        kill = "-k" in rest
+        label = [arg for arg in rest if not arg.startswith("-")][0].rsplit("/", 1)[1]
+        data = loaded(label)
+        if data is None:
+            print(f"Could not find service \"{label}\" in domain", file=sys.stderr)
+            return 113
+        if command == "bootout":
+            os.kill(data["supervisor"], signal.SIGTERM)
+            wait(lambda: loaded(label) is None, 75)
+            return 0
+        if kill:
+            before = child_pid(label)
+            os.kill(data["supervisor"], signal.SIGHUP)
+            wait(lambda: child_pid(label) not in (None, before), 75)
+        return 0
+    print(f"fake launchctl: unsupported {argv}", file=sys.stderr)
+    return 64
+
+
+sys.exit(main(sys.argv[1:]) or 0)
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -200,7 +329,8 @@ def main():
         clone = clone or main_clone
         listed = subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout
         pids = [int(line.split(None, 1)[0]) for line in listed.splitlines()
-                if len(line.split(None, 1)) == 2 and line.split(None, 1)[1].endswith(" service run")
+                if len(line.split(None, 1)) == 2
+                and re.search(r" service run( --manager \w+)?$", line.split(None, 1)[1])
                 and str(root) in line.split(None, 1)[1] or line.split(None, 1)[1:] == [f"{binary} service run"]]
         mine = []
         for pid in pids:
@@ -501,13 +631,145 @@ def main():
         wait(lambda: deliver(base, ping, secret) == 200, 15, "the listener came back after the restart")
         assert "no legacy GitHub events launch agent" in wt("events", "install").stdout
         wt("service", "stop")
+        # 15. A login unit (macOS: a launchd agent, here a fake launchctl
+        # that supervises the job as launchd would). Install replaces a
+        # service a board started; boards and the CLI then go through the
+        # manager and never spawn one; the service reads the login shell's
+        # environment, falling back to a minimal one when the shell hangs.
+        if sys.platform == "darwin":
+            launchd = root / "launchd"
+            launchd.mkdir()
+            fake = root / "fixture-bin" / "launchctl"
+            fake.write_text(f"#!{sys.executable}\n"
+                            + FAKE_LAUNCHCTL.replace("__STATE__", repr(str(launchd))))
+            fake.chmod(0o755)
+            login_path = root / "login-path"
+            login_path.mkdir()
+            exported = {name: env[name] for name in ("WT_TMUX_SOCKET", "TMUX_TMPDIR", "WT_UPDATE", "WT_SKILLS",
+                                                     "WT_GITHUB", "WT_AUTOMATIONS", "WT_SERVICE", "LANG")}
+            exported["PATH"] = os.pathsep.join([str(login_path), env["PATH"]])
+            login_shell = root / "login-shell"
+            login_shell.write_text(
+                "#!/bin/sh\necho 'fixture rc: welcome'\necho 'fixture rc: stderr noise' >&2\n"
+                + "".join(f"export {name}='{value}'\n" for name, value in exported.items())
+                + "export TERM=xterm-login TMUX=/tmp/not-wt,1,1 SHLVL=7 FIXTURE_LOGIN=yes\n"
+                + 'while [ "$#" -gt 0 ]; do [ "$1" = -c ] && { shift; exec /bin/sh -c "$1"; }; shift; done\n')
+            login_shell.chmod(0o755)
+            hanging_shell = root / "hanging-shell"
+            hanging_shell.write_text("#!/bin/sh\necho 'fixture rc: thinking'\nexec sleep 6007\n")
+            hanging_shell.chmod(0o755)
+            (launchd / "shell").write_text(str(login_shell))
+
+            def calls():
+                path = launchd / "calls.log"
+                return path.read_text().splitlines() if path.exists() else []
+
+            def managed_pid():
+                path = next(launchd.glob("*.pid"), None)
+                return int(path.read_text()) if path else None
+
+            def service_log():
+                return (service_dir() / "service.log").read_text(errors="replace")
+
+            wt("service", "start")
+            spawned = one_service()
+            began = time.monotonic()
+            said = wt("service", "install").stdout
+            result["install_ms"] = round((time.monotonic() - began) * 1000)
+            plists = list((home / "Library/LaunchAgents").glob("com.wt.host.*.plist"))
+            assert len(plists) == 1, plists
+            plist = plists[0]
+            assert plist.stem == "com.wt.host." + service_dir().name, plist
+            result["plist"] = plist.read_text()
+            assert "starts the wt service at login" in said, said
+            assert spawned not in service_pids(), "install left the spawned service running"
+            run_by_launchd = one_service()
+            assert run_by_launchd == managed_pid(), (run_by_launchd, managed_pid())
+            assert "--manager launchd" in runs(run_by_launchd)
+            s = status()
+            assert s["manager"] == "launchd" and s["unit"] == str(plist), s
+            assert s["environment"] == "login shell", s
+            assert f"PATH={login_path}" in service_log(), service_log()[-800:]
+            assert "already current" not in said
+            assert "installed and current" in wt("service", "install").stdout
+            bootstraps = sum(1 for call in calls() if call.startswith("bootstrap"))
+            assert "starts the wt service at login" in wt("service", "install", "--force").stdout
+            assert sum(1 for call in calls() if call.startswith("bootstrap")) == bootstraps + 1, calls()
+            # A board connects to it; after a crash launchd starts it again
+            # and the board reconnects, starting nothing itself.
+            # With no tmux server running, the board starts wt's own, so its
+            # sessions take the terminal's context rather than the service's.
+            tmux = ["tmux", "-L", env["WT_TMUX_SOCKET"]]
+            subprocess.run([*tmux, "kill-server"], env=env, capture_output=True)
+            m = board("m")
+            m.settled()
+            attached(1)
+            wait(lambda: subprocess.run([*tmux, "show-options", "-gv", "exit-empty"], env=env, capture_output=True,
+                                        text=True).stdout.strip() == "off", 10,
+                 "the board started wt's tmux server for the managed service")
+            crashed = one_service()
+            os.kill(crashed, signal.SIGKILL)
+            wait(lambda: managed_pid() not in (None, crashed), 20, "launchd restarted the crashed service")
+            attached(1)
+            assert one_service() == managed_pid()
+            title_lands(m, "Managed")
+            # stop goes through the manager and stays stopped.
+            said = wt("service", "stop").stdout
+            assert "until the next login" in said, said
+            assert any(call.startswith("bootout") for call in calls())
+            m.wait_for(lambda text: b"wt service start" in text, 10, "the board never said the service was stopped")
+            time.sleep(1.5)
+            assert service_pids() == [], "something started the stopped managed service"
+            # start, then restart, go through the manager too.
+            wt("service", "start")
+            attached(1)
+            assert one_service() == managed_pid()
+            before = one_service()
+            said = wt("service", "restart").stdout
+            assert "restarted by launchd" in said, said
+            assert any(call.startswith("kickstart -k") for call in calls())
+            assert one_service() == managed_pid() != before
+            attached(1)
+            assert m.quit() == 0
+            # A starting board asks launchd instead of spawning.
+            wt("service", "stop")
+            asked = len(calls())
+            n = board("n")
+            n.settled()
+            assert any(call.startswith("bootstrap") for call in calls()[asked:]), calls()[asked:]
+            assert one_service() == managed_pid()
+            assert n.quit() == 0
+            # A login shell that hangs: the service starts with a minimal
+            # environment, with the launcher's directory on PATH, and serves.
+            (launchd / "shell").write_text(str(hanging_shell))
+            began = time.monotonic()
+            wt("service", "restart")
+            result["hanging_shell_restart_ms"] = round((time.monotonic() - began) * 1000)
+            s = status()
+            assert s["answering"] and s["environment"].startswith("minimal (capture failed"), s
+            result["minimal_environment"] = s["environment"]
+            assert f"PATH={install / 'bin'}:" in service_log(), service_log()[-800:]
+            assert not [pid for pid in subprocess.run(["pgrep", "-f", "sleep 6007"], capture_output=True,
+                                                     text=True).stdout.split()], "the hanging shell was left running"
+            (launchd / "shell").write_text(str(login_shell))
+            # uninstall: unloaded, removed, stopped; the next start spawns.
+            said = wt("service", "uninstall").stdout
+            assert "the wt service stopped" in said and "wt service start" in said, said
+            assert not plist.exists() and service_pids() == []
+            assert not list(launchd.glob("*.json")), "launchd still lists the unit"
+            wt("service", "start")
+            assert status()["manager"] == "none" and managed_pid() is None
+            wt("service", "stop")
         result.update(
             ok=True,
             runtime_s=round(time.monotonic() - started, 1),
             covered=["auto-start", "shared", "keep_running", "restart+reconnect", "kill -9 restart",
                      "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
                      "state dir self-check", "hung lock holder", "in-process board holds the lock",
-                     "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service"],
+                     "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service",
+                     *(["launchd install", "manager start/stop/restart", "manager crash restart",
+                        "board asks the manager", "login-shell environment", "hanging shell falls back",
+                        "uninstall"] if sys.platform == "darwin" else [])],
         )
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
@@ -518,6 +780,14 @@ def main():
         for helper in helpers:
             helper.kill()
             helper.wait()
+        # The fake launchd's supervisors first, or they start the service
+        # again.
+        for record in (root / "launchd").glob("*.json"):
+            try:
+                os.kill(json.loads(record.read_text())["supervisor"], signal.SIGTERM)
+            except (OSError, ValueError, KeyError):
+                pass
+        wait(lambda: not list((root / "launchd").glob("*.pid")), 80, "fake launchd supervisors stopped")
         for pid in service_pids():
             os.kill(pid, signal.SIGTERM)
         wait(lambda: not service_pids(), 20, "fixture services stopped")

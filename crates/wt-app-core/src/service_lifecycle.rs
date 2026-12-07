@@ -264,6 +264,23 @@ pub fn reconcile(
     }
 }
 
+/// Whether a board starts wt's private tmux server itself. Only for a
+/// service a manager started: that service runs outside the user's
+/// terminal (on macOS, as its own identity to the privacy controls), and a
+/// tmux server it started would give every session its context. A board
+/// runs in the terminal, so a server it starts carries the terminal's. A
+/// spawned service already has the board's context.
+pub fn board_starts_tmux(manager: ServiceManager, server_answers: bool) -> bool {
+    manager != ServiceManager::None && !server_answers
+}
+
+/// Whether the service leaves once idle. A manager would start it straight
+/// back (launchd's `KeepAlive`, systemd's `Restart=always`), so a managed
+/// service keeps running whatever `keep_running` says.
+pub fn keeps_running(keep_running: bool, manager: ServiceManager) -> bool {
+    keep_running || manager != ServiceManager::None
+}
+
 /// How long a service with `keep_running = false` stays up with no board.
 pub const LINGER: Duration = Duration::from_secs(30);
 

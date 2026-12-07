@@ -27,6 +27,20 @@ use wt_platform::process::{CommandSpec, ProcessError, ProcessOutput, ProcessRunn
 const FORMAT_SEPARATOR: char = ':';
 static BUFFER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PALETTE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Called the first time this process creates a session on a socket where
+/// no server runs, so the server is this process's: see
+/// [`on_first_cold_start`].
+static COLD_START: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+static COLD_START_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run `hook` once, the first time a session this process creates starts
+/// the private server (no server answered on its socket). The server's
+/// environment and, on macOS, its privacy identity are then this process's.
+/// Each creation probes the server first, so only a process that needs to
+/// know sets a hook.
+pub fn on_first_cold_start(hook: impl Fn() + Send + Sync + 'static) {
+    let _ = COLD_START.set(Box::new(hook));
+}
 
 /// Session environment variable naming a POSIX shell file that each new
 /// session command sources before it starts, for values that must stay out
@@ -514,6 +528,46 @@ impl TmuxClient {
 
     /// Returns an empty list only when the server is definitely absent.
     /// Permission, spawn, and malformed-output failures remain errors.
+    /// Whether a server answers on this socket. Only tmux saying that no
+    /// server runs counts as absent; anything unclear counts as present.
+    pub async fn server_answers(&self, cancellation: &CancellationToken) -> bool {
+        match self
+            .run_os(
+                "list-sessions",
+                ["list-sessions".into()],
+                None,
+                None,
+                cancellation,
+            )
+            .await
+        {
+            Ok(output) => {
+                output.status.success() || !tmux_server_definitely_absent(&output.stderr_text())
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Start the server with no session, loading the configuration file
+    /// as a first session's cold start would, and keep it running with
+    /// none (`exit-empty off`). On a server that already runs this only
+    /// sets `exit-empty`.
+    pub async fn start_empty_server(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<(), TmuxError> {
+        let result = self
+            .run_os(
+                "start-server",
+                ["start-server", ";", "set-option", "-g", "exit-empty", "off"].map(OsString::from),
+                None,
+                None,
+                cancellation,
+            )
+            .await?;
+        checked("start-server", result).map(|_| ())
+    }
+
     pub async fn list_sessions(
         &self,
         cancellation: &CancellationToken,
@@ -753,6 +807,13 @@ exit "$wt_terminal_status""#;
         options: &[(&str, &str)],
         cancellation: &CancellationToken,
     ) -> Result<(), TmuxError> {
+        if let Some(hook) = COLD_START.get()
+            && !COLD_START_SEEN.load(Ordering::Relaxed)
+            && !self.server_answers(cancellation).await
+            && !COLD_START_SEEN.swap(true, Ordering::Relaxed)
+        {
+            hook();
+        }
         let args = self.create_session_args(session);
         let prefix_len = self.prefix_args().len();
         // tmux's client command frame is bounded. Managed PATH and other

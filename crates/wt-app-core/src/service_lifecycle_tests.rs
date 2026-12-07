@@ -106,6 +106,29 @@ fn a_crash_starts_the_service_at_once_and_then_rests() {
     );
 }
 
+#[test]
+fn only_a_board_of_a_managed_service_starts_the_tmux_server() {
+    use ServiceManager::{Launchd, None as Unmanaged, Systemd};
+    #[rustfmt::skip]
+    let rows = [
+        (Unmanaged, false, false),
+        (Unmanaged, true, false),
+        (Launchd, false, true),
+        (Launchd, true, false),
+        (Systemd, false, true),
+        (Systemd, true, false),
+    ];
+    for (manager, answers, starts) in rows {
+        assert_eq!(
+            board_starts_tmux(manager, answers),
+            starts,
+            "{manager:?} {answers}"
+        );
+    }
+    assert!(keeps_running(false, Launchd));
+    assert!(!keeps_running(false, Unmanaged));
+}
+
 /// After a restart goodbye the board waits for whoever asked, and starts
 /// the service itself only once nothing answered for 20 s: longer than the
 /// launcher's 15 s boot probe of a freshly installed successor.

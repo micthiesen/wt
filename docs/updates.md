@@ -118,6 +118,34 @@ honor a declined build, and a failed check shows nothing. `WT_UPDATE=off` and
 remote workers (`[instance] role = "worker"`) disable it; a source build run
 outside a native install shows nothing.
 
+## The wt service at login
+
+`keep_running` keeps a service a board spawned up after its boards quit,
+but that service ends at logout, reboot or a crash and comes back only when
+a board starts, carrying the environment of whichever terminal spawned it.
+`wt service install` adds a launchd agent (macOS) or systemd user unit
+(Linux) that starts the service at login with no board, so watches, wakes,
+automations and the GitHub events listener run after a reboot; restarts it
+after a crash; gives it the login shell's environment; and runs the
+install's stable launcher, so updates move it as they move a spawned
+service (`wt service reconcile` restarts it in place, in the manager's
+process). See [cli.md](cli.md#login-unit) for the unit and its rules.
+
+On macOS a service launchd starts is its own responsible process to the
+privacy controls (TCC): access to protected folders (Desktop, Documents,
+Downloads, iCloud Drive, removable volumes) and Automation (such as the
+AppleScript dev cleanup sends to a browser) is asked for and granted to the
+wt binary, not to the terminal. Releases are ad-hoc signed by the linker
+(`codesign -dv` shows `flags=0x20002(adhoc,linker-signed)`, no Team ID,
+and an identifier with a per-build hash); the release workflow neither
+signs with a certificate nor notarizes. macOS identifies such code by its
+hash, so a grant does not survive an update, and a prompt from a process
+with no window may never be seen. Keep repositories a managed service
+serves outside protected folders, or leave the service spawned by boards.
+Agent sessions are not affected when a board started wt's tmux server
+(boards of a managed service do so when none runs): they take the
+terminal's context.
+
 ## Contributor validation and release gate
 
 The complete native end-to-end suite has one entry point shared with the Linux

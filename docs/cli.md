@@ -786,13 +786,17 @@ attention feed, naming `wt service stop`.
 
 - `wt service status [--json]`: running or not, pid, version and build,
   start time,
-  uptime, `keep_running`, manager, attached boards, requests in flight,
+  uptime, `keep_running`, manager, environment (`login shell`,
+  `minimal (capture failed: <why>)` or `inherited from whoever started
+  it`), the installed login unit, attached boards, requests in flight,
   whether its configuration fingerprint matches this invocation's, and the
   socket and log paths. It asks the service over its socket; when nothing
   answers it reads `state.json` and probes the lock, and says which
   (`source` is `socket` or `state file` in `--json`).
 - `wt service start`: start it in the background unless it runs, and
-  return once it answers. A service that is stopping is waited for first.
+  return once it answers. With a login unit installed its manager starts
+  it (`launchctl kickstart`, or `bootstrap` when it was stopped;
+  `systemctl --user start`). A service that is stopping is waited for first.
   A lock holder that does not answer (a hung service, or a board running
   in-process) is named, and nothing is started.
 - `wt service stop`: ask it to stop, then wait (up to a minute) for its lock
@@ -803,14 +807,25 @@ attention feed, naming `wt service stop`.
   draining wins: the service drains and exits instead of running again,
   and a later restart request is answered with that stop. A service that holds the lock but does not
   answer is sent SIGTERM, but only once its pid is proven: the lock is held
-  and that process began no later than the start time it recorded.
+  and that process began no later than the start time it recorded. With a
+  login unit installed the manager stops it (`launchctl bootout`,
+  `systemctl --user stop`), since a service stopped any other way would be
+  started straight back; it stays stopped until the next login, `wt service
+  start`, or a board that starts.
 - `wt service restart`: stop it the same way and start it again from this
   shell, so the new service takes this shell's environment; attached boards
-  reconnect to the new one.
+  reconnect to the new one. With a login unit installed the manager
+  restarts it (`launchctl kickstart -k`, `systemctl --user restart`) and
+  it reads the login shell's environment again.
+- `wt service install [--force]`: start this repository's service at login
+  and after a crash (below). A current unit is left alone unless `--force`.
+- `wt service uninstall`: stop the service and remove the unit; `wt` or
+  `wt service start` starts it again, spawned as without a unit.
 - `wt service logs [-n N]`: the last lines of `service.log`, the spawned
   service's own output (the engine logs to the app log as always).
-- `wt service run`: run it in the foreground until SIGTERM, Ctrl+C or
-  `wt service stop`.
+- `wt service run [--manager launchd|systemd]`: run it in the foreground
+  until SIGTERM, Ctrl+C or `wt service stop`. A login unit passes
+  `--manager`.
 - `wt service reconcile` (hidden): what a newly installed build runs after
   an install; restarts in place each service of this install on another
   build and retires the legacy GitHub events launch agent (see
@@ -879,9 +894,73 @@ One service per repository: it holds a lock in
 life, binds `terminal.sock` there (mode 0600; under `/tmp/wt-<uid>/` when
 that path would not fit a socket address), and writes `state.json` (pid,
 build, version, start time, configuration fingerprint, `keep_running`,
-manager), removed on exit. Boards and the `wt service` commands trust the
-socket only when its directory is private to this user and the peer runs as
-this user. Nothing installs the service at login yet.
+manager, environment), removed on exit. Boards and the `wt service`
+commands trust the socket only when its directory is private to this user
+and the peer runs as this user.
+
+#### Login unit
+
+`wt service install` writes a unit that runs the install's stable launcher
+(`<install root>/bin/wt service run --manager <kind>`), never a development
+binary or a `versions/` path, so the service follows updates; it refuses
+when no install exists. The unit is named by the service directory's digest:
+
+- macOS: `~/Library/LaunchAgents/com.wt.host.<digest>.plist`, loaded with
+  `launchctl bootstrap gui/<uid>`: `RunAtLoad` and `KeepAlive` true,
+  `ProcessType` Interactive, `LimitLoadToSessionType` Aqua, `ExitTimeOut`
+  70 s (the drain's minute plus margin), the main clone as working
+  directory, stdout and stderr to `service.log`, and `EnvironmentVariables`
+  holding `HOME`, the pinned `XDG_CONFIG_HOME`, `WT_CONFIG` and
+  `WT_REPO_CONFIG`, and `WT_INSTALL_ROOT` when the install is not the
+  default one.
+- Linux: `~/.config/systemd/user/wt-host-<digest>.service` (under
+  `$XDG_CONFIG_HOME` when set), `Restart=always`, `RestartSec=2`,
+  `TimeoutStopSec=70`, output appended to `service.log`, the same
+  environment, `WantedBy=default.target`; installed with `systemctl --user
+  daemon-reload` and `enable --now`.
+
+Install and uninstall hold a per-user lock (`~/.cache/wt/service-units`).
+An existing unit file is rewritten or removed only when it provably runs
+this repository's service: its label or name, the launcher arguments, the
+log path and the pinned `WT_CONFIG`/`WT_REPO_CONFIG` must match. A unit of
+another configuration, or one that cannot be read, is named and left
+alone. A changed unit is unloaded, rewritten atomically and loaded again;
+a service a board spawned is stopped first, so the manager's takes the lock.
+Install returns once the service answers.
+
+While a unit is installed nothing spawns the service: a starting board asks
+the manager to start it (at most every 5 seconds) and waits 15 seconds,
+then exits naming the manager, `service.log` and `WT_SERVICE=off` rather
+than running in-process; a reconnecting board after a crash asks the
+manager too. A manager's SIGTERM is a stop: boards show the stop notice
+and reconnect when the manager starts it again. A restart in place still
+execs the launcher in the same process, which the manager keeps as its job.
+A development board that finds the managed service on another build
+refuses to replace it, naming its build, the manager and `WT_SERVICE=off`.
+A managed service ignores `keep_running = false`, since its manager would
+start it straight back.
+
+A service started with `--manager` reads the login shell's environment
+before it starts any thread: from a clean base (`HOME`, `USER`, `LOGNAME`,
+`SHELL`, a system `PATH`, `TERM=dumb`) it runs `$SHELL -l -i -c` (the
+account's shell when `SHELL` is unset) printing the environment
+NUL-separated between markers, so rc output does not confuse it, and gives
+it 5 seconds. It keeps the manager's `SSH_AUTH_SOCK`, `TMPDIR`, `XPC_*` and
+the unit's pinned selectors, and never imports `TERM*`, `TMUX` and other
+`TMUX*` but `TMUX_TMPDIR` (which places wt's tmux server), `SSH_TTY`,
+`SSH_CONNECTION`, `SSH_CLIENT`, `PWD`, `OLDPWD`, `SHLVL`, `_`,
+`COLUMNS`, `LINES`, or wt's per-session variables. When the shell fails,
+exits early or takes longer, the shell is killed with its process group and
+the service runs with the manager's environment and the launcher's
+directory first on `PATH`. `service.log` gets one line naming the outcome
+and `PATH`; a restart in place keeps the environment it captured. A
+service a board spawned keeps the board's environment, as before.
+
+A board of a managed service starts wt's private tmux server itself when
+none answers, on connect and on each reconnect, off the input path
+(`start-server` with wt's tmux configuration and `exit-empty off`), so
+sessions take the terminal's context rather than the service's. If the
+service still has to start the server, it logs that once at info.
 
 ### `wt events <sub>`
 

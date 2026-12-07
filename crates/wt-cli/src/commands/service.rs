@@ -15,12 +15,15 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use wt_app_core::service_lifecycle::{self, Idle, Skew, SkewInput, Target};
 use wt_app_core::terminal_protocol::{
-    Control, ControlReply, ControlStatus, GoodbyeReason, ServiceManager, config_fingerprint,
+    Control, ControlReply, ControlStatus, GoodbyeReason, ServiceHello, ServiceManager,
+    config_fingerprint,
 };
 use wt_config::{Config, LoadOptions};
 use wt_host::terminal_client::{self, ConnectError, Link};
 use wt_platform::lock::FileLock;
 use wt_runtime::TaskScope;
+
+use super::service_unit::{Ownership, Processes, Unit};
 
 #[derive(clap::Args, Debug)]
 pub struct ServiceArgs {
@@ -37,14 +40,28 @@ pub enum ServiceCommand {
         json: bool,
     },
     /// Start the service in the background unless it runs; return once it
-    /// answers.
+    /// answers. With a login unit installed (`wt service install`) its
+    /// service manager starts it.
     Start,
     /// Stop the service once the work it accepted has finished. Boards stay
-    /// disconnected until it is started again.
+    /// disconnected until it is started again. A service its manager runs
+    /// stays stopped until the next login or `wt service start`.
     Stop,
     /// Stop the service, then start it from this shell, so it takes this
-    /// shell's environment; attached boards reconnect to the new one.
+    /// shell's environment; attached boards reconnect to the new one. With
+    /// a login unit installed its manager restarts it, and it reads the
+    /// login shell's environment again.
     Restart,
+    /// Start this repository's service at login and restart it after a
+    /// crash: a launchd agent (macOS) or systemd user unit (Linux) running
+    /// the stable launcher. Stops a service a board started, so one runs.
+    Install {
+        /// Unload and reload the unit even when it is already current.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove the login unit and stop the service it runs.
+    Uninstall,
     /// Print the end of the service's own output (service.log).
     Logs {
         /// How many lines.
@@ -53,13 +70,34 @@ pub enum ServiceCommand {
     },
     /// Run this repository's wt service in the foreground until it is
     /// stopped (SIGTERM, Ctrl+C or `wt service stop`).
-    Run,
+    Run {
+        /// The service manager that started this process (a login unit
+        /// passes it): the service reads the login shell's environment
+        /// first, and keeps running while idle.
+        #[arg(long, value_enum)]
+        manager: Option<ManagerArg>,
+    },
     /// Move every wt service of this user that runs from this install onto
     /// its installed build, restarting each in place, and retire the
     /// legacy GitHub events launch agent. A freshly installed build runs
     /// this after `wt update`.
     #[command(hide = true)]
     Reconcile,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagerArg {
+    Launchd,
+    Systemd,
+}
+
+impl From<ManagerArg> for ServiceManager {
+    fn from(manager: ManagerArg) -> Self {
+        match manager {
+            ManagerArg::Launchd => Self::Launchd,
+            ManagerArg::Systemd => Self::Systemd,
+        }
+    }
 }
 
 /// Where one repository's service keeps its lock, socket, state and log.
@@ -173,6 +211,9 @@ pub(crate) struct ServiceState {
     pub keep_running: bool,
     #[serde(default = "default_manager")]
     pub manager: ServiceManager,
+    /// [`ControlStatus::environment`].
+    #[serde(default)]
+    pub environment: Option<String>,
     /// Written by a board that runs the engine in-process because the
     /// service could not start: it holds the lock so no service starts
     /// beside it, and it is no service to signal.
@@ -258,6 +299,7 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 pub(crate) async fn run(
     options: LoadOptions,
     config: Arc<Config>,
+    manager: ServiceManager,
     scope: &TaskScope,
     token: CancellationToken,
     scope_drained: &mut bool,
@@ -300,7 +342,8 @@ pub(crate) async fn run(
     };
     let started_at_ms = now_ms();
     let fingerprint = config_fingerprint(&config);
-    let keep_running = config.service.keep_running;
+    let keep_running = service_lifecycle::keeps_running(config.service.keep_running, manager);
+    let environment = super::service_env::source().describe();
     let state = ServiceState {
         pid: std::process::id(),
         build: wt_app_core::build_info::build_id().to_owned(),
@@ -308,7 +351,8 @@ pub(crate) async fn run(
         started_at_ms,
         config: fingerprint.clone(),
         keep_running,
-        manager: ServiceManager::None,
+        manager,
+        environment: Some(environment.clone()),
         in_process_board: false,
     };
     // Written before anything slow, so a service that hangs while it
@@ -328,11 +372,21 @@ pub(crate) async fn run(
             config: fingerprint,
             started_at_ms,
             keep_running,
-            manager: ServiceManager::None,
+            manager,
             install_root: own_install_root().map(|root| root.to_string_lossy().into_owned()),
+            environment: Some(environment.clone()),
         },
     );
-    tracing::info!(socket = %paths.socket.display(), keep_running, "wt service serving boards");
+    if manager != ServiceManager::None {
+        // Boards start the tmux server from the terminal when they can
+        // (see `prestart_tmux`); say when this service had to instead.
+        wt_tmux::on_first_cold_start(|| {
+            tracing::info!(
+                "no tmux server was running, so the wt service started wt's tmux server: its sessions run in the login service's context (its environment and macOS privacy identity) until that server exits and a board starts it"
+            );
+        });
+    }
+    tracing::info!(socket = %paths.socket.display(), keep_running, ?manager, %environment, "wt service serving boards");
     eprintln!("wt service: serving {}", paths.socket.display());
     let goodbye = CancellationToken::new();
     let served = tokio::spawn(server.clone().serve(listener, goodbye.clone()));
@@ -420,9 +474,14 @@ impl Successor {
     /// Replace this process; returns only with why it could not.
     pub fn exec(self) -> std::io::Error {
         use std::os::unix::process::CommandExt as _;
-        std::process::Command::new(&self.program)
-            .args(&self.args)
-            .exec()
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args);
+        // The successor keeps this process's environment; it is told where
+        // that came from rather than reading the login shell again.
+        if let Some((name, value)) = super::service_env::successor_marker() {
+            command.env(name, value);
+        }
+        command.exec()
     }
 }
 
@@ -533,6 +592,62 @@ pub(crate) fn launcher() -> Option<PathBuf> {
     let root = own_install_root()?;
     let launcher = wt_update::InstallPaths::new(root).ok()?.launcher();
     launcher.is_file().then_some(launcher)
+}
+
+/// This repository's login unit, installed or not; `None` where no
+/// service manager is supported. It runs the stable launcher of the
+/// install this executable belongs to, else of the configured install.
+pub(crate) fn unit_for(options: &LoadOptions, config: &Config) -> Option<Unit> {
+    let paths = ServicePaths::of(options, config);
+    let digest = paths.dir.file_name()?.to_str()?.to_owned();
+    let root = match own_install_root() {
+        Some(root) => root,
+        None => wt_ops::updates::install_paths(options)
+            .ok()?
+            .root()
+            .to_owned(),
+    };
+    let launcher = wt_update::InstallPaths::new(&root).ok()?.launcher();
+    // Only what selects this configuration: the rest of the service's
+    // environment comes from the login shell.
+    let mut environment: BTreeMap<String, String> = wt_app_core::harness::pinned_environment(
+        &options.home,
+        &options.cwd,
+        config.repository_config.as_deref(),
+        Some(&launcher),
+        &options.env,
+    )
+    .into_iter()
+    .filter(|(name, value)| {
+        matches!(
+            name.as_str(),
+            "HOME" | "XDG_CONFIG_HOME" | "WT_CONFIG" | "WT_REPO_CONFIG"
+        ) && !value.is_empty()
+    })
+    .collect();
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    if canonical(&root) != canonical(&options.home.join(".local/share/wt")) {
+        environment.insert(
+            wt_launcher::INSTALL_ROOT_ENV.to_owned(),
+            root.to_string_lossy().into_owned(),
+        );
+    }
+    let config_home = environment.get("XDG_CONFIG_HOME").map(PathBuf::from);
+    Unit::new(
+        &options.home,
+        config_home.as_deref(),
+        &digest,
+        launcher,
+        config.paths.main_clone.clone(),
+        environment,
+        paths.log,
+    )
+}
+
+/// The login unit when one is installed: then its manager starts and stops
+/// the service, never a board or the CLI.
+pub(crate) fn installed_unit(options: &LoadOptions, config: &Config) -> Option<Unit> {
+    unit_for(options, config).filter(Unit::installed)
 }
 
 /// Carries a relaunched board's selected row to the new process.
@@ -700,20 +815,91 @@ fn rotate(log: &Path) {
     }
 }
 
-/// Starts the service for a board that lost it.
-struct Starter(Spawner);
+/// Starts the service for a board that lost it: through its manager while
+/// a login unit is installed (a spawned service would hold the lock the
+/// manager's needs), else by spawning it.
+struct Starter {
+    spawner: Spawner,
+    unit: Option<Unit>,
+}
 
 impl terminal_client::ServiceStarter for Starter {
     fn start(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            if lock_held(&self.0.paths).await {
+            if lock_held(&self.spawner.paths).await {
                 return;
             }
-            if let Err(error) = self.0.spawn().await {
+            let started = match self.unit.as_ref().filter(|unit| unit.installed()) {
+                Some(unit) => unit.start(&Processes::new()).await,
+                None => self.spawner.spawn().await.map(drop),
+            };
+            if let Err(error) = started {
                 tracing::warn!(%error, event_channel = "attention", "could not start the wt service again");
             }
         })
     }
+}
+
+/// How often a starting board asks the manager to start the service while
+/// it waits: once is enough unless the manager lost the request.
+const MANAGER_ASK_EVERY: Duration = Duration::from_secs(5);
+
+/// Has wt's private tmux server started from this board when the service a
+/// manager runs would otherwise start it. Such a service runs outside the
+/// user's terminal (on macOS as its own identity to the privacy controls),
+/// and a server it started would hand that context to every session; a
+/// server this board starts carries the terminal's. Runs off the input
+/// path, on connect and each reconnect.
+fn tmux_prestart(
+    options: &LoadOptions,
+    config: &Config,
+    token: CancellationToken,
+) -> terminal_client::OnConnected {
+    let home = options.home.clone();
+    let socket = config.tmux.socket.clone();
+    let cache_root = config.paths.cache_root.clone();
+    let preamble = config.tmux.terminal_config.clone();
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Arc::new(move |hello: &ServiceHello| {
+        let manager = hello.manager;
+        if manager == ServiceManager::None || busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let (home, socket, cache_root, preamble, token, busy) = (
+            home.clone(),
+            socket.clone(),
+            cache_root.clone(),
+            preamble.clone(),
+            token.clone(),
+            busy.clone(),
+        );
+        tokio::spawn(async move {
+            let mut server = wt_tmux::TmuxServer::named(socket).with_cwd(home.clone());
+            if let Ok(path) =
+                wt_tmux::write_terminal_config(&cache_root, &home, preamble.as_deref())
+            {
+                server = server.with_config_file(path);
+            }
+            let tmux = wt_tmux::TmuxClient::new(
+                wt_platform::process::ProcessRunner::with_budget(
+                    wt_platform::process::ProcessBudget::application(),
+                ),
+                server,
+            );
+            let answers = tmux.server_answers(&token).await;
+            if service_lifecycle::board_starts_tmux(manager, answers) {
+                match tmux.start_empty_server(&token).await {
+                    Ok(()) => tracing::info!(
+                        "started wt's tmux server from the board, ahead of the managed wt service"
+                    ),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not start wt's tmux server from the board")
+                    }
+                }
+            }
+            busy.store(false, std::sync::atomic::Ordering::Release);
+        });
+    })
 }
 
 /// A board's start with the service enabled: connect, starting the service
@@ -726,18 +912,39 @@ pub(crate) async fn start_board(
 ) -> Result<BoardStart> {
     let paths = ServicePaths::of(options, config);
     let spawner = Spawner::new(options, config);
+    let unit = unit_for(options, config);
+    // While a login unit is installed the manager starts the service; a
+    // board never spawns one beside it.
+    let managed = unit.clone().filter(Unit::installed);
+    let processes = Processes::new();
     let build = wt_app_core::build_info::build_id().to_owned();
     let fingerprint = config_fingerprint(config);
     let target = target();
-    let lifecycle = || terminal_client::Lifecycle {
-        socket: paths.socket.clone(),
-        build: build.clone(),
-        config: fingerprint.clone(),
-        target: Arc::new(self::target),
-        starter: Arc::new(Starter(spawner.clone())),
+    let prestart = tmux_prestart(options, config, scope.token());
+    let lifecycle = |hello: &ServiceHello| {
+        prestart(hello);
+        terminal_client::Lifecycle {
+            socket: paths.socket.clone(),
+            build: build.clone(),
+            config: fingerprint.clone(),
+            target: Arc::new(self::target),
+            starter: Arc::new(Starter {
+                spawner: spawner.clone(),
+                unit: unit.clone(),
+            }),
+            connected: Some(prestart.clone()),
+        }
     };
+    // A managed service reads the login shell's environment before it binds.
+    let wait = || {
+        start_wait()
+            + managed
+                .as_ref()
+                .map_or(Duration::ZERO, |_| super::service_env::CAPTURE_BOUND)
+    };
+    let mut asked_manager: Option<Instant> = None;
     let began = Instant::now();
-    let mut deadline = Instant::now() + start_wait();
+    let mut deadline = Instant::now() + wait();
     let mut spawned: Option<Spawned> = None;
     let mut spawns = 0;
     let mut restarts = 0;
@@ -770,10 +977,11 @@ pub(crate) async fn start_board(
                         ms = began.elapsed().as_millis() as u64,
                         "board connected to the wt service"
                     );
+                    let lifecycle = lifecycle(link.service());
                     return Ok(BoardStart::Connected(terminal_client::attach(
                         scope,
                         link,
-                        Some(lifecycle()),
+                        Some(lifecycle),
                     )));
                 }
                 (Skew::Restart(reason), attempt) if restarts < 2 => {
@@ -790,9 +998,12 @@ pub(crate) async fn start_board(
                         && !(reason == service_lifecycle::RestartReason::Build
                             && target == Target::Development);
                     if !in_place || restart_in_place(&paths, reason.describe()).await?.is_none() {
-                        stop_with(&paths, Control::Shutdown).await?;
+                        match &managed {
+                            Some(unit) => unit.restart(&processes).await?,
+                            None => stop_with(&paths, Control::Shutdown).await?,
+                        }
                     }
-                    deadline = Instant::now() + start_wait();
+                    deadline = Instant::now() + wait();
                     continue;
                 }
                 // A service this board just started on its own build still
@@ -803,14 +1014,16 @@ pub(crate) async fn start_board(
                         service_pid = service.pid,
                         "the wt service this board started reports another configuration; using it"
                     );
+                    let lifecycle = lifecycle(link.service());
                     return Ok(BoardStart::Connected(terminal_client::attach(
                         scope,
                         link,
-                        Some(lifecycle()),
+                        Some(lifecycle),
                     )));
                 }
                 (Skew::RefuseManaged { service_build }, _) => bail!(
-                    "the wt service runs build {service_build} under its service manager; this development build will not replace it. Run it in-process with WT_SERVICE=off"
+                    "the wt service runs build {service_build} under {}; this development build ({build}) will not replace it. Run this board in-process with WT_SERVICE=off",
+                    manager_name(service.manager)
                 ),
                 (Skew::Reexec { target_build }, _) => {
                     if let Some(launcher) = launcher() {
@@ -826,7 +1039,20 @@ pub(crate) async fn start_board(
             }
         }
         // Nothing answered: start it unless something holds its lock.
-        if !lock_held(&paths).await {
+        if let Some(unit) = &managed {
+            if !lock_held(&paths).await
+                && asked_manager.is_none_or(|at| at.elapsed() >= MANAGER_ASK_EVERY)
+            {
+                asked_manager = Some(Instant::now());
+                unit.start(&processes).await.with_context(|| {
+                    format!(
+                        "ask {} to start the wt service ({}); run this board in-process with WT_SERVICE=off",
+                        unit.manager_name(),
+                        unit.path.display()
+                    )
+                })?;
+            }
+        } else if !lock_held(&paths).await {
             match spawned.as_ref().map(Spawned::running) {
                 // It may have lost the lock to another board's service,
                 // which has since gone too: start one again, a few times
@@ -893,6 +1119,14 @@ pub(crate) async fn start_board(
             if lock_held_settled(&paths).await {
                 bail!("{}", unanswering_holder(&paths));
             }
+            if let Some(unit) = &managed {
+                bail!(
+                    "{} did not start the wt service within {}s (see {}); check `wt service status`, or run this board in-process with WT_SERVICE=off",
+                    unit.manager_name(),
+                    wait().as_secs(),
+                    paths.log.display()
+                );
+            }
             return fall_back(
                 &paths,
                 &mut spawned,
@@ -957,6 +1191,7 @@ async fn fall_back(
                 config: String::new(),
                 keep_running: false,
                 manager: ServiceManager::None,
+                environment: None,
                 in_process_board: true,
             };
             if let Err(error) = write_state(&paths.state, &state) {
@@ -1185,6 +1420,10 @@ struct StatusView {
     uptime_seconds: Option<u64>,
     keep_running: Option<bool>,
     manager: Option<ServiceManager>,
+    /// [`ControlStatus::environment`].
+    environment: Option<String>,
+    /// The installed login unit's file, if any.
+    unit: Option<PathBuf>,
     boards: Option<usize>,
     in_flight: Option<usize>,
     stopping: Option<GoodbyeReason>,
@@ -1210,6 +1449,8 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         uptime_seconds: None,
         keep_running: None,
         manager: None,
+        environment: None,
+        unit: installed_unit(options, config).map(|unit| unit.path),
         boards: None,
         in_flight: None,
         stopping: None,
@@ -1232,6 +1473,7 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         view.uptime_seconds = Some(now_ms().saturating_sub(status.started_at_ms) / 1000);
         view.keep_running = Some(status.keep_running);
         view.manager = status.manager;
+        view.environment = status.environment;
         view.boards = Some(status.boards);
         view.in_flight = Some(status.in_flight);
         view.stopping = status.stopping;
@@ -1249,6 +1491,7 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
             view.uptime_seconds = Some(now_ms().saturating_sub(state.started_at_ms) / 1000);
             view.keep_running = Some(state.keep_running);
             view.manager = Some(state.manager);
+            view.environment = state.environment;
             view.config_matches = Some(state.config == fingerprint);
         }
     }
@@ -1280,8 +1523,11 @@ pub(crate) async fn doctor_line(options: &LoadOptions, config: &Config) -> Strin
     } else {
         "boards run in-process"
     };
+    let unit_note = view.unit.as_ref().map_or_else(String::new, |unit| {
+        format!(", login unit {}", unit.display())
+    });
     if !view.running {
-        return format!("info service: not running ({mode})");
+        return format!("info service: not running ({mode}{unit_note})");
     }
     let pid = view
         .pid
@@ -1308,13 +1554,14 @@ pub(crate) async fn doctor_line(options: &LoadOptions, config: &Config) -> Strin
         ", loaded another configuration (restart wt to pick it up)"
     };
     format!(
-        "{} service: running, pid {pid}, {build_note}, manager {}, keep_running {}, {} board(s){config_note}; {mode}{}",
+        "{} service: running, pid {pid}, {build_note}, manager {}{unit_note}, environment: {}, keep_running {}, {} board(s){config_note}; {mode}{}",
         if config_note.is_empty() && build == wt_app_core::build_info::build_id() {
             "ok"
         } else {
             "warning"
         },
         manager_name(view.manager.unwrap_or(ServiceManager::None)),
+        view.environment.as_deref().unwrap_or("unknown"),
         view.keep_running.unwrap_or(true),
         view.boards.unwrap_or(0),
         if config.service.enabled {
@@ -1334,7 +1581,9 @@ pub(crate) async fn command(
 ) -> Result<i32> {
     let paths = ServicePaths::of(options, config);
     match command {
-        ServiceCommand::Run => unreachable!("run composes the engine"),
+        ServiceCommand::Run { .. } => unreachable!("run composes the engine"),
+        ServiceCommand::Install { force } => install(options, config, &paths, *force).await,
+        ServiceCommand::Uninstall => uninstall(options, config, &paths).await,
         ServiceCommand::Reconcile => unreachable!("reconcile runs before configuration loads"),
         ServiceCommand::Status { json } => {
             let view = status_view(options, config).await;
@@ -1362,6 +1611,20 @@ pub(crate) async fn command(
             start_and_wait(options, config, &paths).await
         }
         ServiceCommand::Stop => {
+            if let Some(unit) = installed_unit(options, config) {
+                // Through the manager: stopped any other way, it would
+                // start the service straight back.
+                unit.stop(&Processes::new()).await?;
+                // A service a board started before the unit was installed.
+                if lock_held_settled(&paths).await {
+                    stop_with(&paths, Control::Shutdown).await?;
+                }
+                println!(
+                    "wt service stopped ({}); it stays stopped until the next login or `wt service start` (a board that starts also starts it)",
+                    unit.manager_name()
+                );
+                return Ok(0);
+            }
             if !lock_held_settled(&paths).await {
                 println!("wt service is not running");
                 return Ok(0);
@@ -1371,6 +1634,24 @@ pub(crate) async fn command(
             Ok(0)
         }
         ServiceCommand::Restart => {
+            if let Some(unit) = installed_unit(options, config) {
+                let before = running_status(options, config)
+                    .await
+                    .map(|status| status.started_at_ms);
+                unit.restart(&Processes::new()).await?;
+                let status = wait_answer(&paths, Some(&unit), |status| {
+                    Some(status.started_at_ms) != before
+                })
+                .await?;
+                println!(
+                    "wt service restarted by {}: pid {}, wt {} ({})",
+                    unit.manager_name(),
+                    status.pid,
+                    status.version,
+                    status.build
+                );
+                return Ok(0);
+            }
             // Stop, then start from this shell: the new service takes this
             // shell's environment, which an in-place restart would not.
             if lock_held_settled(&paths).await {
@@ -1576,6 +1857,18 @@ async fn start_and_wait(
     if lock_held_settled(paths).await {
         bail!("{}", unanswering_holder(paths));
     }
+    if let Some(unit) = installed_unit(options, config) {
+        unit.start(&Processes::new()).await?;
+        let status = wait_answer(paths, Some(&unit), |_| true).await?;
+        println!(
+            "wt service started by {}: pid {}, wt {} ({})",
+            unit.manager_name(),
+            status.pid,
+            status.version,
+            status.build
+        );
+        return Ok(0);
+    }
     let child = Spawner::new(options, config).spawn().await?;
     let deadline = Instant::now() + start_wait();
     loop {
@@ -1606,6 +1899,157 @@ async fn start_and_wait(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Wait until the service answers its status, not stopping, as `accept`
+/// wants it. A service a manager starts reads the login shell's
+/// environment first, so it gets that bound more.
+async fn wait_answer(
+    paths: &ServicePaths,
+    unit: Option<&Unit>,
+    accept: impl Fn(&ControlStatus) -> bool,
+) -> Result<ControlStatus> {
+    let bound = start_wait() + unit.map_or(Duration::ZERO, |_| super::service_env::CAPTURE_BOUND);
+    let deadline = Instant::now() + bound;
+    loop {
+        if let Ok(ControlReply::Status(status)) =
+            terminal_client::control(&paths.socket, Control::Status).await
+            && status.stopping.is_none()
+            && accept(&status)
+        {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let by = unit.map_or_else(String::new, |unit| {
+                format!(" under {}", unit.manager_name())
+            });
+            bail!(
+                "the wt service did not answer{by} within {}s; see {}",
+                bound.as_secs(),
+                paths.log.display()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The lock that serializes unit installs and removals for this user.
+async fn lock_units(options: &LoadOptions) -> Result<FileLock> {
+    Ok(FileLock::acquire(
+        &options.home.join(".cache/wt"),
+        "service-units",
+        "install the wt service unit",
+        &CancellationToken::new(),
+    )
+    .await?)
+}
+
+/// Refuse a unit file this repository cannot prove is its own.
+fn require_owned(unit: &Unit, ownership: Ownership) -> Result<()> {
+    match ownership {
+        Ownership::Owned => Ok(()),
+        Ownership::Foreign(why) => bail!(
+            "{} belongs to another wt configuration ({why}); left it alone",
+            unit.path.display()
+        ),
+        Ownership::Unidentifiable(why) => bail!(
+            "cannot tell whether {} is this repository's wt service unit ({why}); left it alone. Remove it yourself if it is stale",
+            unit.path.display()
+        ),
+    }
+}
+
+/// `wt service install`.
+async fn install(
+    options: &LoadOptions,
+    config: &Config,
+    paths: &ServicePaths,
+    force: bool,
+) -> Result<i32> {
+    let Some(unit) = unit_for(options, config) else {
+        bail!("wt service install supports launchd (macOS) and systemd (Linux) only");
+    };
+    // The unit outlives this executable: only the install's stable
+    // launcher follows updates, and a development binary would be run at
+    // every login whatever it has become.
+    if !unit.launcher.is_file() {
+        bail!(
+            "no installed wt to run at login: {} is missing. The unit runs an install's stable launcher, never a development binary or a versions/ path; install wt first",
+            unit.launcher.display()
+        );
+    }
+    let processes = Processes::new();
+    let _lock = lock_units(options).await?;
+    let rendered = unit.render();
+    if unit.installed() {
+        require_owned(&unit, unit.ownership(&processes).await)?;
+        let current =
+            std::fs::read_to_string(&unit.path).ok().as_deref() == Some(rendered.as_str());
+        if current && !force && unit.loaded(&processes).await? {
+            let status = wait_answer(paths, Some(&unit), |_| true).await?;
+            println!(
+                "{} is installed and current; the wt service runs under {} (pid {})",
+                unit.path.display(),
+                unit.manager_name(),
+                status.pid
+            );
+            return Ok(0);
+        }
+        unit.unload(&processes).await?;
+    }
+    // A service a board started holds the lock the manager's needs.
+    if lock_held_settled(paths).await {
+        stop_with(paths, Control::Shutdown).await?;
+    }
+    private_dir(&paths.dir)?;
+    let dir = unit
+        .path
+        .parent()
+        .context("the unit path has no directory")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut file, rendered.as_bytes())?;
+    file.persist(&unit.path)
+        .with_context(|| format!("write {}", unit.path.display()))?;
+    unit.load(&processes).await?;
+    let status = wait_answer(paths, Some(&unit), |_| true).await?;
+    println!(
+        "installed {}: {} starts the wt service at login and after a crash; pid {} serves ({})",
+        unit.path.display(),
+        unit.manager_name(),
+        status.pid,
+        status
+            .environment
+            .as_deref()
+            .unwrap_or("environment unknown")
+    );
+    Ok(0)
+}
+
+/// `wt service uninstall`.
+async fn uninstall(options: &LoadOptions, config: &Config, paths: &ServicePaths) -> Result<i32> {
+    let Some(unit) = unit_for(options, config) else {
+        bail!("wt service uninstall supports launchd (macOS) and systemd (Linux) only");
+    };
+    if !unit.installed() {
+        println!(
+            "no wt service unit is installed for this repository ({})",
+            unit.path.display()
+        );
+        return Ok(0);
+    }
+    let processes = Processes::new();
+    let _lock = lock_units(options).await?;
+    require_owned(&unit, unit.ownership(&processes).await)?;
+    unit.unload(&processes).await?;
+    wait_released(paths).await?;
+    std::fs::remove_file(&unit.path).with_context(|| format!("remove {}", unit.path.display()))?;
+    unit.forget(&processes).await?;
+    println!(
+        "removed {}; the wt service stopped. wt or `wt service start` starts it again, without a service manager",
+        unit.path.display()
+    );
+    Ok(0)
 }
 
 fn print_status(view: &StatusView) {
@@ -1641,6 +2085,12 @@ fn print_status(view: &StatusView) {
     }
     if let Some(manager) = view.manager {
         println!("  manager       {}", manager_name(manager));
+    }
+    if let Some(environment) = &view.environment {
+        println!("  environment   {environment}");
+    }
+    if let Some(unit) = &view.unit {
+        println!("  login unit    {}", unit.display());
     }
     if let Some(boards) = view.boards {
         println!("  boards        {boards}");
