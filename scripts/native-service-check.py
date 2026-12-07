@@ -24,6 +24,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -296,8 +297,9 @@ def main():
     spec.loader.exec_module(fixture)
     main_clone, home, config = fixture.fixture(root, 2)
     tools = {str(Path(found).parent) for found in map(shutil.which, ("git", "tmux", "ps", "lsof")) if found}
-    tmux_tmp = root / "tmux"
-    tmux_tmp.mkdir()
+    # Short, so tmux's socket path fits a socket address wherever --output
+    # is; under a long output directory tmux cannot start at all.
+    tmux_tmp = Path(tempfile.mkdtemp(prefix="wtns-", dir="/tmp"))
     # Sealed: nothing of the caller's environment, so no real configuration,
     # state or session can be reached.
     env = {
@@ -795,6 +797,7 @@ def main():
             os.kill(pid, signal.SIGTERM)
         wait(lambda: not service_pids(), 20, "fixture services stopped")
         subprocess.run(["tmux", "-L", env["WT_TMUX_SOCKET"], "kill-server"], env=env, capture_output=True)
+        shutil.rmtree(tmux_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
