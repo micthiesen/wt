@@ -194,6 +194,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut active_dispatches = HashMap::new();
         let mut reported = Vec::new();
         let mut queue_report = QueueReport::default();
+        let report_path = queue_report_path(&context.config);
         let mut externals = crate::watch_facts::Externals::default();
         // What was last written for which metadata revision: the snapshot
         // lags its own writes, and the same finding is not written twice.
@@ -497,11 +498,11 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             // flag, not the text, keeps stale facts from ticking.
             if !facts_current {
                 let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
-                queue_report.write(&context, &engine.queued(), paused(&facts), latest_error.as_deref());
+                queue_report.write(&report_path, &engine.queued(), paused(&facts), latest_error.as_deref());
                 continue;
             }
             let Some(facts) = facts.as_mut() else {
-                queue_report.write(&context, &engine.queued(), queue_report.paused(), latest_error.as_deref());
+                queue_report.write(&report_path, &engine.queued(), queue_report.paused(), latest_error.as_deref());
                 continue;
             };
             let current_edits = merged_edits(edits.data().map(|edits| &**edits), &last_edit);
@@ -693,7 +694,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 Ok(tick) => tick,
                 Err(error) => {
                     latest_error = Some(format!("automation engine: {error:#}"));
-                    queue_report.write(&context, &engine.queued(), facts.globally_paused, latest_error.as_deref());
+                    queue_report.write(&report_path, &engine.queued(), facts.globally_paused, latest_error.as_deref());
                     continue;
                 }
             };
@@ -750,7 +751,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 }
             });
             reported = queued;
-            queue_report.write(&context, &reported, facts.globally_paused, latest_error.as_deref());
+            queue_report.write(&report_path, &reported, facts.globally_paused, latest_error.as_deref());
             if let (Some(sweep), Some(board)) = (idle_close.as_mut(), base_board.data()) {
                 // One round of closes at a time; a pause holds them all.
                 let hold = facts.globally_paused || board.automations_paused || !idle_closes.is_empty();
@@ -769,7 +770,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         // The queue ends with the engine: say so, and leave no report of
         // fires that nothing will dispatch.
         report_queue_changes(&engine_id, &reported, &[], now_ms(), |_| "engine stopped");
-        queue_report.write(&context, &[], queue_report.paused(), latest_error.as_deref());
+        queue_report.write_final(&report_path, queue_report.paused(), latest_error.as_deref());
         let mut progress = tokio::time::interval_at(
             tokio::time::Instant::now() + Duration::from_secs(3),
             Duration::from_secs(10),
@@ -1526,15 +1527,19 @@ async fn raise_missed_notice(
 impl QueueReport {
     fn write(
         &mut self,
-        ctx: &AppContext,
+        path: &std::path::Path,
         queued: &[QueuedFire],
         paused: bool,
         error: Option<&str>,
     ) {
+        // Whether this engine has judged yet is compared, so the first
+        // judgement reaches the file at once; later ones ride the heartbeat
+        // and the final write.
         let body = serde_json::json!({
             "paused": paused,
             "error": error,
             "queued": queued,
+            "judged": self.judged_at_ms.is_some(),
         })
         .to_string();
         if self
@@ -1552,16 +1557,23 @@ impl QueueReport {
             "error": error,
             "queued": queued,
         });
-        let path = queue_report_path(&ctx.config);
         let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let written =
-            std::fs::write(&temp, report.to_string()).and_then(|()| std::fs::rename(&temp, &path));
+            std::fs::write(&temp, report.to_string()).and_then(|()| std::fs::rename(&temp, path));
         if let Err(error) = written {
             let _ = std::fs::remove_file(&temp);
             tracing::warn!(%error, path = %path.display(), "cannot write automation queue report");
         }
         self.last = Some((body, Instant::now()));
         self.paused = paused;
+    }
+
+    /// The report an engine leaves when it stops: always written, since the
+    /// next engine measures a missed-wake gap from when this one last
+    /// judged, which the heartbeat leaves up to a minute stale.
+    fn write_final(&mut self, path: &std::path::Path, paused: bool, error: Option<&str>) {
+        self.last = None;
+        self.write(path, &[], paused, error);
     }
 
     /// The last reported pause state, for passes that have no facts yet.
@@ -2613,5 +2625,38 @@ mod tests {
         scope.cancel();
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
         assert!(handle.commands.cancel_pending().await.is_err());
+    }
+
+    /// The next engine measures a missed-wake gap from the report's
+    /// `judged_at_ms`. A report body that never changed kept the value it
+    /// started with, so a short-lived engine left no judgement and the next
+    /// one saw no gap at all.
+    #[test]
+    fn the_report_records_the_first_judgement_and_the_last_on_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations-queue.json");
+        let judged = || {
+            crate::late_watches::Prior::from_report(&std::fs::read_to_string(&path).unwrap())
+                .judged_ms
+        };
+        let mut report = QueueReport::default();
+        report.write(&path, &[], false, None);
+        assert_eq!(judged(), None);
+        report.judged_at_ms = Some(1_000);
+        report.write(&path, &[], false, None);
+        assert_eq!(
+            judged(),
+            Some(1_000),
+            "the first judgement is written at once"
+        );
+        report.judged_at_ms = Some(2_000);
+        report.write(&path, &[], false, None);
+        assert_eq!(judged(), Some(1_000), "later ones wait for the heartbeat");
+        report.write_final(&path, false, None);
+        assert_eq!(
+            judged(),
+            Some(2_000),
+            "a stopping engine leaves its last judgement"
+        );
     }
 }

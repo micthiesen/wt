@@ -68,6 +68,10 @@ pub struct Gap {
 #[derive(Debug)]
 pub struct EvaluationGap {
     judged_ms: Option<i64>,
+    /// The previous engine's last sign of life.
+    prior_alive_ms: Option<i64>,
+    /// This engine's first pass, and its last pass before the current one.
+    started_ms: Option<i64>,
     alive_ms: Option<i64>,
     current_ms: Option<i64>,
     threshold_ms: i64,
@@ -78,7 +82,9 @@ impl EvaluationGap {
     pub fn new(prior: Prior, threshold_ms: i64) -> Self {
         Self {
             judged_ms: prior.judged_ms,
-            alive_ms: prior.alive_ms,
+            prior_alive_ms: prior.alive_ms,
+            started_ms: None,
+            alive_ms: None,
             current_ms: None,
             threshold_ms,
         }
@@ -87,6 +93,7 @@ impl EvaluationGap {
     /// Every pass of the engine, before it judges anything: the engine is
     /// running whether or not this pass can judge watches.
     pub fn begin(&mut self, now_ms: i64) {
+        self.started_ms.get_or_insert(now_ms);
         self.alive_ms = self.alive_ms.max(self.current_ms);
         self.current_ms = Some(now_ms);
     }
@@ -94,18 +101,25 @@ impl EvaluationGap {
     /// A pass that judges watches at `now_ms`. Returns the gap before it if
     /// it was longer than the threshold, once per gap.
     pub fn judged(&mut self, now_ms: i64) -> Option<Gap> {
-        let gap = self
-            .judged_ms
-            .filter(|last| now_ms.saturating_sub(*last) > self.threshold_ms)
-            .map(|since_ms| Gap {
-                since_ms,
-                // Passes run every second while the engine is up; one well
-                // inside the gap means it ran there. Evidence from a sleep
-                // is the pass just before it.
-                unjudged: self
-                    .alive_ms
-                    .is_some_and(|alive| alive.saturating_sub(since_ms) > self.threshold_ms / 2),
-            });
+        let gap =
+            self.judged_ms
+                .filter(|last| now_ms.saturating_sub(*last) > self.threshold_ms)
+                .map(|since_ms| Gap {
+                    since_ms,
+                    // Passes run every second while the engine is up; one well
+                    // inside the gap means it ran there. Evidence from a sleep
+                    // is the pass just before it. This engine counts only from
+                    // its own start: the passes before its facts first arrive
+                    // are startup, not an engine that could not judge.
+                    unjudged: self.prior_alive_ms.is_some_and(|alive| {
+                        alive.saturating_sub(since_ms) > self.threshold_ms / 2
+                    }) || self.alive_ms.is_some_and(|alive| {
+                        let from = self
+                            .started_ms
+                            .map_or(since_ms, |started| started.max(since_ms));
+                        alive.saturating_sub(from) > self.threshold_ms / 2
+                    }),
+                });
         self.judged_ms = Some(self.judged_ms.map_or(now_ms, |last| last.max(now_ms)));
         gap
     }
@@ -413,6 +427,40 @@ mod tests {
         assert!(
             !text.contains("no wt service or board was running"),
             "{text}"
+        );
+    }
+
+    /// A start after a stop waits a few passes for its first facts. Those
+    /// passes are startup inside the gap, not an engine that could not
+    /// judge; a start that stays without facts for long is one.
+    #[test]
+    fn a_new_engine_waiting_for_its_first_facts_is_not_one_that_could_not_judge() {
+        let restart = NOON + 3 * 60 * MINUTE;
+        let mut gap = EvaluationGap::new(stopped_at(NOON), MISSED_GAP_MS);
+        for at in (0..10).map(|second| restart + second * 1000) {
+            gap.begin(at);
+        }
+        gap.begin(restart + 10_000);
+        assert_eq!(
+            gap.judged(restart + 10_000),
+            Some(Gap {
+                since_ms: NOON,
+                unjudged: false
+            })
+        );
+        let mut slow = EvaluationGap::new(stopped_at(NOON), MISSED_GAP_MS);
+        let mut at = restart;
+        while at < restart + MISSED_GAP_MS {
+            slow.begin(at);
+            at += 1000;
+        }
+        slow.begin(at);
+        assert_eq!(
+            slow.judged(at),
+            Some(Gap {
+                since_ms: NOON,
+                unjudged: true
+            })
         );
     }
 
