@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise native GitHub events over loopback with isolated config and fake launchd tools."""
+"""Exercise native GitHub events with isolated config and fake launchd tools.
+
+The listener runs inside the wt service now (scripts/native-service-check.py
+covers that); this check covers retiring the legacy launch agent safely and
+the foreground "wt events serve" diagnostic over loopback.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ from pathlib import Path
 
 
 def checked(command: list[str], *, env: dict[str, str], cwd: Path, ok: bool = True) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=20)
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
     if ok and result.returncode != 0:
         raise RuntimeError(f"command failed ({result.returncode}): {command!r}\nstdout: {result.stdout}\nstderr: {result.stderr}")
     if not ok and result.returncode == 0:
@@ -86,10 +91,11 @@ def main() -> int:
             "with open(sys.argv[-1], 'rb') as f: print(json.dumps(plistlib.load(f)))\n",
             encoding="utf-8",
         )
+        # A fake launchctl: the real one is never reached from this check.
         launchctl = fake_bin / "launchctl"
         launchctl.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, os, pathlib, plistlib, sys\n"
+            "import os, pathlib, sys\n"
             "log = pathlib.Path(os.environ['WT_TEST_LAUNCH_LOG'])\n"
             "action = sys.argv[1] if len(sys.argv) > 1 else ''\n"
             "state_file = pathlib.Path(os.environ['WT_TEST_LAUNCH_STATE'])\n"
@@ -109,17 +115,7 @@ def main() -> int:
             "  print('service was not loaded', file=sys.stderr); sys.exit(1)\n"
             " state_file.unlink(missing_ok=True)\n"
             " sys.exit(0)\n"
-            "if len(sys.argv) > 1 and sys.argv[1] == 'load':\n"
-            " state_file.write_text('loaded')\n"
-            " p = plistlib.load(open(sys.argv[-1], 'rb'))\n"
-            " env = p['EnvironmentVariables']; cfg = pathlib.Path(env['WT_CONFIG']).read_text()\n"
-            " # The test config's cache_db line determines the adjacent events directory.\n"
-            " line = next(x for x in cfg.splitlines() if x.startswith('cache_db = '))\n"
-            " cache_db = pathlib.Path(line.split('=', 1)[1].strip().strip('\\\"'))\n"
-            " events = cache_db.parent / 'events'; events.mkdir(parents=True, exist_ok=True)\n"
-            " state = {'pid': int(os.environ['WT_TEST_PID']), 'port': 8765, 'writerSha': os.environ['WT_TEST_BUILD'], 'startedAt': int(__import__('time').time() * 1000), 'lastEventAt': None, 'lastFetchAt': None, 'eventCount': 0, 'lastError': None}\n"
-            " (events / 'state.json').write_text(json.dumps(state))\n"
-            "sys.exit(0)\n",
+            "print('unexpected launchctl ' + action, file=sys.stderr); sys.exit(1)\n",
             encoding="utf-8",
         )
         plutil.chmod(0o755)
@@ -128,119 +124,135 @@ def main() -> int:
         probe = checked([str(binary), "--_boot-probe"], env=os.environ.copy(), cwd=repo)
         build = probe.stdout.strip().split(":")[1]
         env = os.environ.copy()
+        for key in ("WT_REPO_CONFIG", "XDG_STATE_HOME", "XDG_CACHE_HOME", "WT_TMUX_SOCKET", "TMUX", "TMUX_PANE"):
+            env.pop(key, None)
         env.update(
             {
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(config_home),
                 "WT_CONFIG": str(config_path),
                 "WT_INSTALL_ROOT": str(install_root),
+                "WT_SERVICE": "off",
                 "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                 "WT_TEST_LAUNCH_LOG": str(root / "launchctl.log"),
                 "WT_TEST_LAUNCH_STATE": str(root / "launchd-loaded"),
-                "WT_TEST_PID": str(os.getpid()),
-                "WT_TEST_BUILD": build,
             }
         )
-
-        checked([str(binary), "events", "install"], env=env, cwd=repo)
+        wt = lambda *argv, ok=True: checked([str(binary), *argv], env=env, cwd=repo, ok=ok)
         plist_path = home / "Library" / "LaunchAgents" / "com.wt.events.plist"
-        plist = plistlib.loads(plist_path.read_bytes())
-        assert plist["ProgramArguments"] == [str(stable), "events", "serve"]
-        assert plist["EnvironmentVariables"]["WT_CONFIG"] == str(config_path.resolve()), plist["EnvironmentVariables"]
-        owned_env = plist["EnvironmentVariables"]
-
-        # Loading establishes a fake launchd-owned job for unload failure cases.
-        checked([str(binary), "events", "start"], env=env, cwd=repo)
-
-        foreign = {
-            "Label": "com.wt.events",
-            "ProgramArguments": ["/other/repo/bin/wt", "events", "serve"],
-            "EnvironmentVariables": {"WT_CONFIG": str(root / "other.toml"), "WT_REPO_CONFIG": ""},
-            "StandardOutPath": str(root / "foreign.out"),
-            "StandardErrorPath": str(root / "foreign.err"),
-        }
-        plist_path.write_bytes(plistlib.dumps(foreign))
-        before = plist_path.read_bytes()
-        result = checked([str(binary), "events", "install"], env=env, cwd=repo, ok=False)
-        assert "ownership" in result.stderr or "belongs" in result.stderr
-        assert plist_path.read_bytes() == before, "foreign launch agent must remain untouched"
-
-        # A pre-native owned plist can be rewritten and restarted by its stable path.
         events_dir = cache / "events"
         events_dir.mkdir(parents=True, exist_ok=True)
-        legacy = {
+        state_path = events_dir / "state.json"
+        log = root / "launchctl.log"
+
+        def daemon_state(pid: int) -> str:
+            return json.dumps({"pid": pid, "port": port, "writerSha": build, "startedAt": 1, "lastEventAt": None,
+                               "lastFetchAt": None, "eventCount": 0, "lastError": None})
+
+        owned = {
             "Label": "com.wt.events",
-            "ProgramArguments": ["/removed/versioned/bun", "events", "serve"],
-            "EnvironmentVariables": owned_env,
+            "ProgramArguments": [str(stable), "events", "serve"],
+            "EnvironmentVariables": {"WT_CONFIG": str(config_path.resolve()), "WT_REPO_CONFIG": ""},
             "StandardOutPath": str(events_dir / "daemon.out.log"),
             "StandardErrorPath": str(events_dir / "daemon.err.log"),
         }
-        plist_path.write_bytes(plistlib.dumps(legacy))
-        legacy_bytes = plist_path.read_bytes()
-        legacy_state = json.dumps({"pid": 2147483647, "port": port, "writerSha": "legacy-build", "startedAt": 1, "lastEventAt": None, "lastFetchAt": None, "eventCount": 0, "lastError": None})
-        (events_dir / "state.json").write_text(legacy_state)
+
+        def install_legacy(plist: dict, *, loaded: bool, pid: int = 2147483647) -> bytes:
+            plist_path.parent.mkdir(parents=True, exist_ok=True)
+            plist_path.write_bytes(plistlib.dumps(plist))
+            state_path.write_text(daemon_state(pid))
+            loaded_file = root / "launchd-loaded"
+            if loaded:
+                loaded_file.write_text("loaded")
+            else:
+                loaded_file.unlink(missing_ok=True)
+            return plist_path.read_bytes()
+
+        # Nothing installed: install and uninstall say so and touch nothing.
+        installed = wt("events", "install").stdout
+        assert "no legacy GitHub events launch agent" in installed and "inside the wt service" in installed, installed
+        assert "no legacy" in wt("events", "uninstall").stdout
+        assert not log.exists(), "launchctl ran with no agent installed"
+
+        # This configuration's agent is unloaded and removed.
+        install_legacy(owned, loaded=True)
+        retired = wt("events", "install").stdout
+        assert "retired the legacy launch agent" in retired, retired
+        assert not plist_path.exists()
+        assert log.read_text().splitlines()[-1] == "unload -w " + str(plist_path)
+
+        # Another configuration's agent is left alone.
+        foreign = dict(owned, EnvironmentVariables={"WT_CONFIG": str(root / "other.toml"), "WT_REPO_CONFIG": ""})
+        before = install_legacy(foreign, loaded=True)
+        refused = wt("events", "uninstall", ok=False)
+        assert "belongs to another configuration" in refused.stderr, refused.stderr
+        assert plist_path.read_bytes() == before, "a foreign launch agent must remain untouched"
+
+        # A failed unload, or an unreadable job table, keeps the plist.
+        before = install_legacy(owned, loaded=True)
         env["WT_TEST_UNLOAD_MODE"] = "fail-loaded"
-        failed_restart = checked([str(binary), "events", "restart"], env=env, cwd=repo, ok=False)
-        assert "plist was left in place" in failed_restart.stderr, failed_restart.stderr
-        assert plist_path.read_bytes() == legacy_bytes, "failed restart must preserve the active plist"
-        env["WT_TEST_LIST_MODE"] = "malformed"
-        malformed_restart = checked([str(binary), "events", "restart"], env=env, cwd=repo, ok=False)
-        assert "job state is unknown" in malformed_restart.stderr, malformed_restart.stderr
-        assert plist_path.read_bytes() == legacy_bytes, "unknown launchd output must preserve the plist"
-        del env["WT_TEST_LIST_MODE"]
-        # A failed unload still reloads, and the fake load records this
-        # process as the daemon: put the exited legacy daemon back.
-        assert (root / "launchctl.log").read_text().splitlines()[-1] == "load -w " + str(plist_path)
-        (events_dir / "state.json").write_text(legacy_state)
+        failed = wt("events", "uninstall", ok=False)
+        assert "plist was left in place" in failed.stderr, failed.stderr
+        assert plist_path.read_bytes() == before
         env["WT_TEST_UNLOAD_MODE"] = "success"
-        checked([str(binary), "events", "restart"], env=env, cwd=repo)
-        refreshed = plistlib.loads(plist_path.read_bytes())
-        assert refreshed["ProgramArguments"][0] == str(stable)
-        state = json.loads((events_dir / "state.json").read_text())
-        assert state["pid"] == os.getpid() and state["writerSha"] == build
-        assert (root / "launchctl.log").read_text().splitlines()[-2:] == ["unload -w " + str(plist_path), "load -w " + str(plist_path)]
+        env["WT_TEST_LIST_MODE"] = "malformed"
+        malformed = wt("events", "uninstall", ok=False)
+        assert "job state is unknown" in malformed.stderr, malformed.stderr
+        assert plist_path.read_bytes() == before
+        del env["WT_TEST_LIST_MODE"]
+
+        # A missing launchd row does not permit removal while the recorded
+        # daemon lives.
+        install_legacy(owned, loaded=False, pid=os.getpid())
+        state_path.write_text(json.dumps(dict(json.loads(daemon_state(os.getpid())), startedAt=int(time.time() * 1000))))
+        live = wt("events", "uninstall", ok=False)
+        assert "recorded daemon PID(s) are still alive" in live.stderr, live.stderr
+        assert plist_path.exists()
+
+        # A failed unload is harmless once launchd confirms the job is
+        # absent and the recorded PID is dead.
+        install_legacy(owned, loaded=False)
+        env["WT_TEST_UNLOAD_MODE"] = "fail-absent"
+        wt("events", "uninstall")
+        assert not plist_path.exists()
+        env["WT_TEST_UNLOAD_MODE"] = "success"
+
+        # The listener runs inside the service: stop explains and refuses.
+        stopped = wt("events", "stop", ok=False)
+        assert "stops with it" in stopped.stdout, stopped.stdout
 
         # Status describes the writer, never the CLI inspecting its state.
-        legacy_status = checked([str(binary), "events", "status"], env=env, cwd=repo).stdout
-        assert "  version      unknown" in legacy_status, legacy_status
+        state = json.loads(daemon_state(2147483647))
         state["writerVersion"] = "0.0.1-old-runner"
-        state["writerSha"] = "old-runner-build"
-        state["writerVersionSha"] = "old-runner-build"
-        (events_dir / "state.json").write_text(json.dumps(state))
-        older_status = checked([str(binary), "events", "status"], env=env, cwd=repo).stdout
+        state["writerSha"] = state["writerVersionSha"] = "old-runner-build"
+        state_path.write_text(json.dumps(state))
+        older_status = wt("events", "status").stdout
         assert "  version      0.0.1-old-runner" in older_status, older_status
         assert "  build        old-runner-build" in older_status, older_status
-        assert "daemon build stale; run `wt events restart`" in older_status, older_status
+        assert "not running" in older_status, older_status
 
-        # An old daemon may carry unknown version fields through a rollback.
-        state["writerSha"] = "rolled-back-build"
-        (events_dir / "state.json").write_text(json.dumps(state))
-        rollback_status = checked([str(binary), "events", "status"], env=env, cwd=repo).stdout
-        assert "  version      unknown" in rollback_status, rollback_status
-        assert "  build        rolled-back-build" in rollback_status, rollback_status
-
+        # The foreground diagnostic serves loopback with HMAC verification.
+        state_path.unlink()
         daemon = subprocess.Popen([str(binary), "events", "serve"], cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            state_path = events_dir / "state.json"
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 try:
                     state = json.loads(state_path.read_text())
-                    if state.get("pid") == daemon.pid and (events_dir / "github.json").exists():
+                    if state.get("pid") == daemon.pid:
                         break
                 except (OSError, json.JSONDecodeError):
                     pass
                 time.sleep(0.05)
             else:
-                raise RuntimeError("native events daemon did not write state and initial snapshot")
+                raise RuntimeError("native events daemon did not write its state")
 
-            version = checked([str(binary), "--version"], env=env, cwd=repo).stdout.split()[1]
+            version = wt("--version").stdout.split()[1]
             assert state["writerVersion"] == version, state
             assert state["writerVersionSha"] == build, state
-            status = checked([str(binary), "events", "status"], env=env, cwd=repo).stdout
-            assert f"  version      {version}" in status, status
+            status = wt("events", "status").stdout
+            assert f"hosted by pid {daemon.pid}" in status, status
             assert f"  build        {build}" in status, status
-            assert "daemon build stale" not in status, status
 
             base = f"http://127.0.0.1:{port}"
             with urllib.request.urlopen(base + "/health", timeout=3) as response:
@@ -248,12 +260,6 @@ def main() -> int:
             ping = b'{"zen":"fixture"}'
             assert request(base + "/webhook", ping, "ping", secret, signature=False) == 401
             assert request(base + "/webhook", ping, "ping", secret) == 200
-            snap = json.loads((events_dir / "github.json").read_text())
-            assert isinstance(snap["updatedAt"], int)
-            assert isinstance(snap["branches"], list)
-            assert isinstance(snap["prs"], dict) and isinstance(snap["mergeQueue"], dict)
-            assert snap["writerSha"] == build
-            assert (events_dir / "github.touch").is_file()
         finally:
             daemon.send_signal(signal.SIGTERM)
             try:
@@ -262,27 +268,7 @@ def main() -> int:
                 daemon.kill()
                 daemon.communicate(timeout=3)
                 raise RuntimeError("events daemon did not stop after SIGTERM")
-
-        env["WT_TEST_UNLOAD_MODE"] = "fail-loaded"
-        failed_uninstall = checked([str(binary), "events", "uninstall"], env=env, cwd=repo, ok=False)
-        assert "plist was left in place" in failed_uninstall.stderr, failed_uninstall.stderr
-        assert plist_path.exists(), "failed uninstall must preserve the plist"
-
-        # A missing launchd row does not permit removal while the recorded daemon lives.
-        state_path = events_dir / "state.json"
-        state_path.write_text(json.dumps({"pid": os.getpid(), "port": port, "writerSha": build, "startedAt": int(time.time() * 1000), "lastEventAt": None, "lastFetchAt": None, "eventCount": 0, "lastError": None}))
-        env["WT_TEST_UNLOAD_MODE"] = "success"
-        live_state = checked([str(binary), "events", "uninstall"], env=env, cwd=repo, ok=False)
-        assert "recorded daemon PID(s) are still alive" in live_state.stderr, live_state.stderr
-        assert plist_path.exists(), "uninstall must preserve the plist while its recorded daemon lives"
-
-        # A failed unload is harmless only when launchd confirms the job is absent and the recorded PID is dead.
-        state_path.write_text(json.dumps({"pid": 2147483647, "port": port, "writerSha": build, "startedAt": 1, "lastEventAt": None, "lastFetchAt": None, "eventCount": 0, "lastError": None}))
-        (root / "launchd-loaded").unlink(missing_ok=True)
-        env["WT_TEST_UNLOAD_MODE"] = "fail-absent"
-        checked([str(binary), "events", "uninstall"], env=env, cwd=repo)
-        assert not plist_path.exists()
-        print("native events loopback, HMAC, snapshot, stable-launcher and launchd ownership fixtures passed")
+        print("native events loopback, HMAC, and legacy launch agent retirement fixtures passed")
     return 0
 
 

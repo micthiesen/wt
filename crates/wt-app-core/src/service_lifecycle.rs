@@ -141,6 +141,9 @@ pub enum Next {
     Adopt,
     /// Give up: stay disconnected, showing this.
     Stay(&'static str),
+    /// Stay disconnected, showing this, and become the build `wt` starts
+    /// now (re-exec the stable launcher) once no layer holds the terminal.
+    Relaunch(&'static str),
 }
 
 /// The board's reconnect state after a lost connection. Times are offsets
@@ -183,7 +186,7 @@ impl Reconnect {
                 return Next::Stay("the wt service runs another build; restart wt");
             }
             Attempt::Answered(Skew::Reexec { .. }) => {
-                return Next::Stay("wt was updated; quit and start wt again to use the new build");
+                return Next::Relaunch(RELAUNCH_NOTICE);
             }
             // A reconnecting board never restarts the service; while the
             // service decides, it is as good as busy.
@@ -208,6 +211,51 @@ impl Reconnect {
             Loss::Restarting => now.saturating_sub(self.lost_at) >= START_AFTER && rested,
             Loss::Stopped => false,
         }
+    }
+}
+
+/// What a board shows once it knows it must become the installed build.
+pub const RELAUNCH_NOTICE: &str = "wt was updated; this board restarts on the new build";
+/// What a board shows when it could not become the installed build.
+pub const RELAUNCH_FAILED: &str = "wt was updated; quit and start wt again to use the new build";
+
+/// What `wt service reconcile` does about one running service after an
+/// install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconcile {
+    /// It runs the installed build already.
+    Current,
+    /// It was started from a development binary, or from another install:
+    /// restarting it would run that again, not the installed build.
+    NotThisInstall,
+    /// It is stopping on its own; whoever starts it next uses the installed
+    /// build.
+    Stopping,
+    /// Restart it in place; its launcher runs the installed build.
+    Restart { from: String, to: String },
+}
+
+/// `running` is what the service says of itself; `installed` the build
+/// the install now starts and `install_root` that install's root.
+pub fn reconcile(
+    running_build: &str,
+    running_root: Option<&str>,
+    stopping: bool,
+    installed: &str,
+    install_root: &str,
+) -> Reconcile {
+    if running_build == installed {
+        return Reconcile::Current;
+    }
+    if stopping {
+        return Reconcile::Stopping;
+    }
+    if running_root != Some(install_root) {
+        return Reconcile::NotThisInstall;
+    }
+    Reconcile::Restart {
+        from: running_build.to_owned(),
+        to: installed.to_owned(),
     }
 }
 

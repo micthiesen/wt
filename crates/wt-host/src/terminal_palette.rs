@@ -45,6 +45,7 @@ pub async fn run(
     actions: UiActions,
     cancel: CancellationToken,
     target: PaletteTarget,
+    options: wt_tui::BoardOptions,
 ) -> io::Result<()> {
     let PaletteTarget {
         cache_root,
@@ -61,7 +62,7 @@ pub async fn run(
     );
     let palette_cancel = cancel.clone();
     let runner = crate::attach_client::AttachClient;
-    wt_tui::run_with_palette_probe(source, actions, cancel, &runner, move |observation| async move {
+    wt_tui::run_with_palette_probe(source, actions, cancel, &runner, options, move |observation| async move {
         if let Some((foreground, background)) = observation {
             let save_root = cache_root.clone();
             let save_home = home.clone();

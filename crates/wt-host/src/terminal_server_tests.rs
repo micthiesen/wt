@@ -14,8 +14,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use wt_app_core::terminal_protocol::{
-    BoardFrame, Channel, ClientFrame, ClientHello, Control, GoodbyeReason, ServerFrame,
-    ServiceHello, ServiceManager, TERMINAL_PROTOCOL, encode, read,
+    BoardFrame, Channel, ClientFrame, ClientHello, Control, ControlReply, GoodbyeReason,
+    ServerFrame, ServiceHello, ServiceManager, TERMINAL_PROTOCOL, encode, read,
 };
 use wt_core::Domain;
 use wt_runtime::{
@@ -68,6 +68,7 @@ impl Service {
                 started_at_ms: 0,
                 keep_running: true,
                 manager: ServiceManager::None,
+                install_root: None,
             },
         );
         let dir = private_tempdir();
@@ -1005,7 +1006,7 @@ async fn reconnecting_board(
         socket: socket.to_owned(),
         build: wt_app_core::build_info::build_id().to_owned(),
         config: "fingerprint".into(),
-        target: wt_app_core::service_lifecycle::Target::Development,
+        target: Arc::new(|| wt_app_core::service_lifecycle::Target::Development),
         starter,
     };
     (
@@ -1227,6 +1228,23 @@ async fn a_lost_service_ends_a_running_handoff_quietly() {
     let _ = client.shutdown(Duration::from_secs(5)).await;
 }
 
+/// Send a control connection's two frames as raw lines and read the line
+/// that answers them.
+async fn raw_control(socket: &std::path::Path, hello: &str, request: &str) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    stream
+        .write_all(format!("{hello}\n{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(stream)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    line
+}
+
 /// A drain refuses new requests with its reason while the replies of what
 /// it accepted still arrive, then says goodbye; status and stop requests
 /// come over their own connections.
@@ -1238,12 +1256,41 @@ async fn control_requests_and_a_drain() {
     let status = crate::terminal_client::control(&service.socket, Control::Status)
         .await
         .unwrap();
-    let ServerFrame::Status(status) = status else {
+    let ControlReply::Status(status) = status else {
         panic!("{status:?}");
     };
     assert_eq!(status.boards, 1);
     assert_eq!(status.stopping, None);
-    assert_eq!(status.hello.build, wt_app_core::build_info::build_id());
+    assert_eq!(status.build, wt_app_core::build_info::build_id());
+    // A control client of another build is served; a board of one is not.
+    let reply = raw_control(
+        &service.socket,
+        r#"{"hello":{"role":"control","control_protocol":9,"build":"doctored-build","pid":1,"later":true}}"#,
+        r#"{"request":"status"}"#,
+    )
+    .await;
+    assert!(reply.starts_with(r#"{"status":"#), "{reply}");
+    let unknown = raw_control(
+        &service.socket,
+        r#"{"hello":{"role":"control","build":"doctored-build"}}"#,
+        r#"{"request":"reload"}"#,
+    )
+    .await;
+    assert!(unknown.starts_with(r#"{"refuse":"#), "{unknown}");
+    let doctored = connect(
+        &client,
+        &service.socket,
+        ClientHello {
+            build: "doctored-build".into(),
+            ..hello()
+        },
+    )
+    .await
+    .expect_err("another build's board is refused");
+    assert!(
+        doctored.to_string().contains("doctored-build"),
+        "{doctored}"
+    );
     let restart = crate::terminal_client::control(
         &service.socket,
         Control::Restart {
@@ -1254,7 +1301,7 @@ async fn control_requests_and_a_drain() {
     .unwrap();
     assert!(matches!(
         restart,
-        ServerFrame::Goodbye {
+        ControlReply::Goodbye {
             reason: GoodbyeReason::Restart
         }
     ));

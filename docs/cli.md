@@ -2,7 +2,7 @@
 
 `wt` with no arguments launches the TUI (when stdout is a TTY; piped output falls back to `wt ls`). Everything below is the one-shot subcommand surface. `wt <cmd> --help` prints per-command usage.
 
-Environment variables: `WT_CONFIG` selects the user config and `XDG_CONFIG_HOME` relocates its default location (see [configuration.md](configuration.md)). Configuration is resolved once per process. The macOS `wt events` launch agent receives the config selection needed to load the same repository settings.
+Environment variables: `WT_CONFIG` selects the user config and `XDG_CONFIG_HOME` relocates its default location (see [configuration.md](configuration.md)). Configuration is resolved once per process. A wt service a board starts receives the config selection needed to load the same repository settings.
 
 ### `wt init [directory] [--primary <claude|codex|opencode|pi>] [--prefix <namespace>]`
 
@@ -785,13 +785,16 @@ board that finds a service running for the same repository says so on the
 attention feed, naming `wt service stop`.
 
 - `wt service status [--json]`: running or not, pid, version and build,
+  start time,
   uptime, `keep_running`, manager, attached boards, requests in flight,
   whether its configuration fingerprint matches this invocation's, and the
   socket and log paths. It asks the service over its socket; when nothing
   answers it reads `state.json` and probes the lock, and says which
   (`source` is `socket` or `state file` in `--json`).
 - `wt service start`: start it in the background unless it runs, and
-  return once it answers.
+  return once it answers. A service that is stopping is waited for first.
+  A lock holder that does not answer (a hung service, or a board running
+  in-process) is named, and nothing is started.
 - `wt service stop`: ask it to stop, then wait (up to a minute) for its lock
   to be released. It refuses new requests, lets accepted work finish and
   deliver its replies, and says goodbye. Boards then show `the wt service
@@ -799,12 +802,23 @@ attention feed, naming `wt service stop`.
   no board starts it on its own. A service that holds the lock but does not
   answer is sent SIGTERM, but only once its pid is proven: the lock is held
   and that process began no later than the start time it recorded.
-- `wt service restart`: stop it the same way and start it again; attached
-  boards reconnect to the new one.
+- `wt service restart`: stop it the same way and start it again from this
+  shell, so the new service takes this shell's environment; attached boards
+  reconnect to the new one.
 - `wt service logs [-n N]`: the last lines of `service.log`, the spawned
   service's own output (the engine logs to the app log as always).
 - `wt service run`: run it in the foreground until SIGTERM, Ctrl+C or
   `wt service stop`.
+- `wt service reconcile` (hidden): what a newly installed build runs after
+  an install; restarts in place each service of this install on another
+  build and retires the legacy GitHub events launch agent (see
+  [updates.md](updates.md)). `wt events reconcile` is the same command, for
+  builds before the service.
+
+The `wt service` commands reach a service of any build over a control
+connection: a `Control` hello followed by one request (`Status`, `Restart`
+or `Shutdown`), decoded tolerantly, so a newer build can stop or restart an
+older service and the reverse. Boards still need the exact build.
 
 A board starting the service spawns `wt service run` from its own
 executable in a new session, with the main clone as its working directory,
@@ -813,19 +827,28 @@ at the next start), and the board's environment with the configuration
 selectors pinned as wt pins them for tmux sessions, so the service loads the
 configuration the board resolved. The board waits up to 10 seconds for it to
 answer. If it cannot be spawned, or exits as it starts, or never answers and
-nothing holds its lock, the board runs in-process and says so once (on
-stderr and the attention feed). If a process holds the lock but never
-answers, `wt` exits non-zero naming its pid and `wt service restart`: it
-never runs a second engine beside a hung one. Two boards starting together
+nothing holds its lock, the board stops the process it spawned, takes the
+service lock for its own lifetime and runs in-process, saying so once (on
+stderr and the attention feed); while it runs, no service starts beside its
+engine. A service draining accepted work is waited for, with `waiting for N
+accepted action(s) to finish`. If a process holds the lock and its status
+does not answer, `wt` exits non-zero naming its pid and `wt service
+restart` (or, for an in-process board, saying to quit it): it never runs a
+second engine beside a hung one. Two boards starting together
 end with one service; the other spawned process finds the lock taken and
 exits quietly.
 
 At hello a starting board whose configuration fingerprint differs from the
-service's restarts the service (so "restart wt to pick up configuration"
-keeps its meaning), as does a starting board of another build that is the
-build `wt` launches now (the install's current build, or a development
-binary's own). A board that is not that build (`wt update` ran since it
-started) exits with code 75 and asks to be started again. A board whose
+service's restarts the service in place (so "restart wt to pick up
+configuration" keeps its meaning): the service drains, says goodbye, and
+execs its successor (the stable launcher when it runs from an install, else
+its own executable) with the same arguments and environment, keeping its
+pid. A starting board of another build that is the build `wt` launches now
+(the install's current build, or a development binary's own) restarts it
+too; a development board does so by stopping it and starting its own. A
+board that is not that build (`wt update` ran since it started) relaunches
+onto the installed build, or, when it cannot, exits with code 75 and asks
+to be started again. A board whose
 connection is lost keeps its last board under a one-line notice, fails new
 actions at once, answers requests still owed as uncertain (a session it
 runs is left alone and ends quietly), and reconnects with backoff from
@@ -833,7 +856,8 @@ runs is left alone and ends quietly), and reconnects with backoff from
 restart it waits up to 10 seconds for whoever restarted it before starting it
 itself; after a stop it only waits. A reconnecting board that finds another
 build serving stays disconnected with `the wt service runs another build;
-restart wt`.
+restart wt`, unless that build is the installed one and it is not: then it
+relaunches onto it (see [updates.md](updates.md)).
 
 With `keep_running = true` (the default) the service stays up with no board,
 so watches and automations keep running; with `false` it exits once no board
@@ -853,22 +877,19 @@ this user. Nothing installs the service at login yet.
 
 ### `wt events <sub>`
 
-The optional daemon can run in the foreground on supported platforms. Automatic
-per-user service installation currently uses macOS launchd. Service management
-is repository-owned: run it from the repository whose config and paths are
-stored in the launch agent. See [GitHub events](github-events.md).
-
-The optional GitHub webhook daemon — see [github-events.md](github-events.md).
+The GitHub webhook listener runs inside the wt service, or inside an open
+board when the service is off; see [github-events.md](github-events.md#where-the-listener-runs).
 
 | sub | what it does |
 |---|---|
-| `install` | write the macOS launchd agent + generate the HMAC secret; prints webhook setup guidance |
-| `start` / `stop` / `restart` | load / unload / reload the owned launchd agent and reconcile its saved configuration |
-| `status` | liveness, bind address, pid, delivery count, last fetch/error, snapshot age, a `budget` line from readings wt already has (the daemon's snapshot, the board's last read and the read waits share): the newest reading of each window still open, with its age, as `4613 of 5000 left (resets in 22m), read 40s ago`. The `account` GitHub reports for the token is always printed, from `github-account.json` in the cache root while the recorded readings belong to that login. Only when no recorded window is still open, and `[github.events]` is configured, GitHub is asked for the `budget now` of every window it has open, or `unavailable: <why>` (at no GraphQL cost; see [github-events.md](github-events.md#graphql-budget)). Also a `build` line when the daemon is running a build other than the installed one; during restart warm-up it reports the current daemon and ignored previous snapshot separately (see [github-events.md](github-events.md#the-daemons-build-and-why-the-tui-checks-it)) |
+| `install` | retire the legacy macOS launch agent, generate the HMAC secret when none is configured, and say where the listener runs |
+| `start` | make sure the wt service (which hosts the listener) runs; exits 1 when the service is disabled |
+| `stop` | explain that the listener stops with the service (`wt service stop`); exits 1 |
+| `restart` | restart the wt service in place, and with it the listener |
+| `status` | who hosts the listener (the service with its pid, another pid, or why nothing does), bind address, pid, delivery count, last fetch/error, snapshot age, a `budget` line from readings wt already has (the listener's snapshot, the board's last read and the read waits share): the newest reading of each window still open, with its age, as `4613 of 5000 left (resets in 22m), read 40s ago`. The `account` GitHub reports for the token is always printed, from `github-account.json` in the cache root while the recorded readings belong to that login. Only when no recorded window is still open, and `[github.events]` is configured, GitHub is asked for the `budget now` of every window it has open, or `unavailable: <why>` (at no GraphQL cost; see [github-events.md](github-events.md#graphql-budget)). `listener build stale` when the hosting process runs a build other than the installed one |
 | `secret` | ensure a webhook secret exists and print setup guidance; a newly generated inline secret is printed for configuration |
-| `uninstall` | unload and remove the owned launchd agent |
-| `reconcile` | reload this configuration's launchd agent only if its daemon runs a build other than the installed one (from the install state, not the calling process). Silent when current or not installed; prints a note when the agent belongs to another configuration, and `restarted GitHub events daemon on build X` after a reload. `wt update` and the startup update offer run it after installing a build (macOS, 90s timeout; failure only warns and suggests `restart`) |
-| `serve` | run the daemon in the foreground; graceful shutdown on SIGTERM is bounded to 5s |
+| `uninstall` | retire the legacy macOS launch agent: unload and remove it when it provably belongs to this configuration, leave it alone otherwise |
+| `serve` | run the listener in the foreground, as a diagnostic; graceful shutdown on SIGTERM is bounded to 5s |
 
 ### `wt agent <sub>`
 

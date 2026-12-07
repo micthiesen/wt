@@ -1076,14 +1076,14 @@ The badge keeps the carrot glyph for CodeRabbit and switches to a checklist glyp
 
 ## `[github.events]` — optional webhook daemon
 
-Omit for classic poll-only behavior. When present, the `wt events` daemon accepts GitHub webhook deliveries and pushes PR/check updates to the TUI instead of waiting on the poll. Setup walkthrough: [github-events.md](github-events.md).
+Omit for classic poll-only behavior. When present, the GitHub events listener (inside the wt service, or an open board when the service is off) accepts GitHub webhook deliveries and pushes PR/check updates to the TUI instead of waiting on the poll. Setup walkthrough: [github-events.md](github-events.md).
 
 | key | required | default | meaning |
 |---|---|---|---|
 | `port` | no | `8765` | Port the daemon listens on. |
 | `host` | no | `"127.0.0.1"` | Bind address. Keep loopback when the public URL terminates on this machine; set a LAN IP / `0.0.0.0` only if a separate proxy box must reach it (the HMAC secret is then the only auth boundary). |
 | `secret` | no | *(unset)* | Inline HMAC secret for `X-Hub-Signature-256` verification. Prefer `secret_file`; inline wins if both are set. |
-| `secret_file` | no | *(unset)* | Path to a file holding the HMAC secret (home-expanded). `wt events install` generates one. |
+| `secret_file` | no | *(unset)* | Path to a file holding the HMAC secret (home-expanded). `wt events secret` generates one. |
 | `backstop_poll_ms` | no | `600000` | github-query staleness bound while events are configured — only matters if the daemon dies or a delivery is dropped. |
 
 ## `[diff]`

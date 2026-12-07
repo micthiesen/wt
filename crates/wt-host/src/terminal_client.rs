@@ -24,8 +24,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wt_app_core::service_lifecycle::{Attempt, Loss, Next, Reconnect, Skew, SkewInput, Target};
 use wt_app_core::terminal_protocol::{
-    Channel, ClientFrame, ClientHello, Control, GoodbyeReason, ServerFrame, ServiceHello,
-    TERMINAL_PROTOCOL, encode, is_final, read,
+    Channel, ClientFrame, ClientHello, Control, ControlFrame, ControlHello, ControlReply,
+    GoodbyeReason, ServerFrame, ServiceHello, TERMINAL_PROTOCOL, encode, is_final, read,
 };
 use wt_runtime::{RelayPublisher, RelaySnapshots, SourceHandle, TaskScope};
 use wt_tui::{
@@ -79,6 +79,10 @@ pub struct Connected {
     /// Fired the first time the connection is lost, after the board has
     /// been told.
     pub lost: CancellationToken,
+    /// Fired when the board reconnected to a service on the build `wt`
+    /// starts now and is not that build itself (`wt update` ran): the
+    /// board should become that build.
+    pub relaunch: CancellationToken,
 }
 
 impl std::fmt::Debug for Connected {
@@ -94,9 +98,11 @@ impl std::fmt::Debug for Connected {
 pub struct Lifecycle {
     pub socket: PathBuf,
     /// This board's build, configuration fingerprint and target build.
+    /// The target is read at each attempt: an update while the board runs
+    /// changes it.
     pub build: String,
     pub config: String,
-    pub target: Target,
+    pub target: Arc<dyn Fn() -> Target + Send + Sync>,
     pub starter: Arc<dyn ServiceStarter>,
 }
 
@@ -128,6 +134,7 @@ pub fn attach(scope: &TaskScope, link: Link, lifecycle: Option<Lifecycle>) -> Co
     // Accept stamps and board stamps arrive on the service's clock.
     actions.clock.set(service.clock_epoch);
     let lost = CancellationToken::new();
+    let relaunch = CancellationToken::new();
     let session = Session {
         snapshots: publisher.snapshots(),
         publisher,
@@ -135,6 +142,7 @@ pub fn attach(scope: &TaskScope, link: Link, lifecycle: Option<Lifecycle>) -> Co
         owed: Owed::default(),
         cancels: mpsc::unbounded_channel(),
         clock: actions.clock.clone(),
+        relaunch: relaunch.clone(),
     };
     let stop = scope.token();
     let signal = lost.clone();
@@ -180,20 +188,24 @@ pub fn attach(scope: &TaskScope, link: Link, lifecycle: Option<Lifecycle>) -> Co
         board,
         actions,
         lost,
+        relaunch,
     }
 }
 
 /// Ask the service at `socket` one control request and read its answer.
-pub async fn control(socket: &Path, control: Control) -> Result<ServerFrame, ConnectError> {
+/// Works with a service of any build (`terminal_protocol::CONTROL_PROTOCOL`).
+pub async fn control(socket: &Path, control: Control) -> Result<ControlReply, ConnectError> {
     let stream = open_stream(socket).await?;
     let (read_half, mut writer) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-    let bytes = encode(&ClientFrame::Control(control)).map_err(ConnectError::Failed)?;
+    let mut bytes =
+        encode(&ControlFrame::Hello(ControlHello::new())).map_err(ConnectError::Failed)?;
+    bytes.extend(encode(&ControlFrame::Request(control)).map_err(ConnectError::Failed)?);
     writer
         .write_all(&bytes)
         .await
         .map_err(|error| ConnectError::Failed(error.into()))?;
-    let answer = tokio::time::timeout(HELLO_TIMEOUT, read::<ServerFrame, _>(&mut reader))
+    let answer = tokio::time::timeout(HELLO_TIMEOUT, read::<ControlReply, _>(&mut reader))
         .await
         .map_err(|_| {
             ConnectError::Failed(anyhow::anyhow!(
@@ -379,6 +391,7 @@ struct Session {
     owed: Owed,
     cancels: (mpsc::UnboundedSender<u64>, mpsc::UnboundedReceiver<u64>),
     clock: ControllerClock,
+    relaunch: CancellationToken,
 }
 
 impl Session {
@@ -566,6 +579,14 @@ impl Session {
                             retry.as_mut().reset(tokio::time::Instant::now() + after);
                             retrying = true;
                         }
+                        Next::Relaunch(text) => {
+                            tracing::info!("the wt service runs the build wt starts now; this board should become it");
+                            notice = text;
+                            self.snapshots.fail(text.to_owned());
+                            self.relaunch.cancel();
+                            self.serve_disconnected(stop, notice).await;
+                            return None;
+                        }
                         Next::Stay(text) => {
                             tracing::warn!(reason = text, "staying disconnected from the wt service");
                             notice = text;
@@ -649,7 +670,7 @@ fn lifecycle_probe(lifecycle: &Lifecycle) -> Probe {
         socket: lifecycle.socket.clone(),
         build: lifecycle.build.clone(),
         config: lifecycle.config.clone(),
-        target: lifecycle.target.clone(),
+        target: (lifecycle.target)(),
     }
 }
 
@@ -717,9 +738,6 @@ async fn read_loop(
             ServerFrame::Goodbye { reason } => return Ended::Goodbye(reason),
             ServerFrame::Refuse { reason, .. } => return Ended::Lost(reason),
             ServerFrame::Hello(_) => return Ended::Lost("the service said hello twice".into()),
-            ServerFrame::Status(_) => {
-                return Ended::Lost("the service answered a status nobody asked for".into());
-            }
         }
     }
 }

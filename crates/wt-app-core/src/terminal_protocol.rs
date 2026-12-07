@@ -82,20 +82,98 @@ pub enum ClientFrame {
     Views(ViewState),
     /// What the terminal asked of its board source.
     Demand(Demand),
-    /// Sent instead of a hello by the `wt service` commands and by a
-    /// starting board that must restart the service: the connection
-    /// carries this one request and its answer, never a board.
-    Control(Control),
 }
 
-/// What a control connection asks of the service. Every build reads these
-/// the same way: a board asks a service of another build to restart.
+/// 1: Status, Restart and Shutdown over a control connection.
+///
+/// A control connection is the one surface two builds share: `wt service
+/// status`, `stop` and `restart`, a board restarting a service of another
+/// build, and the reconcile a freshly installed build runs after an update
+/// all speak it to whatever build serves. So its frames only ever gain
+/// fields, every field a reader needs has a default, and a reader ignores
+/// what it does not know. A board connection is not like this: it needs the
+/// exact build.
+pub const CONTROL_PROTOCOL: u32 = 1;
+
+/// The first frame of a control connection,
+/// `{"hello":{"role":"control",...}}`. A board's hello names no role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlHello {
+    pub role: ControlRole,
+    #[serde(default)]
+    pub control_protocol: u32,
+    #[serde(default)]
+    pub build: String,
+    #[serde(default)]
+    pub pid: u32,
+}
+
+impl ControlHello {
+    pub fn new() -> Self {
+        Self {
+            role: ControlRole::Control,
+            control_protocol: CONTROL_PROTOCOL,
+            build: crate::build_info::build_id().to_owned(),
+            pid: std::process::id(),
+        }
+    }
+}
+
+impl Default for ControlHello {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlRole {
+    Control,
+}
+
+/// What a control client sends: its hello, then one request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlFrame {
+    Hello(ControlHello),
+    Request(Control),
+}
+
+/// Whether a connection's first frame opens a control connection.
+pub fn is_control_hello(frame: &serde_json::Value) -> bool {
+    frame
+        .pointer("/hello/role")
+        .and_then(serde_json::Value::as_str)
+        == Some("control")
+}
+
+/// The service's one answer on a control connection; it closes after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlReply {
+    Status(ControlStatus),
+    /// The stop or restart was taken; this is the goodbye boards hear.
+    Goodbye {
+        reason: GoodbyeReason,
+    },
+    /// The service did not take the request (one it does not know).
+    Refuse {
+        reason: String,
+    },
+}
+
+/// What one control request asks of the service.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Control {
-    /// Drain and exit so that whoever asked starts it again. Boards
-    /// attached meanwhile reconnect.
-    Restart { reason: String },
+    /// Drain, then run again in the same process: the install's stable
+    /// launcher when the service was started from one (so an update lands
+    /// on the installed build), else its own executable. Boards attached
+    /// meanwhile reconnect.
+    Restart {
+        #[serde(default)]
+        reason: String,
+    },
     /// Drain and exit; boards stay disconnected until it is started again.
     Shutdown,
     /// Answered with [`ServerFrame::Status`].
@@ -150,18 +228,64 @@ impl GoodbyeReason {
     }
 }
 
-/// The service's answer to [`Control::Status`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServiceStatus {
-    pub hello: ServiceHello,
+/// The service's answer to [`Control::Status`]. Read by other builds:
+/// every field defaults, and a value this build cannot read (a manager or
+/// a goodbye reason a newer build added) reads as absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlStatus {
+    pub control_protocol: u32,
+    /// The service's [`TERMINAL_PROTOCOL`].
+    pub protocol: u32,
+    pub build: String,
     pub version: String,
+    pub pid: u32,
+    pub started_at_ms: u64,
+    /// [`config_fingerprint`] of the configuration the service loaded.
+    pub config: String,
+    pub keep_running: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub manager: Option<ServiceManager>,
     /// Boards attached now.
     pub boards: usize,
     /// Requests the controller has queued or running.
     pub in_flight: usize,
     /// Set once the service has begun to drain.
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub stopping: Option<GoodbyeReason>,
+    /// The install root the service was started from, when it was: a
+    /// restart in place runs that install's stable launcher, and so its
+    /// installed build. Absent for a development binary, which restarts as
+    /// itself.
+    pub install_root: Option<String>,
+}
+
+impl ControlStatus {
+    pub fn of(hello: &ServiceHello, version: &str) -> Self {
+        Self {
+            control_protocol: CONTROL_PROTOCOL,
+            protocol: hello.protocol,
+            build: hello.build.clone(),
+            version: version.to_owned(),
+            pid: hello.pid,
+            started_at_ms: hello.started_at_ms,
+            config: hello.config.clone(),
+            keep_running: hello.keep_running,
+            manager: Some(hello.manager),
+            ..Self::default()
+        }
+    }
+}
+
+/// A value of a type this build may not know all of: absent when it does
+/// not read.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// One snapshot of the service's board source: everything
@@ -201,8 +325,6 @@ pub enum ServerFrame {
         #[serde(default)]
         service: Option<ServiceHello>,
     },
-    /// The answer to [`Control::Status`].
-    Status(ServiceStatus),
     Board(BoardFrame),
     Reply(TerminalReply),
     /// The service is going away; the connection closes after it.

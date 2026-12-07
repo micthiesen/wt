@@ -49,7 +49,7 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
 - Prefer a background command (the harness returns you when it exits). Where
   the harness caps foreground commands (Claude Code caps them at 10 minutes),
   pass `--timeout 9m` and run it again on exit 124. It judges the conditions
-  itself, so the wt TUI need not be open, and it stores nothing: no watch,
+  itself, so wt's engine need not run, and it stores nothing: no watch,
   nothing owed.
 - It prints each condition's state. Exit 0: one held, so read the row and
   act. Exit 124: timed out. Read the row after every exit 124, before waiting
@@ -62,7 +62,8 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
   turn only when what remains is genuinely long: a queue or CI backed up for
   hours, a bot out of budget until a known time, a human reviewer. A blocked
   command dies with the session and a wake does not, but a wake depends on
-  the wt TUI being open and one delivered after the merge is owed, so it is
+  wt's engine running (the wt service, or an open board when the service
+  is off) and one delivered after the merge is owed, so it is
   the fallback, not the pass.
 
 ```bash

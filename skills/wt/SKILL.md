@@ -99,8 +99,9 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   what a condition means here before you set it; `staging` and `production`
   mean deployed only where the repository has a deploy probe, otherwise
   landed on that stage's branch. `--slug <slug>` sets one for another
-  worktree. The wt TUI evaluates watches (`wt wake`, `wt notify`,
-  `--until`), so none fires while it is closed; the commands say when it is. A wake delivered after the worktree's
+  worktree. wt's engine evaluates watches (`wt wake`, `wt notify`,
+  `--until`): the wt service, or an open wt board when the service is off.
+  None fires while neither runs; the commands say when that is. A wake delivered after the worktree's
   own work landed stays owed until `wt done <id> -m "<evidence>"` closes it.
   `wt owed` lists what a worktree owes (gate, checks per stage, steps), and
   anything but a gate keeps it from cleanup; a notification about a landed

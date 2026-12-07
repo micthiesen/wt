@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use wt_app_core::service_lifecycle::{self, Idle, Skew, SkewInput, Target};
 use wt_app_core::terminal_protocol::{
-    Control, GoodbyeReason, ServerFrame, ServiceManager, ServiceStatus, config_fingerprint,
+    Control, ControlReply, ControlStatus, GoodbyeReason, ServiceManager, config_fingerprint,
 };
 use wt_config::{Config, LoadOptions};
 use wt_host::terminal_client::{self, ConnectError, Link};
@@ -42,7 +42,8 @@ pub enum ServiceCommand {
     /// Stop the service once the work it accepted has finished. Boards stay
     /// disconnected until it is started again.
     Stop,
-    /// Restart the service; attached boards reconnect to the new one.
+    /// Stop the service, then start it from this shell, so it takes this
+    /// shell's environment; attached boards reconnect to the new one.
     Restart,
     /// Print the end of the service's own output (service.log).
     Logs {
@@ -53,6 +54,12 @@ pub enum ServiceCommand {
     /// Run this repository's wt service in the foreground until it is
     /// stopped (SIGTERM, Ctrl+C or `wt service stop`).
     Run,
+    /// Move every wt service of this user that runs from this install onto
+    /// its installed build, restarting each in place, and retire the
+    /// legacy GitHub events launch agent. A freshly installed build runs
+    /// this after `wt update`.
+    #[command(hide = true)]
+    Reconcile,
 }
 
 /// Where one repository's service keeps its lock, socket, state and log.
@@ -86,9 +93,11 @@ const LOCK_KEY: &str = "service";
 
 impl ServicePaths {
     pub fn new(home: &Path, repo_id: &str) -> Self {
-        let dir = home
-            .join(".local/state/wt/service")
-            .join(short_digest(repo_id.as_bytes()));
+        Self::from_dir(services_root(home).join(short_digest(repo_id.as_bytes())))
+    }
+
+    /// The paths of the service whose state directory is `dir`.
+    pub fn from_dir(dir: PathBuf) -> Self {
         let socket = dir.join("terminal.sock");
         // A long home (a test fixture's, a deep temporary directory) would
         // put the socket past the limit; a short per-user directory keyed
@@ -110,6 +119,11 @@ impl ServicePaths {
     pub fn of(options: &LoadOptions, config: &Config) -> Self {
         Self::new(&options.home, &config.repo_id)
     }
+}
+
+/// Where every repository's service directory lives.
+fn services_root(home: &Path) -> PathBuf {
+    home.join(".local/state/wt/service")
 }
 
 fn short_digest(bytes: &[u8]) -> String {
@@ -154,6 +168,11 @@ pub(crate) struct ServiceState {
     pub keep_running: bool,
     #[serde(default = "default_manager")]
     pub manager: ServiceManager,
+    /// Written by a board that runs the engine in-process because the
+    /// service could not start: it holds the lock so no service starts
+    /// beside it, and it is no service to signal.
+    #[serde(default)]
+    pub in_process_board: bool,
 }
 
 fn default_true() -> bool {
@@ -277,6 +296,7 @@ pub(crate) async fn run(
         config: fingerprint.clone(),
         keep_running,
         manager: ServiceManager::None,
+        in_process_board: false,
     };
     // Written before anything slow, so a service that hangs while it
     // starts can still be named by its PID.
@@ -296,6 +316,7 @@ pub(crate) async fn run(
             started_at_ms,
             keep_running,
             manager: ServiceManager::None,
+            install_root: own_install_root().map(|root| root.to_string_lossy().into_owned()),
         },
     );
     tracing::info!(socket = %paths.socket.display(), keep_running, "wt service serving boards");
@@ -330,7 +351,60 @@ pub(crate) async fn run(
     eprintln!("wt service: stopped ({})", reason.describe());
     drained.into_result()?;
     served?;
+    if reason == GoodbyeReason::Restart {
+        // Run again in this process once the lock and socket are released
+        // and the runtime is gone (`crate::main`): the same pid, session,
+        // environment and privacy context, on the installed build.
+        let next = Successor::of_this_process()?;
+        eprintln!(
+            "wt service: restarting in place as {}",
+            next.program.display()
+        );
+        *lock_successor() = Some(next);
+    }
     Ok(0)
+}
+
+/// What a service restarting in place runs: the stable launcher of the
+/// install it was started from, so an update lands on the installed build,
+/// else its own executable; with its own arguments.
+pub(crate) struct Successor {
+    program: PathBuf,
+    args: Vec<std::ffi::OsString>,
+}
+
+impl Successor {
+    fn of_this_process() -> Result<Self> {
+        let own = std::env::current_exe().context("locate this wt executable")?;
+        let program = own_install_root()
+            .and_then(|root| wt_update::InstallPaths::new(root).ok())
+            .map(|paths| paths.launcher())
+            .filter(|launcher| launcher.is_file())
+            .unwrap_or(own);
+        Ok(Self {
+            program,
+            args: std::env::args_os().skip(1).collect(),
+        })
+    }
+
+    /// Replace this process; returns only with why it could not.
+    pub fn exec(self) -> std::io::Error {
+        use std::os::unix::process::CommandExt as _;
+        std::process::Command::new(&self.program)
+            .args(&self.args)
+            .exec()
+    }
+}
+
+fn lock_successor() -> std::sync::MutexGuard<'static, Option<Successor>> {
+    static NEXT: std::sync::Mutex<Option<Successor>> = std::sync::Mutex::new(None);
+    NEXT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The successor a service that restarts in place left for `crate::main`.
+pub(crate) fn take_successor() -> Option<Successor> {
+    lock_successor().take()
 }
 
 async fn bind(socket: &Path) -> Result<(tokio::net::UnixListener, BoundSocket)> {
@@ -393,31 +467,67 @@ async fn lifetime(
 /// The build `wt` starts now: the install's current build when this
 /// executable belongs to an install, else this build.
 pub(crate) fn target() -> Target {
-    let Some(exe) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.canonicalize().ok())
-    else {
-        return Target::Development;
-    };
-    installed_target(&exe).unwrap_or(Target::Development)
+    own_install_root()
+        .and_then(|root| installed_target(&root))
+        .unwrap_or(Target::Development)
 }
 
-fn installed_target(exe: &Path) -> Option<Target> {
-    // <root>/versions/<version>/bin/wt
+/// The install this executable belongs to, if any.
+fn own_install_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    install_root_of(&exe)
+}
+
+/// `<root>` of an executable at `<root>/versions/<version>/bin/wt`.
+fn install_root_of(exe: &Path) -> Option<PathBuf> {
     let versions = exe.parent()?.parent()?.parent()?;
     if versions.file_name()? != "versions" {
         return None;
     }
-    let paths = wt_update::InstallPaths::new(versions.parent()?).ok()?;
+    Some(versions.parent()?.to_owned())
+}
+
+fn installed_target(root: &Path) -> Option<Target> {
+    Some(Target::Installed(installed_build(root)?))
+}
+
+fn installed_build(root: &Path) -> Option<String> {
+    let paths = wt_update::InstallPaths::new(root).ok()?;
     let current = wt_update::StateStore::new(paths).load().ok()?.current?;
-    Some(Target::Installed(current.build_id().to_owned()))
+    Some(current.build_id().to_owned())
+}
+
+/// The stable launcher a board on an install re-executes to become the
+/// installed build. `None` for a development binary, which never does.
+pub(crate) fn launcher() -> Option<PathBuf> {
+    let root = own_install_root()?;
+    let launcher = wt_update::InstallPaths::new(root).ok()?.launcher();
+    launcher.is_file().then_some(launcher)
+}
+
+/// Carries a relaunched board's selected row to the new process.
+pub(crate) const SELECT_ENV: &str = "WT_BOARD_SELECT";
+
+/// Replace this board with the stable launcher's build, with this
+/// process's own arguments; the new board selects `row` once it is
+/// visible. Returns only with why it could not.
+pub(crate) fn relaunch_board(launcher: &Path, row: Option<&str>) -> std::io::Error {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(launcher);
+    command.args(std::env::args_os().skip(1));
+    match row {
+        Some(row) => command.env(SELECT_ENV, row),
+        None => command.env_remove(SELECT_ENV),
+    };
+    command.exec()
 }
 
 /// What a board with the service enabled does.
 pub(crate) enum BoardStart {
     Connected(terminal_client::Connected),
-    /// Run the engine in this process; the reason was already said.
-    InProcess,
+    /// Run the engine in this process; the reason was already said. The
+    /// lock keeps a service from starting beside it while it runs.
+    InProcess(Option<InProcessLock>),
     /// Exit with this code; the reason was already said.
     Exit(i32),
 }
@@ -527,14 +637,15 @@ pub(crate) async fn start_board(
         socket: paths.socket.clone(),
         build: build.clone(),
         config: fingerprint.clone(),
-        target: target.clone(),
+        target: Arc::new(self::target),
         starter: Arc::new(Starter(spawner.clone())),
     };
     let began = Instant::now();
     let mut deadline = Instant::now() + start_wait();
     let mut spawned: Option<tokio::process::Child> = None;
     let mut spawns = 0;
-    let mut restarted = false;
+    let mut restarts = 0;
+    let mut draining_said = None;
     loop {
         let attempt = Link::open(
             &paths.socket,
@@ -569,11 +680,22 @@ pub(crate) async fn start_board(
                         Some(lifecycle()),
                     )));
                 }
-                (Skew::Restart(reason), attempt) if !restarted => {
+                (Skew::Restart(reason), attempt) if restarts < 2 => {
                     drop(attempt);
-                    restarted = true;
+                    restarts += 1;
                     eprintln!("wt: restarting the wt service ({})", reason.describe());
-                    restart(&paths, reason.describe()).await?;
+                    // In place keeps the service's environment and privacy
+                    // context and needs no spawn. It cannot help a
+                    // development board on another build (the service would
+                    // run its own executable again), nor a configuration
+                    // the service's environment selects differently from
+                    // this board's: those stop it and start it from here.
+                    let in_place = restarts == 1
+                        && !(reason == service_lifecycle::RestartReason::Build
+                            && target == Target::Development);
+                    if !in_place || restart_in_place(&paths, reason.describe()).await?.is_none() {
+                        stop_with(&paths, Control::Shutdown).await?;
+                    }
                     deadline = Instant::now() + start_wait();
                     continue;
                 }
@@ -595,6 +717,10 @@ pub(crate) async fn start_board(
                     "the wt service runs build {service_build} under its service manager; this development build will not replace it. Run it in-process with WT_SERVICE=off"
                 ),
                 (Skew::Reexec { target_build }, _) => {
+                    if let Some(launcher) = launcher() {
+                        let error = relaunch_board(&launcher, None);
+                        tracing::warn!(%error, "could not start the installed build");
+                    }
                     eprintln!(
                         "wt: wt was updated (installed build {target_build}); this wt is build {build}. Start wt again to use the installed build."
                     );
@@ -614,10 +740,15 @@ pub(crate) async fn start_board(
                 // since gone too: start one again, a few times at most.
                 Some(status) if status.success() && spawns < 3 => spawned = None,
                 Some(status) => {
-                    return Ok(in_process(&format!(
-                        "the wt service exited as it started ({status}; see {})",
-                        paths.log.display()
-                    )));
+                    return fall_back(
+                        &paths,
+                        &mut spawned,
+                        &format!(
+                            "the wt service exited as it started ({status}; see {})",
+                            paths.log.display()
+                        ),
+                    )
+                    .await;
                 }
                 None => {}
             }
@@ -626,71 +757,274 @@ pub(crate) async fn start_board(
                 match spawner.spawn() {
                     Ok(child) => spawned = Some(child),
                     Err(error) => {
-                        return Ok(in_process(&format!(
-                            "could not start the wt service: {error:#}"
-                        )));
+                        return fall_back(
+                            &paths,
+                            &mut spawned,
+                            &format!("could not start the wt service: {error:#}"),
+                        )
+                        .await;
                     }
                 }
             }
         }
         if Instant::now() >= deadline {
-            if lock_held(&paths).await {
-                let pid = read_state(&paths.state)
-                    .map_or_else(|| "unknown".into(), |state| state.pid.to_string());
-                bail!(
-                    "the wt service (pid {pid}) holds its lock but does not answer; run `wt service restart`"
-                );
+            // A service draining accepted work answers its status while it
+            // refuses boards: wait for it, saying so; only a holder whose
+            // status does not answer is hung.
+            if let Ok(ControlReply::Status(status)) =
+                terminal_client::control(&paths.socket, Control::Status).await
+            {
+                if status.stopping.is_some() && draining_said != Some(status.in_flight) {
+                    draining_said = Some(status.in_flight);
+                    eprintln!(
+                        "wt: the wt service is stopping; waiting for {} accepted action(s) to finish",
+                        status.in_flight
+                    );
+                }
+                deadline = Instant::now() + Duration::from_secs(1);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
             }
-            return Ok(in_process(&format!(
-                "the wt service did not start within {}s (see {})",
-                start_wait().as_secs(),
-                paths.log.display()
-            )));
+            if lock_held_settled(&paths).await {
+                bail!("{}", unanswering_holder(&paths));
+            }
+            return fall_back(
+                &paths,
+                &mut spawned,
+                &format!(
+                    "the wt service did not start within {}s (see {})",
+                    start_wait().as_secs(),
+                    paths.log.display()
+                ),
+            )
+            .await;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-fn in_process(why: &str) -> BoardStart {
+/// Why a lock holder that does not answer is not used, and what to do.
+fn unanswering_holder(paths: &ServicePaths) -> String {
+    match read_state(&paths.state) {
+        Some(state) if state.in_process_board => format!(
+            "a wt board running in-process (pid {}) holds the wt service lock, so no service can start beside it; quit that board, or run this one with WT_SERVICE=off",
+            state.pid
+        ),
+        Some(state) => format!(
+            "the wt service (pid {}) holds its lock but does not answer; run `wt service restart`",
+            state.pid
+        ),
+        None => "the wt service (pid unknown) holds its lock but does not answer; run `wt service restart`".to_owned(),
+    }
+}
+
+/// Run this board in-process because the service could not be used. A
+/// service this board spawned is stopped, and the board holds the service
+/// lock for its lifetime, so no service starts beside its engine later (a
+/// slow spawn taking the lock, another board, `wt service start`).
+async fn fall_back(
+    paths: &ServicePaths,
+    spawned: &mut Option<tokio::process::Child>,
+    why: &str,
+) -> Result<BoardStart> {
+    if let Some(child) = spawned.as_mut()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+    let lock = match private_dir(&paths.dir) {
+        Ok(()) => {
+            let mut lock = None;
+            for _ in 0..10 {
+                lock = FileLock::try_acquire(&paths.dir, LOCK_KEY, "a wt board running in-process")
+                    .await?;
+                if lock.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let Some(lock) = lock else {
+                bail!("{}", unanswering_holder(paths));
+            };
+            let state = ServiceState {
+                pid: std::process::id(),
+                build: wt_app_core::build_info::build_id().to_owned(),
+                version: wt_app_core::build_info::version().to_owned(),
+                started_at_ms: now_ms(),
+                config: String::new(),
+                keep_running: false,
+                manager: ServiceManager::None,
+                in_process_board: true,
+            };
+            if let Err(error) = write_state(&paths.state, &state) {
+                tracing::warn!(%error, "in-process board state not written");
+            }
+            Some(InProcessLock {
+                _lock: lock,
+                state: paths.state.clone(),
+            })
+        }
+        // Nobody can serve from a directory this user cannot make private.
+        Err(error) => {
+            tracing::warn!(%error, "no service lock for the in-process board");
+            None
+        }
+    };
     eprintln!("wt: {why}; running the board in-process instead");
     tracing::warn!(
         reason = why,
         event_channel = "attention",
         "the board runs in-process: {why}"
     );
-    BoardStart::InProcess
+    Ok(BoardStart::InProcess(lock))
 }
 
-/// Ask the running service to restart and wait for it to release its lock.
-async fn restart(paths: &ServicePaths, reason: &str) -> Result<()> {
-    stop_with(
-        paths,
+/// The service lock an in-process fallback board holds while it runs.
+pub(crate) struct InProcessLock {
+    _lock: FileLock,
+    state: PathBuf,
+}
+
+impl Drop for InProcessLock {
+    fn drop(&mut self) {
+        if read_state(&self.state).is_some_and(|state| state.pid == std::process::id()) {
+            let _ = std::fs::remove_file(&self.state);
+        }
+    }
+}
+
+/// Whether the service lock is held, ruling out a board's instant probe:
+/// held only if every one of a few probes finds it held.
+async fn lock_held_settled(paths: &ServicePaths) -> bool {
+    for attempt in 0..5 {
+        if !lock_held(paths).await {
+            return false;
+        }
+        if attempt < 4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    true
+}
+
+/// Ask the running service to restart in place and wait until it serves
+/// again. The status of the new one, or `None` when none came back (no
+/// service answered, it refused, or its successor did not start: the
+/// caller then starts one itself).
+async fn restart_in_place(paths: &ServicePaths, reason: &str) -> Result<Option<ControlStatus>> {
+    let Ok(ControlReply::Status(before)) =
+        terminal_client::control(&paths.socket, Control::Status).await
+    else {
+        return Ok(None);
+    };
+    let asked = terminal_client::control(
+        &paths.socket,
         Control::Restart {
             reason: reason.to_owned(),
         },
     )
-    .await
+    .await;
+    if !matches!(asked, Ok(ControlReply::Goodbye { .. })) {
+        return Ok(None);
+    }
+    wait_for_successor(paths, &before).await
 }
 
-/// Ask the service to leave and wait until its lock is free. One that holds
-/// the lock but does not answer is signalled, once its PID is proven.
+/// Wait for the service that replaces `before`: a status from a later
+/// start that is not stopping. `None` once nothing has held the lock for a
+/// while (its successor failed to start).
+async fn wait_for_successor(
+    paths: &ServicePaths,
+    before: &ControlStatus,
+) -> Result<Option<ControlStatus>> {
+    let mut unanswered_since: Option<Instant> = None;
+    let mut released_since: Option<Instant> = None;
+    let mut said = None;
+    loop {
+        match terminal_client::control(&paths.socket, Control::Status).await {
+            Ok(ControlReply::Status(status))
+                if (status.started_at_ms, status.pid) != (before.started_at_ms, before.pid)
+                    && status.stopping.is_none() =>
+            {
+                return Ok(Some(status));
+            }
+            Ok(ControlReply::Status(status)) => {
+                unanswered_since = None;
+                released_since = None;
+                if status.stopping.is_some() && said != Some(status.in_flight) {
+                    said = Some(status.in_flight);
+                    if status.in_flight > 0 {
+                        eprintln!(
+                            "wt: waiting for {} accepted action(s) to finish before the wt service restarts",
+                            status.in_flight
+                        );
+                    }
+                }
+            }
+            _ => {
+                let now = Instant::now();
+                let since = *unanswered_since.get_or_insert(now);
+                if lock_held(paths).await {
+                    released_since = None;
+                } else if now.duration_since(*released_since.get_or_insert(now))
+                    >= Duration::from_secs(3)
+                {
+                    return Ok(None);
+                }
+                if now.duration_since(since) >= STOP_WAIT + start_wait() {
+                    bail!("{}", unanswering_holder(paths));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Ask the service to leave and wait until its lock is free. Only a
+/// goodbye means it took the request; otherwise a holder that does not
+/// answer is signalled, once its PID is proven. A service draining
+/// accepted work is waited for as long as its status answers.
 async fn stop_with(paths: &ServicePaths, control: Control) -> Result<()> {
     let asked = terminal_client::control(&paths.socket, control).await;
-    if let Err(error) = &asked {
-        if !lock_held(paths).await {
+    if !matches!(asked, Ok(ControlReply::Goodbye { .. })) {
+        if !lock_held_settled(paths).await {
             return Ok(());
         }
-        tracing::info!(%error, "the wt service did not take a stop request; signalling it");
+        tracing::info!(answer = ?asked, "the wt service did not take a stop request; signalling it");
         signal_holder(paths, libc::SIGTERM)?;
     }
-    let deadline = Instant::now() + STOP_WAIT;
+    wait_released(paths).await
+}
+
+/// Wait until nothing holds the service lock, for as long as the service's
+/// status answers; a holder whose status does not answer for
+/// [`STOP_WAIT`] is reported.
+async fn wait_released(paths: &ServicePaths) -> Result<()> {
+    let mut unanswered_since: Option<Instant> = None;
+    let mut said = None;
     while lock_held(paths).await {
-        if Instant::now() >= deadline {
-            bail!(
-                "the wt service still holds its lock after {}s; see {}",
-                STOP_WAIT.as_secs(),
-                paths.log.display()
-            );
+        match terminal_client::control(&paths.socket, Control::Status).await {
+            Ok(ControlReply::Status(status)) => {
+                unanswered_since = None;
+                if status.in_flight > 0 && said != Some(status.in_flight) {
+                    said = Some(status.in_flight);
+                    eprintln!(
+                        "wt: waiting for {} accepted action(s) to finish before the wt service stops",
+                        status.in_flight
+                    );
+                }
+            }
+            _ => {
+                let since = *unanswered_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= STOP_WAIT {
+                    bail!(
+                        "the wt service still holds its lock after {}s without answering; see {}",
+                        STOP_WAIT.as_secs(),
+                        paths.log.display()
+                    );
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -698,10 +1032,17 @@ async fn stop_with(paths: &ServicePaths, control: Control) -> Result<()> {
 }
 
 /// Signal the process recorded as the service, only while it provably is:
-/// the lock is held and the process began no later than it recorded.
+/// the lock is held and the process began no later than it recorded. An
+/// in-process board holding the lock is never signalled.
 fn signal_holder(paths: &ServicePaths, signal: libc::c_int) -> Result<()> {
     let state = read_state(&paths.state)
         .context("the wt service does not answer and recorded no PID to stop")?;
+    if state.in_process_board {
+        bail!(
+            "a wt board running in-process (pid {}) holds the wt service lock; quit that board",
+            state.pid
+        );
+    }
     if !wt_ops::events::process_is_recorded(state.pid, state.started_at_ms) {
         bail!(
             "the wt service lock is held, but pid {} is not the process that recorded it; not signalling it",
@@ -730,6 +1071,7 @@ struct StatusView {
     pid: Option<u32>,
     version: Option<String>,
     build: Option<String>,
+    started_at_ms: Option<u64>,
     uptime_seconds: Option<u64>,
     keep_running: Option<bool>,
     manager: Option<ServiceManager>,
@@ -737,6 +1079,8 @@ struct StatusView {
     in_flight: Option<usize>,
     stopping: Option<GoodbyeReason>,
     config_matches: Option<bool>,
+    /// The lock is held by a board that runs the engine in-process.
+    in_process_board: bool,
     enabled: bool,
     socket: PathBuf,
     log: PathBuf,
@@ -752,6 +1096,7 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         pid: None,
         version: None,
         build: None,
+        started_at_ms: None,
         uptime_seconds: None,
         keep_running: None,
         manager: None,
@@ -759,39 +1104,35 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         in_flight: None,
         stopping: None,
         config_matches: None,
+        in_process_board: false,
         enabled: config.service.enabled,
         socket: paths.socket.clone(),
         log: paths.log.clone(),
     };
-    if let Ok(ServerFrame::Status(status)) =
+    if let Ok(ControlReply::Status(status)) =
         terminal_client::control(&paths.socket, Control::Status).await
     {
-        let ServiceStatus {
-            hello,
-            version,
-            boards,
-            in_flight,
-            stopping,
-        } = status;
         view.running = true;
         view.answering = true;
         view.source = Some("socket");
-        view.pid = Some(hello.pid);
-        view.version = Some(version);
-        view.build = Some(hello.build);
-        view.uptime_seconds = Some(now_ms().saturating_sub(hello.started_at_ms) / 1000);
-        view.keep_running = Some(hello.keep_running);
-        view.manager = Some(hello.manager);
-        view.boards = Some(boards);
-        view.in_flight = Some(in_flight);
-        view.stopping = stopping;
-        view.config_matches = Some(hello.config == fingerprint);
+        view.pid = Some(status.pid);
+        view.version = Some(status.version);
+        view.build = Some(status.build);
+        view.started_at_ms = Some(status.started_at_ms);
+        view.uptime_seconds = Some(now_ms().saturating_sub(status.started_at_ms) / 1000);
+        view.keep_running = Some(status.keep_running);
+        view.manager = status.manager;
+        view.boards = Some(status.boards);
+        view.in_flight = Some(status.in_flight);
+        view.stopping = status.stopping;
+        view.config_matches = Some(status.config == fingerprint);
         return view;
     }
-    if lock_held(&paths).await {
+    if lock_held_settled(&paths).await {
         view.running = true;
         view.source = Some("state file");
         if let Some(state) = read_state(&paths.state) {
+            view.in_process_board = state.in_process_board;
             view.pid = Some(state.pid);
             view.version = Some(state.version);
             view.build = Some(state.build);
@@ -835,6 +1176,11 @@ pub(crate) async fn doctor_line(options: &LoadOptions, config: &Config) -> Strin
     let pid = view
         .pid
         .map_or_else(|| "unknown".into(), |pid| pid.to_string());
+    if view.in_process_board {
+        return format!(
+            "warning service: a board running in-process (pid {pid}) holds the service lock; boards use the service once it quits"
+        );
+    }
     if !view.answering {
         return format!(
             "warning service: pid {pid} holds the service lock but does not answer; run `wt service restart`"
@@ -879,6 +1225,7 @@ pub(crate) async fn command(
     let paths = ServicePaths::of(options, config);
     match command {
         ServiceCommand::Run => unreachable!("run composes the engine"),
+        ServiceCommand::Reconcile => unreachable!("reconcile runs before configuration loads"),
         ServiceCommand::Status { json } => {
             let view = status_view(options, config).await;
             if *json {
@@ -889,19 +1236,23 @@ pub(crate) async fn command(
             Ok(0)
         }
         ServiceCommand::Start => {
-            if let Ok(ServerFrame::Status(status)) =
+            if let Ok(ControlReply::Status(status)) =
                 terminal_client::control(&paths.socket, Control::Status).await
             {
-                println!(
-                    "wt service already running: pid {}, wt {} ({})",
-                    status.hello.pid, status.version, status.hello.build
-                );
-                return Ok(0);
+                if status.stopping.is_none() {
+                    println!(
+                        "wt service already running: pid {}, wt {} ({})",
+                        status.pid, status.version, status.build
+                    );
+                    return Ok(0);
+                }
+                // It is on its way out: start the next one once it is gone.
+                wait_released(&paths).await?;
             }
             start_and_wait(options, config, &paths).await
         }
         ServiceCommand::Stop => {
-            if !lock_held(&paths).await {
+            if !lock_held_settled(&paths).await {
                 println!("wt service is not running");
                 return Ok(0);
             }
@@ -910,8 +1261,10 @@ pub(crate) async fn command(
             Ok(0)
         }
         ServiceCommand::Restart => {
-            if lock_held(&paths).await {
-                restart(&paths, "wt service restart").await?;
+            // Stop, then start from this shell: the new service takes this
+            // shell's environment, which an in-place restart would not.
+            if lock_held_settled(&paths).await {
+                stop_with(&paths, Control::Shutdown).await?;
             }
             start_and_wait(options, config, &paths).await
         }
@@ -931,27 +1284,179 @@ pub(crate) async fn command(
     }
 }
 
+/// How long `wt service reconcile` waits for the services it restarted to
+/// serve on the installed build. One still draining accepted work past it
+/// restarts onto that build when the work is done.
+const RECONCILE_WAIT: Duration = Duration::from_secs(60);
+
+/// `wt service reconcile` and `wt events reconcile`, run by a freshly
+/// installed build (and by builds before this one, which call the events
+/// form after an update): retire the legacy GitHub events launch agent and
+/// restart in place each wt service of this user that runs from this
+/// install on another build. Prints one line per thing it did and nothing
+/// when everything is current. Needs no configuration for the services; the
+/// agent's ownership proof needs this repository's.
+pub(crate) async fn reconcile(options: &LoadOptions, token: &CancellationToken) -> Result<i32> {
+    let config_options = options.clone();
+    match tokio::task::spawn_blocking(move || Config::load(&config_options)).await? {
+        Ok(config) => {
+            let processes = wt_platform::process::ProcessRunner::with_budget(
+                wt_platform::process::ProcessBudget::application(),
+            );
+            let agent = wt_ops::events::Agent {
+                config: &config,
+                home: &options.home,
+                cwd: &options.cwd,
+                processes: &processes,
+                cancellation: token,
+            };
+            match wt_ops::events::retire_legacy_agent(&agent).await {
+                Ok(wt_ops::events::Retired::Absent) => {}
+                Ok(wt_ops::events::Retired::Removed(plist)) => println!(
+                    "retired the GitHub events launch agent ({}); the listener runs inside the wt service now",
+                    plist.display()
+                ),
+                Ok(wt_ops::events::Retired::Foreign(plist)) => println!(
+                    "left the GitHub events launch agent at {} alone: it belongs to another configuration; run `wt events uninstall` there",
+                    plist.display()
+                ),
+                Err(error) => {
+                    eprintln!("could not retire the GitHub events launch agent: {error:#}")
+                }
+            }
+        }
+        // Outside a repository: only the services are this command's.
+        Err(error) => {
+            tracing::debug!(%error, "no configuration; the legacy agent is left for later")
+        }
+    }
+    let Ok(install) = wt_ops::updates::install_paths(options) else {
+        return Ok(0);
+    };
+    let Some(installed) = installed_build(install.root()) else {
+        return Ok(0);
+    };
+    // The service names its root as its canonical executable path does.
+    let root = install
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| install.root().to_owned())
+        .to_string_lossy()
+        .into_owned();
+    let Ok(entries) = std::fs::read_dir(services_root(&options.home)) else {
+        return Ok(0);
+    };
+    let deadline = Instant::now() + RECONCILE_WAIT;
+    for entry in entries.flatten() {
+        let paths = ServicePaths::from_dir(entry.path());
+        let Ok(ControlReply::Status(status)) =
+            terminal_client::control(&paths.socket, Control::Status).await
+        else {
+            continue;
+        };
+        match service_lifecycle::reconcile(
+            &status.build,
+            status.install_root.as_deref(),
+            status.stopping.is_some(),
+            &installed,
+            &root,
+        ) {
+            service_lifecycle::Reconcile::Current | service_lifecycle::Reconcile::Stopping => {}
+            service_lifecycle::Reconcile::NotThisInstall => println!(
+                "left the wt service (pid {}) on build {}: it does not run from this install",
+                status.pid, status.build
+            ),
+            service_lifecycle::Reconcile::Restart { from, to } => {
+                let restarted = tokio::time::timeout(
+                    deadline.saturating_duration_since(Instant::now()),
+                    restart_in_place(&paths, &format!("wt was updated to build {to}")),
+                )
+                .await;
+                match restarted {
+                    Ok(Ok(Some(next))) if next.build == to => println!(
+                        "restarted the wt service (pid {}) in place: build {from} -> {to}",
+                        next.pid
+                    ),
+                    Ok(Ok(Some(next))) => println!(
+                        "restarted the wt service (pid {}), but it runs build {}, not {to}",
+                        next.pid, next.build
+                    ),
+                    Ok(Ok(None)) => println!(
+                        "the wt service (pid {}) stopped instead of restarting; the next board starts it on build {to}",
+                        status.pid
+                    ),
+                    Ok(Err(error)) => eprintln!("the wt service (pid {}): {error:#}", status.pid),
+                    Err(_) => println!(
+                        "the wt service (pid {}) is finishing accepted work; it restarts on build {to} when that is done",
+                        status.pid
+                    ),
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// The running service's own account of itself, when it answers.
+pub(crate) async fn running_status(
+    options: &LoadOptions,
+    config: &Config,
+) -> Option<ControlStatus> {
+    let paths = ServicePaths::of(options, config);
+    match terminal_client::control(&paths.socket, Control::Status).await {
+        Ok(ControlReply::Status(status)) => Some(status),
+        _ => None,
+    }
+}
+
+/// `wt events restart`: restart the service in place, so the listener it
+/// hosts starts again; start it when it does not run.
+pub(crate) async fn restart_for_events(options: &LoadOptions, config: &Config) -> Result<i32> {
+    let paths = ServicePaths::of(options, config);
+    match restart_in_place(&paths, "wt events restart").await? {
+        Some(status) => {
+            println!(
+                "restarted the wt service in place: pid {}, wt {} ({})",
+                status.pid, status.version, status.build
+            );
+            Ok(0)
+        }
+        None => start_and_wait(options, config, &paths).await,
+    }
+}
+
+/// `wt service start`, for commands that need the service running.
+pub(crate) async fn ensure_running(options: &LoadOptions, config: &Config) -> Result<i32> {
+    command(options, config, &ServiceCommand::Start).await
+}
+
 /// Spawn the service and wait until it answers.
 async fn start_and_wait(
     options: &LoadOptions,
     config: &Config,
     paths: &ServicePaths,
 ) -> Result<i32> {
+    // A holder that does not answer (a hung service, or a board running
+    // in-process) would make the new service exit at once on the lock.
+    if lock_held_settled(paths).await {
+        bail!("{}", unanswering_holder(paths));
+    }
     let mut child = Spawner::new(options, config).spawn()?;
     let deadline = Instant::now() + start_wait();
     loop {
-        if let Ok(ServerFrame::Status(status)) =
+        if let Ok(ControlReply::Status(status)) =
             terminal_client::control(&paths.socket, Control::Status).await
         {
             println!(
                 "wt service started: pid {}, wt {} ({})",
-                status.hello.pid, status.version, status.hello.build
+                status.pid, status.version, status.build
             );
             return Ok(0);
         }
-        if let Ok(Some(status)) = child.try_wait()
-            && !lock_held(paths).await
-        {
+        if let Ok(Some(status)) = child.try_wait() {
+            if lock_held_settled(paths).await {
+                bail!("{}", unanswering_holder(paths));
+            }
             bail!(
                 "the wt service exited as it started ({status}); see {}",
                 paths.log.display()
@@ -971,6 +1476,10 @@ async fn start_and_wait(
 fn print_status(view: &StatusView) {
     if !view.running {
         println!("wt service: not running");
+    } else if view.in_process_board {
+        println!(
+            "wt service: not running; a board running in-process holds its lock, so none starts beside it"
+        );
     } else if view.answering {
         println!("wt service: running (answered on its socket)");
     } else {
@@ -1065,11 +1574,15 @@ mod tests {
         state.current = Some(current);
         std::fs::create_dir_all(root_path.join("versions")).unwrap();
         wt_update::StateStore::new(paths).save(&state).unwrap();
+        let exe = root_path.join("versions/old/bin/wt");
+        assert_eq!(install_root_of(&exe).as_deref(), Some(root_path.as_path()));
         assert_eq!(
-            installed_target(&root_path.join("versions/old/bin/wt")),
+            installed_target(&root_path),
             Some(Target::Installed("newbuild".into()))
         );
-        assert_eq!(installed_target(&root_path.join("target/debug/wt")), None);
+        // A development binary belongs to no install: it never relaunches
+        // and restarts in place as itself.
+        assert_eq!(install_root_of(&root_path.join("target/debug/wt")), None);
     }
 
     /// A state file from a build that wrote fewer fields still reads.

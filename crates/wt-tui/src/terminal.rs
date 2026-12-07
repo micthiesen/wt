@@ -208,7 +208,57 @@ pub async fn run(
     cancel: CancellationToken,
     runner: &dyn SessionRunner,
 ) -> io::Result<()> {
-    run_inner(source, actions, cancel, runner, None).await
+    run_inner(
+        source,
+        actions,
+        cancel,
+        runner,
+        None,
+        BoardOptions::default(),
+    )
+    .await
+}
+
+/// What a board is started with beside its board and actions.
+#[derive(Default)]
+pub struct BoardOptions {
+    /// How this board becomes another build; `None` when it never does (a
+    /// development binary, an in-process board).
+    pub relaunch: Option<Relaunch>,
+    /// The row to select once it is among the visible rows: the row a
+    /// board that relaunched itself had selected.
+    pub select: Option<String>,
+}
+
+/// How a board becomes the build `wt` starts now after `wt update`.
+pub struct Relaunch {
+    /// Fires once this board should become that build.
+    pub wanted: CancellationToken,
+    /// Replace this process with that build, which selects `row` once it
+    /// is visible. Called with the terminal restored; returns only with
+    /// why it could not.
+    pub exec: RelaunchExec,
+}
+
+/// Execs the new build with the row to select; returns only on failure.
+pub type RelaunchExec = Box<dyn Fn(Option<&str>) -> io::Error>;
+
+/// Whether a board that should become another build does so now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelaunchGate {
+    Now,
+    /// Once the layer or session holding the terminal is gone: replacing
+    /// the process would drop what the person is typing or running.
+    Later,
+    Not,
+}
+
+pub(crate) fn relaunch_gate(wanted: bool, layer_open: bool, session_held: bool) -> RelaunchGate {
+    match (wanted, layer_open || session_held) {
+        (false, _) => RelaunchGate::Not,
+        (true, true) => RelaunchGate::Later,
+        (true, false) => RelaunchGate::Now,
+    }
 }
 
 /// Runs a session's command on this terminal while the board is suspended.
@@ -231,6 +281,7 @@ pub async fn run_with_palette_probe<'a, F, Fut>(
     actions: UiActions,
     cancel: CancellationToken,
     runner: &dyn SessionRunner,
+    options: BoardOptions,
     on_palette: F,
 ) -> io::Result<()>
 where
@@ -238,7 +289,7 @@ where
     Fut: Future<Output = ()> + 'a,
 {
     let callback: PaletteCallback<'a> = Box::new(move |colors| Box::pin(on_palette(colors)));
-    run_inner(source, actions, cancel, runner, Some(callback)).await
+    run_inner(source, actions, cancel, runner, Some(callback), options).await
 }
 
 type PaletteCallback<'a> =
@@ -301,6 +352,7 @@ async fn run_inner<'a>(
     cancel: CancellationToken,
     runner: &dyn SessionRunner,
     on_palette: Option<PaletteCallback<'a>>,
+    options: BoardOptions,
 ) -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return Err(io::Error::other(
@@ -332,9 +384,13 @@ async fn run_inner<'a>(
     let mut snapshots = source.subscribe();
     let mut model = Model {
         controller_clock: actions.clock.clone(),
+        pending_selection: options.select,
         ..Model::default()
     };
     model.apply(snapshots.borrow_and_update().clone());
+    let relaunch = options.relaunch;
+    let mut relaunch_wanted = false;
+    let mut relaunch_spent = false;
     let mut dirty = true;
     let mut input_at = None;
     let mut latencies = Vec::with_capacity(1024);
@@ -360,6 +416,30 @@ async fn run_inner<'a>(
             model.log_close_key = None;
         }
         log_refresh.follow(&model, tokio::time::Instant::now());
+        // This loop does not run while a session holds the terminal
+        // (`hand_off` awaits it), so none is held here.
+        let layer_open = model.layer_open() || model.mouse_selection.is_some();
+        if let Some(relaunch) = &relaunch
+            && relaunch_gate(relaunch_wanted, layer_open, false) == RelaunchGate::Now
+        {
+            relaunch_wanted = false;
+            relaunch_spent = true;
+            let row = model.selected_row().map(|row| row.key.clone());
+            tracing::info!(row = ?row, "relaunching the board on the build wt starts now");
+            guard.suspend()?;
+            drop(events);
+            let error = (relaunch.exec)(row.as_deref());
+            tracing::warn!(%error, "the board could not relaunch on the new build");
+            guard.resume()?;
+            terminal.resize(terminal.size()?.into())?;
+            events = EventStream::new();
+            model.toast = Some((
+                format!("wt was updated; quit and start wt again to use the new build ({error})"),
+                ToastTone::Failed,
+            ));
+            toast_until = Some(tokio::time::Instant::now() + Duration::from_secs(10));
+            dirty = true;
+        }
         if dirty {
             let start = Instant::now();
             let mut copied = None;
@@ -440,6 +520,14 @@ async fn run_inner<'a>(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
+            () = async {
+                match &relaunch {
+                    Some(relaunch) => relaunch.wanted.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            }, if !relaunch_wanted && !relaunch_spent => {
+                relaunch_wanted = true;
+            }
             event = async {
                 if let Some(event) = pending_events.pop_front() {
                     Some(Ok(event))
@@ -1184,6 +1272,38 @@ mod input_batch_tests {
             model.output.scroll(false);
         }
         assert_eq!(view(&mut model), newest);
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    /// A board relaunches only when nothing but the board holds the
+    /// terminal; a layer or a session puts it off until it is gone.
+    #[test]
+    fn a_board_relaunches_only_with_nothing_open() {
+        assert_eq!(relaunch_gate(false, false, false), RelaunchGate::Not);
+        assert_eq!(relaunch_gate(false, true, true), RelaunchGate::Not);
+        assert_eq!(relaunch_gate(true, false, false), RelaunchGate::Now);
+        assert_eq!(relaunch_gate(true, true, false), RelaunchGate::Later);
+        assert_eq!(relaunch_gate(true, false, true), RelaunchGate::Later);
+    }
+
+    /// Every layer the person can type into counts: an overlay, help and
+    /// the yank menu among them.
+    #[test]
+    fn every_layer_puts_a_relaunch_off() {
+        let mut model = Model::default();
+        assert!(!model.layer_open());
+        model.help = true;
+        assert!(model.layer_open());
+        model.help = false;
+        model.yank = Some(0);
+        assert!(model.layer_open());
+        model.yank = None;
+        model.interaction = crate::Interaction::Automations { scroll: 0 };
+        assert!(model.layer_open());
     }
 }
 

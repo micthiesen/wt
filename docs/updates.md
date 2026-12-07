@@ -74,7 +74,31 @@ before packaging or transferring them.
 On macOS, it removes debug and local symbols so the fixture stays below the
 128 MiB limit for each binary. The original build files keep their symbols.
 
-After `wt update` or the startup offer installs a build on macOS, and only if `~/Library/LaunchAgents/com.wt.events.plist` exists, wt runs the new launcher's `wt events reconcile` (90-second timeout) so an installed GitHub events daemon moves onto the new build. If that fails, wt warns and suggests `wt events restart`; the update stays installed. See [github-events.md](github-events.md#native-launchd-service).
+After `wt update` or the startup offer installs a build, wt runs that build's
+hidden `wt service reconcile` (90-second timeout). It runs the build directly,
+not through the launcher, so it does not confirm the build's pending boot
+before anyone has used it. The new build decides, because it reads a
+service of any build over the control channel.
+For each wt service of this user that runs from this install on another
+build, it restarts the service in place: the service drains accepted work,
+says goodbye to its boards, and execs the stable launcher, which runs the
+new build in the same process. It prints one line per service it moved and
+nothing when every service is current or none runs; a service on its way out
+is left to start on the new build next time, and a development or another
+install's service is named and left alone. It also retires the legacy GitHub
+events launch agent ([github-events.md](github-events.md#moving-off-the-launch-agent)).
+Builds before the service call `wt events reconcile` after an install, which
+does the same. A failure or timeout only warns and suggests `wt service
+restart`; the update stays installed.
+
+A board on an install whose service now runs the installed build (or that
+finds one when it reconnects) relaunches itself: it restores the terminal
+and execs the stable launcher with its original arguments, and the new board
+selects the row that was selected once it is visible. It waits while any
+layer is open (a menu, help, a prompt, a mouse selection) and while a session
+holds the terminal, and relaunches when they close. If the exec fails, the
+board comes back and says to quit and start wt again. A development binary
+never relaunches.
 
 The startup offer checks at most once per day. `[update] startup_check = false`
 or `WT_UPDATE=off` disables it. A declined build remains suppressed until a

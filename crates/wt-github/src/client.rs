@@ -111,6 +111,8 @@ pub struct GithubClient {
     merge_requests: Arc<Mutex<HashSet<u64>>>,
     viewer_login_cache: PickerCache<String>,
     contributors_cache: PickerCache<Vec<Contributor>>,
+    /// The role its fetches are logged under, when not this process's.
+    role: Option<&'static str>,
 }
 
 impl GithubClient {
@@ -126,7 +128,16 @@ impl GithubClient {
             merge_requests: Arc::new(Mutex::new(HashSet::new())),
             viewer_login_cache: Arc::new(AsyncMutex::new(None)),
             contributors_cache: Arc::new(AsyncMutex::new(None)),
+            role: None,
         }
+    }
+
+    /// Log this client's fetches under `role` (one of [`ROLES`]) instead
+    /// of this process's subcommand: the GitHub events listener reads as
+    /// `events` whichever process hosts it, so budget use stays countable.
+    pub fn with_role(mut self, role: &'static str) -> Self {
+        self.role = Some(role);
+        self
     }
 
     pub fn with_repository(mut self, repo: RepoSlug) -> Self {
@@ -566,7 +577,7 @@ impl GithubClient {
             remaining = data.rate_limit.map(|rate| rate.remaining),
             limit = data.rate_limit.map(|rate| rate.limit),
             elapsed_ms = started.elapsed().as_millis() as u64,
-            role = process_role(),
+            role = self.role.unwrap_or_else(process_role),
             pid = std::process::id(),
             transport = if over_http { "https" } else { "gh" },
             "GitHub fetch"

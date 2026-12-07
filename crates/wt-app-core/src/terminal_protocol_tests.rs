@@ -128,11 +128,6 @@ async fn every_client_frame_round_trips() {
             )]
             .into(),
         }),
-        ClientFrame::Control(Control::Restart {
-            reason: "configuration changed".into(),
-        }),
-        ClientFrame::Control(Control::Shutdown),
-        ClientFrame::Control(Control::Status),
     ];
     for frame in frames {
         assert_eq!(round_trip(&frame).await, frame);
@@ -153,22 +148,90 @@ fn hello(build: &str) -> ServiceHello {
 }
 
 /// A refusal from a build that knows nothing of the service it describes
-/// still reads, and so does a status without a drain in progress.
+/// still reads.
 #[test]
 fn frames_from_a_build_with_fewer_fields_read() {
     let refuse: ServerFrame = serde_json::from_str(r#"{"refuse":{"reason":"no"}}"#).unwrap();
     assert!(matches!(refuse, ServerFrame::Refuse { service: None, .. }));
-    let mut status = serde_json::to_value(ServiceStatus {
-        hello: hello("b"),
-        version: "v".into(),
-        boards: 0,
-        in_flight: 0,
-        stopping: None,
-    })
+}
+
+#[tokio::test]
+async fn every_control_frame_round_trips() {
+    let frames = [
+        ControlFrame::Hello(ControlHello::new()),
+        ControlFrame::Request(Control::Restart {
+            reason: "wt was updated".into(),
+        }),
+        ControlFrame::Request(Control::Shutdown),
+        ControlFrame::Request(Control::Status),
+    ];
+    for frame in frames {
+        assert_eq!(round_trip(&frame).await, frame);
+    }
+    let replies = [
+        ControlReply::Status(ControlStatus {
+            boards: 2,
+            in_flight: 1,
+            stopping: Some(GoodbyeReason::Restart),
+            install_root: Some("/home/a/.local/share/wt".into()),
+            ..ControlStatus::of(&hello("build-a"), "0.1.101")
+        }),
+        ControlReply::Goodbye {
+            reason: GoodbyeReason::Restart,
+        },
+        ControlReply::Refuse {
+            reason: "unknown".into(),
+        },
+    ];
+    for reply in replies {
+        assert_eq!(round_trip(&reply).await, reply);
+    }
+}
+
+/// The control surface is read across builds: a hello is recognised by its
+/// role whatever else it carries, and a reply or request from another build
+/// reads with what it has, ignoring what this build does not know.
+#[test]
+fn control_frames_from_other_builds_read() {
+    let hello: serde_json::Value = serde_json::from_str(
+        r#"{"hello":{"role":"control","control_protocol":7,"build":"future","pid":1,"terminal":{"x":1}}}"#,
+    )
     .unwrap();
-    status.as_object_mut().unwrap().remove("stopping");
-    let status: ServiceStatus = serde_json::from_value(status).unwrap();
-    assert_eq!(status.stopping, None);
+    assert!(is_control_hello(&hello));
+    let ControlFrame::Hello(read) = serde_json::from_value(hello).unwrap() else {
+        panic!("not a hello");
+    };
+    assert_eq!((read.control_protocol, read.build.as_str()), (7, "future"));
+    // A board's hello names no role.
+    let board = serde_json::to_value(ClientFrame::Hello(ClientHello {
+        protocol: TERMINAL_PROTOCOL,
+        build: "b".into(),
+        config: "c".into(),
+        starting: true,
+        pid: 1,
+    }))
+    .unwrap();
+    assert!(!is_control_hello(&board));
+    let restart: ControlFrame =
+        serde_json::from_str(r#"{"request":{"restart":{"why":"newer field"}}}"#).unwrap();
+    assert_eq!(
+        restart,
+        ControlFrame::Request(Control::Restart {
+            reason: String::new()
+        })
+    );
+    // A newer service: fields this build lacks, a manager and a stopping
+    // reason it cannot name, and none of the fields it would add later.
+    let status: ControlReply = serde_json::from_str(
+        r#"{"status":{"build":"next","pid":9,"started_at_ms":5,"manager":"rc.d","stopping":"upgrade","sessions":3}}"#,
+    )
+    .unwrap();
+    let ControlReply::Status(status) = status else {
+        panic!("not a status");
+    };
+    assert_eq!((status.build.as_str(), status.pid), ("next", 9));
+    assert_eq!((status.manager, status.stopping), (None, None));
+    assert_eq!(status.install_root, None);
 }
 
 /// Whether boards use the service does not change its fingerprint; what the
@@ -207,13 +270,6 @@ async fn every_server_frame_round_trips() {
             reason: "the wt service is restarting".into(),
             service: None,
         },
-        ServerFrame::Status(ServiceStatus {
-            hello: hello("build-a"),
-            version: "0.1.100".into(),
-            boards: 2,
-            in_flight: 1,
-            stopping: Some(GoodbyeReason::Restart),
-        }),
         ServerFrame::Board(BoardFrame {
             data: None,
             state: SourceState::Failed("Git: offline".into()),

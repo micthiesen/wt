@@ -15,10 +15,11 @@ use wt_update::{
 };
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(100);
-/// Exceeds the reconcile's own worst case (two 20s launchctl calls, the 10s
-/// unload confirmation and the 10s readiness wait) with room for a short
-/// lock wait. The update itself is already committed.
-const EVENTS_REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
+/// Exceeds the reconcile's own bounds (the legacy agent's launchctl calls
+/// and 10s unload confirmation, then 60s for services to come back on the
+/// new build) with room for a short lock wait. The update itself is already
+/// committed.
+const RECONCILE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
@@ -301,7 +302,7 @@ pub async fn startup_check(
     {
         Ok(UpdateOutcome::Installed { release, build_id }) => {
             eprintln!("wt: installed {release} ({build_id}); it will run next time wt starts");
-            refresh_events_agent(&options.home, &paths_for_refresh, cancel).await;
+            reconcile_after_install(&paths_for_refresh, cancel).await;
         }
         Ok(_) => {}
         Err(error) => eprintln!("wt: update failed: {error:#}"),
@@ -309,39 +310,50 @@ pub async fn startup_check(
     Ok(())
 }
 
-/// Move an installed GitHub events launch agent onto a just-installed build.
-/// The new launcher runs `wt events reconcile`, so the rewritten plist and the
-/// readiness check come from the installed code. The daemon gets a bounded
-/// graceful shutdown; a failure or timeout leaves the update in place and
-/// only warns.
-pub async fn refresh_events_agent(
-    home: &std::path::Path,
-    paths: &InstallPaths,
-    cancel: &CancellationToken,
-) {
-    if !cfg!(target_os = "macos") || !crate::events::plist_path(home).is_file() {
-        return;
-    }
-    let mut spec =
-        wt_platform::process::CommandSpec::new(paths.launcher()).args(["events", "reconcile"]);
-    spec.timeout = EVENTS_REFRESH_TIMEOUT;
+/// Move what runs on after an install onto the installed build: its
+/// `wt service reconcile` restarts, in place, each wt service of
+/// this user that runs from this install on another build (its boards then
+/// re-exec onto the new build), and retires the legacy GitHub events launch
+/// agent. The new build decides, so it can read services of any build over
+/// the control protocol. A failure or timeout leaves the update in place
+/// and only warns.
+pub async fn reconcile_after_install(paths: &InstallPaths, cancel: &CancellationToken) {
+    // The installed build itself, not the launcher: through the launcher
+    // this would be the build's first launch, confirming its pending boot
+    // before anyone used it, so a build that then fails would not roll back.
+    let store = StateStore::new(paths.clone());
+    let current = tokio::task::spawn_blocking(move || store.load())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|state| state.current);
+    let program = current.map_or_else(|| paths.launcher(), |version| paths.app_binary(&version));
+    let mut spec = wt_platform::process::CommandSpec::new(program).args(["service", "reconcile"]);
+    spec.env.push((
+        wt_launcher::INSTALL_ROOT_ENV.into(),
+        Some(paths.root().as_os_str().to_owned()),
+    ));
+    spec.timeout = RECONCILE_TIMEOUT;
     spec.output_limit = 64 * 1024;
     match wt_platform::process::ProcessRunner::default()
         .run(spec, cancel)
         .await
     {
         Ok(output) if output.status.success() => {
-            let text = output.stdout_text();
-            if !text.trim().is_empty() {
-                eprintln!("wt: {}", text.trim());
+            for line in output
+                .stdout_text()
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+            {
+                eprintln!("wt: {}", line.trim());
             }
         }
         Ok(output) => eprintln!(
-            "wt: GitHub events daemon was not restarted: {}; run `wt events restart`",
+            "wt: running wt services were not moved onto the new build: {}; run `wt service restart` in each repository",
             output.stderr_text().trim()
         ),
         Err(error) => eprintln!(
-            "wt: GitHub events daemon was not restarted: {error:#}; run `wt events restart`"
+            "wt: running wt services were not moved onto the new build: {error:#}; run `wt service restart` in each repository"
         ),
     }
 }

@@ -1056,7 +1056,11 @@ clients over a Unix stream socket. A board uses it with `[service] enabled`
 none runs. Both modes compose the engine through one function
 (`wt_cli::start_engine`, drained by `drain_engine`); the in-process board
 attaches to the hub directly and a socket client attaches through
-`wt_host::terminal_server`.
+`wt_host::terminal_server`. The engine includes the GitHub events listener
+(`wt_ops::events::host_listener`) when `[github.events]` is configured: it
+retires an owned legacy `com.wt.events` launch agent, binds, and, when the
+port is taken (another in-process board), logs once and retries every
+minute while readers use the existing snapshot.
 
 The protocol is `wt_app_core::terminal_protocol`: NDJSON frames with the
 worker protocol's framing and size bound. A board sends `Hello`, then
@@ -1066,10 +1070,15 @@ came from), `Cancel`, `Event`, `Views` and `Demand`. The service answers
 `Board` (a snapshot's data, state and domain stamps), `Reply` (a `UiReply`
 with the fields its own serialized form skips) and `Goodbye` (`Restart` or
 `Shutdown`). A refusal about the build carries the service's hello, so the
-board can decide what to do. A connection may instead open with `Control`
-(`Restart`, `Shutdown` or `Status`): the `wt service` commands and a
-starting board that must restart the service use one, and it carries that
-one request and its answer (`Goodbye` or `Status`), never a board. Handoff commands
+board can decide what to do. A connection may instead open with a control
+hello (`ControlHello`, role `control`, its own `CONTROL_PROTOCOL`) and one
+`Request` (`Restart`, `Shutdown` or `Status`), answered by one
+`ControlReply` (`Status`, `Goodbye` or `Refuse`), never a board. The server
+recognises it by reading the first frame as plain JSON, so a control hello
+from any build is served; every control type defaults missing fields and
+reads unknown enum values as absent. The `wt service` commands,
+`wt service reconcile` and a starting board that must restart the service
+use it. Board connections still require the exact build. Handoff commands
 carry non-UTF-8 program, argument, directory and environment bytes exactly.
 
 Server, per connection: each request gets a cancellation token that a
@@ -1124,9 +1133,28 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
   differs; another build restarts it when the board is starting and is the
   target build (the install's current build when run from an install,
   else its own), unless a managed service would be replaced by a
-  development binary; a board that is not the target exits (code 75) to be
-  started again (re-exec is a later stage); a reconnecting target board
-  stays away from another build.
+  development binary; a board that is not the target relaunches (below),
+  or exits (code 75) when it cannot; a reconnecting target board stays
+  away from another build.
+- Restart in place: a `Restart` (configuration skew, `wt service
+  reconcile`, `wt events restart`) drains like a stop, says
+  `Goodbye { Restart }`, releases the socket and lock, and `main` execs the
+  successor once the runtime has shut down: the stable launcher when the
+  service runs from an install, else its own executable, with the same
+  arguments and environment. The pid stays; boards reconnect through the
+  restart backoff, whose 10 s start is the safety net if the exec fails.
+  `wt service restart` from a shell stays stop and start.
+- Relaunch (`wt_tui::BoardOptions::relaunch`): a reconnecting board on an
+  install that finds the installed build serving and is not it gets
+  `Next::Relaunch`; the terminal loop relaunches at its top once
+  `relaunch_gate` says no layer is open (sessions block the loop, so none
+  holds the terminal then): it suspends the terminal and execs the stable
+  launcher with its arguments and `WT_BOARD_SELECT=<row>`, which the new
+  board takes as its pending selection. A failed exec resumes the terminal
+  and shows a notice.
+- In-process fallback: a board that runs the engine itself after failing
+  to start the service kills the child it spawned and holds the service
+  lock (`state.json` with `in_process_board`) until it exits.
 - Stop (signal, `Control`, idle, lost footing): `TerminalServer::begin_stop`
   refuses new requests and boards with the reason, `drain_engine` drains the
   controller while boards still receive replies, then every connection gets

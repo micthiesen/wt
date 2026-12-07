@@ -101,7 +101,8 @@ impl EventSource for AppEventSource {
                 self.context.processes.clone(),
                 self.context.config.paths.main_clone.clone(),
                 GithubOptions::from_config(&self.context.config, has_ci),
-            );
+            )
+            .with_role("events");
             let data = github
                 .fetch_worktrees(&branches, cancel)
                 .await
@@ -129,26 +130,116 @@ pub fn rate_budget(rate: wt_github::RateLimit) -> RateBudget {
     }
 }
 
-pub async fn serve(context: &AppContext) -> Result<()> {
-    let events = context
-        .config
+fn daemon_config(config: &Config, secret: String) -> Result<EventDaemonConfig> {
+    let events = config
         .github
         .events
         .as_ref()
         .context("[github.events] is not configured")?;
-    let secret = resolve_secret(&context.config).await?;
-    let config = EventDaemonConfig::new(
+    Ok(EventDaemonConfig::new(
         events.host.clone(),
         events.port,
         secret,
-        context.config.paths.cache_root.join("events"),
-        context.config.branch.base.clone(),
+        events_directory(config),
+        config.branch.base.clone(),
         Some(wt_app_core::build_info::build_id().to_owned()),
     )
     .with_version(wt_app_core::build_info::version())
-    .with_repository(repository_identity(&context.config));
+    .with_repository(repository_identity(config)))
+}
+
+/// How often a process that could not bind the listener's port tries
+/// again, so the listener comes back once the process holding it leaves.
+const BIND_RETRY: Duration = Duration::from_secs(60);
+
+/// Host the GitHub events listener in this process (the wt service, or an
+/// in-process board) until `cancel`, when `[github.events]` is configured.
+/// An owned legacy `com.wt.events` launch agent is retired first, since it
+/// would hold the same port. While another process holds the port this one
+/// says so once, reads that process's snapshot like any reader, and tries
+/// again every [`BIND_RETRY`].
+pub async fn host_listener(context: AppContext, cancel: CancellationToken) {
+    if context.config.github.events.is_none() {
+        return;
+    }
+    match retire_legacy_agent(&Agent::of(&context)).await {
+        Ok(Retired::Absent) => {}
+        Ok(Retired::Removed(plist)) => tracing::info!(
+            plist = %plist.display(),
+            "retired the GitHub events launch agent; the listener runs in this process now"
+        ),
+        Ok(Retired::Foreign(plist)) => tracing::warn!(
+            plist = %plist.display(),
+            event_channel = "attention",
+            "a com.wt.events launch agent that is not this configuration's (or cannot be identified) was left alone; it may hold the GitHub events port"
+        ),
+        Err(error) => tracing::warn!(
+            %error,
+            event_channel = "attention",
+            "could not retire the GitHub events launch agent: {error:#}"
+        ),
+    }
+    let secret = match resolve_secret(&context.config).await {
+        Ok(secret) => secret,
+        Err(error) => {
+            tracing::warn!(%error, event_channel = "attention", "the GitHub events listener did not start: {error:#}");
+            return;
+        }
+    };
+    let mut said = false;
+    loop {
+        let config = match daemon_config(&context.config, secret.clone()) {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::warn!(%error, "the GitHub events listener did not start");
+                return;
+            }
+        };
+        let source = Arc::new(AppEventSource {
+            context: context.clone(),
+        });
+        match wt_events::start_daemon(config, source, cancel.clone()).await {
+            Ok(daemon) => {
+                tracing::info!(address = %daemon.local_addr(), "GitHub events listener is listening");
+                cancel.cancelled().await;
+                stop_daemon(daemon).await;
+                return;
+            }
+            Err(wt_events::EventDaemonError::Bind(error)) => {
+                if !said {
+                    said = true;
+                    tracing::info!(%error, "another process holds the GitHub events port; this one reads its snapshot and tries again every minute");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, event_channel = "attention", "the GitHub events listener did not start: {error}");
+                return;
+            }
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(BIND_RETRY) => {}
+        }
+    }
+}
+
+async fn stop_daemon(daemon: wt_events::EventsDaemon) {
+    if tokio::time::timeout(SHUTDOWN_GRACE, daemon.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            grace_secs = SHUTDOWN_GRACE.as_secs(),
+            "GitHub events listener tasks did not stop within the shutdown grace period"
+        );
+    }
+}
+
+/// `wt events serve`: the listener in the foreground, as a diagnostic.
+pub async fn serve(context: &AppContext) -> Result<()> {
+    let secret = resolve_secret(&context.config).await?;
     let daemon = wt_events::start_daemon(
-        config,
+        daemon_config(&context.config, secret)?,
         Arc::new(AppEventSource {
             context: context.clone(),
         }),
@@ -157,69 +248,92 @@ pub async fn serve(context: &AppContext) -> Result<()> {
     .await?;
     tracing::info!(address = %daemon.local_addr(), "GitHub events daemon is listening");
     context.cancellation.cancelled().await;
-    if tokio::time::timeout(SHUTDOWN_GRACE, daemon.shutdown())
-        .await
-        .is_err()
-    {
-        tracing::warn!(
-            grace_secs = SHUTDOWN_GRACE.as_secs(),
-            "GitHub events daemon tasks did not stop within the shutdown grace period"
-        );
-    }
+    stop_daemon(daemon).await;
     Ok(())
 }
 
-/// What [`reconcile`] did with the per-user launch agent.
+/// What retiring the legacy `com.wt.events` launch agent found.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reconciled {
-    /// `[github.events]` is not configured or no launch agent is installed.
-    NotInstalled,
-    /// The agent belongs to another configuration or its ownership is unknown.
-    Foreign,
-    /// The running daemon already carries the installed build.
-    Current,
-    /// The agent was reloaded onto this build.
-    Restarted { build: String },
+pub enum Retired {
+    /// No agent is installed.
+    Absent,
+    /// This configuration's agent was unloaded and its plist removed.
+    Removed(PathBuf),
+    /// The agent belongs to another configuration, or its ownership could
+    /// not be read: it is left alone.
+    Foreign(PathBuf),
 }
 
-/// Reload this configuration's launch agent when its daemon is not running
-/// the build the launcher now starts. Disabled integrations and foreign or
-/// unknown launch agents are left alone.
-pub async fn reconcile(context: &AppContext) -> Result<Reconciled> {
-    if context.config.github.events.is_none() {
-        return Ok(Reconciled::NotInstalled);
+/// The launchd operations retirement takes, so its decisions are tested
+/// without launchd.
+pub trait LegacyLaunchd {
+    fn plist(&self) -> &Path;
+    fn exists(&self) -> impl Future<Output = bool> + Send;
+    /// Whether the agent provably runs this configuration's listener.
+    fn owned(&self) -> impl Future<Output = Result<bool>> + Send;
+    /// Unload the job and confirm it and its recorded process are gone.
+    fn unload(&self) -> impl Future<Output = Result<()>> + Send;
+    fn remove(&self) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// Retire an owned agent: unload it, then remove its plist. A foreign or
+/// unidentifiable one is left alone; a failed unload leaves the plist.
+pub async fn retire_with(launchd: &impl LegacyLaunchd) -> Result<Retired> {
+    let plist = launchd.plist().to_owned();
+    if !launchd.exists().await {
+        return Ok(Retired::Absent);
     }
-    let plist = plist_path(&context.home);
+    match launchd.owned().await {
+        Ok(true) => {}
+        Ok(false) => return Ok(Retired::Foreign(plist)),
+        Err(error) => {
+            tracing::info!(%error, "the GitHub events launch agent's ownership is unknown");
+            return Ok(Retired::Foreign(plist));
+        }
+    }
+    launchd.unload().await?;
+    launchd.remove().await?;
+    Ok(Retired::Removed(plist))
+}
+
+struct Launchd<'a, 'b> {
+    agent: &'a Agent<'b>,
+    plist: PathBuf,
+}
+
+impl LegacyLaunchd for Launchd<'_, '_> {
+    fn plist(&self) -> &Path {
+        &self.plist
+    }
+
+    async fn exists(&self) -> bool {
+        tokio::fs::try_exists(&self.plist).await.unwrap_or(false)
+    }
+
+    async fn owned(&self) -> Result<bool> {
+        owns_agent(self.agent, &self.plist).await
+    }
+
+    async fn unload(&self) -> Result<()> {
+        unload_agent(self.agent, &self.plist).await
+    }
+
+    async fn remove(&self) -> Result<()> {
+        tokio::fs::remove_file(&self.plist)
+            .await
+            .with_context(|| format!("remove {}", self.plist.display()))
+    }
+}
+
+/// Retire the legacy launch agent under the per-user events lock. The
+/// listener runs inside the wt service (or an in-process board) now.
+pub async fn retire_legacy_agent(agent: &Agent<'_>) -> Result<Retired> {
+    let plist = plist_path(agent.home);
     if !tokio::fs::try_exists(&plist).await.unwrap_or(false) {
-        return Ok(Reconciled::NotInstalled);
+        return Ok(Retired::Absent);
     }
-    let _lock = lock_user_events(context).await?;
-    if !owns_agent(context, &plist).await? {
-        return Ok(Reconciled::Foreign);
-    }
-    let build = agent_build(&context.home).await;
-    let events_dir = events_directory(&context.config);
-    let prior_state = wt_events::read_state(&events_dir).await.ok().flatten();
-    if prior_state.as_ref().is_some_and(|state| {
-        state.writer_sha.as_deref() == Some(build.as_str()) && daemon_alive(state)
-    }) {
-        return Ok(Reconciled::Current);
-    }
-    let prior_pid = prior_state.and_then(|state| state.pid);
-    let result = while_unloaded(
-        unload_agent(context, &plist),
-        install_agent_locked(context, &plist),
-        reload_after_unload(context, &plist),
-    )
-    .await?;
-    if !result.status.success() {
-        bail!(
-            "could not reload GitHub events launch agent: {}",
-            result.stderr_text().trim()
-        )
-    }
-    wait_for_new_daemon(context, &build, prior_pid, Duration::from_secs(10)).await?;
-    Ok(Reconciled::Restarted { build })
+    let _lock = lock_user_events(agent).await?;
+    retire_with(&Launchd { agent, plist }).await
 }
 
 /// The launch agent always starts the stable launcher, so a reloaded daemon
@@ -280,60 +394,50 @@ async fn resolve_secret(config: &Config) -> Result<String> {
     )
 }
 
-pub async fn lock_user_events(context: &AppContext) -> Result<wt_platform::lock::FileLock> {
+/// What the legacy launch agent's management needs: the configuration and
+/// a process runner, never the database. `wt service reconcile` runs it
+/// from a freshly installed build while an older service may still hold
+/// the database.
+pub struct Agent<'a> {
+    pub config: &'a Config,
+    pub home: &'a Path,
+    pub cwd: &'a Path,
+    pub processes: &'a wt_platform::process::ProcessRunner,
+    pub cancellation: &'a CancellationToken,
+}
+
+impl<'a> Agent<'a> {
+    pub fn of(context: &'a AppContext) -> Self {
+        Self {
+            config: &context.config,
+            home: &context.home,
+            cwd: &context.cwd,
+            processes: &context.processes,
+            cancellation: &context.cancellation,
+        }
+    }
+}
+
+pub async fn lock_user_events(agent: &Agent<'_>) -> Result<wt_platform::lock::FileLock> {
     Ok(wt_platform::lock::FileLock::acquire(
-        &context.home.join(".cache/wt"),
+        &agent.home.join(".cache/wt"),
         EVENT_LOCK,
         "manage GitHub events agent",
-        &context.cancellation,
+        agent.cancellation,
     )
     .await?)
 }
 
 pub async fn launchctl(
-    context: &AppContext,
+    agent: &Agent<'_>,
     action: &str,
     plist: &Path,
 ) -> Result<wt_platform::process::ProcessOutput> {
-    launchctl_with(context, action, plist, &context.cancellation).await
-}
-
-/// Rewrite the plist between an unload and a reload of the launch agent.
-/// `unload -w` disables the job even when confirming the unload then fails
-/// (cancellation, a `launchctl list` error, a daemon slow to exit), so the
-/// reload runs whatever the unload reported and the earliest failure is the
-/// one returned. A failed unload leaves the old plist to be reloaded, as
-/// does a failed rewrite.
-async fn while_unloaded<T>(
-    unload: impl Future<Output = Result<()>>,
-    change: impl Future<Output = Result<()>>,
-    reload: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    let unloaded = unload.await;
-    let changed = match &unloaded {
-        Ok(()) => change.await,
-        Err(_) => Ok(()),
-    };
-    let reloaded = reload.await;
-    unloaded?;
-    let reloaded = reloaded?;
-    changed?;
-    Ok(reloaded)
-}
-
-/// Reload after a completed unload. `unload -w` also disables the job, so a
-/// cancellation between the two would leave the daemon off until a manual
-/// restart; the reload therefore ignores cancellation and relies on its own
-/// launchctl timeout.
-async fn reload_after_unload(
-    context: &AppContext,
-    plist: &Path,
-) -> Result<wt_platform::process::ProcessOutput> {
-    launchctl_with(context, "load", plist, &CancellationToken::new()).await
+    launchctl_with(agent, action, plist, agent.cancellation).await
 }
 
 async fn launchctl_with(
-    context: &AppContext,
+    agent: &Agent<'_>,
     action: &str,
     plist: &Path,
     cancellation: &CancellationToken,
@@ -345,7 +449,7 @@ async fn launchctl_with(
         .args([action, "-w"])
         .args([plist.as_os_str()]);
     spec.timeout = Duration::from_secs(20);
-    context
+    agent
         .processes
         .run(spec, cancellation)
         .await
@@ -357,14 +461,14 @@ async fn launchctl_with(
 /// status alone is not enough to decide whether it is safe to proceed. Query
 /// launchd's job table and continue only after the exact label is absent and
 /// every PID recorded for the owned daemon before unload has exited.
-async fn unload_agent(context: &AppContext, plist: &Path) -> Result<()> {
-    let prior_launchd = launch_agent_status(context).await?;
-    let prior_state = wt_events::read_state(&events_directory(&context.config))
+async fn unload_agent(agent: &Agent<'_>, plist: &Path) -> Result<()> {
+    let prior_launchd = launch_agent_status(agent).await?;
+    let prior_state = wt_events::read_state(&events_directory(agent.config))
         .await
         .context("read GitHub events daemon state before unload")?;
     let known_pids = known_daemon_pids(prior_launchd.pid, prior_state.as_ref());
 
-    let unload = launchctl(context, "unload", plist).await;
+    let unload = launchctl(agent, "unload", plist).await;
     let unload_error = match unload {
         Ok(result) if result.status.success() => None,
         Ok(result) => Some(format!(
@@ -376,7 +480,7 @@ async fn unload_agent(context: &AppContext, plist: &Path) -> Result<()> {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        match launch_agent_status(context).await {
+        match launch_agent_status(agent).await {
             Ok(status) if !status.loaded && known_pids.iter().all(|pid| !pid_alive(*pid)) => {
                 return Ok(());
             }
@@ -385,7 +489,7 @@ async fn unload_agent(context: &AppContext, plist: &Path) -> Result<()> {
                     .as_deref()
                     .unwrap_or("launchctl unload returned success, but the job remains loaded");
                 bail!(
-                    "could not stop GitHub events launch agent; {detail}. The plist was left in place at {}. Check `launchctl list` and retry `wt events uninstall` or `wt events restart`",
+                    "could not stop GitHub events launch agent; {detail}. The plist was left in place at {}. Check `launchctl list` and retry `wt events uninstall`",
                     plist.display()
                 );
             }
@@ -403,7 +507,7 @@ async fn unload_agent(context: &AppContext, plist: &Path) -> Result<()> {
                     format!("recorded daemon PID(s) are still alive: {pending:?}")
                 };
                 bail!(
-                    "could not stop GitHub events launch agent; {detail}. The plist was left in place at {}. Check `launchctl list` and retry `wt events uninstall` or `wt events restart`",
+                    "could not stop GitHub events launch agent; {detail}. The plist was left in place at {}. Check `launchctl list` and retry `wt events uninstall`",
                     plist.display()
                 );
             }
@@ -414,7 +518,7 @@ async fn unload_agent(context: &AppContext, plist: &Path) -> Result<()> {
             ),
         }
         tokio::select! {
-            _ = context.cancellation.cancelled() => bail!(
+            _ = agent.cancellation.cancelled() => bail!(
                 "cancelled before confirming GitHub events launch agent was unloaded; the plist was left in place at {}",
                 plist.display()
             ),
@@ -472,13 +576,34 @@ pub fn process_is_recorded(pid: u32, started_at_ms: u64) -> bool {
     if !pid_alive(pid) {
         return false;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     return process_started_ms(pid).is_some_and(|started| started <= started_at_ms + 5_000);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = started_at_ms;
         true
     }
+}
+
+/// A process's start in wall-clock milliseconds: boot time plus its start
+/// in clock ticks since boot (`/proc/<pid>/stat` field 22).
+#[cfg(target_os = "linux")]
+fn process_started_ms(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may hold spaces and parentheses; fields resume
+    // after its last ')', with field 3 first.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let boot_s: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // SAFETY: sysconf has no memory-safety preconditions.
+    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    (per_second > 0).then(|| boot_s * 1_000 + ticks * 1_000 / per_second)
 }
 
 #[cfg(target_os = "macos")]
@@ -513,16 +638,16 @@ struct LaunchAgentStatus {
     pid: Option<u32>,
 }
 
-async fn launch_agent_status(context: &AppContext) -> Result<LaunchAgentStatus> {
+async fn launch_agent_status(agent: &Agent<'_>) -> Result<LaunchAgentStatus> {
     if !cfg!(target_os = "macos") {
         bail!("GitHub events launchd management is supported only on macOS");
     }
     let mut spec = CommandSpec::new("launchctl").args(["list"]);
     spec.timeout = Duration::from_secs(20);
     spec.output_limit = 1024 * 1024;
-    let result = context
+    let result = agent
         .processes
-        .run(spec, &context.cancellation)
+        .run(spec, agent.cancellation)
         .await
         .context("query launchd job state")?;
     if !result.status.success() {
@@ -568,32 +693,6 @@ async fn launch_agent_status(context: &AppContext) -> Result<LaunchAgentStatus> 
         }
     }
     Ok(status)
-}
-
-pub async fn install_agent(context: &AppContext) -> Result<()> {
-    ensure_configured(context)?;
-    let _lock = lock_user_events(context).await?;
-    let plist = plist_path(&context.home);
-    if tokio::fs::try_exists(&plist).await? && !owns_agent(context, &plist).await? {
-        bail!(
-            "events launch agent already exists but its repository ownership is unknown or belongs elsewhere; leaving it unchanged"
-        )
-    }
-    if !secret_is_configured(context).await {
-        ensure_secret_for_install(context).await?;
-        if !secret_is_configured(context).await {
-            bail!(
-                "a persistent webhook secret is required before installing the agent; set [github.events].secret or secret_file"
-            )
-        }
-    }
-    let events_dir = events_directory(&context.config);
-    tokio::fs::create_dir_all(&events_dir).await?;
-    tokio::fs::create_dir_all(plist.parent().unwrap()).await?;
-    let xml = plist_contents(context)?;
-    write_atomic(&plist, xml.as_bytes()).await?;
-    println!("installed launchd agent at {}", plist.display());
-    Ok(())
 }
 
 pub async fn ensure_secret_for_install(context: &AppContext) -> Result<Option<String>> {
@@ -662,6 +761,16 @@ pub enum DaemonSummary {
     Running { version: String, current: bool },
 }
 
+/// The live process that hosts the listener, from its state file.
+pub async fn listener_pid(config: &Config) -> Option<u32> {
+    wt_events::read_state(&events_directory(config))
+        .await
+        .ok()
+        .flatten()
+        .filter(daemon_alive)
+        .and_then(|state| state.pid)
+}
+
 /// `None` when `[github.events]` is not configured.
 pub async fn daemon_summary(config: &Config) -> Option<DaemonSummary> {
     config.github.events.as_ref()?;
@@ -684,7 +793,9 @@ pub async fn daemon_summary(config: &Config) -> Option<DaemonSummary> {
     })
 }
 
-pub async fn status(context: &AppContext) -> Result<()> {
+/// `wt events status`. `hosting` is the status line: who hosts the
+/// listener, or why nothing does.
+pub async fn status(context: &AppContext, hosting: &str) -> Result<()> {
     let events = context.config.github.events.as_ref();
     let dir = events_directory(&context.config);
     let state = wt_events::read_state(&dir)
@@ -697,17 +808,9 @@ pub async fn status(context: &AppContext) -> Result<()> {
         println!("[github.events] not configured");
         return Ok(());
     }
-    let state_alive = state.as_ref().is_some_and(daemon_alive);
     let config = events.unwrap();
-    println!("GitHub events daemon");
-    println!(
-        "  status       {}",
-        if state_alive {
-            "running"
-        } else {
-            "not running"
-        }
-    );
+    println!("GitHub events listener");
+    println!("  status       {hosting}");
     println!("  bind         {}:{}", config.host, config.port);
     println!(
         "  secret       {}",
@@ -748,7 +851,7 @@ pub async fn status(context: &AppContext) -> Result<()> {
         if daemon_alive(&state)
             && state.writer_sha.as_deref() != Some(agent_build(&context.home).await.as_str())
         {
-            println!("  daemon build stale; run `wt events restart`");
+            println!("  listener build stale; run `wt events restart`");
         }
         if let Some(error) = state.last_error {
             println!("  last error   {error}");
@@ -782,146 +885,12 @@ pub async fn status(context: &AppContext) -> Result<()> {
     Ok(())
 }
 
-pub async fn agent_mutation(context: &AppContext, action: &str) -> Result<i32> {
-    let _lock = lock_user_events(context).await?;
-    let plist = plist_path(&context.home);
-    if action == "install" {
-        install_agent_locked(context, &plist).await?;
-        return Ok(0);
-    }
-    if !tokio::fs::try_exists(&plist).await? {
-        bail!(
-            "no launchd agent at {}; run `wt events install` first",
-            plist.display()
-        );
-    }
-    if !owns_agent(context, &plist).await? {
-        bail!("events launch agent belongs to another configuration or its ownership is unknown");
-    }
-    if action == "uninstall" {
-        unload_agent(context, &plist).await?;
-        tokio::fs::remove_file(&plist).await?;
-        println!("removed {}", plist.display());
-        return Ok(0);
-    }
-    let old_pid = if action == "restart" {
-        wt_events::read_state(&events_directory(&context.config))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|state| state.pid)
-    } else {
-        None
-    };
-    let verb = if action == "restart" { "load" } else { action };
-    let result = if action == "restart" {
-        while_unloaded(
-            unload_agent(context, &plist),
-            install_agent_locked(context, &plist),
-            reload_after_unload(context, &plist),
-        )
-        .await?
-    } else {
-        if action == "load" {
-            install_agent_locked(context, &plist).await?;
-        }
-        launchctl(context, verb, &plist).await?
-    };
-    if !result.status.success() {
-        bail!("launchctl {verb} failed: {}", result.stderr_text().trim());
-    }
-    if action == "restart" {
-        let build = agent_build(&context.home).await;
-        wait_for_new_daemon(context, &build, old_pid, Duration::from_secs(10)).await?;
-    }
-    if verb != "load" {
-        println!("stopped {LAUNCHD_LABEL}");
-        return Ok(0);
-    }
-    if action != "restart" {
-        // launchctl returns before the daemon has written its state.
-        let build = agent_build(&context.home).await;
-        let _ = wait_for_new_daemon(context, &build, None, Duration::from_secs(3)).await;
-    }
-    match running_daemon(context).await {
-        Some(daemon) => println!("started {LAUNCHD_LABEL}: {daemon}"),
-        None => println!("started {LAUNCHD_LABEL}"),
-    }
-    Ok(0)
-}
-
-/// The live daemon's version, build and pid, for a command that just started
-/// it: which build answers is otherwise a second command away.
-pub async fn running_daemon(context: &AppContext) -> Option<String> {
-    let state = wt_events::read_state(&events_directory(&context.config))
-        .await
-        .ok()
-        .flatten()
-        .filter(daemon_alive)?;
-    let build = state.writer_sha.as_deref()?;
-    let version = state
-        .writer_version
-        .as_deref()
-        .filter(|_| state.writer_version_sha == state.writer_sha);
-    let pid = state
-        .pid
-        .map_or(String::new(), |pid| format!(", pid {pid}"));
-    Some(match version {
-        Some(version) => format!("wt {version} ({build}){pid}"),
-        None => format!("build {build}{pid}"),
-    })
-}
-
-async fn install_agent_locked(context: &AppContext, plist: &Path) -> Result<()> {
-    ensure_configured(context)?;
-    tokio::fs::create_dir_all(events_directory(&context.config)).await?;
-    ensure_secret_for_install(context).await?;
-    if !secret_is_configured(context).await {
-        bail!(
-            "a persistent webhook secret is required before installing the agent; set [github.events].secret or secret_file"
-        )
-    }
-    tokio::fs::create_dir_all(plist.parent().unwrap()).await?;
-    write_atomic(plist, plist_contents(context)?.as_bytes()).await?;
-    Ok(())
-}
-
-async fn wait_for_new_daemon(
-    context: &AppContext,
-    build: &str,
-    prior_pid: Option<u32>,
-    timeout: Duration,
-) -> Result<()> {
-    let events_dir = events_directory(&context.config);
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        let state = wt_events::read_state(&events_dir).await.ok().flatten();
-        if state.as_ref().is_some_and(|state| {
-            state.writer_sha.as_deref() == Some(build)
-                && state.pid != prior_pid
-                && daemon_alive(state)
-        }) {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!(
-                "events daemon did not become ready within {}s",
-                timeout.as_secs()
-            );
-        }
-        tokio::select! {
-            _ = context.cancellation.cancelled() => bail!("events daemon wait cancelled"),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-    }
-}
-
-async fn owns_agent(context: &AppContext, plist: &Path) -> Result<bool> {
+async fn owns_agent(agent: &Agent<'_>, plist: &Path) -> Result<bool> {
     let mut spec = CommandSpec::new("plutil")
         .args(["-convert", "json", "-o", "-"])
         .args([plist.as_os_str()]);
     spec.timeout = Duration::from_secs(5);
-    let output = context.processes.run(spec, &context.cancellation).await?;
+    let output = agent.processes.run(spec, agent.cancellation).await?;
     if !output.status.success() {
         return Ok(false);
     }
@@ -929,13 +898,13 @@ async fn owns_agent(context: &AppContext, plist: &Path) -> Result<bool> {
         Ok(value) => value,
         Err(_) => return Ok(false),
     };
-    let (global, repo) = config_environment(context);
+    let (global, repo) = config_environment(agent);
     Ok(agent_matches(
         &parsed,
         &global,
         &repo,
-        &events_directory(&context.config),
-        &context.cwd,
+        &events_directory(agent.config),
+        agent.cwd,
     ))
 }
 
@@ -990,79 +959,19 @@ fn agent_matches(
             == Some(log("daemon.err.log").as_str())
 }
 
-fn plist_contents(context: &AppContext) -> Result<String> {
-    let events = context
-        .config
-        .github
-        .events
-        .as_ref()
-        .context("[github.events] is not configured")?;
-    let _ = events;
-    let launcher = install_root(&context.home)
-        .join("bin")
-        .join(if cfg!(windows) { "wt.exe" } else { "wt" });
-    if !launcher.is_file() {
-        bail!(
-            "native stable launcher is missing at {}; install wt before installing the GitHub events agent",
-            launcher.display()
-        );
-    }
-    let (global, repo) = config_environment(context);
-    let mut env = vec![
-        ("HOME", context.home.to_string_lossy().into_owned()),
-        (
-            "PATH",
-            std::env::var("PATH")
-                .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into()),
-        ),
-        ("WT_CONFIG", global),
-    ];
-    env.push(("WT_REPO_CONFIG", repo));
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        env.push(("XDG_CONFIG_HOME", xdg.to_string_lossy().into_owned()));
-    }
-    let dir = events_directory(&context.config);
-    let arguments = [
-        launcher.to_string_lossy().into_owned(),
-        "events".into(),
-        "serve".into(),
-    ];
-    let arg_lines = arguments
-        .iter()
-        .map(|arg| format!("    <string>{}</string>", xml_escape(arg)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let env_lines = env
-        .iter()
-        .map(|(key, value)| {
-            format!(
-                "    <key>{}</key>\n    <string>{}</string>",
-                xml_escape(key),
-                xml_escape(value)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array>\n{arg_lines}\n</array>\n<key>EnvironmentVariables</key><dict>\n{env_lines}\n</dict>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n<key>StandardOutPath</key><string>{}</string>\n<key>StandardErrorPath</key><string>{}</string>\n</dict></plist>\n",
-        xml_escape(&dir.join("daemon.out.log").to_string_lossy()),
-        xml_escape(&dir.join("daemon.err.log").to_string_lossy())
-    ))
-}
-
-fn config_environment(context: &AppContext) -> (String, String) {
+fn config_environment(agent: &Agent<'_>) -> (String, String) {
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| context.home.join(".config"));
+        .unwrap_or_else(|| agent.home.join(".config"));
     let global = std::env::var_os("WT_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| xdg.join("wt/config.toml"));
     // The loaded selection, not the variable: a discovered config has no
     // variable but still decides which repository the daemon serves.
-    let repo = context.config.repository_config.as_deref();
+    let repo = agent.config.repository_config.as_deref();
     (
-        canonical_path(&global, &context.cwd),
-        repo.map_or(String::new(), |path| canonical_path(path, &context.cwd)),
+        canonical_path(&global, agent.cwd),
+        repo.map_or(String::new(), |path| canonical_path(path, agent.cwd)),
     )
 }
 
@@ -1093,29 +1002,6 @@ pub fn plist_path(home: &Path) -> PathBuf {
         .join(format!("{LAUNCHD_LABEL}.plist"))
 }
 
-fn ensure_configured(context: &AppContext) -> Result<()> {
-    context
-        .config
-        .github
-        .events
-        .as_ref()
-        .context("[github.events] is not configured")?;
-    Ok(())
-}
-
-async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().context("agent path has no parent")?;
-    tokio::fs::create_dir_all(parent).await?;
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    tokio::fs::write(&tmp, bytes).await?;
-    tokio::fs::rename(&tmp, path).await?;
-    Ok(())
-}
-
 #[cfg(unix)]
 async fn write_secret(path: &str, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1138,15 +1024,6 @@ async fn write_secret(path: &str, bytes: &[u8]) -> Result<()> {
     tokio::fs::write(path, bytes)
         .await
         .context("write webhook secret")
-}
-
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 pub fn pid_alive(pid: u32) -> bool {
@@ -1308,42 +1185,6 @@ mod tests {
         assert_eq!(installed_build(root.path().to_path_buf()).await, "newbuild");
     }
 
-    #[tokio::test]
-    async fn a_failed_unload_still_reloads_the_agent_and_reports_the_unload() {
-        let steps = std::sync::Mutex::new(Vec::new());
-        let step = |name: &'static str, result: Result<()>| {
-            let steps = &steps;
-            async move {
-                steps.lock().unwrap().push(name);
-                result
-            }
-        };
-        let error = while_unloaded(
-            step(
-                "unload",
-                Err(anyhow::anyhow!("cancelled before confirming")),
-            ),
-            step("install", Ok(())),
-            step("load", Ok(())),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.to_string(), "cancelled before confirming");
-        // The old plist is reloaded: nothing rewrote it after a failed unload.
-        assert_eq!(*steps.lock().unwrap(), ["unload", "load"]);
-
-        steps.lock().unwrap().clear();
-        let error = while_unloaded(
-            step("unload", Ok(())),
-            step("install", Err(anyhow::anyhow!("no secret"))),
-            step("load", Ok(())),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.to_string(), "no secret");
-        assert_eq!(*steps.lock().unwrap(), ["unload", "install", "load"]);
-    }
-
     /// `state.json` keeps the daemon's PID after it exits. This process
     /// stands in for an unrelated one that was later given the same number.
     #[cfg(target_os = "macos")]
@@ -1367,8 +1208,89 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plist_xml_escaping_handles_path_specials() {
-        assert_eq!(xml_escape("a&b<c>\"'"), "a&amp;b&lt;c&gt;&quot;&apos;");
+    /// launchd as retirement sees it: the calls it made, in order.
+    struct FakeLaunchd {
+        exists: bool,
+        owned: Result<bool, &'static str>,
+        unload: Result<(), &'static str>,
+        calls: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl FakeLaunchd {
+        fn new(exists: bool, owned: Result<bool, &'static str>) -> Self {
+            Self {
+                exists,
+                owned,
+                unload: Ok(()),
+                calls: Default::default(),
+            }
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl LegacyLaunchd for FakeLaunchd {
+        fn plist(&self) -> &Path {
+            Path::new("/home/a/Library/LaunchAgents/com.wt.events.plist")
+        }
+
+        async fn exists(&self) -> bool {
+            self.exists
+        }
+
+        async fn owned(&self) -> Result<bool> {
+            self.calls.lock().unwrap().push("owned");
+            self.owned.map_err(|error| anyhow::anyhow!(error))
+        }
+
+        async fn unload(&self) -> Result<()> {
+            self.calls.lock().unwrap().push("unload");
+            self.unload.map_err(|error| anyhow::anyhow!(error))
+        }
+
+        async fn remove(&self) -> Result<()> {
+            self.calls.lock().unwrap().push("remove");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_owned_legacy_agent_is_unloaded_then_removed() {
+        let launchd = FakeLaunchd::new(true, Ok(true));
+        assert_eq!(
+            retire_with(&launchd).await.unwrap(),
+            Retired::Removed(launchd.plist().to_owned())
+        );
+        assert_eq!(launchd.calls(), ["owned", "unload", "remove"]);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_or_unidentifiable_agent_is_left_alone() {
+        for owned in [Ok(false), Err("plutil failed")] {
+            let launchd = FakeLaunchd::new(true, owned);
+            assert_eq!(
+                retire_with(&launchd).await.unwrap(),
+                Retired::Foreign(launchd.plist().to_owned())
+            );
+            assert_eq!(launchd.calls(), ["owned"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_absent_agent_needs_nothing() {
+        let launchd = FakeLaunchd::new(false, Ok(true));
+        assert_eq!(retire_with(&launchd).await.unwrap(), Retired::Absent);
+        assert!(launchd.calls().is_empty());
+    }
+
+    /// The plist names the job to unload: it stays while the job may run.
+    #[tokio::test]
+    async fn a_failed_unload_keeps_the_plist() {
+        let mut launchd = FakeLaunchd::new(true, Ok(true));
+        launchd.unload = Err("still loaded");
+        assert!(retire_with(&launchd).await.is_err());
+        assert_eq!(launchd.calls(), ["owned", "unload"]);
     }
 }

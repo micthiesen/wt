@@ -140,8 +140,10 @@ fn a_stopped_service_is_never_started_but_is_adopted_when_back() {
     );
 }
 
+/// A reconnecting board that is no longer the build `wt` starts becomes
+/// it; one that is stays away from another build.
 #[test]
-fn another_build_leaves_the_board_disconnected() {
+fn another_build_leaves_the_board_disconnected_or_relaunches_it() {
     for loss in [Loss::Crashed, Loss::Restarting, Loss::Stopped] {
         let mut reconnect = Reconnect::new(loss, ms(0));
         assert_eq!(
@@ -155,9 +157,41 @@ fn another_build_leaves_the_board_disconnected() {
                 }),
                 ms(20)
             ),
-            Next::Stay(text) if text.contains("updated")
+            Next::Relaunch(text) if text.contains("updated")
         ));
     }
+}
+
+#[test]
+fn reconcile_restarts_only_a_service_of_this_install_on_another_build() {
+    let root = "/home/a/.local/share/wt";
+    assert_eq!(
+        reconcile("new", Some(root), false, "new", root),
+        Reconcile::Current
+    );
+    assert_eq!(
+        reconcile("old", Some(root), false, "new", root),
+        Reconcile::Restart {
+            from: "old".into(),
+            to: "new".into()
+        }
+    );
+    // Restarting a development binary or another install's service would
+    // run that again, not the installed build.
+    assert_eq!(
+        reconcile("dev", None, false, "new", root),
+        Reconcile::NotThisInstall
+    );
+    assert_eq!(
+        reconcile("old", Some("/elsewhere"), false, "new", root),
+        Reconcile::NotThisInstall
+    );
+    // One already on its way out is started on the new build by whoever
+    // starts it next.
+    assert_eq!(
+        reconcile("old", Some(root), true, "new", root),
+        Reconcile::Stopping
+    );
 }
 
 #[test]

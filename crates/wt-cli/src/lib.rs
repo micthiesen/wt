@@ -464,7 +464,16 @@ pub fn main(info: BuildInfo) {
         // The person ran gh, not wt: in a repository wt does not manage, or
         // wherever else wt cannot answer, gh runs with nothing said.
         Err(_) if gh_guard => std::process::exit(0),
-        Ok(code) => std::process::exit(code),
+        Ok(code) => {
+            // A service that restarts in place runs its successor here,
+            // once its lock, socket, database and runtime are released.
+            if let Some(successor) = commands::service::take_successor() {
+                let error = successor.exec();
+                eprintln!("wt service: could not restart in place: {error}");
+                std::process::exit(1);
+            }
+            std::process::exit(code)
+        }
         Err(error) => {
             eprintln!("wt: {}", error_chain(&error));
             std::process::exit(1);
@@ -496,9 +505,22 @@ fn error_chain(error: &anyhow::Error) -> String {
 /// # Safety
 /// No other thread may exist: the process environment is not synchronized.
 unsafe fn startup_options() -> LoadOptions {
-    let options = LoadOptions::default();
+    let mut options = LoadOptions::default();
     unsafe { std::env::remove_var(wt_launcher::BOOT_ATTEMPT_TOKEN_ENV) };
+    // The row a relaunched board had selected is for this board alone, not
+    // for the service, sessions or commands it starts.
+    if let Some(row) = options.env.remove(commands::service::SELECT_ENV) {
+        unsafe { std::env::remove_var(commands::service::SELECT_ENV) };
+        let _ = BOARD_SELECT.set(row);
+    }
     options
+}
+
+/// The row a board relaunched onto a new build selects once it is visible.
+static BOARD_SELECT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn board_select() -> Option<String> {
+    BOARD_SELECT.get().cloned()
 }
 
 fn run(mut cli: Cli) -> Result<i32> {
@@ -565,6 +587,19 @@ fn run(mut cli: Cli) -> Result<i32> {
                 }
                 Some(Command::Managed { args }) => {
                     return commands::_managed::run(args, &token).await;
+                }
+                // Run by a freshly installed build: services of any build
+                // are its business, the database is not (an older service
+                // may hold it), and outside a repository it still runs.
+                Some(
+                    Command::Service(commands::service::ServiceArgs {
+                        command: commands::service::ServiceCommand::Reconcile,
+                    })
+                    | Command::Events(commands::events::EventsArgs {
+                        command: Some(commands::events::EventsCommand::Reconcile),
+                    }),
+                ) => {
+                    return commands::service::reconcile(&options, &token).await;
                 }
                 Some(Command::Auth(args)) => {
                     if let Some(code) =
@@ -661,16 +696,19 @@ async fn run_application(
     token: tokio_util::sync::CancellationToken,
     scope_drained: &mut bool,
 ) -> Result<i32> {
+    let mut _fallback_lock = None;
+    let mut skills_checked = false;
     if cli.command.is_none() && config.service.enabled {
         let processes = ProcessRunner::with_budget(ProcessBudget::application());
         wt_app_core::skills::startup_check_for(&config, &options.home, &processes, &token).await?;
+        skills_checked = true;
         match commands::service::start_board(&options, &config, scope).await? {
             commands::service::BoardStart::Connected(connected) => {
                 return run_service_board(connected, options, config, scope, token, scope_drained)
                     .await;
             }
             commands::service::BoardStart::Exit(code) => return Ok(code),
-            commands::service::BoardStart::InProcess => {}
+            commands::service::BoardStart::InProcess(lock) => _fallback_lock = lock,
         }
     }
     if let Some(Command::Service(args)) = &cli.command {
@@ -701,7 +739,9 @@ async fn run_application(
         shutdown?;
         return Ok(code);
     }
-    wt_app_core::skills::startup_check(&context).await?;
+    if !skills_checked {
+        wt_app_core::skills::startup_check(&context).await?;
+    }
     if !context.config.service.enabled {
         let paths = commands::service::ServicePaths::of(&options, &context.config);
         if commands::service::lock_held(&paths).await {
@@ -728,6 +768,10 @@ async fn run_application(
         terminal.actions,
         token,
         wt_host::terminal_palette::PaletteTarget::of(&context),
+        wt_tui::BoardOptions {
+            relaunch: None,
+            select: board_select(),
+        },
     )
     .await;
     let drained = drain_engine(
@@ -800,12 +844,10 @@ pub(crate) fn start_engine(
         install,
         scope.token(),
     ));
-    let events_context = context.clone();
-    scope.spawn(async move {
-        if let Err(error) = wt_ops::events::reconcile(&events_context).await {
-            tracing::warn!(%error, event_channel = "attention", "GitHub events service reconciliation failed");
-        }
-    });
+    scope.spawn(wt_ops::events::host_listener(
+        context.clone(),
+        scope.token(),
+    ));
     let commands = tokio_util::sync::CancellationToken::new();
     let host = Arc::new(wt_host::host_service::HostService::start(
         scope,
@@ -878,12 +920,21 @@ async fn run_service_board(
 ) -> Result<i32> {
     let processes = ProcessRunner::with_budget(ProcessBudget::application());
     let board = wt_app_core::display_time::overlay(scope, connected.board);
+    // A development binary has no launcher and never relaunches.
+    let relaunch = commands::service::launcher().map(|launcher| wt_tui::Relaunch {
+        wanted: connected.relaunch.clone(),
+        exec: Box::new(move |row: Option<&str>| commands::service::relaunch_board(&launcher, row)),
+    });
     let result = wt_host::terminal_palette::run(
         scope,
         board,
         connected.actions,
         token,
         wt_host::terminal_palette::PaletteTarget::new(&config, options.home.clone(), processes),
+        wt_tui::BoardOptions {
+            relaunch,
+            select: board_select(),
+        },
     )
     .await;
     scope.cancel();

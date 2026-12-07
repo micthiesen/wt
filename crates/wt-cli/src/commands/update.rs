@@ -133,7 +133,7 @@ pub async fn run(
             if let Some(before) = before {
                 println!("replaced {before}");
             }
-            wt_ops::updates::refresh_events_agent(&options.home, &paths, cancel).await;
+            wt_ops::updates::reconcile_after_install(&paths, cancel).await;
         }
     }
     Ok(0)

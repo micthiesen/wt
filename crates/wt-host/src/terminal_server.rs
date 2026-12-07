@@ -16,8 +16,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use wt_app_core::terminal_protocol::{
-    BoardFrame, ClientFrame, ClientHello, Control, GoodbyeReason, ServerFrame, ServiceHello,
-    ServiceManager, ServiceStatus, TERMINAL_PROTOCOL, encode, is_final, read,
+    BoardFrame, ClientFrame, ClientHello, Control, ControlFrame, ControlReply, ControlStatus,
+    GoodbyeReason, ServerFrame, ServiceHello, ServiceManager, TERMINAL_PROTOCOL, encode,
+    is_control_hello, is_final, read,
 };
 use wt_runtime::{SourceHandle, TaskScope};
 use wt_tui::{Board, UiAction, UiEvent, UiReply, UiRequest, ViewState};
@@ -81,6 +82,8 @@ pub struct ServiceIdentity {
     pub started_at_ms: u64,
     pub keep_running: bool,
     pub manager: ServiceManager,
+    /// The install root the service was started from, if any.
+    pub install_root: Option<String>,
 }
 
 /// Serves terminals: one hub, one board, any number of connections.
@@ -94,6 +97,7 @@ struct Inner {
     board: SourceHandle<Board>,
     frames: BoardFrames,
     hello: ServiceHello,
+    install_root: Option<String>,
     /// Set once the service drains: requests and new boards are refused
     /// with its reason, and goodbyes carry it.
     stopping: watch::Sender<Option<GoodbyeReason>>,
@@ -134,6 +138,7 @@ impl TerminalServer {
                     manager: identity.manager,
                     started_at_ms: identity.started_at_ms,
                 },
+                install_root: identity.install_root,
                 stopping,
                 requested,
                 boards,
@@ -188,13 +193,13 @@ impl TerminalServer {
         });
     }
 
-    pub fn status(&self) -> ServiceStatus {
-        ServiceStatus {
-            hello: self.inner.hello.clone(),
-            version: wt_app_core::build_info::version().to_owned(),
+    pub fn status(&self) -> ControlStatus {
+        ControlStatus {
             boards: *self.inner.boards.borrow(),
             in_flight: self.in_flight(),
             stopping: *self.inner.stopping.borrow(),
+            install_root: self.inner.install_root.clone(),
+            ..ControlStatus::of(&self.inner.hello, wt_app_core::build_info::version())
         }
     }
 
@@ -247,19 +252,25 @@ impl TerminalServer {
         }
         let (read_half, mut writer) = stream.into_split();
         let mut reader = BufReader::new(read_half);
-        let hello = match tokio::time::timeout(HELLO_TIMEOUT, read::<ClientFrame, _>(&mut reader))
-            .await
-        {
-            Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
-            Ok(Ok(Some(ClientFrame::Control(control)))) => {
-                self.control(control, &mut writer).await;
-                return;
-            }
-            Ok(Ok(Some(_))) => {
+        // Read loosely first: a control hello may come from any build and
+        // carry fields this one does not know.
+        let first =
+            match tokio::time::timeout(HELLO_TIMEOUT, read::<serde_json::Value, _>(&mut reader))
+                .await
+            {
+                Ok(Ok(Some(first))) => first,
+                _ => return,
+            };
+        if is_control_hello(&first) {
+            self.control_connection(&mut reader, &mut writer).await;
+            return;
+        }
+        let hello = match serde_json::from_value::<ClientFrame>(first) {
+            Ok(ClientFrame::Hello(hello)) => hello,
+            _ => {
                 let _ = refuse(&mut writer, "the first frame must be a hello".into(), None).await;
                 return;
             }
-            _ => return,
         };
         let stopping = *self.inner.stopping.borrow();
         if let Some(reason) = stopping {
@@ -346,27 +357,53 @@ impl TerminalServer {
         tracing::info!(terminal = attached.id.get(), "terminal disconnected");
     }
 
-    /// One control request, then the connection closes.
-    async fn control(&self, control: Control, writer: &mut OwnedWriteHalf) {
-        let answer = match control {
-            Control::Status => ServerFrame::Status(self.status()),
+    /// A control connection: one request after its hello, one answer, then
+    /// it closes. The request is read loosely, so a newer build's request
+    /// this one does not know is refused by name rather than dropped.
+    async fn control_connection(
+        &self,
+        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        writer: &mut OwnedWriteHalf,
+    ) {
+        let request =
+            match tokio::time::timeout(HELLO_TIMEOUT, read::<serde_json::Value, _>(reader)).await {
+                Ok(Ok(Some(request))) => request,
+                _ => return,
+            };
+        let answer = match serde_json::from_value::<ControlFrame>(request) {
+            Ok(ControlFrame::Request(control)) => self.control(control),
+            _ => ControlReply::Refuse {
+                reason: format!(
+                    "the wt service (wt {}, build {}) does not know this control request",
+                    wt_app_core::build_info::version(),
+                    wt_app_core::build_info::build_id()
+                ),
+            },
+        };
+        if let Ok(bytes) = encode(&answer) {
+            let _ = writer.write_all(&bytes).await;
+        }
+        let _ = writer.shutdown().await;
+    }
+
+    fn control(&self, control: Control) -> ControlReply {
+        match control {
+            Control::Status => ControlReply::Status(self.status()),
             Control::Restart { reason } => {
                 tracing::info!(%reason, "wt service restart requested");
                 self.request_stop(GoodbyeReason::Restart);
-                ServerFrame::Goodbye {
+                ControlReply::Goodbye {
                     reason: GoodbyeReason::Restart,
                 }
             }
             Control::Shutdown => {
                 tracing::info!("wt service stop requested");
                 self.request_stop(GoodbyeReason::Shutdown);
-                ServerFrame::Goodbye {
+                ControlReply::Goodbye {
                     reason: GoodbyeReason::Shutdown,
                 }
             }
-        };
-        let _ = write(writer, &answer).await;
-        let _ = writer.shutdown().await;
+        }
     }
 
     fn refusal(&self, hello: &ClientHello) -> Option<String> {
@@ -451,8 +488,8 @@ impl Endpoint {
         use std::ops::ControlFlow::{Break, Continue};
         use wt_app_core::terminal_protocol::Channel;
         match frame {
-            // Each belongs first on a connection, and only there.
-            ClientFrame::Hello(_) | ClientFrame::Control(_) => return Break(()),
+            // It belongs first on a connection, and only there.
+            ClientFrame::Hello(_) => return Break(()),
             ClientFrame::Request {
                 id,
                 generation,

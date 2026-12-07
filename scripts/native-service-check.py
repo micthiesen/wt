@@ -8,6 +8,8 @@ process this check starts is stopped and its fixture is left for inspection.
 import argparse
 import errno
 import fcntl
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -17,6 +19,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -24,6 +27,8 @@ import sys
 import termios
 import threading
 import time
+import urllib.error
+import urllib.request
 
 
 class Board:
@@ -123,6 +128,21 @@ class Board:
             pass
 
 
+def deliver(base, body, secret, signed=True):
+    """POST a GitHub ping to the listener, signed as GitHub signs it."""
+    request = urllib.request.Request(base + "/webhook", body, method="POST", headers={"X-GitHub-Event": "ping"})
+    if signed:
+        digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        request.add_header("X-Hub-Signature-256", f"sha256={digest}")
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except (urllib.error.URLError, ConnectionError):
+        return None
+
+
 def wait(predicate, timeout, what):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -136,10 +156,12 @@ def wait(predicate, timeout, what):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path, help="wt-launcher; default: beside --binary")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = args.output.resolve()
     binary = str(args.binary.resolve())
+    launcher_source = (args.launcher or args.binary.with_name("wt-launcher")).resolve()
     spec = importlib.util.spec_from_file_location("wt_perf", Path(__file__).with_name("perf-baseline.py"))
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
@@ -171,12 +193,15 @@ def main():
     def status():
         return json.loads(wt("service", "status", "--json").stdout)
 
-    def service_pids():
-        """`wt service run` processes of this fixture: this binary, its
-        working directory the fixture's main clone."""
+    def service_pids(clone=None):
+        """`wt service run` processes of this fixture (this binary, or an
+        installed copy of it after an update), their working directory the
+        fixture's main clone."""
+        clone = clone or main_clone
         listed = subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout
         pids = [int(line.split(None, 1)[0]) for line in listed.splitlines()
-                if line.split(None, 1)[1:] == [f"{binary} service run"]]
+                if len(line.split(None, 1)) == 2 and line.split(None, 1)[1].endswith(" service run")
+                and str(root) in line.split(None, 1)[1] or line.split(None, 1)[1:] == [f"{binary} service run"]]
         mine = []
         for pid in pids:
             if Path("/proc").is_dir():
@@ -188,7 +213,7 @@ def main():
                 listed = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", str(pid), "-Fn"],
                                         capture_output=True, text=True).stdout
                 cwd = next((line[1:] for line in listed.splitlines() if line.startswith("n")), "")
-            if cwd in (str(main_clone), str(main_clone.resolve())):
+            if cwd in (str(clone), str(clone.resolve())):
                 mine.append(pid)
         return mine
 
@@ -206,11 +231,14 @@ def main():
         return wait(lambda: (lambda s: s["running"] and s["answering"] and s["boards"] == count and s)(status()),
                     20, f"{count} board(s) attached")
 
-    def stored_titles():
+    def titles_by_slug():
         with sqlite3.connect(f"file:{root / 'state/wt.sqlite'}?mode=ro", uri=True) as state:
             records = [json.loads(row[0]) for row in state.execute("SELECT data FROM repository_state")]
-        return {record.get("slugs", {}).get(slug, {}).get("manualTitle")
-                for record in records for slug in record.get("slugs", {})}
+        return {slug: data.get("manualTitle") for record in records
+                for slug, data in record.get("slugs", {}).items()}
+
+    def stored_titles():
+        return set(titles_by_slug().values())
 
     def title_lands(on, text):
         on.key(b"t\x15" + text.encode() + b"\r")
@@ -268,12 +296,16 @@ def main():
         # board reconnects without asking for another restart.
         with config.open("a") as edited:
             edited.write("[maintenance]\nenabled = false\n")
+        before = status()["started_at_ms"]
+        began = time.monotonic()
         c = board("c")
         c.settled()
+        # In place: the same process runs again on the new configuration.
         reconfigured = one_service()
-        assert reconfigured != revived, "a changed configuration did not restart the service"
+        assert reconfigured == revived, "a configuration restart did not run in place"
         s = attached(2)
-        assert s["config_matches"] is True
+        assert s["config_matches"] is True and s["started_at_ms"] != before, s
+        result["config_restart_in_place_to_reconnected_ms"] = round((time.monotonic() - began) * 1000)
         assert c.quit() == 0
         attached(1)
         # 6. stop, then start: the board says how, waits, and comes back
@@ -338,12 +370,140 @@ def main():
         assert g.status != 0, "the board exited cleanly beside a hung service"
         assert f"pid {hung.pid}".encode() in g.text() and b"wt service restart" in g.text(), g.text()[-400:]
         assert service_pids() == [], "a service started beside a hung lock holder"
+        hung.kill()
+        hung.wait()
+        (holder_dir / "state.json").unlink()
+        # 12. A board that cannot start the service runs in-process and
+        # holds the service lock while it runs, so nothing starts a
+        # service beside its engine.
+        service_log = Path(status()["log"])
+        service_log.unlink(missing_ok=True)
+        service_log.mkdir()
+        h = board("h")
+        h.settled()
+        s = status()
+        assert s["in_process_board"] is True and s["pid"] == h.pid, s
+        service_log.rmdir()
+        refused = wt("service", "start", extra={"WT_SERVICE_START_WAIT_MS": "3000"}, check=False)
+        assert refused.returncode != 0 and "in-process" in refused.stdout + refused.stderr, refused
+        assert service_pids() == [], "a service started beside an in-process board"
+        assert h.quit() == 0
+        s = status()
+        assert s["running"] is False and s["in_process_board"] is False, s
+        # 13. An update: the newly installed launcher's "service reconcile"
+        # restarts the service in place onto the new build, and a board on
+        # the old build relaunches onto it, keeping its row.
+        install = home / ".local/share/wt"
+        version_line = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True,
+                                      check=True).stdout.strip()
+        old_build, target = version_line.split("(", 1)[1].rstrip(")").split(", ")
+        new_build = old_build[:-1] + ("x" if old_build[-1] != "x" else "y")
+        builds = {}
+        for release, build in (("v0.0.1", old_build), ("v0.0.2", new_build)):
+            version = {"releaseVersion": release, "buildId": build, "target": target}
+            path = install / "versions" / f"{release}-{build}-{target}" / "bin" / "wt"
+            path.parent.mkdir(parents=True)
+            data = Path(binary).read_bytes()
+            if build != old_build:
+                # A second build to update to: the build id is compiled in.
+                assert data.count(old_build.encode()) >= 1
+                data = data.replace(old_build.encode(), build.encode())
+            path.write_bytes(data)
+            path.chmod(0o755)
+            if build != old_build and sys.platform == "darwin":
+                subprocess.run(["codesign", "-f", "-s", "-", str(path)], check=True, capture_output=True)
+            builds[build] = (version, path)
+        (install / "bin").mkdir()
+        launcher = install / "bin" / "wt"
+        shutil.copy2(launcher_source, launcher)
+
+        def install_current(build):
+            version = builds[build][0]
+            state = {"formatVersion": 1, "channel": "stable", "current": version, "lastGood": version,
+                     "pendingBoot": None, "declinedBuildId": None, "lastCheckUnix": None, "history": []}
+            (install / "state.json").write_text(json.dumps(state))
+
+        def runs(pid):
+            return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
+                                  text=True).stdout.strip()
+
+        def reconcile():
+            done = subprocess.run([str(launcher), "service", "reconcile"], env=env, cwd=main_clone,
+                                  capture_output=True, text=True, timeout=120)
+            assert done.returncode == 0, done
+            return done.stdout
+
+        install_current(old_build)
+        u = Board(str(launcher), env, main_clone, "u")
+        boards.append(u)
+        u.settled()
+        installed_service = one_service()
+        assert str(builds[old_build][1]) in runs(installed_service), runs(installed_service)
+        u.key(b"j")
+        title_lands(u, "Picked")
+        picked = next(slug for slug, title in titles_by_slug().items() if title == "Picked")
+        install_current(new_build)
+        began = time.monotonic()
+        said = reconcile()
+        result["reconcile_restart_ms"] = round((time.monotonic() - began) * 1000)
+        assert f"in place: build {old_build} -> {new_build}" in said, said
+        assert one_service() == installed_service, "the update did not restart the service in place"
+        assert str(builds[new_build][1]) in runs(installed_service), runs(installed_service)
+        assert status()["build"] == new_build
+        wait(lambda: str(builds[new_build][1]) in runs(u.pid), 20, "the board relaunched onto the new build")
+        attached(1)
+        result["update_to_relaunched_board_ms"] = round((time.monotonic() - began) * 1000)
+        u.settled()
+        title_lands(u, "Relaunched")
+        assert titles_by_slug()[picked] == "Relaunched", titles_by_slug()
+        assert reconcile() == "", "reconcile spoke with the service already current"
+        # With a layer open the board waits for it to close.
+        u.key(b"?")
+        time.sleep(0.5)
+        install_current(old_build)
+        assert "in place" in reconcile()
+        attached(0)
+        time.sleep(2)
+        assert str(builds[new_build][1]) in runs(u.pid), "the board relaunched under an open layer"
+        u.key(b"\x1b")
+        wait(lambda: str(builds[old_build][1]) in runs(u.pid), 20, "the board relaunched once its layer closed")
+        attached(1)
+        u.settled()
+        assert u.quit() == 0
+        wt("service", "stop")
+        # 14. The GitHub events listener runs inside the service.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        secret = "native-service-events-secret"
+        with config.open("a") as edited:
+            edited.write(f'[github.events]\nhost = "127.0.0.1"\nport = {port}\nsecret = "{secret}"\n')
+        wt("service", "start")
+        hosting = one_service()
+        wait(lambda: f"hosted by the wt service (pid {hosting})" in wt("events", "status").stdout, 15,
+             "events status names the service as the listener's host")
+        base = f"http://127.0.0.1:{port}"
+        ping = b'{"zen":"fixture"}'
+        assert deliver(base, ping, secret, signed=False) == 401
+        assert deliver(base, ping, secret) == 200
+        # The sealed fixture cannot reach GitHub, so the listener writes its
+        # state but not the GitHub snapshot (github.json).
+        listener = json.loads((root / "cache/events/state.json").read_text())
+        assert listener["pid"] == hosting and listener["port"] == port, listener
+        assert wt("events", "stop", check=False).returncode == 1
+        assert hosting in service_pids()
+        wt("events", "restart")
+        assert one_service() == hosting, "events restart did not restart the service in place"
+        wait(lambda: deliver(base, ping, secret) == 200, 15, "the listener came back after the restart")
+        assert "no legacy GitHub events launch agent" in wt("events", "install").stdout
+        wt("service", "stop")
         result.update(
             ok=True,
             runtime_s=round(time.monotonic() - started, 1),
             covered=["auto-start", "shared", "keep_running", "restart+reconnect", "kill -9 restart",
                      "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
-                     "state dir self-check", "hung lock holder"],
+                     "state dir self-check", "hung lock holder", "in-process board holds the lock",
+                     "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service"],
         )
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))

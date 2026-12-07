@@ -2,7 +2,7 @@
 
 The optional events daemon uses a repository webhook to refresh the same batched GitHub query used by wt. It does not build pull request state from webhook payloads. A signed delivery is only a signal to fetch current state through the user's existing `gh` authentication.
 
-Without `[github.events]`, wt uses its normal GitHub refresh backstop and no daemon is installed or started.
+Without `[github.events]`, wt uses its normal GitHub refresh backstop and no listener runs. With it, the listener runs inside the wt service, or inside an open board when the service is off (see [Where the listener runs](#where-the-listener-runs)).
 
 ## Setup
 
@@ -19,12 +19,11 @@ Then run:
 
 ```sh
 wt events secret   # create a private secret file, if it does not exist
-wt events install  # write this repository's per-user launchd agent
-wt events start
+wt events start    # make sure the wt service, which hosts the listener, runs
 wt events status
 ```
 
-`wt events secret` does not replace an existing secret. If `secret_file` is not configured, it prints a new secret for you to add as `secret` under `[github.events]`. `install` requires a persistent secret before it writes the agent. Secret files are created with owner-only permissions.
+`wt events secret` does not replace an existing secret. If `secret_file` is not configured, it prints a new secret for you to add as `secret` under `[github.events]`. Secret files are created with owner-only permissions.
 
 Configure a GitHub repository webhook to send `application/json` to `https://<your-domain>/webhook`, forwarding to the configured host and port. Select `pull_request`, `pull_request_review`, `pull_request_review_thread`, `issue_comment`, `check_suite`, `check_run`, `status`, `merge_group`, and `push`. A reverse proxy or tunnel can expose the HTTPS endpoint. If another machine must reach the listener, bind to a trusted LAN address; the HMAC secret is the request authentication boundary.
 
@@ -104,16 +103,61 @@ wt uses the budget three ways:
 
 `wt fleet`, `wt ls` and the landing that `wt owed`, `wt status` and the listings print only display pull request state, so they use the daemon's snapshot when it is in this build's snapshot schema (whichever release build wrote it; a development build on either side requires the same build), names the same repository, is no more than 90 seconds old and covers every asked branch. Unlike the TUI, they also use it when it is older but the budget is holding the next read back. That is the case until 30 seconds past `nextFetchAtMs` (`GitHub reads are paced, using data N min old`), and after that while the snapshot's budget is down to the reserve in a window that has not reset (`GitHub budget low, using data N min old`). Otherwise they use a GitHub read some wt process saved within 90 seconds that covers every asked branch (the board's last read, or the shared read in `wait-github-<repo_id>.json`), and only then read GitHub. That read is saved to the shared file only when it is at least as wide as the stored read and as what waits asked about in the last five minutes, and only when the `wait-github` lock is free. The board's saved read is used only when it records when it was observed. A printed landing rereads Git only for rows with a merged pull request in GitHub's answer. `wt fleet` prints that line, or the snapshot's age in seconds, under the table and carries `pr_snapshot_age_seconds` on each live row of `--json` (`null` for a live read; a row whose branch a newer shared `wt wait` read covers carries that read's age); `wt ls` prints the line on stderr; the landing readers print nothing extra. A held snapshot is shown and never recorded: `wt fleet` does not write other-branch answers from it, and `wt done` and `wt status verified`, which close or refuse by the landing, keep the 90-second rule. `wt wait` takes a paced snapshot the way it takes its own paced answer: past 90 seconds it proves only merges, and the rest reads `unknown` until the time in `nextFetchAtMs`.
 
-## Native launchd service
+## Where the listener runs
 
-The launch agent is `~/Library/LaunchAgents/com.wt.events.plist`. It invokes the stable native launcher at `~/.local/share/wt/bin/wt` (or the configured `WT_INSTALL_ROOT`), not a source checkout, Bun, or a version-specific release directory. The plist freezes absolute global and repository config selectors, the current `PATH` used to find `git` and `gh`, and logs under `<cache_root>/events/`.
+The listener is part of the repository's engine. With the wt service enabled
+([`wt service`](cli.md#wt-service-sub)) it runs as a task inside the service
+whenever `[github.events]` is configured, so it is up while the service is,
+with or without a board open. With the service off, each board that runs the
+engine in-process hosts it while it is open. A second process that cannot bind
+the port (another in-process board, or `wt events serve`) logs that once,
+retries every minute, and meanwhile reads the first one's snapshot. Either
+way it writes the same files under `<cache_root>/events/`, its GitHub reads
+keep the log role `events`, and `state.json` records the hosting process's
+pid. It stops with the engine, gracefully within 5 seconds.
 
-There is one `com.wt.events` agent per user. `start`, `stop`, `restart`, and `uninstall` require the plist's config selectors and log paths to prove that it belongs to the active repository. The selectors are compared as resolved: the plist records the loaded repository config's path, and an empty `WT_REPO_CONFIG` (the daemon discovers its config itself) matches whenever the global config and the events log paths do, since those paths are keyed by repository identity. Comparing the raw variable made every wt-launched session, which pins the selector, treat a shell-installed agent as foreign. Unknown ownership fails closed. `install` also refuses to overwrite a foreign or unidentifiable plist. These mutations share a per-user lock.
+`wt events status` says who hosts it: `running, hosted by the wt service
+(pid N)`, `running, hosted by pid N` (an in-process board or `wt events
+serve`), or why nothing does. A `listener build stale` line means the
+process hosting it runs a build other than the installed one; `wt events
+restart` restarts the service in place.
 
-When wt starts with events enabled, it checks an existing owned agent in the background. "Current build" means the installed build recorded in the install state, not the build of the process doing the check, so a session that has just updated, or a development binary, does not restart the daemon repeatedly. A live process on the installed build is left alone. A stopped process or a different build is unloaded, rewritten to use the current stable launcher and absolute config selectors, and reloaded. A foreign agent is left untouched. `wt events restart` reloads the agent and waits for a new live process on the installed build. `wt events reconcile` performs the startup check on demand: it reloads this configuration's agent only when its daemon runs a build other than the installed one. It prints nothing when the daemon is current or no agent is installed, a note when the agent belongs to another configuration, and `restarted GitHub events daemon on build X: wt <version> (X), pid N` after a reload. `wt events start` and `wt events restart` name the running daemon's version, build and pid the same way.
+| command | what it does now |
+|---|---|
+| `wt events install` | retires the legacy launch agent (below), creates a webhook secret when none is configured, and explains that the listener runs inside the wt service |
+| `wt events uninstall` | retires the legacy launch agent |
+| `wt events start` | makes sure the wt service runs (and with it the listener); with the service disabled it explains and exits 1 |
+| `wt events restart` | restarts the wt service in place, and with it the listener |
+| `wt events stop` | explains that the listener stops with the service (`wt service stop`) and exits 1 |
+| `wt events serve` | runs the listener in the foreground, as a diagnostic or under another service manager; it exits on SIGTERM/SIGINT |
 
-After `wt update` or the TUI startup update offer installs a build on macOS, and only when `~/Library/LaunchAgents/com.wt.events.plist` exists, wt runs the new launcher's `wt events reconcile` with a 90-second timeout. A failure only warns and suggests `wt events restart`; the update stays installed. On Unix the launcher replaces itself with the selected build (`exec`), so launchd's SIGTERM on unload reaches the daemon directly; its graceful shutdown is bounded to 5 seconds. The reload that follows an unload ignores cancellation, and runs even when the unload could not be confirmed, because `launchctl unload -w` also disables the job.
+### Moving off the launch agent
 
-Launchd management is available on macOS. `wt events serve` can also run in the foreground on other platforms for diagnostics or deployment under another service manager. It exits on SIGTERM/SIGINT and does not install a service there.
+Releases before the service ran the listener as a per-user launchd agent,
+`~/Library/LaunchAgents/com.wt.events.plist`. The engine retires it before it
+binds the port, and so do `wt events install`, `wt events uninstall` and the
+reconcile step every install runs (`wt service reconcile`, see
+[updates.md](updates.md)). Retiring needs the same ownership proof as before:
+the plist's config selectors and log paths must show that it serves the
+active repository. The selectors are compared as resolved: an empty
+`WT_REPO_CONFIG` (the daemon discovers its config itself) matches whenever the
+global config and the events log paths do, since those paths are keyed by
+repository identity. An owned agent is unloaded under the per-user events
+lock, and its plist is removed only after launchd no longer lists the job and
+every pid it or `state.json` recorded has exited. A failed or unconfirmed
+unload leaves the plist in place and says so. A foreign or unidentifiable
+agent is left alone: the engine logs it and keeps retrying the bind, and
+`install`/`uninstall` exit non-zero naming the plist. A pid in `state.json`
+counts as the daemon only while that process started no later than the
+recorded start time, so a reused pid does not block retirement.
+
+On a machine with the agent installed and boards of the previous release
+open, an update goes like this: the new build's `wt service reconcile`
+retires the agent (its listener stops) and restarts any wt service of this
+install in place on the new build, which binds the port. Boards of the
+previous release, which run the engine in-process, keep working without a
+listener until they are restarted; the TUI's normal GitHub refresh covers
+the gap. When the service is off, the first board of the new build hosts the
+listener.
 
 The daemon starts an origin fetch beside a GitHub query, one at a time, only when something since the last fetch could have moved origin's refs: its first refresh, a `push` or `merge_group` delivery, a `pull_request` delivery other than label, assignment, review-request, draft, lock, milestone, auto-merge or merge-queue changes, and a coalesced queue overflow. Check, status, review and comment deliveries refresh GitHub without fetching origin. The GitHub query and the snapshot do not wait for the fetch. A ref-changing delivery that arrives during a fetch gets its own fetch when that one ends; after a failed fetch the request is kept and retried at the next refresh. The log records each origin fetch once at `info` (trigger `events daemon`) with how long it took, including any wait for a fetch already in progress; the delivery that prompted it is logged at `debug`. A failed `git fetch origin --prune` is logged and does not prevent the GitHub refresh. Updating safe local base/`keep_fresh` refs remains owned by the shared repository freshness service and is not part of this daemon's refresh operation.

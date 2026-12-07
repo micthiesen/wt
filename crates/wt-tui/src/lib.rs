@@ -61,7 +61,7 @@ pub use mutations::{
     ReorderStep, RowChange, SETTLING_DOMAINS, STATUS_SORT_PINS, UiMutation, plan_reorder,
     reorder_refusal, unit_at_creation_position, unit_rank,
 };
-pub use terminal::{SessionRunner, run, run_with_palette_probe};
+pub use terminal::{BoardOptions, Relaunch, SessionRunner, run, run_with_palette_probe};
 
 /// Fixtures for other crates' tests.
 #[cfg(any(test, feature = "testing"))]
