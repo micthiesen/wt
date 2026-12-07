@@ -1161,6 +1161,15 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | `enabled` | no | `true` | A running wt removes its leftovers once a day: installed versions nothing runs, old finished action runs, and dev-server files, inspector sockets and session logs of worktrees that are gone. `false` stops the daily pass; `wt doctor --prune` still runs it on demand. See [updates.md](updates.md#leftovers-and-the-daily-maintenance-pass). |
 | `state_records` | no | `false` | Let the daily pass also drop the slug records of long-removed worktrees from the repository state. Off, those records go only when you run `wt doctor --prune`. |
 
+## `[service]`
+
+| key | required | default | meaning |
+|---|---|---|---|
+| `enabled` | no | `false` | Boards connect to this repository's wt service, starting it when none runs, instead of running the engine in their own process. `WT_SERVICE=on` or `off` decides for one run; another value is ignored with a warning. See [cli.md](cli.md#wt-service-sub). |
+| `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. |
+
+Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.
+
 ## `[[actions]]` — the `!` menu
 
 Pre-built actions surfaced by the `!` picker (and available as automation targets). Two kinds, distinguished by which field you set:

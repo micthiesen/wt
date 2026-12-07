@@ -465,6 +465,22 @@ fn daemon_alive(state: &wt_events::EventDaemonState) -> bool {
     true
 }
 
+/// Whether `pid` is still the process that recorded `started_at_ms` as its
+/// start: alive, and (where the start time can be read) begun no later than
+/// that, with the same slack as [`daemon_alive`]. A reused PID began later.
+pub fn process_is_recorded(pid: u32, started_at_ms: u64) -> bool {
+    if !pid_alive(pid) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    return process_started_ms(pid).is_some_and(|started| started <= started_at_ms + 5_000);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = started_at_ms;
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn process_started_ms(pid: u32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();

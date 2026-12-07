@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -109,6 +109,9 @@ pub struct TerminalHub {
     /// after it, and attached ones stop sending requests.
     closing: CancellationToken,
     views: Arc<Views>,
+    /// Requests the controller holds, queued or running, as of its last
+    /// turn. A service that may leave when idle reads it.
+    in_flight: Arc<AtomicUsize>,
 }
 
 /// The controller's side of the hub.
@@ -165,6 +168,7 @@ impl TerminalHub {
                     merged,
                     merge: Mutex::default(),
                 }),
+                in_flight: Arc::default(),
             },
             HubPort {
                 input: incoming,
@@ -200,6 +204,15 @@ impl TerminalHub {
         ));
         self.input.send(HubInput::Attach { link, port }).ok()?;
         Some(Attached { id, actions })
+    }
+
+    /// Requests the controller holds, queued or running.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_in_flight(&self, count: usize) {
+        self.in_flight.store(count, Ordering::Relaxed);
     }
 
     /// Every attached terminal's views, merged, as the sources follow them.

@@ -233,6 +233,7 @@ pub fn start(
                     cancellation: operation_cancellation,
                 });
             }
+            hub.set_in_flight(pending.len() + running.len());
             if draining && streams.is_empty() && pending.is_empty() && running.is_empty() { break; }
             tokio::select! {
                 biased;

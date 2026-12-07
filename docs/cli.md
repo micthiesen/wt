@@ -231,7 +231,7 @@ Lists your open pull requests in this repository whose head branch is no worktre
 ### `wt automations [--json]`
 
 Report whether automations are running for this repository and what is
-queued. The engine runs in the wt TUI's host while it is open and rewrites
+queued. The engine runs in the wt service, or in an in-process board while one is open, and rewrites
 `<cache_root>/automations-queue.<repo_id>.json` when its queue changes and at least once
 a minute. This command reads that file: it says automations are not running
 when the writer has exited or the report is more than three minutes old, and
@@ -519,7 +519,7 @@ Anything but a time may end in `+<duration>` (`green+1h`, `pr:3823:production+1h
 
 The command prints the watch's id, what it waits for with times written out (`✓ watch k3m9xa: wakes payments at 01:01 tomorrow (09:01 UTC)` for a time, `... wakes payments when #3806 in production` for anything else), how to cancel it, and then the worktree's owed list, which now holds the wake as a waiting step. With no condition at all it refuses and says why that usually happens: a pull request written as `#3806` was taken by the shell as a comment, together with everything after it (`-m` included). It refuses outside a worktree unless `--slug` names one, refuses an unknown check id naming the configured ones, and a worktree holds at most 20 watches. Setting a watch its setter already has pending on the worktree (the same conditions, actions and text) sets nothing: the command prints `already set: watch <id>` and exits 0, so a retried command is harmless. A wake on the worktree's own removal (`<own slug>:gone`) is refused, because there is no session left to wake; `wt notify` can wait for it. A multi-line `-m` keeps its line breaks in the prompt; listings show its first line that says anything. Lines after the first one starting `warning:` or `hint:` say what a condition means here that its words do not (a worktree that does not exist yet, a stage with no deploy probe). The prompt is delivered like any automation prompt: it waits for the session to be idle, resumes a stopped session, and is never sent twice. A session that cannot be reached is retried after 30 seconds, then every 5 minutes. A prompt that was sent without proof it arrived (the session was showing a dialog, a reply was lost) is not sent again: history records `wake sent, delivery not confirmed` and one attention-feed line names the worktree and the note so you can check the session. A watch belongs to the worktree it was set on. **A pending wake keeps its worktree from cleanup**, and so does a step that came due: `wt clean`, `builtin:clean` and the `c` sweep keep the worktree and say `still owes: <note> (<when>)`, so a wake set for after the production release outlives the merge. An explicit `wt rm --force` still removes it: a pending wake is then dropped with a history line saying why, a due step moves to the removal record (`wt done <id> --slug <slug>` closes it there), and a later worktree with the same slug inherits nothing.
 
-Watches are evaluated by the wt TUI's host, like automations: while no TUI is open for the repository nothing is checked or delivered, and the commands say so. A watch met while the TUI was closed fires when it opens. [`wt wait`](#wt-wait-condition---any---timeout-duration---slug-slug---json) is the exception: it stores no watch and judges its conditions in its own process.
+Watches are evaluated by the repository's engine, like automations. The engine runs in the wt service ([`wt service`](#wt-service-sub)), which keeps running with no board by default, or in an in-process board while it is open. While neither runs nothing is checked or delivered, and the commands say so (they decide from the service's lock and the engine's queue report). A watch met meanwhile fires when the engine starts. [`wt wait`](#wt-wait-condition---any---timeout-duration---slug-slug---json) is the exception: it stores no watch and judges its conditions in its own process.
 
 ### `wt notify <condition>... [-m <text>] [--slug <slug>]`
 
@@ -536,7 +536,7 @@ k3m9xa  payments  set by payments, 2h ago
   then: wake the session: run the checkout smoke test
 ```
 
-Each condition reads from what the engine last recorded, never from a guess: `holds` (it recorded since when), `unknown` with the reason (a watch's recorded problem, such as a failing check or a PR closed without merging, shown on the condition it is about, or as a `problem:` line when no condition carries it), `not yet` only once an engine has judged the watch since it was set, and otherwise `not evaluated yet (the wt TUI evaluates watches)`. The engine records that it judged a watch the first time it does and about hourly after that, not on every pass. While no TUI is open, every condition but a time reads `unknown` and the listing says nothing is evaluating. `--json` prints an array: `id`, `slug`, `by`, `created_at`, `when` (`arg`, `description`, `state` of `holds` / `not_yet` / `unknown` / `not_evaluated_yet`, `reason`), `then`, `met_at`, `last_error`, `evaluated_at` (when an engine last recorded judging the watch, to the minute: the first time, then about hourly; null until one has), `owner_gone`, `evaluating`. A condition's `arg` is what `wt wake` reads back, with a pull request as `pr:<number>:<goal>`.
+Each condition reads from what the engine last recorded, never from a guess: `holds` (it recorded since when), `unknown` with the reason (a watch's recorded problem, such as a failing check or a PR closed without merging, shown on the condition it is about, or as a `problem:` line when no condition carries it), `not yet` only once an engine has judged the watch since it was set, and otherwise `not evaluated yet (the wt engine evaluates watches)`. The engine records that it judged a watch the first time it does and about hourly after that, not on every pass. While no engine runs, every condition but a time reads `unknown` and the listing says nothing is evaluating. `--json` prints an array: `id`, `slug`, `by`, `created_at`, `when` (`arg`, `description`, `state` of `holds` / `not_yet` / `unknown` / `not_evaluated_yet`, `reason`), `then`, `met_at`, `last_error`, `evaluated_at` (when an engine last recorded judging the watch, to the minute: the first time, then about hourly; null until one has), `owner_gone`, `evaluating`. A condition's `arg` is what `wt wake` reads back, with a pull request as `pr:<number>:<goal>`.
 
 - `wt watch cancel <id>...` cancels by id, **whoever set the watch**: an id is enough, so a manager or the person can cancel an agent's watch and the other way round. An id that is not pending is reported and exits 1. `wt watch cancel --mine [--slug <slug>]` cancels only the watches the caller (`WT_AGENT`, or the person) set on the worktree. Cancelling the watch that clears a gate leaves the gate itself set, and the command says so with the `wt status <slug> --unblock` that clears it. Cancelling a wake or a gate's watch changes what its worktree owes, so the command ends with that worktree's owed list.
 - `wt watch check <condition>...` reads conditions without setting anything: what each means in words, the local time for a time, whether its stage has a deploy probe, whether its check id is configured, and a warning when it names a worktree that does not exist right now. Exit 2 when one cannot be read or can never hold.
@@ -772,24 +772,84 @@ request write report an uncertain outcome and are never retried automatically.
 Input is bounded at 2 MiB, each output stream at 2 MiB, and execution at 120
 seconds. Four requests can run concurrently; shutdown drains accepted requests.
 
-### `wt service run`
+### `wt service <sub>`
 
-Runs this repository's engine (sources, action controller, automations,
-maintenance) in the foreground as a process of its own, and serves boards
-over a private Unix socket until SIGTERM or Ctrl+C. Opt-in for now: a board
-connects to it only when started with `WT_SERVICE=on`, and then opens no
-database and starts no sources or controller of its own; with `WT_SERVICE=on`
-and no service running, `wt` exits with a message saying so. Nothing starts,
-restarts or installs the service yet.
+The wt service is this repository's engine (sources, action controller,
+automations, watches, maintenance) in a process of its own, serving boards
+over a private Unix socket. With `[service] enabled = true` or
+`WT_SERVICE=on` ([configuration](configuration.md#service)) `wt` connects to
+it, starting it when nothing runs, and opens no database and starts no
+sources or controller of its own. Off (the default for now, or
+`WT_SERVICE=off`) the board runs the engine in-process as before; such a
+board that finds a service running for the same repository says so on the
+attention feed, naming `wt service stop`.
+
+- `wt service status [--json]`: running or not, pid, version and build,
+  uptime, `keep_running`, manager, attached boards, requests in flight,
+  whether its configuration fingerprint matches this invocation's, and the
+  socket and log paths. It asks the service over its socket; when nothing
+  answers it reads `state.json` and probes the lock, and says which
+  (`source` is `socket` or `state file` in `--json`).
+- `wt service start`: start it in the background unless it runs, and
+  return once it answers.
+- `wt service stop`: ask it to stop, then wait (up to a minute) for its lock
+  to be released. It refuses new requests, lets accepted work finish and
+  deliver its replies, and says goodbye. Boards then show `the wt service
+  was stopped (wt service start)` and come back when it is started again;
+  no board starts it on its own. A service that holds the lock but does not
+  answer is sent SIGTERM, but only once its pid is proven: the lock is held
+  and that process began no later than the start time it recorded.
+- `wt service restart`: stop it the same way and start it again; attached
+  boards reconnect to the new one.
+- `wt service logs [-n N]`: the last lines of `service.log`, the spawned
+  service's own output (the engine logs to the app log as always).
+- `wt service run`: run it in the foreground until SIGTERM, Ctrl+C or
+  `wt service stop`.
+
+A board starting the service spawns `wt service run` from its own
+executable in a new session, with the main clone as its working directory,
+its stdio appended to `service.log` (rotated to `service.log.1` past 1 MiB
+at the next start), and the board's environment with the configuration
+selectors pinned as wt pins them for tmux sessions, so the service loads the
+configuration the board resolved. The board waits up to 10 seconds for it to
+answer. If it cannot be spawned, or exits as it starts, or never answers and
+nothing holds its lock, the board runs in-process and says so once (on
+stderr and the attention feed). If a process holds the lock but never
+answers, `wt` exits non-zero naming its pid and `wt service restart`: it
+never runs a second engine beside a hung one. Two boards starting together
+end with one service; the other spawned process finds the lock taken and
+exits quietly.
+
+At hello a starting board whose configuration fingerprint differs from the
+service's restarts the service (so "restart wt to pick up configuration"
+keeps its meaning), as does a starting board of another build that is the
+build `wt` launches now (the install's current build, or a development
+binary's own). A board that is not that build (`wt update` ran since it
+started) exits with code 75 and asks to be started again. A board whose
+connection is lost keeps its last board under a one-line notice, fails new
+actions at once, answers requests still owed as uncertain (a session it
+runs is left alone and ends quietly), and reconnects with backoff from
+100 ms to 2 s: after a crash it starts the service again itself; after a
+restart it waits up to 10 seconds for whoever restarted it before starting it
+itself; after a stop it only waits. A reconnecting board that finds another
+build serving stays disconnected with `the wt service runs another build;
+restart wt`.
+
+With `keep_running = true` (the default) the service stays up with no board,
+so watches and automations keep running; with `false` it exits once no board
+has been attached for 30 seconds and no request is in flight. Every 30
+seconds it checks that its socket path is still the socket it bound and its
+state directory still exists, and stops gracefully when not (a deleted
+fixture or state directory never leaves an engine running).
 
 One service per repository: it holds a lock in
 `~/.local/state/wt/service/<digest of repo_id>/` (mode 0700) for its whole
 life, binds `terminal.sock` there (mode 0600; under `/tmp/wt-<uid>/` when
 that path would not fit a socket address), and writes `state.json` (pid,
-build, version, start time, configuration fingerprint), removed on exit. A
-board of a different build is refused with both builds named. On shutdown
-every board is told the service is going away, then accepted work drains as
-it does when an in-process board quits.
+build, version, start time, configuration fingerprint, `keep_running`,
+manager), removed on exit. Boards and the `wt service` commands trust the
+socket only when its directory is private to this user and the peer runs as
+this user. Nothing installs the service at login yet.
 
 ### `wt events <sub>`
 

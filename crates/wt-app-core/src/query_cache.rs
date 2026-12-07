@@ -113,6 +113,7 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         manager: _,
         update: _,
         maintenance: _,
+        service: _,
         warnings: _,
     } = config;
     // No section holds a hash map, so each debug form is stable across

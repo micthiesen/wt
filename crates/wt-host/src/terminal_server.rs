@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use wt_app_core::terminal_protocol::{
-    BoardFrame, ClientFrame, ClientHello, GoodbyeReason, ServerFrame, ServiceHello, ServiceManager,
-    TERMINAL_PROTOCOL, encode, is_final, read,
+    BoardFrame, ClientFrame, ClientHello, Control, GoodbyeReason, ServerFrame, ServiceHello,
+    ServiceManager, ServiceStatus, TERMINAL_PROTOCOL, encode, is_final, read,
 };
 use wt_runtime::{SourceHandle, TaskScope};
 use wt_tui::{Board, UiAction, UiEvent, UiReply, UiRequest, ViewState};
@@ -72,6 +72,17 @@ pub fn board_frames(scope: &TaskScope, board: SourceHandle<Board>) -> BoardFrame
     BoardFrames(latest)
 }
 
+/// What a service says about itself in every hello.
+#[derive(Clone, Debug)]
+pub struct ServiceIdentity {
+    /// The service's configuration fingerprint.
+    pub config: String,
+    /// When it started, in wall-clock milliseconds.
+    pub started_at_ms: u64,
+    pub keep_running: bool,
+    pub manager: ServiceManager,
+}
+
 /// Serves terminals: one hub, one board, any number of connections.
 #[derive(Clone)]
 pub struct TerminalServer {
@@ -83,18 +94,31 @@ struct Inner {
     board: SourceHandle<Board>,
     frames: BoardFrames,
     hello: ServiceHello,
+    /// Set once the service drains: requests and new boards are refused
+    /// with its reason, and goodbyes carry it.
+    stopping: watch::Sender<Option<GoodbyeReason>>,
+    /// The first stop a control connection asked for.
+    requested: watch::Sender<Option<GoodbyeReason>>,
+    /// Boards attached now.
+    boards: watch::Sender<usize>,
 }
 
 impl TerminalServer {
-    /// `config` is the service's configuration fingerprint; `started_at_ms`
-    /// when it started, in wall-clock milliseconds.
     pub fn new(
         hub: TerminalHub,
         board: SourceHandle<Board>,
         frames: BoardFrames,
-        config: String,
-        started_at_ms: u64,
+        identity: ServiceIdentity,
     ) -> Self {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "lifecycle signals of the service process, not board data"
+        )]
+        let (stopping, requested, boards) = (
+            watch::channel(None).0,
+            watch::channel(None).0,
+            watch::channel(0).0,
+        );
         Self {
             inner: Arc::new(Inner {
                 hub,
@@ -104,28 +128,86 @@ impl TerminalServer {
                     protocol: TERMINAL_PROTOCOL,
                     build: wt_app_core::build_info::build_id().to_owned(),
                     pid: std::process::id(),
-                    config,
+                    config: identity.config,
                     clock_epoch: wt_runtime::Stamp::process_epoch(),
-                    // Until stage 4's lifecycle, a service runs until it
-                    // is stopped and nothing manages it.
-                    keep_running: true,
-                    manager: ServiceManager::None,
-                    started_at_ms,
+                    keep_running: identity.keep_running,
+                    manager: identity.manager,
+                    started_at_ms: identity.started_at_ms,
                 },
+                stopping,
+                requested,
+                boards,
             }),
         }
     }
 
-    /// Accept terminals until `shutdown` fires, then say goodbye to each and
+    /// Boards attached now, as it changes.
+    pub fn boards(&self) -> watch::Receiver<usize> {
+        self.inner.boards.subscribe()
+    }
+
+    /// Requests the controller holds, queued or running.
+    pub fn in_flight(&self) -> usize {
+        self.inner.hub.in_flight()
+    }
+
+    /// Resolves with the stop a control connection asked for.
+    pub async fn stop_requested(&self) -> GoodbyeReason {
+        let mut requested = self.inner.requested.subscribe();
+        loop {
+            if let Some(reason) = *requested.borrow_and_update() {
+                return reason;
+            }
+            if requested.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    /// Begin draining: from now on requests are refused, and boards that
+    /// connect are refused, with `reason`. Connections stay open so the
+    /// replies of accepted work still reach their boards; `serve`'s token
+    /// says goodbye once that work has drained. The first reason stays.
+    pub fn begin_stop(&self, reason: GoodbyeReason) {
+        self.inner.stopping.send_if_modified(|stopping| {
+            if stopping.is_some() {
+                return false;
+            }
+            *stopping = Some(reason);
+            true
+        });
+    }
+
+    fn request_stop(&self, reason: GoodbyeReason) {
+        self.inner.requested.send_if_modified(|requested| {
+            if requested.is_some() {
+                return false;
+            }
+            *requested = Some(reason);
+            true
+        });
+    }
+
+    pub fn status(&self) -> ServiceStatus {
+        ServiceStatus {
+            hello: self.inner.hello.clone(),
+            version: wt_app_core::build_info::version().to_owned(),
+            boards: *self.inner.boards.borrow(),
+            in_flight: self.in_flight(),
+            stopping: *self.inner.stopping.borrow(),
+        }
+    }
+
+    /// Accept terminals until `goodbye` fires, then say goodbye to each and
     /// return once they have closed (bounded). Their endpoints are dropped,
-    /// so the hub detaches them; the controller's drain is the caller's.
-    pub async fn serve(self, listener: UnixListener, shutdown: CancellationToken) -> Result<()> {
-        let goodbye = CancellationToken::new();
+    /// so the hub detaches them; the controller's drain is the caller's,
+    /// before `goodbye` when replies of accepted work should still arrive.
+    pub async fn serve(self, listener: UnixListener, goodbye: CancellationToken) -> Result<()> {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 biased;
-                () = shutdown.cancelled() => break,
+                () = goodbye.cancelled() => break,
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
@@ -143,7 +225,7 @@ impl TerminalServer {
             }
         }
         drop(listener);
-        goodbye.cancel();
+        self.begin_stop(GoodbyeReason::Shutdown);
         let closed = tokio::time::timeout(GOODBYE_TIMEOUT, async {
             while connections.join_next().await.is_some() {}
         })
@@ -157,24 +239,40 @@ impl TerminalServer {
 
     /// Serve one connection until either side ends it.
     pub async fn connection(&self, stream: tokio::net::UnixStream, goodbye: CancellationToken) {
+        // The socket is private to this user; a peer of another user got
+        // here through a path it should not have had.
+        if !same_user(&stream) {
+            tracing::warn!("terminal connection from another user refused");
+            return;
+        }
         let (read_half, mut writer) = stream.into_split();
         let mut reader = BufReader::new(read_half);
-        let hello =
-            match tokio::time::timeout(HELLO_TIMEOUT, read::<ClientFrame, _>(&mut reader)).await {
-                Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
-                Ok(Ok(Some(_))) => {
-                    let _ = refuse(&mut writer, "the first frame must be a hello".into()).await;
-                    return;
-                }
-                _ => return,
-            };
+        let hello = match tokio::time::timeout(HELLO_TIMEOUT, read::<ClientFrame, _>(&mut reader))
+            .await
+        {
+            Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
+            Ok(Ok(Some(ClientFrame::Control(control)))) => {
+                self.control(control, &mut writer).await;
+                return;
+            }
+            Ok(Ok(Some(_))) => {
+                let _ = refuse(&mut writer, "the first frame must be a hello".into(), None).await;
+                return;
+            }
+            _ => return,
+        };
+        let stopping = *self.inner.stopping.borrow();
+        if let Some(reason) = stopping {
+            let _ = refuse(&mut writer, reason.refusal().into(), None).await;
+            return;
+        }
         if let Some(reason) = self.refusal(&hello) {
             tracing::info!(pid = hello.pid, %reason, "terminal refused");
-            let _ = refuse(&mut writer, reason).await;
+            let _ = refuse(&mut writer, reason, Some(self.inner.hello.clone())).await;
             return;
         }
         let Some(attached) = self.inner.hub.attach(AttachOptions::client()) else {
-            let _ = refuse(&mut writer, "the wt service is shutting down".into()).await;
+            let _ = refuse(&mut writer, "the wt service is shutting down".into(), None).await;
             return;
         };
         if write(&mut writer, &ServerFrame::Hello(self.inner.hello.clone()))
@@ -183,6 +281,7 @@ impl TerminalServer {
         {
             return;
         }
+        let _seat = BoardSeat::take(&self.inner.boards);
         tracing::info!(
             terminal = attached.id.get(),
             pid = hello.pid,
@@ -203,6 +302,7 @@ impl TerminalServer {
             events,
             view: ViewState::default(),
             tokens: Arc::default(),
+            stopping: self.inner.stopping.subscribe(),
         };
         let done = CancellationToken::new();
         let (local, local_replies) = mpsc::unbounded_channel();
@@ -214,12 +314,16 @@ impl TerminalServer {
             goodbye,
             done.clone(),
             endpoint.tokens.clone(),
+            self.inner.stopping.subscribe(),
         ));
         loop {
+            // A frame the board sent before it left is read even when
+            // writing to it already failed: only the board's end of the
+            // stream, or the service ending the connection, stops reading.
             let frame = tokio::select! {
                 biased;
-                () = done.cancelled() => break,
                 frame = read::<ClientFrame, _>(&mut reader) => frame,
+                () = done.cancelled() => break,
             };
             let frame = match frame {
                 Ok(Some(frame)) => frame,
@@ -242,6 +346,29 @@ impl TerminalServer {
         tracing::info!(terminal = attached.id.get(), "terminal disconnected");
     }
 
+    /// One control request, then the connection closes.
+    async fn control(&self, control: Control, writer: &mut OwnedWriteHalf) {
+        let answer = match control {
+            Control::Status => ServerFrame::Status(self.status()),
+            Control::Restart { reason } => {
+                tracing::info!(%reason, "wt service restart requested");
+                self.request_stop(GoodbyeReason::Restart);
+                ServerFrame::Goodbye {
+                    reason: GoodbyeReason::Restart,
+                }
+            }
+            Control::Shutdown => {
+                tracing::info!("wt service stop requested");
+                self.request_stop(GoodbyeReason::Shutdown);
+                ServerFrame::Goodbye {
+                    reason: GoodbyeReason::Shutdown,
+                }
+            }
+        };
+        let _ = write(writer, &answer).await;
+        let _ = writer.shutdown().await;
+    }
+
     fn refusal(&self, hello: &ClientHello) -> Option<String> {
         let mine = &self.inner.hello;
         if hello.protocol != mine.protocol || hello.build != mine.build {
@@ -254,13 +381,40 @@ impl TerminalServer {
     }
 }
 
+/// Whether the peer runs as this process's user.
+pub fn same_user(stream: &tokio::net::UnixStream) -> bool {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
+}
+
+/// Counts one attached board for as long as it lives.
+struct BoardSeat<'a>(&'a watch::Sender<usize>);
+
+impl<'a> BoardSeat<'a> {
+    fn take(boards: &'a watch::Sender<usize>) -> Self {
+        boards.send_modify(|count| *count += 1);
+        Self(boards)
+    }
+}
+
+impl Drop for BoardSeat<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
 async fn write(writer: &mut OwnedWriteHalf, frame: &ServerFrame) -> std::io::Result<()> {
     let bytes = encode(frame).map_err(std::io::Error::other)?;
     writer.write_all(&bytes).await
 }
 
-async fn refuse(writer: &mut OwnedWriteHalf, reason: String) -> std::io::Result<()> {
-    write(writer, &ServerFrame::Refuse { reason }).await?;
+async fn refuse(
+    writer: &mut OwnedWriteHalf,
+    reason: String,
+    service: Option<ServiceHello>,
+) -> std::io::Result<()> {
+    write(writer, &ServerFrame::Refuse { reason, service }).await?;
     writer.shutdown().await
 }
 
@@ -274,6 +428,7 @@ struct Endpoint {
     view: ViewState,
     /// The cancellation token of each cancellable request not yet answered.
     tokens: Tokens,
+    stopping: watch::Receiver<Option<GoodbyeReason>>,
 }
 
 type Tokens = Arc<Mutex<HashMap<u64, CancellationToken>>>;
@@ -296,7 +451,8 @@ impl Endpoint {
         use std::ops::ControlFlow::{Break, Continue};
         use wt_app_core::terminal_protocol::Channel;
         match frame {
-            ClientFrame::Hello(_) => return Break(()),
+            // Each belongs first on a connection, and only there.
+            ClientFrame::Hello(_) | ClientFrame::Control(_) => return Break(()),
             ClientFrame::Request {
                 id,
                 generation,
@@ -314,6 +470,18 @@ impl Endpoint {
                     self.views.send_replace(self.view.clone());
                     if channel == Channel::User {
                         let _ = local.send(answer(id, generation, UiReply::no_change("")));
+                    }
+                    return Continue(());
+                }
+                // A draining service accepts nothing new. Each request
+                // with an id is answered, so the board settles it.
+                if let Some(reason) = *self.stopping.borrow() {
+                    if id != 0 {
+                        let reply = match channel {
+                            Channel::User => UiReply::failure(reason.refusal()),
+                            Channel::Background => UiReply::no_change(""),
+                        };
+                        let _ = local.send(answer(id, generation, reply));
                     }
                     return Continue(());
                 }
@@ -337,9 +505,17 @@ impl Endpoint {
                         if request.cancellation.is_some() {
                             lock(&self.tokens).remove(&id);
                         }
-                        // A background read is asked for again later.
-                        if channel == Channel::User {
-                            let _ = local.send(answer(id, generation, UiReply::failure(BUSY)));
+                        // A background read is asked for again later. One
+                        // with an id (a log refresh) still gets an answer:
+                        // the board holds it in flight until it hears one.
+                        match channel {
+                            Channel::User => {
+                                let _ = local.send(answer(id, generation, UiReply::failure(BUSY)));
+                            }
+                            Channel::Background if id != 0 => {
+                                let _ = local.send(answer(id, generation, UiReply::no_change("")));
+                            }
+                            Channel::Background => {}
                         }
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => return Break(()),
@@ -374,7 +550,13 @@ fn answer(id: u64, generation: u64, reply: UiReply) -> UiReply {
 }
 
 /// Everything a connection writes. Replies go first; a board frame is the
-/// newest encoded one when the socket has room for it.
+/// newest encoded one when the socket has room for it. A write that fails
+/// ends only the writing: the reader still takes what the board sent until
+/// its end of the stream.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one connection's channels, each read in one select"
+)]
 async fn write_loop(
     mut writer: OwnedWriteHalf,
     mut replies: mpsc::Receiver<UiReply>,
@@ -383,26 +565,41 @@ async fn write_loop(
     goodbye: CancellationToken,
     done: CancellationToken,
     tokens: Tokens,
+    stopping: watch::Receiver<Option<GoodbyeReason>>,
 ) {
     let mut boards = frames.0;
     boards.mark_changed();
+    let (mut replies_open, mut boards_open) = (true, true);
     loop {
         let written = tokio::select! {
             biased;
             () = goodbye.cancelled() => {
-                let _ = write(&mut writer, &ServerFrame::Goodbye { reason: GoodbyeReason::Shutdown }).await;
+                let reason = stopping.borrow().unwrap_or(GoodbyeReason::Shutdown);
+                let _ = write(&mut writer, &ServerFrame::Goodbye { reason }).await;
+                done.cancel();
                 break;
             }
             () = done.cancelled() => break,
-            reply = replies.recv() => match reply {
+            reply = replies.recv(), if replies_open => match reply {
                 Some(reply) => relay(&mut writer, reply, &tokens).await,
+                // A draining controller has answered everything it will:
+                // the goodbye follows.
+                None if stopping.borrow().is_some() => {
+                    replies_open = false;
+                    Ok(())
+                }
                 // The hub detached this terminal (it stopped reading).
-                None => break,
+                None => {
+                    done.cancel();
+                    break;
+                }
             },
             Some(reply) = local.recv() => relay(&mut writer, reply, &tokens).await,
-            changed = boards.changed() => {
+            changed = boards.changed(), if boards_open => {
                 if changed.is_err() {
-                    break;
+                    // The board source stopped with the engine's scope.
+                    boards_open = false;
+                    continue;
                 }
                 let bytes = boards.borrow_and_update().clone();
                 match bytes {
@@ -416,7 +613,6 @@ async fn write_loop(
         }
     }
     let _ = writer.shutdown().await;
-    done.cancel();
 }
 
 async fn relay(

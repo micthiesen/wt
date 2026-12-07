@@ -682,6 +682,47 @@ fn environment_wins_for_config_path_and_tmux_socket() {
     assert_eq!(config.tmux.socket, "custom-socket");
 }
 
+/// `[service]` defaults to an in-process board that would keep a started
+/// service running; `WT_SERVICE` decides `enabled` for one run.
+#[test]
+fn service_section_defaults_and_the_environment_override() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let base = minimal_config(root.path());
+    let config = Config::from_raw(toml_value(&base), &options(root.path(), &home, &[])).unwrap();
+    assert!(!config.service.enabled);
+    assert!(config.service.keep_running);
+
+    let text = format!("{base}\n[service]\nenabled = true\nkeep_running = false\n");
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    assert!(config.service.enabled);
+    assert!(!config.service.keep_running);
+    let off = options(root.path(), &home, &[("WT_SERVICE", "off")]);
+    assert!(
+        !Config::from_raw(toml_value(&text), &off)
+            .unwrap()
+            .service
+            .enabled
+    );
+    let on = options(root.path(), &home, &[("WT_SERVICE", "on")]);
+    assert!(
+        Config::from_raw(toml_value(&base), &on)
+            .unwrap()
+            .service
+            .enabled
+    );
+    let odd = options(root.path(), &home, &[("WT_SERVICE", "yes")]);
+    let config = Config::from_raw(toml_value(&text), &odd).unwrap();
+    assert!(config.service.enabled);
+    assert!(
+        config
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("WT_SERVICE"))
+    );
+}
+
 /// Retired settings are ignored like any unknown key, and retired trigger
 /// spellings skip their rule with a warning, so an old config still loads.
 #[test]

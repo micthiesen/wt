@@ -724,6 +724,18 @@ impl Config {
         let manager_raw: ManagerSection = section(&raw, "manager", &mut errors);
         let update_raw: StartupCheckSection = section(&raw, "update", &mut errors);
         let maintenance_raw: MaintenanceSection = section(&raw, "maintenance", &mut errors);
+        let service_raw: ServiceSection = section(&raw, "service", &mut errors);
+        let service_enabled = match env(&options.env, "WT_SERVICE").map(str::trim) {
+            None | Some("") => service_raw.enabled,
+            Some("on") => true,
+            Some("off") => false,
+            Some(other) => {
+                warnings.push(format!(
+                    "WT_SERVICE={other:?} is neither on nor off; [service] enabled decides"
+                ));
+                service_raw.enabled
+            }
+        };
 
         if !errors.is_empty() {
             return Err(ConfigError::invalid(source_path, errors));
@@ -782,6 +794,10 @@ impl Config {
             maintenance: MaintenanceConfig {
                 enabled: maintenance_raw.enabled,
                 state_records: maintenance_raw.state_records,
+            },
+            service: ServiceConfig {
+                enabled: service_enabled,
+                keep_running: service_raw.keep_running,
             },
             warnings,
         })
@@ -2022,6 +2038,20 @@ impl Default for MaintenanceSection {
         Self {
             enabled: true,
             state_records: false,
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(default)]
+struct ServiceSection {
+    enabled: bool,
+    keep_running: bool,
+}
+impl Default for ServiceSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            keep_running: true,
         }
     }
 }

@@ -123,7 +123,7 @@ class NativeCheckTests(unittest.TestCase):
     def test_complete_order_and_platform_selection(self):
         linux = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
         expected = ["install", "release", "ui", "ui", "session", "lifecycle", "cleanup",
-                    "resource-cleanup", "dev", "actions", "controller", "remote", "host", "command", "ui", "ui", "workload"]
+                    "resource-cleanup", "dev", "actions", "controller", "service", "remote", "host", "command", "ui", "ui", "workload"]
         self.assertEqual([check.args[1] for check in linux],
                          [f"scripts/native-{name}-check.py" for name in expected])
         mac = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
@@ -143,7 +143,7 @@ class NativeCheckTests(unittest.TestCase):
         self.assertIn("--removal", checks[-2].args)
         self.assertEqual(checks[-1].args[-1], "/diagnostic path/wt-native-workload")
         self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
-        for index, leaf in [(2, "ui"), (4, "session"), (9, "actions")]:
+        for index, leaf in [(2, "ui"), (4, "session"), (9, "actions"), (11, "service")]:
             self.assertEqual(checks[index].args[-1], f"/diagnostic path/wt-native-{leaf}")
 
     def test_failure_stops_suite_and_inherits_streams_and_environment(self):

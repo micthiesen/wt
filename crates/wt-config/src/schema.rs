@@ -691,6 +691,16 @@ pub struct ManagerConfig {
 pub struct UpdateConfig {
     pub startup_check: bool,
 }
+/// `[service]`. `enabled` is already resolved against `WT_SERVICE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceConfig {
+    /// Boards connect to this repository's wt service, starting it when
+    /// none runs, instead of running the engine in their own process.
+    pub enabled: bool,
+    /// The service stays up after its last board leaves, so watches and
+    /// automations keep running; off, it exits once idle.
+    pub keep_running: bool,
+}
 /// What the pass that removes leftover files may do unasked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaintenanceConfig {
@@ -760,6 +770,9 @@ pub struct Config {
     pub manager: ManagerConfig,
     pub update: UpdateConfig,
     pub maintenance: MaintenanceConfig,
+    /// `[service]`: whether boards run the engine in the wt service, and
+    /// whether that service outlives its last board.
+    pub service: ServiceConfig,
     /// Problems that skip part of the configuration instead of rejecting it,
     /// such as an automation whose trigger this build does not know.
     pub warnings: Vec<String>,

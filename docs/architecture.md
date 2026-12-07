@@ -1051,8 +1051,9 @@ exactly as before once every terminal's channels are drained.
 ### Terminal service
 
 The engine can run as its own process, `wt service run`, with boards as its
-clients over a Unix stream socket. Opt-in for now: a board connects only when
-`WT_SERVICE=on`. Both modes compose the engine through one function
+clients over a Unix stream socket. A board uses it with `[service] enabled`
+(`WT_SERVICE=on|off` overrides; off by default for now) and starts it when
+none runs. Both modes compose the engine through one function
 (`wt_cli::start_engine`, drained by `drain_engine`); the in-process board
 attaches to the hub directly and a socket client attaches through
 `wt_host::terminal_server`.
@@ -1063,7 +1064,12 @@ worker protocol's framing and size bound. A board sends `Hello`, then
 came from), `Cancel`, `Event`, `Views` and `Demand`. The service answers
 `Hello` or `Refuse` (a different build or protocol, naming both builds), then
 `Board` (a snapshot's data, state and domain stamps), `Reply` (a `UiReply`
-with the fields its own serialized form skips) and `Goodbye`. Handoff commands
+with the fields its own serialized form skips) and `Goodbye` (`Restart` or
+`Shutdown`). A refusal about the build carries the service's hello, so the
+board can decide what to do. A connection may instead open with `Control`
+(`Restart`, `Shutdown` or `Status`): the `wt service` commands and a
+starting board that must restart the service use one, and it carries that
+one request and its answer (`Goodbye` or `Status`), never a board. Handoff commands
 carry non-UTF-8 program, argument, directory and environment bytes exactly.
 
 Server, per connection: each request gets a cancellation token that a
@@ -1087,9 +1093,52 @@ service's clock: `ServiceHello::clock_epoch` sets the endpoint's
 accept stamps. When the connection is lost the board keeps its last data
 under a failed state naming the reason, every owed request that could have
 written is answered uncertain (a menu read fails), and later requests fail
-with "the wt service is not connected". The connection (`Link`) is separate
-from what the board is owed (`Session`), so a reconnect can hand the same
-handles a new link.
+with the notice the board shows. The connection (`Link`) is separate from
+what the board is owed (`Session`), so a reconnect hands the same handles a
+new link and sets the endpoint's `ControllerClock` to the new service's
+epoch; optimistic changes accepted on the old epoch expire by their own
+deadline. A handoff in progress when the link drops is ended quietly
+(`HandoffStep::End` without an error, then a no-change answer): the session
+is the person's, and returning from it shows no error. A board that quits
+writes what it queued (requests, events such as a creation it bound) before
+it closes its end; the server reads every frame up to the board's end of the
+stream even after a write to it failed, and answers a background request
+with an id that finds its queue full, so the board never holds it in flight.
+Both ends trust the socket only when the peer runs as this user, and the
+board also requires the socket's directory to be private to this user.
+
+Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
+`wt_app_core::service_lifecycle`, tested as tables):
+
+- Start: a board with the service enabled connects; when nothing holds the
+  service lock it spawns `wt service run` from its own executable (new
+  session, main clone as cwd, stdio to `service.log`, pinned configuration
+  selectors from `harness::pinned_environment`) and waits up to 10 s for an
+  answer. Spawning failed, or nothing answers and nothing holds the lock:
+  the board runs in-process and says so. The lock is held but nothing
+  answers: the board exits naming the pid. A spawned service that finds the
+  lock taken (another board's won) exits quietly. `state.json` is written
+  right after the lock is taken, before anything slow.
+- Skew at hello (`service_lifecycle::decide`): the same build connects, or
+  restarts the service when a starting board's configuration fingerprint
+  differs; another build restarts it when the board is starting and is the
+  target build (the install's current build when run from an install,
+  else its own), unless a managed service would be replaced by a
+  development binary; a board that is not the target exits (code 75) to be
+  started again (re-exec is a later stage); a reconnecting target board
+  stays away from another build.
+- Stop (signal, `Control`, idle, lost footing): `TerminalServer::begin_stop`
+  refuses new requests and boards with the reason, `drain_engine` drains the
+  controller while boards still receive replies, then every connection gets
+  `Goodbye` with the reason and the process exits 0.
+- Reconnect (`service_lifecycle::Reconnect`): backoff from 100 ms doubling to
+  2 s; after a crash the board starts the service again (at most once per
+  10 s), after `Goodbye { Restart }` only once nothing answered for 10 s,
+  after `Goodbye { Shutdown }` never.
+- Lifetime: `keep_running = false` exits after 30 s with no board and
+  nothing in flight (`TerminalHub::in_flight`); every 30 s the service checks
+  that the socket path is still the socket it bound (device and inode) and
+  its state directory exists, and stops when not.
 
 A client board keeps what belongs to the person's terminal: the skills
 prompt, display-time overlay, palette probe and the session runner. A

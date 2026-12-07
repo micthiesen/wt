@@ -30,7 +30,7 @@ impl Shown {
             Self::Holds => None,
             Self::NotYet(reason) => reason.as_deref(),
             Self::Unknown(reason) => Some(reason),
-            Self::NotEvaluated => Some("the wt TUI evaluates watches"),
+            Self::NotEvaluated => Some("the wt engine evaluates watches"),
         }
     }
 }

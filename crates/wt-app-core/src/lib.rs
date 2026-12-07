@@ -27,6 +27,7 @@ pub mod logging;
 pub mod managed_pi;
 pub mod prompt;
 pub mod query_cache;
+pub mod service_lifecycle;
 pub mod session_discovery;
 pub mod session_overrides;
 pub mod skills;

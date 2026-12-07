@@ -483,7 +483,7 @@ async fn report_set(ctx: &AppContext, set: &SetWatch, does: &str, read: &ReadCon
     println!("  cancel: wt watch cancel {}", watch.id);
     if !super::automations::engine_running(ctx).await {
         println!(
-            "  nothing is evaluating watches right now: they are checked while the wt TUI is open for this repository"
+            "  nothing is evaluating watches right now: this repository's engine checks them, and it runs in the wt service (wt service start) or in an open wt board"
         );
     }
 }
@@ -688,7 +688,8 @@ async fn print_lists_after_cancel(
 }
 
 /// Why a condition reads unknown when nothing evaluates watches.
-const NOT_EVALUATING: &str = "nothing is evaluating it: the wt TUI is not open for this repository";
+const NOT_EVALUATING: &str =
+    "nothing is evaluating it: neither the wt service nor a wt board runs for this repository";
 
 fn shown(watch: &Watch, cond: &WatchCondition, now_ms: i64, evaluating: bool) -> Shown {
     wt_app_core::watch_view::shown(watch, cond, now_ms, (!evaluating).then_some(NOT_EVALUATING))
@@ -861,7 +862,7 @@ pub async fn run_watch(ctx: &AppContext, args: &WatchArgs) -> Result<i32> {
     }
     if !evaluating {
         println!(
-            "\nnothing is evaluating watches right now: they are checked while the wt TUI is open for this repository"
+            "\nnothing is evaluating watches right now: this repository's engine checks them, and it runs in the wt service (wt service start) or in an open wt board"
         );
     }
     Ok(0)
@@ -1164,7 +1165,7 @@ mod tests {
         };
         assert_eq!(
             listing_text(&watch, clock, true),
-            "aaaaaa  one  set by one, 1m ago\n  not yet  17:00 (16:00 UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt TUI evaluates watches)\n  not evaluated yet PR checks green (the wt TUI evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
+            "aaaaaa  one  set by one, 1m ago\n  not yet  17:00 (16:00 UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
         );
         let listed = listing_json(&watch, clock, true);
         // A condition prints as it can be typed back, without a # for a

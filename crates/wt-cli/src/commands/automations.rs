@@ -51,9 +51,7 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
             return Ok(0);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            println!(
-                "automations have not run for this repository yet: they are evaluated by the wt TUI's host while it is open"
-            );
+            println!("automations have not run for this repository yet: {ENGINE_WHERE}");
             return Ok(1);
         }
         Err(error) => return Err(error.into()),
@@ -68,7 +66,7 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
     let age = now.saturating_sub(report.updated_at_ms);
     if !alive || age > STALE_AFTER_MS {
         println!(
-            "automations are not running: the last report (pid {}) is {} old{}. Open the wt TUI for this repository to resume them",
+            "automations are not running: the last report (pid {}) is {} old{}. Start the wt service (wt service start) or open a wt board for this repository to resume them",
             report.pid,
             ago(age),
             if alive {
@@ -112,9 +110,14 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// Whether an engine is evaluating this repository now: its report names a
-/// live process and is recent.
+/// Whether an engine is evaluating this repository now: the wt service
+/// holds its lock, or an engine's report (an in-process board's, or the
+/// service's) names a live process and is recent.
 pub(crate) async fn engine_running(ctx: &AppContext) -> bool {
+    let paths = super::service::ServicePaths::new(&ctx.home, &ctx.config.repo_id);
+    if super::service::lock_held(&paths).await {
+        return true;
+    }
     let Ok(raw) = tokio::fs::read_to_string(queue_report_path(&ctx.config)).await else {
         return false;
     };
@@ -123,6 +126,9 @@ pub(crate) async fn engine_running(ctx: &AppContext) -> bool {
             && now_ms().saturating_sub(report.updated_at_ms) <= STALE_AFTER_MS
     })
 }
+
+/// Where the engine runs, for messages that say nothing runs it now.
+pub(crate) const ENGINE_WHERE: &str = "the engine runs in the wt service (wt service start) or in an open wt board for this repository";
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()

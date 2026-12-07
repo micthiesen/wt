@@ -487,6 +487,21 @@ fn retained_agent(
     .context("agent attachment does not belong to the selected worktree")
 }
 
+/// The environment wt pins for what it starts to run as this process does:
+/// absolute config selectors (`WT_CONFIG`, `WT_REPO_CONFIG`,
+/// `XDG_CONFIG_HOME`, `HOME`), the install root, and a `PATH` that finds
+/// this executable first. Tmux sessions and a spawned wt service use it, so
+/// either loads the configuration this process resolved, whatever its cwd.
+pub fn pinned_environment(
+    home: &Path,
+    cwd: &Path,
+    repository_config: Option<&Path>,
+    executable: Option<&Path>,
+    inherited: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    harness_session_environment(home, cwd, repository_config, executable, inherited)
+}
+
 fn harness_session_environment(
     home: &Path,
     cwd: &Path,

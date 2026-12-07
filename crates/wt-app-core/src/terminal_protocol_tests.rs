@@ -128,10 +128,62 @@ async fn every_client_frame_round_trips() {
             )]
             .into(),
         }),
+        ClientFrame::Control(Control::Restart {
+            reason: "configuration changed".into(),
+        }),
+        ClientFrame::Control(Control::Shutdown),
+        ClientFrame::Control(Control::Status),
     ];
     for frame in frames {
         assert_eq!(round_trip(&frame).await, frame);
     }
+}
+
+fn hello(build: &str) -> ServiceHello {
+    ServiceHello {
+        protocol: TERMINAL_PROTOCOL,
+        build: build.into(),
+        pid: 7,
+        config: "fingerprint".into(),
+        clock_epoch: service_stamp(0).epoch(),
+        keep_running: false,
+        manager: ServiceManager::None,
+        started_at_ms: 1_800_000_000_000,
+    }
+}
+
+/// A refusal from a build that knows nothing of the service it describes
+/// still reads, and so does a status without a drain in progress.
+#[test]
+fn frames_from_a_build_with_fewer_fields_read() {
+    let refuse: ServerFrame = serde_json::from_str(r#"{"refuse":{"reason":"no"}}"#).unwrap();
+    assert!(matches!(refuse, ServerFrame::Refuse { service: None, .. }));
+    let mut status = serde_json::to_value(ServiceStatus {
+        hello: hello("b"),
+        version: "v".into(),
+        boards: 0,
+        in_flight: 0,
+        stopping: None,
+    })
+    .unwrap();
+    status.as_object_mut().unwrap().remove("stopping");
+    let status: ServiceStatus = serde_json::from_value(status).unwrap();
+    assert_eq!(status.stopping, None);
+}
+
+/// Whether boards use the service does not change its fingerprint; what the
+/// engine runs with does.
+#[tokio::test]
+async fn the_fingerprint_ignores_only_whether_boards_use_the_service() {
+    let fixture = crate::test_support::CommandFixture::new().await.unwrap();
+    let config = (*fixture.ctx.config).clone();
+    let mut enabled = config.clone();
+    enabled.service.enabled = !config.service.enabled;
+    assert_eq!(config_fingerprint(&config), config_fingerprint(&enabled));
+    let mut lingering = config.clone();
+    lingering.service.keep_running = !config.service.keep_running;
+    assert_ne!(config_fingerprint(&config), config_fingerprint(&lingering));
+    fixture.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -149,7 +201,19 @@ async fn every_server_frame_round_trips() {
         }),
         ServerFrame::Refuse {
             reason: "this terminal is build a; the wt service runs build b".into(),
+            service: Some(hello("build-b")),
         },
+        ServerFrame::Refuse {
+            reason: "the wt service is restarting".into(),
+            service: None,
+        },
+        ServerFrame::Status(ServiceStatus {
+            hello: hello("build-a"),
+            version: "0.1.100".into(),
+            boards: 2,
+            in_flight: 1,
+            stopping: Some(GoodbyeReason::Restart),
+        }),
         ServerFrame::Board(BoardFrame {
             data: None,
             state: SourceState::Failed("Git: offline".into()),

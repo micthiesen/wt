@@ -14,8 +14,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use wt_app_core::terminal_protocol::{
-    BoardFrame, Channel, ClientFrame, ClientHello, ServerFrame, ServiceHello, ServiceManager,
-    TERMINAL_PROTOCOL, encode, read,
+    BoardFrame, Channel, ClientFrame, ClientHello, Control, GoodbyeReason, ServerFrame,
+    ServiceHello, ServiceManager, TERMINAL_PROTOCOL, encode, read,
 };
 use wt_core::Domain;
 use wt_runtime::{
@@ -37,6 +37,7 @@ struct Service {
     controller: Controller,
     fixture: wt_app_core::test_support::CommandFixture,
     board: RelayPublisher<Board>,
+    server: TerminalServer,
     socket: PathBuf,
     stop: CancellationToken,
     served: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -62,19 +63,24 @@ impl Service {
             controller.hub().clone(),
             handle,
             frames,
-            "fingerprint".into(),
-            0,
+            ServiceIdentity {
+                config: "fingerprint".into(),
+                started_at_ms: 0,
+                keep_running: true,
+                manager: ServiceManager::None,
+            },
         );
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let socket = dir.path().join("t.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let stop = CancellationToken::new();
-        let served = tokio::spawn(server.serve(listener, stop.clone()));
+        let served = tokio::spawn(server.clone().serve(listener, stop.clone()));
         Self {
             scope,
             controller,
             fixture,
             board,
+            server,
             socket,
             stop,
             served,
@@ -98,6 +104,14 @@ impl Service {
         let _ = self.scope.shutdown(Duration::from_secs(5)).await;
         self.fixture.close().await.unwrap();
     }
+}
+
+/// A board trusts only a socket in a directory private to this user.
+fn private_tempdir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
 }
 
 fn hello() -> ClientHello {
@@ -240,7 +254,7 @@ async fn requests_with_colliding_ids_reach_their_own_board() {
         .unwrap();
     let state = a.board.snapshot().state().clone();
     assert!(
-        matches!(&state, SourceState::Failed(reason) if reason.contains("shut down")),
+        matches!(&state, SourceState::Failed(reason) if reason.contains("was stopped")),
         "{state:?}"
     );
     // The last board stays on screen under the failure.
@@ -252,7 +266,7 @@ async fn requests_with_colliding_ids_reach_their_own_board() {
         .unwrap();
     let refused = answer(&mut a.actions, 2).await;
     assert!(
-        refused.failed && refused.message == NOT_CONNECTED,
+        refused.failed && refused.message.starts_with(NOT_CONNECTED),
         "{refused:?}"
     );
     client.cancel();
@@ -511,6 +525,10 @@ struct FakeService {
 
 impl FakeService {
     async fn accept(listener: &UnixListener, clock_epoch: u64) -> Self {
+        Self::accept_as(listener, clock_epoch, wt_app_core::build_info::build_id()).await
+    }
+
+    async fn accept_as(listener: &UnixListener, clock_epoch: u64, build: &str) -> Self {
         let (stream, _) = listener.accept().await.unwrap();
         let (read_half, writer) = stream.into_split();
         let mut service = Self {
@@ -521,7 +539,7 @@ impl FakeService {
         service
             .send(&ServerFrame::Hello(ServiceHello {
                 protocol: TERMINAL_PROTOCOL,
-                build: wt_app_core::build_info::build_id().to_owned(),
+                build: build.to_owned(),
                 pid: 1,
                 config: "fingerprint".into(),
                 clock_epoch,
@@ -561,7 +579,7 @@ impl FakeService {
 /// read failed, the board says why, and what follows fails at once.
 #[tokio::test]
 async fn a_lost_service_leaves_owed_writes_uncertain() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let socket = dir.path().join("t.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let client = TaskScope::new();
@@ -615,7 +633,7 @@ async fn a_lost_service_leaves_owed_writes_uncertain() {
         .unwrap();
     let refused = next_reply(&mut a.actions).await;
     assert_eq!(refused.operation_id, Some(5));
-    assert!(refused.failed && refused.message == NOT_CONNECTED);
+    assert!(refused.failed && refused.message.starts_with(NOT_CONNECTED));
     client.cancel();
     let _ = client.shutdown(Duration::from_secs(5)).await;
 }
@@ -635,11 +653,12 @@ async fn another_build_is_refused() {
         },
     )
     .await
-    .err()
-    .expect("refused");
-    let crate::terminal_client::ConnectError::Refused(reason) = error else {
+    .expect_err("refused");
+    let crate::terminal_client::ConnectError::Refused(reason, Some(described)) = error else {
         panic!("{error}");
     };
+    // The refusal describes the service, so the board can decide about it.
+    assert_eq!(described.build, wt_app_core::build_info::build_id());
     assert!(reason.contains("another-build"), "{reason}");
     assert!(
         reason.contains(wt_app_core::build_info::build_id()),
@@ -662,6 +681,11 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
     )]
     let (views, _seen) = watch::channel(ViewState::default());
     let (events, _events) = mpsc::unbounded_channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test endpoint's lifecycle signal, not board data"
+    )]
+    let (stopping, _) = watch::channel(None);
     let mut endpoint = Endpoint {
         requests,
         background,
@@ -669,6 +693,7 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
         events,
         view: ViewState::default(),
         tokens: Arc::default(),
+        stopping: stopping.subscribe(),
     };
     let (local, mut refused) = mpsc::unbounded_channel();
     let frame = |id, channel| ClientFrame::Request {
@@ -689,14 +714,163 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
                 .is_continue()
         );
     }
+    // A warm-up read (id 0) expects nothing back.
+    assert!(
+        endpoint
+            .route(frame(0, Channel::Background), &board, &local)
+            .is_continue()
+    );
     assert_eq!(user.recv().await.unwrap().id, 1);
     assert_eq!(reads.recv().await.unwrap().id, 11);
     let busy = refused.try_recv().unwrap();
     assert_eq!(busy.operation_id, Some(2));
     assert!(busy.failed && busy.message == BUSY);
+    // A dropped background read with an id (a log refresh) is answered, so
+    // the board stops holding it in flight; a warm-up is not.
+    let dropped = refused.try_recv().unwrap();
+    assert_eq!(dropped.operation_id, Some(12));
+    assert!(!dropped.failed);
+    assert_eq!(dropped.outcome, Some(wt_tui::ReplyOutcome::NoChange));
+    assert!(refused.try_recv().is_err(), "a warm-up read was answered");
+
+    // A draining service runs nothing new and answers what has an id.
+    stopping.send_replace(Some(GoodbyeReason::Restart));
+    for (id, channel) in [
+        (5, Channel::User),
+        (15, Channel::Background),
+        (0, Channel::Background),
+    ] {
+        assert!(
+            endpoint
+                .route(frame(id, channel), &board, &local)
+                .is_continue()
+        );
+    }
+    let user_refusal = refused.try_recv().unwrap();
+    assert_eq!(user_refusal.operation_id, Some(5));
+    assert!(user_refusal.failed && user_refusal.message == "the wt service is restarting");
+    let read_refusal = refused.try_recv().unwrap();
+    assert_eq!(read_refusal.operation_id, Some(15));
+    assert!(!read_refusal.failed);
+    assert!(refused.try_recv().is_err());
+    assert!(user.try_recv().is_err() && reads.try_recv().is_err());
+}
+
+/// A write that fails ends only the writing: the connection's reader still
+/// takes what the board sent before it left.
+#[tokio::test]
+async fn a_failed_write_does_not_end_the_reading() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    drop(theirs);
+    let (_read_half, writer) = ours.into_split();
+    let (_replies_in, replies) = mpsc::channel(1);
+    let (local_in, local) = mpsc::unbounded_channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test frames and lifecycle signal, not board data"
+    )]
+    let ((_frames_in, frames), (_stopping_in, stopping)) =
+        (watch::channel(None), watch::channel(None));
+    local_in
+        .send(UiReply {
+            operation_id: Some(1),
+            ..UiReply::no_change("")
+        })
+        .unwrap();
+    let done = CancellationToken::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        write_loop(
+            writer,
+            replies,
+            local,
+            BoardFrames(frames),
+            CancellationToken::new(),
+            done.clone(),
+            Arc::default(),
+            stopping,
+        ),
+    )
+    .await
+    .expect("a failed write ends the writer");
+    assert!(!done.is_cancelled(), "a failed write ended the reading");
+}
+
+/// A board that quits sends what it queued just before: a write pressed
+/// before `q`, and how a session it ran ended.
+#[tokio::test]
+async fn a_quitting_board_sends_what_it_queued() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let (connected, mut service) = tokio::join!(
+        board_client(&client, &socket),
+        FakeService::accept(&listener, Stamp::process_epoch())
+    );
+    connected
+        .actions
+        .events
+        .send(UiEvent {
+            operation_id: 7,
+            kind: UiEventKind::CreationBound,
+        })
+        .unwrap();
+    connected
+        .actions
+        .requests
+        .send(request(8, 1, fold("last")))
+        .await
+        .unwrap();
+    client.cancel();
+    let mut seen = Vec::new();
+    while let Ok(Some(frame)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        read::<ClientFrame, _>(&mut service.reader),
+    )
+    .await
+    .unwrap()
+    {
+        seen.push(frame);
+    }
     assert!(
-        refused.try_recv().is_err(),
-        "a background read was answered"
+        seen.iter()
+            .any(|frame| matches!(frame, ClientFrame::Event(event) if event.operation_id == 7)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|frame| matches!(frame, ClientFrame::Request { id: 8, .. })),
+        "{seen:?}"
+    );
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// A socket in a directory other users can reach is never trusted: it
+/// could be another user's, handing the board commands to run.
+#[tokio::test]
+async fn a_socket_in_a_shared_directory_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = private_tempdir();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let socket = shared.join("t.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let error = connect(&client, &socket, hello())
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&error, crate::terminal_client::ConnectError::Failed(reason) if reason.to_string().contains("private")),
+        "{error}"
+    );
+    let error = crate::terminal_client::control(&socket, Control::Status)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(error, crate::terminal_client::ConnectError::Failed(_)),
+        "{error}"
     );
 }
 
@@ -708,7 +882,7 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
 async fn a_change_settles_on_the_service_s_confirming_read() {
     let epoch = Stamp::process_epoch() ^ 0x5a5a;
     let at = |offset| Stamp::on_clock_for_test(epoch, offset);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let socket = dir.path().join("t.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let client = TaskScope::new();
@@ -794,6 +968,324 @@ async fn a_change_settles_on_the_service_s_confirming_read() {
         "the service's confirming read did not settle it"
     );
     drop(service);
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// Counts the times a board asked to start the service.
+#[derive(Default)]
+struct CountingStarter(std::sync::atomic::AtomicUsize);
+
+impl CountingStarter {
+    fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl crate::terminal_client::ServiceStarter for CountingStarter {
+    fn start(&self) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+/// A board that reconnects, its service's first hello on `epoch`.
+async fn reconnecting_board(
+    scope: &TaskScope,
+    socket: &Path,
+    listener: &UnixListener,
+    epoch: u64,
+    starter: Arc<CountingStarter>,
+) -> (Connected, FakeService) {
+    let (link, service) = tokio::join!(
+        crate::terminal_client::Link::open(socket, hello()),
+        FakeService::accept(listener, epoch)
+    );
+    let lifecycle = crate::terminal_client::Lifecycle {
+        socket: socket.to_owned(),
+        build: wt_app_core::build_info::build_id().to_owned(),
+        config: "fingerprint".into(),
+        target: wt_app_core::service_lifecycle::Target::Development,
+        starter,
+    };
+    (
+        crate::terminal_client::attach(scope, link.unwrap(), Some(lifecycle)),
+        service,
+    )
+}
+
+fn failed_with(board: &wt_runtime::SourceHandle<Board>, text: &str) -> bool {
+    matches!(board.snapshot().state(), SourceState::Failed(reason) if reason.contains(text))
+}
+
+/// A service that crashed is started again by the board, which then
+/// adopts the new service's clock and works under the same handles.
+#[tokio::test]
+async fn after_a_crash_the_board_starts_the_service_and_reconnects() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let starter = Arc::new(CountingStarter::default());
+    let (mut board, service) = reconnecting_board(
+        &client,
+        &socket,
+        &listener,
+        Stamp::process_epoch(),
+        starter.clone(),
+    )
+    .await;
+    drop(service);
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    board.lost.cancelled().await;
+    let handle = board.board.clone();
+    eventually("the crash notice", || {
+        failed_with(&handle, "stopped unexpectedly")
+    })
+    .await;
+    eventually("the board starts the service", || starter.count() == 1).await;
+    // Meanwhile a request fails at once, saying why.
+    board
+        .actions
+        .requests
+        .send(request(2, 1, fold("meanwhile")))
+        .await
+        .unwrap();
+    let refused = answer(&mut board.actions, 2).await;
+    assert!(
+        refused.failed && refused.message.contains("stopped unexpectedly"),
+        "{refused:?}"
+    );
+    let listener = UnixListener::bind(&socket).unwrap();
+    let epoch = Stamp::process_epoch() ^ 0x77;
+    let mut service = FakeService::accept(&listener, epoch).await;
+    let clock = board.actions.clock.clone();
+    eventually("the new clock", || clock.epoch() == epoch).await;
+    service
+        .send(&ServerFrame::Board(BoardFrame {
+            data: Some(Arc::new(Board::default())),
+            state: SourceState::Ready,
+            domains: Default::default(),
+        }))
+        .await;
+    let handle = board.board.clone();
+    eventually("a live board again", || {
+        matches!(handle.snapshot().state(), SourceState::Ready)
+    })
+    .await;
+    board
+        .actions
+        .requests
+        .send(request(3, 1, fold("after")))
+        .await
+        .unwrap();
+    assert_eq!(service.request().await.0, 3);
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// A stopped service is never started by a board, which says how to
+/// start it and comes back when someone does.
+#[tokio::test]
+async fn a_stopped_service_stays_stopped_until_started() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let starter = Arc::new(CountingStarter::default());
+    let (board, mut service) = reconnecting_board(
+        &client,
+        &socket,
+        &listener,
+        Stamp::process_epoch(),
+        starter.clone(),
+    )
+    .await;
+    service
+        .send(&ServerFrame::Goodbye {
+            reason: GoodbyeReason::Shutdown,
+        })
+        .await;
+    drop(service);
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    board.lost.cancelled().await;
+    let handle = board.board.clone();
+    eventually("the stopped notice", || {
+        failed_with(&handle, "the wt service was stopped (wt service start)")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(starter.count(), 0, "a board started a stopped service");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let epoch = Stamp::process_epoch() ^ 0x99;
+    let _service = FakeService::accept(&listener, epoch).await;
+    let clock = board.actions.clock.clone();
+    eventually("the restarted service's clock", || clock.epoch() == epoch).await;
+    assert_eq!(starter.count(), 0);
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// After a restart goodbye a reconnecting board on the target build that
+/// finds another build serving stays away from it.
+#[tokio::test]
+async fn a_board_stays_away_from_another_build() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let starter = Arc::new(CountingStarter::default());
+    let (board, mut service) = reconnecting_board(
+        &client,
+        &socket,
+        &listener,
+        Stamp::process_epoch(),
+        starter.clone(),
+    )
+    .await;
+    service
+        .send(&ServerFrame::Goodbye {
+            reason: GoodbyeReason::Restart,
+        })
+        .await;
+    drop(service);
+    board.lost.cancelled().await;
+    let handle = board.board.clone();
+    eventually("the restart notice", || failed_with(&handle, "restarting")).await;
+    let other =
+        FakeService::accept_as(&listener, Stamp::process_epoch() ^ 5, "another-build").await;
+    let handle = board.board.clone();
+    eventually("the other-build notice", || {
+        failed_with(&handle, "the wt service runs another build; restart wt")
+    })
+    .await;
+    drop(other);
+    assert_eq!(board.actions.clock.epoch(), Stamp::process_epoch());
+    assert_eq!(starter.count(), 0);
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// A session the board runs when the service goes away is left alone: its
+/// handoff ends quietly instead of failing, so returning shows no error.
+#[tokio::test]
+async fn a_lost_service_ends_a_running_handoff_quietly() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let starter = Arc::new(CountingStarter::default());
+    let (mut board, mut service) =
+        reconnecting_board(&client, &socket, &listener, Stamp::process_epoch(), starter).await;
+    board
+        .actions
+        .requests
+        .send(request(
+            4,
+            1,
+            UiAction::Session {
+                key: None,
+                target: SessionTarget::Shell,
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(service.request().await.0, 4);
+    service
+        .send(&ServerFrame::Reply(
+            UiReply {
+                operation_id: Some(4),
+                handoff: Some(HandoffStep::Run(wt_tui::HandoffCommand {
+                    program: "true".into(),
+                    args: Vec::new(),
+                    cwd: "/".into(),
+                    env: Vec::new(),
+                })),
+                ..UiReply::default()
+            }
+            .into(),
+        ))
+        .await;
+    assert!(matches!(
+        handoff_step(&mut board.actions, 4).await,
+        HandoffStep::Run(_)
+    ));
+    drop(service);
+    let end = next_reply(&mut board.actions).await;
+    assert_eq!(end.operation_id, Some(4));
+    assert!(
+        matches!(end.handoff, Some(HandoffStep::End { error: None })),
+        "{end:?}"
+    );
+    let last = next_reply(&mut board.actions).await;
+    assert_eq!(last.operation_id, Some(4));
+    assert!(!last.failed && last.message.is_empty(), "{last:?}");
+    assert_eq!(last.outcome, Some(wt_tui::ReplyOutcome::NoChange));
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// A drain refuses new requests with its reason while the replies of what
+/// it accepted still arrive, then says goodbye; status and stop requests
+/// come over their own connections.
+#[tokio::test]
+async fn control_requests_and_a_drain() {
+    let service = Service::start().await;
+    let client = TaskScope::new();
+    let mut a = board_client(&client, &service.socket).await;
+    let status = crate::terminal_client::control(&service.socket, Control::Status)
+        .await
+        .unwrap();
+    let ServerFrame::Status(status) = status else {
+        panic!("{status:?}");
+    };
+    assert_eq!(status.boards, 1);
+    assert_eq!(status.stopping, None);
+    assert_eq!(status.hello.build, wt_app_core::build_info::build_id());
+    let restart = crate::terminal_client::control(
+        &service.socket,
+        Control::Restart {
+            reason: "a test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        restart,
+        ServerFrame::Goodbye {
+            reason: GoodbyeReason::Restart
+        }
+    ));
+    let asked = tokio::time::timeout(Duration::from_secs(5), service.server.stop_requested())
+        .await
+        .unwrap();
+    assert_eq!(asked, GoodbyeReason::Restart);
+    service.server.begin_stop(asked);
+    a.actions
+        .requests
+        .send(request(1, 1, fold("late")))
+        .await
+        .unwrap();
+    let refused = answer(&mut a.actions, 1).await;
+    assert!(
+        refused.failed && refused.message == "the wt service is restarting",
+        "{refused:?}"
+    );
+    // New boards are refused while it drains.
+    let error = connect(&client, &service.socket, hello())
+        .await
+        .expect_err("refused");
+    assert!(error.to_string().contains("restarting"), "{error}");
+    let lost = a.lost.clone();
+    service.finish().await;
+    lost.cancelled().await;
+    let handle = a.board.clone();
+    eventually("the restart goodbye", || {
+        failed_with(&handle, "the wt service is restarting")
+    })
+    .await;
     client.cancel();
     let _ = client.shutdown(Duration::from_secs(5)).await;
 }

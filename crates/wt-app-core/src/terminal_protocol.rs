@@ -28,6 +28,11 @@ pub const TERMINAL_PROTOCOL: u32 = 1;
 /// debug form may hold credentials, so neither it nor anything from which it
 /// could be read is ever logged or sent.
 pub fn config_fingerprint(config: &wt_config::Config) -> String {
+    // Whether boards use the service says nothing about how the service
+    // runs; `WT_SERVICE` differs between a board and `wt service start`
+    // without either having changed what the engine would do.
+    let mut config = config.clone();
+    config.service.enabled = false;
     format!("{:x}", Sha256::digest(format!("{config:?}").as_bytes()))
 }
 
@@ -77,6 +82,24 @@ pub enum ClientFrame {
     Views(ViewState),
     /// What the terminal asked of its board source.
     Demand(Demand),
+    /// Sent instead of a hello by the `wt service` commands and by a
+    /// starting board that must restart the service: the connection
+    /// carries this one request and its answer, never a board.
+    Control(Control),
+}
+
+/// What a control connection asks of the service. Every build reads these
+/// the same way: a board asks a service of another build to restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    /// Drain and exit so that whoever asked starts it again. Boards
+    /// attached meanwhile reconnect.
+    Restart { reason: String },
+    /// Drain and exit; boards stay disconnected until it is started again.
+    Shutdown,
+    /// Answered with [`ServerFrame::Status`].
+    Status,
 }
 
 /// Who restarts the service when it must restart.
@@ -114,9 +137,31 @@ impl GoodbyeReason {
     pub fn describe(self) -> &'static str {
         match self {
             Self::Restart => "the wt service is restarting",
-            Self::Shutdown => "the wt service shut down",
+            Self::Shutdown => "the wt service was stopped",
         }
     }
+
+    /// What a request is told while the service drains.
+    pub fn refusal(self) -> &'static str {
+        match self {
+            Self::Restart => "the wt service is restarting",
+            Self::Shutdown => "the wt service is stopping",
+        }
+    }
+}
+
+/// The service's answer to [`Control::Status`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub hello: ServiceHello,
+    pub version: String,
+    /// Boards attached now.
+    pub boards: usize,
+    /// Requests the controller has queued or running.
+    pub in_flight: usize,
+    /// Set once the service has begun to drain.
+    #[serde(default)]
+    pub stopping: Option<GoodbyeReason>,
 }
 
 /// One snapshot of the service's board source: everything
@@ -148,10 +193,16 @@ impl BoardFrame {
 pub enum ServerFrame {
     Hello(ServiceHello),
     /// The service will not serve this terminal; the reason says why and
-    /// what to do. The connection closes after it.
+    /// what to do. The connection closes after it. `service` describes the
+    /// service when the refusal is about which build or configuration it
+    /// runs, so the board can decide what to do about it.
     Refuse {
         reason: String,
+        #[serde(default)]
+        service: Option<ServiceHello>,
     },
+    /// The answer to [`Control::Status`].
+    Status(ServiceStatus),
     Board(BoardFrame),
     Reply(TerminalReply),
     /// The service is going away; the connection closes after it.

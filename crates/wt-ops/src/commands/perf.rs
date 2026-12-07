@@ -235,6 +235,7 @@ pub async fn snapshot(ctx: &AppContext, root_at_wt_instances: bool) -> Result<Sn
             .filter(|row| {
                 row.pid != own_pid
                     && row.ppid == 1
+                    && !is_service(row)
                     && is_wt_identity(row, &executable, source)
                     && owned
                         .as_ref()
@@ -725,6 +726,7 @@ fn classify_process_tree(
                 .filter(|row| {
                     is_wt_identity(row, executable, source)
                         || (row.ppid != 1 && row.category == "wt")
+                        || (row.category == "wt" && is_service(row))
                 })
                 .map(|row| row.pid),
         );
@@ -747,6 +749,7 @@ fn classify_orphans(
     for row in rows {
         if row.pid != std::process::id()
             && row.ppid == 1
+            && !is_service(row)
             && is_wt_identity(row, executable, source)
             && owned.is_some_and(|owned| !owned.contains(&row.pid))
         {
@@ -754,6 +757,13 @@ fn classify_orphans(
             row.downstream = false;
         }
     }
+}
+
+/// A wt service runs detached on purpose (its parent is init once the board
+/// that started it exits): it outlives its boards, so it is not a leak.
+fn is_service(row: &ProcessRow) -> bool {
+    let mut words = row.command.split_whitespace().skip(1);
+    words.next() == Some("service") && words.next() == Some("run")
 }
 
 fn is_wt_identity(row: &ProcessRow, executable: &Option<PathBuf>, source: Option<&Path>) -> bool {
@@ -1118,6 +1128,38 @@ mod tests {
         classify_process_tree(&mut rows, &HashMap::new(), None, &None, None, true, 999_999);
         assert!(rows[0].downstream && rows[1].downstream);
         assert!(!rows[2].downstream && !rows[3].downstream);
+    }
+
+    /// The wt service is reparented to init on purpose once the board that
+    /// started it exits; it is wt's load, never a leaked instance.
+    #[test]
+    fn a_detached_service_is_wt_load_not_a_leak() {
+        let executable = Some(PathBuf::from("/opt/wt"));
+        let mut rows = [
+            parse_process("60 1 2.0 100 01:00 /opt/wt service run").unwrap(),
+            parse_process("61 60 9.0 100 00:10 git status").unwrap(),
+            parse_process("62 1 1.0 100 01:00 /opt/wt").unwrap(),
+        ];
+        assert!(is_service(&rows[0]));
+        assert!(!is_service(&rows[2]));
+        assert!(!is_service(
+            &parse_process("63 1 1 1 00:01 /opt/wt events serve").unwrap()
+        ));
+        classify_process_tree(
+            &mut rows,
+            &HashMap::new(),
+            None,
+            &executable,
+            None,
+            true,
+            999_999,
+        );
+        classify_orphans(&mut rows, &executable, None, Some(&HashSet::new()));
+        assert!(
+            rows[0].downstream && rows[1].downstream,
+            "the service's work is wt load"
+        );
+        assert!(!rows[2].downstream, "a real orphan is still one");
     }
 
     #[test]

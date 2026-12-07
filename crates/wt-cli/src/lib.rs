@@ -247,7 +247,8 @@ enum Command {
     Auth(commands::auth::AuthArgs),
     /// Serve explicitly configured controller capabilities to managed workers.
     Controller(commands::controller_bridge::ControllerArgs),
-    /// Run the engine that boards connect to when WT_SERVICE=on.
+    /// This repository's wt service: the engine in a process of its own,
+    /// which boards use with [service] enabled (or WT_SERVICE=on).
     Service(commands::service::ServiceArgs),
     /// Execute one acknowledged, durable action job.
     #[command(name = "_action-worker", hide = true)]
@@ -660,14 +661,24 @@ async fn run_application(
     token: tokio_util::sync::CancellationToken,
     scope_drained: &mut bool,
 ) -> Result<i32> {
-    if cli.command.is_none() && service_mode() {
-        return run_service_board(options, config, scope, token, scope_drained).await;
+    if cli.command.is_none() && config.service.enabled {
+        let processes = ProcessRunner::with_budget(ProcessBudget::application());
+        wt_app_core::skills::startup_check_for(&config, &options.home, &processes, &token).await?;
+        match commands::service::start_board(&options, &config, scope).await? {
+            commands::service::BoardStart::Connected(connected) => {
+                return run_service_board(connected, options, config, scope, token, scope_drained)
+                    .await;
+            }
+            commands::service::BoardStart::Exit(code) => return Ok(code),
+            commands::service::BoardStart::InProcess => {}
+        }
     }
     if let Some(Command::Service(args)) = &cli.command {
-        return match args.command {
+        return match &args.command {
             commands::service::ServiceCommand::Run => {
                 commands::service::run(options, config, scope, token, scope_drained).await
             }
+            other => commands::service::command(&options, &config, other).await,
         };
     }
     if matches!(cli.command, Some(Command::Inventory)) {
@@ -691,6 +702,17 @@ async fn run_application(
         return Ok(code);
     }
     wt_app_core::skills::startup_check(&context).await?;
+    if !context.config.service.enabled {
+        let paths = commands::service::ServicePaths::of(&options, &context.config);
+        if commands::service::lock_held(&paths).await {
+            // Two engines for one repository each run the automations and
+            // watches; say so where the person looks, without refusing.
+            tracing::warn!(
+                event_channel = "attention",
+                "a wt service is running for this repository beside this in-process board; stop it with `wt service stop`, or set [service] enabled = true to use it"
+            );
+        }
+    }
     let engine = start_engine(scope, &context, &options);
     let board = wt_app_core::display_time::overlay(scope, engine.board.clone());
     let terminal = engine
@@ -720,13 +742,6 @@ async fn run_application(
     result.context("terminal")?;
     drained.database?;
     Ok(0)
-}
-
-/// `WT_SERVICE=on`: the board connects to this repository's wt service
-/// instead of composing the engine itself. Until boards start the service
-/// themselves, it must already be running (`wt service run`).
-fn service_mode() -> bool {
-    std::env::var_os("WT_SERVICE").is_some_and(|value| value == "on")
 }
 
 fn repository(config: &Config, processes: ProcessRunner) -> Arc<GitRepository> {
@@ -854,6 +869,7 @@ pub(crate) async fn drain_engine(
 /// person's terminal: the skills prompt, local display times, the palette
 /// probe and the sessions it runs.
 async fn run_service_board(
+    connected: wt_host::terminal_client::Connected,
     options: LoadOptions,
     config: Arc<Config>,
     scope: &TaskScope,
@@ -861,32 +877,6 @@ async fn run_service_board(
     scope_drained: &mut bool,
 ) -> Result<i32> {
     let processes = ProcessRunner::with_budget(ProcessBudget::application());
-    wt_app_core::skills::startup_check_for(&config, &options.home, &processes, &token).await?;
-    let paths = commands::service::ServicePaths::new(&options.home, &config.repo_id);
-    let fingerprint = wt_app_core::terminal_protocol::config_fingerprint(&config);
-    let hello = wt_app_core::terminal_protocol::ClientHello {
-        protocol: wt_app_core::terminal_protocol::TERMINAL_PROTOCOL,
-        build: wt_app_core::build_info::build_id().to_owned(),
-        config: fingerprint.clone(),
-        starting: true,
-        pid: std::process::id(),
-    };
-    let connected = match wt_host::terminal_client::connect(scope, &paths.socket, hello).await {
-        Ok(connected) => connected,
-        Err(wt_host::terminal_client::ConnectError::Absent(_)) => {
-            anyhow::bail!(
-                "WT_SERVICE=on, but no wt service is running for this repository (no socket at {}); start one with `wt service run`, or unset WT_SERVICE",
-                paths.socket.display()
-            )
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if connected.hello.config != fingerprint {
-        tracing::warn!(
-            service_pid = connected.hello.pid,
-            "the wt service loaded a different configuration than this board"
-        );
-    }
     let board = wt_app_core::display_time::overlay(scope, connected.board);
     let result = wt_host::terminal_palette::run(
         scope,
