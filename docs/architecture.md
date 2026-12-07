@@ -854,15 +854,18 @@ reorder, rename or delete a section) serialize with each other in
 their own slot. Opening a link or an editor and copying exclude nothing and
 wait only for each other's bound of four. Long host operations therefore
 delay none of these. Terminal entry has no budget, only conflicts. History
-and performance view state is not a request: the terminal publishes it as a
-watch value and the controller applies the newest to every host. Attention
+and performance view state is not a request: each terminal publishes it as a
+watch value, the terminal hub merges the attached terminals' values, and the
+controller applies the newest merge to every host. Attention
 acknowledgement returns its own accept stamp before refreshing metadata.
 Title, issue, status and notify writes share the one metadata slot of their
 host. They conflict with removal
 of their own target, including a fleet cleanup that removes it, but not unrelated
 removals or cleanups, creation or long host actions such as compaction and GitHub requests. Transactional field
 updates and captured revisions protect independent metadata writes. Palette title actions use the same classification as direct
-title actions. Terminal handoffs serialize with each other;
+title actions. Terminal handoffs serialize per terminal (`Lane::Terminal`
+names the terminal that asked), so one terminal sitting in a session holds
+up no other terminal's entry;
 worktree entry also conflicts with removal of that exact host and checkout,
 whether single or part of a fleet cleanup. Special-session entry and unrelated checkouts remain
 available during background writes. Preparations do not wait behind mutations because the
@@ -913,13 +916,16 @@ progress and result until the next user action. Background reads never
 interrupt.
 The terminal sends user requests and its own background reads on separate
 channels with separate queue bounds. The user queue holds 64 requests beyond
-those the controller has taken. A key whose request finds it full is refused
+those the controller has taken, and the controller queues at most 32 of
+each terminal's requests and 8 of its background reads, so one terminal's
+backlog never stops another's requests from being read. A key whose request finds it full is refused
 with `actions are busy; try again when one finishes` and projects nothing. A
 follow-up the model queued itself is not refused for a full queue: it is held
 until there is room, and dropped with `a queued action was not sent: actions
 were busy` once a key has acted, since it was meant for the view its reply
 found. Every user request logs one info-level
-`controller request` record (`operation`, `lane`, `host`, `queued_ms`,
+`controller request` record (`terminal`, `operation_id`, `operation`,
+`lane`, `host`, `queued_ms`,
 `run_ms`, and `outcome`: `ok`, `failed`, `stale`, `uncertain`, `cancelled` or
 `replaced`). A request that hands the terminal over also carries
 `prepared_ms`, the time from acceptance to the handoff, since its `run_ms`
@@ -967,8 +973,9 @@ terminal, which answers on `UiActions::events` (declined, could not start, or
 exited with its code, status text, bounded stderr tail and the terminal's
 `TERM`), and the controller, which keeps every decision about exit codes and
 navigation, answers with the next `Run` or with `End`. The controller routes
-each event to the request that owns its operation ID and ignores the rest; a
-closed event channel answers every wait as a decline. A newer prompt or
+each event to the request of that terminal that owns its operation ID and
+ignores the rest; a terminal that leaves answers every one of its waits as a
+decline. A newer prompt or
 selection can decline the step before terminal suspension; no attach client starts, the prepared session remains alive, and a
 declined sign-in does not execute its continuation. Navigation that declines a
 pending connection cancels its controller wait and releases terminal admission.
@@ -979,6 +986,65 @@ cancels the request stops waiting, and the board resumes when the client
 exits (or when the request's own reply arrives first). Quitting the terminal
 kills the client. A late empty completion cannot
 erase feedback from newer input, including a worktree still being created.
+
+### Terminal hub
+
+One controller serves any number of terminals, none included: it keeps
+running with no terminal attached. `wt_host::terminal_hub::TerminalHub`
+(`Controller::hub`) attaches a terminal and returns its `TerminalId` and its
+own `wt_tui::UiActions`; dropping that endpoint detaches it. The in-process
+board attaches through the same call (`AttachOptions::in_process`), so a
+single terminal and later socket clients share one code path. An endpoint
+holds only channels, so a server can carry it across a process boundary
+together with a clone of the board's `SourceHandle`.
+
+Request and operation IDs are each terminal's own and collide across
+terminals (each counts from 1; 0 is reused for copies and background reads).
+They are never rewritten. Each terminal's task in the hub forwards its
+requests to the controller with the terminal's link, and the controller
+keeps that link with the queued and running request: the final reply,
+progress lines, handoff steps, creation tickets and refusals go to that link
+alone, so routing never depends on which reply fields are set. Events are
+keyed by terminal and operation, so a terminal can speak only for its own
+operations. Generations are echoed and never compared. Log records that name
+a request (`controller request`, refusals, handoff and attention records)
+carry `terminal` beside `operation_id`; draining notices on stderr name the
+terminal for any terminal other than the process's own board. What the
+controller emits for no request: stderr draining notices (the process's,
+not a terminal's), and after a worker failure the count of a terminal's
+queued requests that did not start, which each affected terminal gets for its
+own requests.
+
+Views merge: history and perf are open while any terminal has them open,
+continuous sampling follows the terminals that show perf, a sample asked for
+by any terminal is asked for (the merged `perf_revision` adds up every
+terminal's bumps), and the selection is that of the terminal that changed its
+selection most recently among those showing a row. A terminal that leaves
+stops counting. With one terminal the merge is that terminal's value.
+
+A terminal leaves when its endpoint is dropped (its reply receiver, event
+channel or views close) or when it overflows its reply bound. Requests it
+sent before leaving are still forwarded. The controller then drops its queued
+reads, background reads and session entries (cancelling their tokens),
+cancels those running, and every handoff or creation waiting on the terminal
+resolves as declined. Its accepted writes run to the end. Every failed or
+uncertain outcome is already on the attention feed as it is made; a refusal
+or a worker failure answered to a terminal that left goes there too. The
+in-process board (`report_to_stderr`) prints what it missed on stderr on its
+way out, as before; for other terminals a missed success is logged at info.
+
+Reply bounds: the in-process board's replies wait in a 16-reply queue and
+the controller waits for room (`ReplyBound::Wait`), as it always has; that
+board shares the controller's process, so a board that stops reading has
+stopped the process. Any other terminal gets `ReplyBound::Detach` (256
+replies for `AttachOptions::client`): the reply that finds the queue full
+detaches the terminal instead of waiting, and progress lines are dropped
+when full, so a stuck endpoint never holds up the controller or another
+terminal. A `Wait` terminal must be alone on its controller.
+
+Shutdown closes the hub: no terminal attaches, attached terminals' request
+channels are closed and drained, and the controller drains accepted work
+exactly as before once every terminal's channels are drained.
 
 The SSH protocol is framed and versioned. The controller probes the worker,
 checks its role and protocol, and provisions the exact native build before

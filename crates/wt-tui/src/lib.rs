@@ -29,7 +29,7 @@ pub use actions::{
     PickerAction, PickerOption, PrPin, RemovalRevision, RemovalSeen, ReplyOutcome, RestackHandoff,
     RestackMember, RestackUnit, ReviewerOption, Seen, SelectedRow, SessionMode, SessionSelection,
     SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent, UiEventKind, UiModal,
-    UiReply, UiRequest, UrlKind, ViewState, action_channel,
+    UiReply, UiRequest, UrlKind, ViewState, action_channel, action_channel_with_replies,
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;

@@ -697,7 +697,6 @@ async fn run_application(
         shutdown?;
         return Ok(code);
     }
-    let (actions, controller_port) = wt_tui::action_channel();
     let caches = wt_app_core::query_cache::store(&config);
     let install = wt_ops::updates::install_paths(&options).ok();
     let context = wt_app_core::context::AppContext {
@@ -733,10 +732,15 @@ async fn run_application(
     ));
     let fleet = wt_host::remote_board::start(scope, &context, host);
     let board = wt_app_core::display_time::overlay(scope, fleet.board.clone());
-    let controller = wt_host::controller::start(scope, context.clone(), fleet, controller_port);
+    let controller = wt_host::controller::start(scope, context.clone(), fleet);
+    let terminal = controller
+        .hub()
+        .attach(wt_host::terminal_hub::AttachOptions::in_process())
+        .context("the action controller stopped before the board attached")?;
     // A child cancellation token does not cancel its parent. The terminal
     // token handles Ctrl+C and explicit application shutdown owns the scope.
-    let result = wt_host::terminal_palette::run(scope, board, actions, token, &context).await;
+    let result =
+        wt_host::terminal_palette::run(scope, board, terminal.actions, token, &context).await;
     scope.cancel();
     let actions_finished = controller.shutdown().await;
     let shutdown = scope.shutdown(Duration::from_secs(5)).await;

@@ -1301,7 +1301,18 @@ pub struct UiRequest {
 /// so the bound sits above what held-down keys produce while a write stalls.
 const QUEUED_REQUESTS: usize = 64;
 
+/// How many replies wait for the in-process terminal before the controller
+/// waits for it.
+const QUEUED_REPLIES: usize = 16;
+
 pub fn action_channel() -> (UiActions, ActionController) {
+    action_channel_with_replies(QUEUED_REPLIES)
+}
+
+/// [`action_channel`] holding up to `replies` replies the terminal has not
+/// read yet. A controller that must not wait for a terminal gives it room
+/// for a burst, and treats a full queue as a terminal that stopped reading.
+pub fn action_channel_with_replies(replies: usize) -> (UiActions, ActionController) {
     let (requests, incoming) = mpsc::channel(QUEUED_REQUESTS);
     let (background, incoming_background) = mpsc::channel(8);
     #[expect(
@@ -1309,7 +1320,7 @@ pub fn action_channel() -> (UiActions, ActionController) {
         reason = "which views are open is a control signal from the terminal, not board data"
     )]
     let (views, incoming_views) = watch::channel(ViewState::default());
-    let (replies, outgoing) = mpsc::channel(16);
+    let (replies, outgoing) = mpsc::channel(replies);
     let (events, incoming_events) = mpsc::unbounded_channel();
     (
         UiActions {

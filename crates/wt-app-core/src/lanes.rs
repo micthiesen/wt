@@ -58,8 +58,23 @@ pub enum Lane {
     /// or interactive handoffs occupy all ordinary action slots.
     ViewControl,
     /// One device terminal, with host-local checkout identity for removal
-    /// conflicts. Special slots have no worktree target.
-    Terminal(Option<String>, Option<String>),
+    /// conflicts. Special slots have no worktree target. The last field is
+    /// the terminal that asked (its hub id): a handoff holds that terminal's
+    /// screen, so handoffs serialize per terminal, never across terminals.
+    /// [`lane_for`] leaves it 0; the controller names the terminal with
+    /// [`Lane::on_terminal`].
+    Terminal(Option<String>, Option<String>, u64),
+}
+
+impl Lane {
+    /// The lane as the given terminal's request. Only a terminal handoff
+    /// depends on which terminal asked.
+    pub fn on_terminal(self, terminal: u64) -> Self {
+        match self {
+            Self::Terminal(host, key, _) => Self::Terminal(host, key, terminal),
+            lane => lane,
+        }
+    }
 }
 
 pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
@@ -94,10 +109,10 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         | A::KillAction { .. }
         | A::HardRefresh => Lane::HostControl(host),
         A::DiscoverSessions { .. } | A::ReadPullRequest { .. } => Lane::Prefetch(host),
-        A::Session { key, .. } => Lane::Terminal(host, key),
-        A::SelectSession { selection } => Lane::Terminal(host, selection.key),
-        A::EnterHarness { key, .. } => Lane::Terminal(host, Some(key)),
-        A::PerfInvestigate { .. } | A::ManagedSignIn { .. } => Lane::Terminal(host, None),
+        A::Session { key, .. } => Lane::Terminal(host, key, 0),
+        A::SelectSession { selection } => Lane::Terminal(host, selection.key, 0),
+        A::EnterHarness { key, .. } => Lane::Terminal(host, Some(key), 0),
+        A::PerfInvestigate { .. } | A::ManagedSignIn { .. } => Lane::Terminal(host, None, 0),
         A::OpenLink { .. }
         | A::OpenSlotEditor { .. }
         | A::Copy { .. }
@@ -344,9 +359,9 @@ pub fn lanes_conflict(left: &Lane, right: &Lane) -> bool {
         _ => {}
     }
     match (left, right) {
-        (Lane::Terminal(_, _), Lane::Terminal(_, _)) => true,
-        (Lane::Terminal(host, Some(key)), Lane::Removal(other_host, other_key))
-        | (Lane::Removal(other_host, other_key), Lane::Terminal(host, Some(key))) => {
+        (Lane::Terminal(_, _, left), Lane::Terminal(_, _, right)) => left == right,
+        (Lane::Terminal(host, Some(key), _), Lane::Removal(other_host, other_key))
+        | (Lane::Removal(other_host, other_key), Lane::Terminal(host, Some(key), _)) => {
             host == other_host && key == other_key
         }
         (Lane::Host(left), Lane::Creation(right))
@@ -360,8 +375,8 @@ pub fn lanes_conflict(left: &Lane, right: &Lane) -> bool {
         | (Lane::Removal(other_host, other_key), Lane::Target(host, key)) => {
             host == other_host && key == other_key
         }
-        (Lane::SessionControl(host, key), Lane::Terminal(other_host, other_key))
-        | (Lane::Terminal(other_host, other_key), Lane::SessionControl(host, key)) => {
+        (Lane::SessionControl(host, key), Lane::Terminal(other_host, other_key, _))
+        | (Lane::Terminal(other_host, other_key, _), Lane::SessionControl(host, key)) => {
             host == other_host && key == other_key
         }
         (Lane::SessionControl(host, Some(key)), Lane::Removal(other_host, other_key))
@@ -446,9 +461,9 @@ fn budgets(lane: &Lane, durable: bool) -> [Option<Budget<'_>>; 2] {
         Lane::ViewControl => one(Budget::ViewControl),
         Lane::Presentation => one(Budget::Presentation),
         Lane::Device => one(Budget::Device),
-        // Their conflicts already admit one at a time: one device terminal,
-        // one cleanup.
-        Lane::Terminal(_, _) | Lane::FleetCleanup(_) => [None, None],
+        // Their conflicts already admit one at a time: one handoff per
+        // terminal, one cleanup.
+        Lane::Terminal(..) | Lane::FleetCleanup(_) => [None, None],
     }
 }
 
@@ -634,7 +649,7 @@ fn cleanup_conflicts(targets: &BTreeSet<(Option<String>, String)>, other: &Lane)
     let owns = |host: &Option<String>, key: &String| targets.contains(&(host.clone(), key.clone()));
     match other {
         Lane::Removal(host, key)
-        | Lane::Terminal(host, Some(key))
+        | Lane::Terminal(host, Some(key), _)
         | Lane::SessionControl(host, Some(key))
         | Lane::Metadata(host, key)
         | Lane::Action(host, Some(key))
@@ -656,6 +671,31 @@ mod tests {
     fn take<T>(admission: &Admission, pending: &mut VecDeque<(Lane, T)>) -> Option<T> {
         let position = admission.next(pending)?;
         pending.remove(position).map(|(_, request)| request)
+    }
+
+    /// A handoff holds its own terminal's screen: two terminals enter
+    /// sessions side by side, each still excluded by a removal of the
+    /// checkout it enters.
+    #[test]
+    fn handoffs_serialize_per_terminal_only() {
+        let entry = lane_for(&UiAction::Session {
+            key: Some("row".into()),
+            target: SessionTarget::Shell,
+        })
+        .unwrap();
+        let (first, second) = (entry.clone().on_terminal(1), entry.on_terminal(2));
+        assert!(lanes_conflict(&first, &first.clone()));
+        assert!(!lanes_conflict(&first, &second));
+        for lane in [&first, &second] {
+            assert!(lanes_conflict(lane, &removal("row")));
+            assert!(lanes_conflict(
+                lane,
+                &Lane::SessionControl(None, Some("row".into()))
+            ));
+        }
+        let busy = Admission::from([first]);
+        let mut pending = VecDeque::from([(second, "other terminal")]);
+        assert_eq!(take(&busy, &mut pending), Some("other terminal"));
     }
 
     #[test]
@@ -809,7 +849,7 @@ mod tests {
         assert_eq!(take(&admission, &mut pending), Some("restack"));
         let mut pending = VecDeque::from([
             (removal("old"), "second removal"),
-            (Lane::Terminal(None, Some("old".into())), "enter"),
+            (Lane::Terminal(None, Some("old".into()), 0), "enter"),
             (Lane::Target(None, "old".into()), "mark ready"),
             (Lane::Metadata(None, "old".into()), "title"),
             (Lane::Action(None, Some("old".into())), "action"),
@@ -964,7 +1004,7 @@ mod tests {
             (Lane::Host(Some("builder".into())), false),
             (Lane::Creation(None), false),
             (Lane::Metadata(None, "a".into()), false),
-            (Lane::Terminal(None, Some("a".into())), false),
+            (Lane::Terminal(None, Some("a".into()), 0), false),
             (
                 Lane::FleetCleanup(BTreeSet::from([(None, "c".to_owned())])),
                 true,
@@ -1034,7 +1074,7 @@ mod tests {
         assert_eq!(take(&admission, &mut pending), Some("remote host job"));
         let mut pending = VecDeque::from([
             (removal("old"), "removal of its row"),
-            (Lane::Terminal(None, Some("old".into())), "enter its row"),
+            (Lane::Terminal(None, Some("old".into()), 0), "enter its row"),
             (Lane::Metadata(None, "old".into()), "title on its row"),
             (stack(None, ["old", "child"]), "restack through its row"),
             (
@@ -1089,7 +1129,7 @@ mod tests {
             (Lane::Host(None), true),
             (Lane::Host(Some("builder".into())), false),
             (Lane::Creation(None), false),
-            (Lane::Terminal(None, Some("row".into())), false),
+            (Lane::Terminal(None, Some("row".into()), 0), false),
             (
                 Lane::FleetCleanup(BTreeSet::from([(None, "row".to_owned())])),
                 true,

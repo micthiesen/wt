@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::time::{Duration, Instant};
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
 };
 use tokio::task::JoinHandle;
@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 use wt_app_core::host_errors::{Notice, error_reply};
 use wt_app_core::lanes::{Admission, Lane, cleanup_lane, lane_on_board, lanes_conflict};
 use wt_runtime::TaskScope;
-use wt_tui::{ActionController, UiReply};
+use wt_tui::UiReply;
+
+use crate::terminal_hub::{HubInput, HubPort, Incoming, TerminalHub, TerminalId, TerminalLink};
 
 use wt_app_core::context::AppContext;
 
@@ -21,10 +23,13 @@ pub struct Controller {
     task: JoinHandle<()>,
     cancel: CancellationToken,
     automations: Arc<wt_sources::automation_source::AutomationDrain>,
+    hub: TerminalHub,
 }
 
 struct RunningAction {
     lane: Lane,
+    /// The terminal that asked; only it hears about this request.
+    terminal: Arc<TerminalLink>,
     request_id: u64,
     generation: u64,
     name: Cow<'static, str>,
@@ -37,23 +42,34 @@ struct RunningAction {
     preparation: bool,
     /// Sent by the terminal on its own; see [`Queued::background`].
     background: bool,
+    /// Stops a cancellable request when its terminal leaves.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A request waiting for its lane.
 struct Queued {
     request: wt_tui::UiRequest,
+    terminal: Arc<TerminalLink>,
     accepted_at: Instant,
     /// Sent by the terminal on its own (a prefetch, an overlay refresh).
     /// Counted apart from the user's requests so neither crowds out the other.
     background: bool,
+    /// Its place in its terminal's queue bound, given back when it leaves
+    /// the queue.
+    _room: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
-/// Queue bounds. The terminal's channels add their own capacity on top.
-const QUEUED_FOREGROUND: usize = 32;
-const QUEUED_BACKGROUND: usize = 8;
+impl Queued {
+    /// What a departing terminal or a shutdown drops before it starts:
+    /// reads and session entry. Accepted writes stay queued and run.
+    fn stops_unstarted(&self) -> bool {
+        self.background || self.request.action.is_cancellable()
+    }
+}
 
 #[derive(Clone)]
 struct ActionLogContext {
+    terminal: u64,
     operation_id: u64,
     operation: Cow<'static, str>,
     host: String,
@@ -62,8 +78,14 @@ struct ActionLogContext {
 }
 
 impl ActionLogContext {
-    fn for_action(operation_id: u64, action: &wt_tui::UiAction, lane: &Lane) -> Self {
+    fn for_action(
+        terminal: TerminalId,
+        operation_id: u64,
+        action: &wt_tui::UiAction,
+        lane: &Lane,
+    ) -> Self {
         Self {
+            terminal: terminal.get(),
             operation_id,
             operation: action_name(action),
             host: lane_host(lane).to_owned(),
@@ -74,6 +96,11 @@ impl ActionLogContext {
 }
 
 impl Controller {
+    /// Attaches terminals to this controller.
+    pub fn hub(&self) -> &TerminalHub {
+        &self.hub
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         // The controller reports the exact accepted operations it is draining.
         // Do not impose a second deadline here: accepted writes own their
@@ -86,11 +113,13 @@ impl Controller {
     }
 }
 
+/// Start the controller. It serves the terminals attached through
+/// [`Controller::hub`], none at first, and runs until the scope's token is
+/// cancelled and the work it accepted has drained.
 pub fn start(
     scope: &TaskScope,
     mut context: AppContext,
     fleet: crate::remote_board::Fleet,
-    mut port: ActionController,
 ) -> Controller {
     let shutdown = scope.token();
     let cancel = fleet.local.context.cancellation.clone();
@@ -98,23 +127,29 @@ pub fn start(
     context.cancellation = cancel.clone();
     let context = Arc::new(context);
     let fleet = Arc::new(fleet);
+    let (hub, port) = TerminalHub::new();
+    let task_hub = hub.clone();
     let task = scope.spawn(async move {
+        let hub = task_hub;
+        let HubPort { mut input, views: mut merged_views } = port;
         let mut pending = VecDeque::<(Lane, Queued)>::new();
         let mut busy = Admission::default();
         let mut running = tokio::task::JoinSet::new();
         let mut task_lanes = HashMap::new();
         let mut progress_tick = Box::pin(tokio::time::sleep(Duration::from_secs(3)));
         let mut failed_lanes = BTreeSet::new();
-        let mut closed = false;
-        let mut background_closed = false;
-        let mut views_open = true;
-        let mut perf_revision = port.views.borrow().perf_revision;
+        let mut perf_revision = merged_views.borrow().perf_revision;
         let mut draining = false;
         let router = EventRouter::default();
-        let mut events_open = true;
+        // One task per attached terminal, ended with the controller.
+        let mut pumps = tokio::task::JoinSet::new();
+        // Terminals whose request channels may still hold requests: a
+        // shutdown drains them before it ends.
+        let mut streams = BTreeSet::<TerminalId>::new();
         loop {
             while let Some((lane, queued)) = take_available(&mut pending, &busy) {
-                let Queued { request, accepted_at, background } = queued;
+                let Queued { request, terminal, accepted_at, background, _room } = queued;
+                drop(_room);
                 let wt_tui::UiRequest { id, generation, action: command, cancellation } = request;
                 let hold = busy.insert(lane.clone());
                 // A remote host's worker schedules the planning of its own
@@ -131,14 +166,15 @@ pub fn start(
                 }
                 let context = Arc::new(request_context);
                 let fleet = fleet.clone();
-                let replies = port.replies.clone();
+                let replies = terminal.clone();
                 let router = router.clone();
                 let shutdown = shutdown.clone();
                 let task_lane = lane.clone();
                 let is_preparation = command.is_preparation();
-                let log_context = ActionLogContext::for_action(id, &command, &task_lane);
+                let log_context = ActionLogContext::for_action(terminal.id, id, &command, &task_lane);
                 let (operation_name, operation_target, operation_pr) =
                     (log_context.operation.clone(), log_context.target.clone(), log_context.pr);
+                let worker_cancellation = operation_cancellation.clone();
                 let task = running.spawn(async move {
                     let retry = create_retry(&command);
                     let request_replies = RequestReplies::new(replies, router, id, generation);
@@ -150,7 +186,7 @@ pub fn start(
                         &shutdown,
                         &hold,
                     );
-                    let (result, cancelled) = if let Some(cancellation) = operation_cancellation {
+                    let (result, cancelled) = if let Some(cancellation) = worker_cancellation {
                         run_request_or_cancel(&shutdown, &cancellation, execution).await
                     } else {
                         (execution.await, false)
@@ -160,8 +196,14 @@ pub fn start(
                     reply.operation_id = Some(id);
                     (lane, reply, cancelled, request_replies.handoff_started())
                 });
+                // A request whose terminal already left starts only to be
+                // stopped: it is cancellable, or it would not have stayed queued.
+                if terminal.is_gone() && let Some(cancellation) = &operation_cancellation {
+                    cancellation.cancel();
+                }
                 task_lanes.insert(task.id(), RunningAction {
                     lane: task_lane,
+                    terminal,
                     request_id: id,
                     generation,
                     name: operation_name,
@@ -171,23 +213,21 @@ pub fn start(
                     admitted: Instant::now(),
                     preparation: is_preparation,
                     background,
+                    cancellation: operation_cancellation,
                 });
             }
-            if closed && pending.is_empty() && running.is_empty() { break; }
-            let queued_background = pending.iter().filter(|(_, queued)| queued.background).count();
-            let queued_foreground = pending.len() - queued_background;
+            if draining && streams.is_empty() && pending.is_empty() && running.is_empty() { break; }
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled(), if !draining => {
                     draining = true;
-                    port.requests.close();
-                    port.background.close();
+                    hub.close();
                     progress_tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3));
                     // Pending menus, session entry and background reads can
                     // stop before they start. Drop them so shutdown drains
                     // only accepted work.
                     pending.retain(|(lane, queued)| {
-                        let drained = !queued.background && !queued.request.action.is_cancellable();
+                        let drained = !queued.stops_unstarted();
                         if !drained {
                             log_unstarted(lane, queued, "cancelled");
                         }
@@ -200,6 +240,7 @@ pub fn start(
                         if let Some(active) = &active {
                             if reply.failed || reply.outcome == Some(wt_tui::ReplyOutcome::Uncertain) {
                                 tracing::warn!(
+                                    terminal = active.terminal.id.get(),
                                     operation_id = active.request_id,
                                     operation = %active.name,
                                     host = lane_host(&active.lane),
@@ -210,6 +251,7 @@ pub fn start(
                                 );
                             }
                             log_request(
+                                active.terminal.id,
                                 active.request_id,
                                 &active.name,
                                 &active.lane,
@@ -225,10 +267,10 @@ pub fn start(
                         }
                         busy.remove(&lane);
                         let reply = sanitize_reply(reply);
-                        if let Err(error) = port.replies.send(reply).await
-                            && let Some(active) = &active
+                        if let Some(active) = &active
+                            && let Err(reply) = active.terminal.deliver(reply).await
                         {
-                            report_unobserved_reply(active, &error.0);
+                            report_unobserved_reply(active, &reply);
                         }
                     },
                     Some(Err(error)) => {
@@ -236,6 +278,7 @@ pub fn start(
                         if let Some(active) = task_lanes.remove(&error.id()) {
                             let reply = worker_panic_reply(&active, &error.to_string());
                             let log_context = ActionLogContext {
+                                terminal: active.terminal.id.get(),
                                 operation_id: active.request_id,
                                 operation: active.name.clone(),
                                 host: lane_host(&active.lane).to_owned(),
@@ -248,6 +291,7 @@ pub fn start(
                                 reply.outcome == Some(wt_tui::ReplyOutcome::Uncertain),
                             );
                             log_request(
+                                active.terminal.id,
                                 active.request_id,
                                 &active.name,
                                 &active.lane,
@@ -259,19 +303,27 @@ pub fn start(
                                 request_outcome(&reply, false),
                                 active.background,
                             );
-                            if let Err(error) = port.replies.send(reply).await {
-                                report_unobserved_reply(&active, &error.0);
+                            if let Err(reply) = active.terminal.deliver(reply).await {
+                                report_unobserved_reply(&active, &reply);
                             }
                             failed_lanes.insert(active.lane.clone());
                             busy.remove(&active.lane);
-                            let skipped = pending.iter().filter(|(queued, _)| lanes_conflict(queued, &active.lane)).count();
-                            for (lane, queued) in pending.iter().filter(|(queued, _)| lanes_conflict(queued, &active.lane)) {
-                                log_unstarted(lane, queued, "failed");
-                                let _ = port.replies.send(UiReply { operation_id: Some(queued.request.id), ..UiReply::failure("Host action worker failed; operation did not start") }).await;
+                            let (skipped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut pending)
+                                .into_iter()
+                                .partition(|(queued, _)| lanes_conflict(queued, &active.lane));
+                            pending = kept;
+                            // Each terminal hears about its own requests only.
+                            let mut skipped_by_terminal = BTreeMap::<TerminalId, (Arc<TerminalLink>, usize)>::new();
+                            for (lane, queued) in skipped {
+                                log_unstarted(&lane, &queued, "failed");
+                                skipped_by_terminal.entry(queued.terminal.id).or_insert_with(|| (queued.terminal.clone(), 0)).1 += 1;
+                                let reply = UiReply { operation_id: Some(queued.request.id), ..UiReply::failure("Host action worker failed; operation did not start") };
+                                if let Err(reply) = queued.terminal.deliver(reply).await {
+                                    report_unheard_failure(&queued.terminal, queued.request.id, &action_name(&queued.request.action), &reply);
+                                }
                             }
-                            pending.retain(|(queued, _)| !lanes_conflict(queued, &active.lane));
-                            if skipped > 0 {
-                                let _ = port.replies.send(UiReply::failure(format!("{skipped} queued commands on the failed host were not started. Restart wt before retrying."))).await;
+                            for (terminal, skipped) in skipped_by_terminal.into_values() {
+                                let _ = terminal.deliver(UiReply::failure(format!("{skipped} queued commands on the failed host were not started. Restart wt before retrying."))).await;
                             }
                         }
                     },
@@ -279,59 +331,81 @@ pub fn start(
                 },
                 // A running request gave capacity back; admit what waited on it.
                 _ = busy.changed() => {},
-                event = port.events.recv(), if events_open => match event {
-                    Some(event) => router.route(event),
-                    None => {
-                        // The terminal left; nothing it was handed will answer.
-                        events_open = false;
-                        router.close();
-                    }
-                },
-                changed = port.views.changed(), if views_open => match changed {
-                    Ok(()) => {
-                        let views = port.views.borrow_and_update().clone();
-                        crate::host_dispatch::apply_views(&fleet, views, &mut perf_revision);
+                incoming = input.recv() => match incoming {
+                    Some(HubInput::Attach { link, port }) => {
+                        // A terminal that attaches during shutdown is
+                        // dropped, and sees its replies end.
+                        if !draining {
+                            streams.insert(link.id);
+                            pumps.spawn(hub.pump(link, port, router.clone()));
+                        }
                     },
-                    Err(_) => views_open = false,
-                },
-                command = port.requests.recv(), if !closed && queued_foreground < QUEUED_FOREGROUND => match command {
-                    Some(command) => {
-                        if task_lanes.is_empty() && pending.is_empty() {
+                    Some(HubInput::Request(incoming)) => {
+                        let Incoming { link, request, background, permit } = *incoming;
+                        if !background && task_lanes.is_empty() && pending.is_empty() {
                             progress_tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3));
                         }
-                        let board = fleet.board.snapshot();
-                        let board = board.data().map(|board| board.as_ref());
-                        enqueue(&mut pending, &failed_lanes, &port.replies, command, false, board).await;
+                        let snapshot = (!background).then(|| fleet.board.snapshot());
+                        let board = snapshot.as_ref().and_then(|board| board.data()).map(|board| board.as_ref());
+                        enqueue(&mut pending, &failed_lanes, link, request, background, permit, board).await;
                     },
-                    None => closed = true,
+                    Some(HubInput::StreamsClosed(terminal)) => {
+                        streams.remove(&terminal);
+                    },
+                    Some(HubInput::Detached(terminal)) => {
+                        streams.remove(&terminal);
+                        pending.retain(|(lane, queued)| {
+                            let kept = queued.terminal.id != terminal || !queued.stops_unstarted();
+                            if !kept {
+                                log_unstarted(lane, queued, "cancelled");
+                                // Whoever holds the request's token (a
+                                // client's server) learns it never ran.
+                                if let Some(cancellation) = &queued.request.cancellation {
+                                    cancellation.cancel();
+                                }
+                            }
+                            kept
+                        });
+                        for active in task_lanes.values().filter(|active| active.terminal.id == terminal) {
+                            if let Some(cancellation) = &active.cancellation {
+                                cancellation.cancel();
+                            }
+                        }
+                        tracing::debug!(terminal = terminal.get(), "terminal detached");
+                    },
+                    // The hub this loop holds keeps the channel open.
+                    None => {},
                 },
-                command = port.background.recv(), if !closed && !background_closed && queued_background < QUEUED_BACKGROUND => match command {
-                    Some(command) => enqueue(&mut pending, &failed_lanes, &port.replies, command, true, None).await,
-                    None => background_closed = true,
+                _ = pumps.join_next(), if !pumps.is_empty() => {},
+                changed = merged_views.changed() => {
+                    if changed.is_ok() {
+                        let views = merged_views.borrow_and_update().clone();
+                        crate::host_dispatch::apply_views(&fleet, views, &mut perf_revision);
+                    }
                 },
                 _ = &mut progress_tick, if !task_lanes.is_empty() || !pending.is_empty() => {
                     for active in task_lanes.values() {
                         if draining {
                             eprintln!("{}", shutdown_progress(active, Instant::now()));
                         } else if active.request_id != 0 && active.started.elapsed() >= Duration::from_secs(3) {
-                            let _ = port.replies.try_send(progress_reply(
+                            active.terminal.offer(progress_reply(
                                 active.request_id, active.generation,
                                 format!("{} on {}: running ({})", active.name, lane_host(&active.lane), elapsed(active.started.elapsed())),
                             ));
                         }
                     }
                     for (index, (lane, queued)) in pending.iter().enumerate() {
-                        let Queued { request, accepted_at, background } = queued;
+                        let Queued { request, terminal, accepted_at, background, .. } = queued;
                         if draining {
-                            eprintln!("wt: shutdown waiting: {} on {} is queued ({} elapsed, operation {})",
+                            eprintln!("wt: shutdown waiting: {} on {} is queued ({} elapsed, {})",
                             action_name(&request.action),
                             lane_host(lane),
                             elapsed(accepted_at.elapsed()),
-                            request.id,
+                            operation_label(terminal, request.id),
                             );
                         } else if !background && accepted_at.elapsed() >= Duration::from_secs(3) {
                             let reason = waiting_reason(&busy, &task_lanes, &pending, index);
-                            let _ = port.replies.try_send(progress_reply(
+                            terminal.offer(progress_reply(
                                 request.id, request.generation,
                                 format!("{}: {reason} ({})", action_name(&request.action), elapsed(accepted_at.elapsed())),
                             ));
@@ -346,6 +420,7 @@ pub fn start(
         task,
         cancel,
         automations,
+        hub,
     }
 }
 
@@ -365,17 +440,22 @@ fn remote_only(lane: &Lane) -> bool {
 async fn enqueue(
     pending: &mut VecDeque<(Lane, Queued)>,
     failed_lanes: &BTreeSet<Lane>,
-    replies: &tokio::sync::mpsc::Sender<UiReply>,
+    terminal: Arc<TerminalLink>,
     request: wt_tui::UiRequest,
     background: bool,
+    room: Option<tokio::sync::OwnedSemaphorePermit>,
     board: Option<&wt_tui::Board>,
 ) {
-    let refusal = match lane_on_board(&request.action, board) {
+    let lane =
+        lane_on_board(&request.action, board).map(|lane| lane.on_terminal(terminal.id.get()));
+    let refusal = match lane {
         Ok(lane) if !lane_failed(&lane, failed_lanes) => {
-            // A newer identical prefetch replaces a queued one.
+            // A newer identical prefetch from the same terminal replaces a
+            // queued one; another terminal's is its own request.
             if matches!(lane, Lane::Prefetch(_)) {
                 pending.retain(|(queued, other)| {
                     let kept = !matches!(queued, Lane::Prefetch(_))
+                        || other.terminal.id != terminal.id
                         || other.request.action != request.action;
                     if !kept {
                         log_unstarted(queued, other, "replaced");
@@ -387,8 +467,10 @@ async fn enqueue(
                 lane,
                 Queued {
                     request,
+                    terminal,
                     accepted_at: Instant::now(),
                     background,
+                    _room: room,
                 },
             ));
             return;
@@ -400,17 +482,19 @@ async fn enqueue(
         Err(error) => format!("{error:#}"),
     };
     tracing::info!(
+        terminal = terminal.id.get(),
         operation_id = request.id,
         operation = %action_name(&request.action),
         outcome = "failed",
         "controller request refused"
     );
-    let _ = replies
-        .send(UiReply {
-            operation_id: Some(request.id),
-            ..UiReply::failure(refusal)
-        })
-        .await;
+    let reply = UiReply {
+        operation_id: Some(request.id),
+        ..UiReply::failure(refusal)
+    };
+    if let Err(reply) = terminal.deliver(reply).await {
+        report_unheard_failure(&terminal, request.id, &action_name(&request.action), &reply);
+    }
 }
 
 /// Why a queued request has not started, for its progress notice.
@@ -464,7 +548,7 @@ fn lane_kind(lane: &Lane) -> &'static str {
         Lane::Presentation => "presentation",
         Lane::Device => "device",
         Lane::ViewControl => "view-control",
-        Lane::Terminal(_, _) => "terminal",
+        Lane::Terminal(..) => "terminal",
     }
 }
 
@@ -498,10 +582,12 @@ struct RequestTimes {
 const SLOW_BACKGROUND: Duration = Duration::from_secs(1);
 
 /// One record per request: how long it waited for its lane and how long it
-/// ran. Carries names and identifiers only, never a request's content. The
+/// ran. Carries names and identifiers only, never a request's content; a
+/// request is named by its terminal and that terminal's own id. The
 /// reads the terminal sends on its own (a prefetch per rested row, an overlay
 /// refresh per second) are recorded at debug unless one failed or was slow.
 fn log_request(
+    terminal: TerminalId,
     id: u64,
     operation: &str,
     lane: &Lane,
@@ -524,12 +610,14 @@ fn log_request(
         },
     };
     let lane = lane_kind(lane);
+    let terminal = terminal.get();
     let queued_ms = millis(queued);
     let run_ms = millis(run);
     let routine =
         background && !matches!(outcome, "failed" | "uncertain") && queued + run <= SLOW_BACKGROUND;
     if routine {
         tracing::debug!(
+            terminal,
             operation_id = id,
             operation,
             lane,
@@ -542,6 +630,7 @@ fn log_request(
         );
     } else {
         tracing::info!(
+            terminal,
             operation_id = id,
             operation,
             lane,
@@ -558,6 +647,7 @@ fn log_request(
 /// A request that left the queue without running.
 fn log_unstarted(lane: &Lane, queued: &Queued, outcome: &'static str) {
     log_request(
+        queued.terminal.id,
         queued.request.id,
         &action_name(&queued.request.action),
         lane,
@@ -838,7 +928,7 @@ fn lane_host(lane: &Lane) -> &str {
         | Lane::Metadata(Some(host), _)
         | Lane::Preparation(Some(host))
         | Lane::Prefetch(Some(host))
-        | Lane::Terminal(Some(host), _) => host,
+        | Lane::Terminal(Some(host), _, _) => host,
         Lane::Host(None)
         | Lane::HostControl(None)
         | Lane::Target(None, _)
@@ -850,7 +940,7 @@ fn lane_host(lane: &Lane) -> &str {
         | Lane::Metadata(None, _)
         | Lane::Preparation(None)
         | Lane::Prefetch(None)
-        | Lane::Terminal(None, _) => LOCAL_HOST,
+        | Lane::Terminal(None, _, _) => LOCAL_HOST,
         Lane::FleetCleanup(targets) => {
             let mut hosts = targets.iter().map(|(host, _)| host.as_deref());
             match hosts.next() {
@@ -879,15 +969,29 @@ fn shutdown_progress(active: &RunningAction, now: Instant) -> String {
         .map(|target| format!(" for {target}"))
         .unwrap_or_default();
     format!(
-        "wt: shutdown waiting: {}{} on {} is running ({} elapsed, operation {})",
+        "wt: shutdown waiting: {}{} on {} is running ({} elapsed, {})",
         active.name,
         target,
         lane_host(&active.lane),
         elapsed(now.saturating_duration_since(active.started)),
-        active.request_id,
+        operation_label(&active.terminal, active.request_id),
     )
 }
 
+/// How the process's stderr names a request. Ids collide across terminals,
+/// so a terminal other than the process's own board is named too.
+fn operation_label(terminal: &TerminalLink, id: u64) -> String {
+    if terminal.report_to_stderr {
+        format!("operation {id}")
+    } else {
+        format!("operation {id} of {}", terminal.id)
+    }
+}
+
+/// A request's answer reached nobody: its terminal left first. A failure or
+/// an unknown outcome is already on the attention feed (every one is logged
+/// there as it is made, see [`log_action_outcome`]); the process's own board
+/// prints what it missed on its way out.
 fn report_unobserved_reply(active: &RunningAction, reply: &UiReply) {
     let Some(status) = unobserved_reply_status(reply) else {
         return;
@@ -900,6 +1004,17 @@ fn report_unobserved_reply(active: &RunningAction, reply: &UiReply) {
         .as_deref()
         .map(|target| format!(" for {target}"))
         .unwrap_or_default();
+    if !active.terminal.report_to_stderr {
+        tracing::info!(
+            terminal = active.terminal.id.get(),
+            operation_id = active.request_id,
+            operation = %active.name,
+            host = lane_host(&active.lane),
+            status,
+            "request finished after its terminal left"
+        );
+        return;
+    }
     let detail = reply.message.trim();
     if detail.is_empty() {
         eprintln!(
@@ -918,6 +1033,27 @@ fn report_unobserved_reply(active: &RunningAction, reply: &UiReply) {
             active.request_id,
         );
     }
+}
+
+/// A failure the controller answered without running the request (a
+/// refusal, a worker that failed under it) after its terminal left. Nothing
+/// else records these, so the attention feed gets them.
+fn report_unheard_failure(terminal: &TerminalLink, id: u64, operation: &str, reply: &UiReply) {
+    if !reply.failed {
+        return;
+    }
+    let event_text =
+        wt_core::sanitize_terminal_text(&format!("{operation}: {}", reply.message.trim()));
+    tracing::warn!(
+        target: "wt_attention",
+        event_channel = "attention",
+        event_source = "wt",
+        event_text = %event_text,
+        terminal = terminal.id.get(),
+        operation_id = id,
+        operation,
+        "action failed with no terminal attached"
+    );
 }
 
 fn unobserved_reply_status(reply: &UiReply) -> Option<&'static str> {
@@ -1073,6 +1209,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
                 event_channel = "attention",
                 event_source = "wt",
                 event_text = %event_text,
+                terminal = context.terminal,
                 operation_id = context.operation_id,
                 operation = %context.operation,
                 host = %context.host,
@@ -1086,6 +1223,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
                 event_channel = "attention",
                 event_source = "wt",
                 event_text = %event_text,
+                terminal = context.terminal,
                 operation_id = context.operation_id,
                 operation = %context.operation,
                 host = %context.host,
@@ -1150,7 +1288,9 @@ fn sanitize_reply(mut reply: UiReply) -> UiReply {
 /// Intermediate replies retain the input intent which requested them. Progress
 /// messages are not operation completions; only handoff tickets carry the ID.
 pub struct RequestReplies {
-    sender: tokio::sync::mpsc::Sender<UiReply>,
+    /// The terminal that made the request: everything sent here reaches it
+    /// alone, whatever the reply carries.
+    terminal: Arc<TerminalLink>,
     events: EventRouter,
     id: u64,
     generation: u64,
@@ -1159,14 +1299,9 @@ pub struct RequestReplies {
 }
 
 impl RequestReplies {
-    fn new(
-        sender: tokio::sync::mpsc::Sender<UiReply>,
-        events: EventRouter,
-        id: u64,
-        generation: u64,
-    ) -> Self {
+    fn new(terminal: Arc<TerminalLink>, events: EventRouter, id: u64, generation: u64) -> Self {
         Self {
-            sender,
+            terminal,
             events,
             id,
             generation,
@@ -1188,7 +1323,7 @@ impl RequestReplies {
         already_exists: bool,
         shutdown: &CancellationToken,
     ) -> Result<bool> {
-        let mut events = self.events.subscribe(self.id);
+        let mut events = self.events.subscribe(&self.terminal, self.id);
         let reply = UiReply {
             creation_prepared: Some(wt_tui::CreationPrepared {
                 key,
@@ -1211,7 +1346,7 @@ impl RequestReplies {
                 Some(wt_tui::UiEventKind::CreationBound) => return Ok(true),
                 // A terminal that left bound nothing.
                 Some(wt_tui::UiEventKind::CreationDeclined) | None => return Ok(false),
-                Some(other) => ignore_event(self.id, &other, "a creation"),
+                Some(other) => ignore_event(self.terminal.id, self.id, &other, "a creation"),
             }
         }
     }
@@ -1227,15 +1362,21 @@ impl RequestReplies {
         {
             reply.operation_id = Some(self.id);
         }
-        self.sender
-            .send(reply)
+        self.terminal
+            .deliver(reply)
             .await
             .map_err(|_| anyhow::anyhow!("terminal reply channel closed"))
     }
 }
 
-fn ignore_event(operation_id: u64, event: &wt_tui::UiEventKind, waiting: &str) {
+fn ignore_event(
+    terminal: TerminalId,
+    operation_id: u64,
+    event: &wt_tui::UiEventKind,
+    waiting: &str,
+) {
     tracing::debug!(
+        terminal = terminal.get(),
         operation_id,
         event = event.name(),
         waiting,
@@ -1243,27 +1384,28 @@ fn ignore_event(operation_id: u64, event: &wt_tui::UiEventKind, waiting: &str) {
     );
 }
 
-/// Routes the terminal's events to the request that owns each operation.
-/// Several terminals may share one controller, so a wait is keyed by its
-/// operation, never by being the only one.
+/// Routes each terminal's events to the request that owns the operation.
+/// Several terminals share one controller and their operation ids collide,
+/// so a wait is keyed by its terminal and operation: a terminal can only
+/// speak for its own operations.
 #[derive(Clone, Default)]
 pub(crate) struct EventRouter(Arc<std::sync::Mutex<Routes>>);
+
+type WaitKey = (TerminalId, u64);
 
 #[derive(Default)]
 struct Routes {
     /// Each wait's sender, with a number telling it from a later wait for
     /// the same operation.
-    waiting: HashMap<u64, (u64, tokio::sync::mpsc::UnboundedSender<wt_tui::UiEventKind>)>,
+    waiting: HashMap<WaitKey, (u64, tokio::sync::mpsc::UnboundedSender<wt_tui::UiEventKind>)>,
     next: u64,
-    /// The terminal left: every wait, present or future, hears nothing.
-    closed: bool,
 }
 
-/// A request's wait for the terminal's events about its operation.
+/// A request's wait for its terminal's events about its operation.
 pub(crate) struct EventWait {
     events: tokio::sync::mpsc::UnboundedReceiver<wt_tui::UiEventKind>,
     router: EventRouter,
-    id: u64,
+    key: WaitKey,
     number: u64,
 }
 
@@ -1279,10 +1421,10 @@ impl Drop for EventWait {
         let mut routes = self.router.routes();
         if routes
             .waiting
-            .get(&self.id)
+            .get(&self.key)
             .is_some_and(|(number, _)| *number == self.number)
         {
-            routes.waiting.remove(&self.id);
+            routes.waiting.remove(&self.key);
         }
     }
 }
@@ -1295,38 +1437,44 @@ impl EventRouter {
     }
 
     /// Listen for the operation's events. Subscribe before sending the reply
-    /// they answer, so an answer cannot arrive unheard.
-    fn subscribe(&self, id: u64) -> EventWait {
+    /// they answer, so an answer cannot arrive unheard. A terminal that has
+    /// left answers nothing: the wait ends at once.
+    fn subscribe(&self, terminal: &TerminalLink, id: u64) -> EventWait {
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+        let key = (terminal.id, id);
         let mut routes = self.routes();
         routes.next += 1;
         let number = routes.next;
-        if !routes.closed {
-            routes.waiting.insert(id, (number, sender));
+        // Checked under the lock: the hub marks a terminal gone before it
+        // closes its routes, so no wait is added after they close.
+        if !terminal.is_gone() {
+            routes.waiting.insert(key, (number, sender));
         }
         EventWait {
             events,
             router: self.clone(),
-            id,
+            key,
             number,
         }
     }
 
-    fn route(&self, event: wt_tui::UiEvent) {
+    /// Deliver an event from `terminal` to its own operation's wait.
+    pub(crate) fn route(&self, terminal: TerminalId, event: wt_tui::UiEvent) {
         let routes = self.routes();
         let delivered = routes
             .waiting
-            .get(&event.operation_id)
+            .get(&(terminal, event.operation_id))
             .is_some_and(|(_, waiting)| waiting.send(event.kind.clone()).is_ok());
         if !delivered {
-            ignore_event(event.operation_id, &event.kind, "nothing");
+            ignore_event(terminal, event.operation_id, &event.kind, "nothing");
         }
     }
 
-    fn close(&self) {
-        let mut routes = self.routes();
-        routes.closed = true;
-        routes.waiting.clear();
+    /// The terminal left: each of its waits hears nothing more.
+    pub(crate) fn close_terminal(&self, terminal: TerminalId) {
+        self.routes()
+            .waiting
+            .retain(|(waiting, _), _| *waiting != terminal);
     }
 }
 
@@ -1349,7 +1497,7 @@ pub async fn handoff_navigable(
     mut navigation: Option<wt_app_core::harness::SessionNavigation<'_>>,
 ) -> Result<UiReply> {
     let result: Result<()> = loop {
-        let mut events = replies.events.subscribe(replies.id);
+        let mut events = replies.events.subscribe(&replies.terminal, replies.id);
         let step = wt_tui::HandoffStep::Run(wt_tui::HandoffCommand {
             program: prepared.program,
             args: prepared.args,
@@ -1382,6 +1530,7 @@ pub async fn handoff_navigable(
                 // was started; the prepared session stays alive.
                 Some(wt_tui::UiEventKind::HandoffDeclined) => {
                     tracing::info!(
+                        terminal = replies.terminal.id.get(),
                         operation_id = replies.id,
                         ui_generation = replies.generation,
                         "terminal handoff declined by newer input before attach"
@@ -1390,6 +1539,7 @@ pub async fn handoff_navigable(
                 }
                 None => {
                     tracing::info!(
+                        terminal = replies.terminal.id.get(),
                         operation_id = replies.id,
                         "terminal left during its handoff"
                     );
@@ -1399,7 +1549,7 @@ pub async fn handoff_navigable(
                     break Err(anyhow::anyhow!("attach tmux client: {message}"));
                 }
                 Some(wt_tui::UiEventKind::HandoffExited(exit)) => break Ok(exit),
-                Some(other) => ignore_event(replies.id, &other, "a session"),
+                Some(other) => ignore_event(replies.terminal.id, replies.id, &other, "a session"),
             }
         };
         let exit = match exit {
@@ -1431,7 +1581,7 @@ pub async fn handoff_navigable(
         _ = shutdown.cancelled() => {}
         sent = replies.send(UiReply { handoff: Some(end), ..Default::default() }) => {
             if sent.is_err() {
-                tracing::debug!(operation_id = replies.id, "terminal left before its handoff ended");
+                tracing::debug!(terminal = replies.terminal.id.get(), operation_id = replies.id, "terminal left before its handoff ended");
             }
         }
     }
@@ -1459,7 +1609,7 @@ fn exit_failure(exit: &wt_tui::HandoffExit) -> anyhow::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wt_app_core::host_errors::notice;
     use wt_app_core::lanes::lane_for;
@@ -1556,8 +1706,11 @@ mod tests {
 
     #[test]
     fn mutation_worker_panic_is_uncertain_but_preparation_panic_is_failure() {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
         let mut active = RunningAction {
             lane: Lane::Removal(None, "row".into()),
+            terminal: TerminalLink::for_test(1, sender),
+            cancellation: None,
             request_id: 7,
             generation: 3,
             name: "remove worktree".into(),
@@ -1593,19 +1746,38 @@ mod tests {
         );
     }
 
+    /// One terminal's side of the router, as its pump would drive it.
+    struct TestTerminal {
+        router: EventRouter,
+        link: Arc<TerminalLink>,
+    }
+
+    impl TestTerminal {
+        fn route(&self, event: wt_tui::UiEvent) {
+            self.router.route(self.link.id, event);
+        }
+
+        /// The terminal leaves, in the order the hub's pump does it.
+        fn close(&self) {
+            self.link.leave();
+            self.router.close_terminal(self.link.id);
+        }
+    }
+
     fn replies_for(
         id: u64,
         generation: u64,
     ) -> (
         RequestReplies,
-        EventRouter,
+        TestTerminal,
         tokio::sync::mpsc::Receiver<UiReply>,
     ) {
         let (sender, receiver) = tokio::sync::mpsc::channel(4);
         let router = EventRouter::default();
+        let link = TerminalLink::for_test(1, sender);
         (
-            RequestReplies::new(sender, router.clone(), id, generation),
-            router,
+            RequestReplies::new(link.clone(), router.clone(), id, generation),
+            TestTerminal { router, link },
             receiver,
         )
     }
@@ -1683,19 +1855,40 @@ mod tests {
     #[test]
     fn an_event_for_no_waiting_operation_is_ignored() {
         let router = EventRouter::default();
-        let mut waiting = router.subscribe(5);
-        router.route(event(6, wt_tui::UiEventKind::HandoffDeclined));
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let terminal = TerminalLink::for_test(1, sender.clone());
+        let other = TerminalLink::for_test(2, sender);
+        let mut waiting = router.subscribe(&terminal, 5);
+        router.route(terminal.id, event(6, wt_tui::UiEventKind::HandoffDeclined));
+        // Another terminal's operation 5 is not this one, though the ids match.
+        router.route(other.id, event(5, wt_tui::UiEventKind::HandoffDeclined));
         assert!(waiting.events.try_recv().is_err());
         drop(waiting);
         // A finished wait hears nothing more, and a new one only its own.
-        router.route(event(5, wt_tui::UiEventKind::HandoffDeclined));
-        let mut again = router.subscribe(5);
+        router.route(terminal.id, event(5, wt_tui::UiEventKind::HandoffDeclined));
+        let mut again = router.subscribe(&terminal, 5);
         assert!(again.events.try_recv().is_err());
-        router.route(event(5, wt_tui::UiEventKind::CreationBound));
+        router.route(terminal.id, event(5, wt_tui::UiEventKind::CreationBound));
         assert_eq!(
             again.events.try_recv().unwrap(),
             wt_tui::UiEventKind::CreationBound
         );
+        // The other terminal leaving ends nothing of this one's.
+        other.leave();
+        router.close_terminal(other.id);
+        router.route(terminal.id, event(5, wt_tui::UiEventKind::CreationDeclined));
+        assert_eq!(
+            again.events.try_recv().unwrap(),
+            wt_tui::UiEventKind::CreationDeclined
+        );
+        // Once a terminal has left, a new wait of its own ends at once.
+        terminal.leave();
+        router.close_terminal(terminal.id);
+        let mut late = router.subscribe(&terminal, 6);
+        assert!(matches!(
+            late.events.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
     }
     use wt_tui::UiAction;
 
@@ -1864,7 +2057,8 @@ mod tests {
         let accepted = Instant::now();
         let (sender, mut received) = tokio::sync::mpsc::channel(4);
         let router = EventRouter::default();
-        let replies = Arc::new(RequestReplies::new(sender, router.clone(), 9, 1));
+        let link = TerminalLink::for_test(1, sender);
+        let replies = Arc::new(RequestReplies::new(link.clone(), router.clone(), 9, 1));
         // Preparation: resolving the target, starting the session. A notice
         // sent meanwhile is not the handoff.
         tokio::time::sleep(Duration::from_millis(80)).await;
@@ -1877,7 +2071,7 @@ mod tests {
         while received.recv().await.unwrap().handoff.is_none() {}
         // The second the person sits in the session.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        router.route(event(9, exited(0, "", None)));
+        router.route(link.id, event(9, exited(0, "", None)));
         session.await.unwrap().unwrap();
         let run = accepted.elapsed();
         let prepared = replies
@@ -1893,9 +2087,10 @@ mod tests {
 
         let (logging, output) = capture_logs();
         log_request(
+            link.id,
             9,
             "open session",
-            &Lane::Terminal(None, Some("row".into())),
+            &Lane::Terminal(None, Some("row".into()), 0),
             RequestTimes {
                 queued: Duration::ZERO,
                 run,
@@ -1944,8 +2139,12 @@ mod tests {
             CancellationToken::new(),
         ));
         let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-        let (mut actions, port) = wt_tui::action_channel();
-        let controller = start(&scope, fixture.ctx.clone(), fleet, port);
+        let controller = start(&scope, fixture.ctx.clone(), fleet);
+        let mut actions = controller
+            .hub()
+            .attach(crate::terminal_hub::AttachOptions::in_process())
+            .unwrap()
+            .actions;
         // Nobody waits on an unknown operation; it changes nothing.
         actions
             .events
@@ -2017,6 +2216,7 @@ mod tests {
                     automation.await.unwrap();
                 }),
             ),
+            hub: TerminalHub::new().0,
         };
         let shutdown = tokio::spawn(controller.shutdown());
         tokio::task::yield_now().await;
@@ -2037,7 +2237,7 @@ mod tests {
     }
 
     /// JSON log records written on this thread while the guard lives.
-    fn capture_logs() -> (
+    pub(crate) fn capture_logs() -> (
         tracing::subscriber::DefaultGuard,
         Arc<std::sync::Mutex<Vec<u8>>>,
     ) {
@@ -2097,8 +2297,12 @@ mod tests {
             CancellationToken::new(),
         ));
         let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-        let (mut actions, port) = wt_tui::action_channel();
-        let controller = start(&scope, fixture.ctx.clone(), fleet, port);
+        let controller = start(&scope, fixture.ctx.clone(), fleet);
+        let mut actions = controller
+            .hub()
+            .attach(crate::terminal_hub::AttachOptions::in_process())
+            .unwrap()
+            .actions;
         actions
             .requests
             .send(wt_tui::UiRequest {
@@ -2167,6 +2371,7 @@ mod tests {
         );
         let (logging, output) = capture_logs();
         log_request(
+            TerminalId::test(1),
             1,
             "remove worktree",
             &Lane::Removal(Some("builder".into()), "row".into()),
@@ -2179,6 +2384,7 @@ mod tests {
             false,
         );
         log_request(
+            TerminalId::test(1),
             2,
             "clean worktrees",
             &cleanup([(None, "a"), (Some("builder".into()), "b")]),
@@ -2202,6 +2408,7 @@ mod tests {
             (7, Duration::from_millis(1200), "ok"),
         ] {
             log_request(
+                TerminalId::test(1),
                 id,
                 "prefetch action palette",
                 &prefetch,
@@ -2240,6 +2447,8 @@ mod tests {
 
     #[test]
     fn a_queued_request_names_what_it_waits_for() {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let terminal = TerminalLink::for_test(1, sender);
         let queued = |action: UiAction| Queued {
             request: wt_tui::UiRequest {
                 id: 1,
@@ -2247,8 +2456,10 @@ mod tests {
                 action,
                 cancellation: None,
             },
+            terminal: terminal.clone(),
             accepted_at: Instant::now(),
             background: false,
+            _room: None,
         };
         let restack = UiAction::Restack { key: "row".into() };
         let remove = UiAction::Remove {
@@ -2353,6 +2564,7 @@ mod tests {
                 Err(anyhow::anyhow!("remote connection failed")),
                 None,
                 Some(&ActionLogContext {
+                    terminal: 1,
                     operation_id: 7,
                     operation: "remove worktree".into(),
                     host: "MaxBook".into(),
@@ -2375,6 +2587,7 @@ mod tests {
                 Ok(UiReply::failure("Codex delivery failed")),
                 None,
                 Some(&ActionLogContext::for_action(
+                    TerminalId::test(1),
                     8,
                     &run,
                     &lane_for(&run).unwrap(),
@@ -2392,6 +2605,7 @@ mod tests {
                 Ok(UiReply::failure("auto-merge rejected")),
                 None,
                 Some(&ActionLogContext::for_action(
+                    TerminalId::test(1),
                     9,
                     &auto_merge,
                     &lane_for(&auto_merge).unwrap(),
@@ -2657,7 +2871,7 @@ mod tests {
             (Lane::Removal(Some("MaxBook".into()), "other".into()), false),
             (Lane::Removal(None, "existing".into()), false),
             (
-                Lane::Terminal(Some("MaxBook".into()), Some("existing".into())),
+                Lane::Terminal(Some("MaxBook".into()), Some("existing".into()), 0),
                 false,
             ),
             (Lane::Host(Some("MaxBook".into())), true),
@@ -2669,12 +2883,12 @@ mod tests {
             assert_eq!(lanes_conflict(&other, &target), expected);
         }
         let stop = Lane::SessionControl(Some("MaxBook".into()), Some("existing".into()));
-        let terminal = Lane::Terminal(Some("MaxBook".into()), Some("existing".into()));
+        let terminal = Lane::Terminal(Some("MaxBook".into()), Some("existing".into()), 0);
         assert!(lanes_conflict(&stop, &terminal));
         assert!(lanes_conflict(&terminal, &stop));
         assert!(!lanes_conflict(
             &stop,
-            &Lane::Terminal(None, Some("existing".into()))
+            &Lane::Terminal(None, Some("existing".into()), 0)
         ));
         // One control at a time per host; a view control is this device's own.
         let mut pending = VecDeque::from([(Lane::HostControl(None), ())]);
@@ -2877,9 +3091,17 @@ mod tests {
     #[test]
     fn shutdown_progress_identifies_the_accepted_operation_and_host() {
         let started = Instant::now() - Duration::from_secs(75);
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
         let progress = shutdown_progress(
             &RunningAction {
                 lane: Lane::Host(Some("MaxBook".into())),
+                terminal: Arc::new(TerminalLink::new(
+                    TerminalId::test(1),
+                    sender,
+                    crate::terminal_hub::ReplyBound::Wait,
+                    true,
+                )),
+                cancellation: None,
                 request_id: 42,
                 generation: 0,
                 preparation: false,
@@ -2910,7 +3132,7 @@ mod tests {
         assert_eq!(control_lane, Lane::ViewControl);
         let mut pending = VecDeque::from([
             (
-                Lane::Terminal(None, Some("existing".into())),
+                Lane::Terminal(None, Some("existing".into()), 0),
                 UiAction::EnterHarness {
                     key: "existing".into(),
                     harness: wt_core::HarnessId::Codex,
@@ -2921,7 +3143,7 @@ mod tests {
         assert_eq!(
             take_available(&mut pending, &busy),
             Some((
-                Lane::Terminal(None, Some("existing".into())),
+                Lane::Terminal(None, Some("existing".into()), 0),
                 UiAction::EnterHarness {
                     key: "existing".into(),
                     harness: wt_core::HarnessId::Codex
@@ -2941,13 +3163,13 @@ mod tests {
             key: None,
             target: wt_tui::SessionTarget::WtSource,
         };
-        assert_eq!(lane_for(&terminal).unwrap(), Lane::Terminal(None, None));
-        let mut pending = VecDeque::from([(Lane::Terminal(None, None), terminal.clone())]);
+        assert_eq!(lane_for(&terminal).unwrap(), Lane::Terminal(None, None, 0));
+        let mut pending = VecDeque::from([(Lane::Terminal(None, None, 0), terminal.clone())]);
         assert_eq!(
             take_available(
                 &mut pending,
                 &Admission::from([
-                    Lane::Terminal(Some("other-host".into()), Some("one".into())),
+                    Lane::Terminal(Some("other-host".into()), Some("one".into()), 0),
                     Lane::Creation(None)
                 ])
             ),
@@ -2962,7 +3184,7 @@ mod tests {
                     cleanup([(None, "other")])
                 ])
             ),
-            Some((Lane::Terminal(None, None), terminal))
+            Some((Lane::Terminal(None, None, 0), terminal))
         );
     }
 
@@ -2976,7 +3198,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             terminal,
-            Lane::Terminal(Some(host.clone()), Some("one".into()))
+            Lane::Terminal(Some(host.clone()), Some("one".into()), 0)
         );
         for (other, conflict) in [
             (Lane::Removal(Some(host.clone()), "one".into()), true),
@@ -3187,10 +3409,10 @@ mod tests {
         let remote = Some("builder".to_owned());
         let busy = Admission::from([cleanup([(None, "a"), (remote.clone(), "b")])]);
         for admitted in [
-            Lane::Terminal(None, Some("c".into())),
-            Lane::Terminal(remote.clone(), Some("c".into())),
-            Lane::Terminal(None, Some("b".into())),
-            Lane::Terminal(None, None),
+            Lane::Terminal(None, Some("c".into()), 0),
+            Lane::Terminal(remote.clone(), Some("c".into()), 0),
+            Lane::Terminal(None, Some("b".into()), 0),
+            Lane::Terminal(None, None, 0),
             Lane::Metadata(None, "c".into()),
             Lane::Target(None, "c".into()),
             Lane::SessionControl(None, Some("c".into())),
@@ -3207,8 +3429,8 @@ mod tests {
             );
         }
         for held in [
-            Lane::Terminal(None, Some("a".into())),
-            Lane::Terminal(remote.clone(), Some("b".into())),
+            Lane::Terminal(None, Some("a".into()), 0),
+            Lane::Terminal(remote.clone(), Some("b".into()), 0),
             Lane::Metadata(None, "a".into()),
             Lane::Metadata(remote.clone(), "b".into()),
             Lane::Target(remote.clone(), "b".into()),
