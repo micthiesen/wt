@@ -355,6 +355,7 @@ fn evaluate_watches(
                     landing: owner.map_or(wt_core::OwnerLanding::Unknown, |row| {
                         owner_landing(row, context)
                     }),
+                    due_at_ms: watch.due_at_ms,
                 }),
                 check: None,
                 detail: wt_core::sanitize_terminal_text(&format!(
@@ -1809,6 +1810,7 @@ mod tests {
                 held: "17:00".into(),
                 actions: vec![(WatchAction::Wake, "go".into())],
                 cleared_gate: None,
+                due_at_ms: None,
             }];
             super::evaluate(&[], std::slice::from_ref(row), &context)[0]
                 .watch
@@ -2866,6 +2868,7 @@ mod tests {
                 .map(|action| (*action, "text".to_owned()))
                 .collect(),
             cleared_gate: None,
+            due_at_ms: None,
         }
     }
 
@@ -2909,8 +2912,17 @@ mod tests {
         assert!(evaluate_breaker_resets(&[], std::slice::from_ref(&live), &context).is_empty());
 
         context.watches[0].actions.remove(0);
+        // The instant a timed watch was due rides in every one of its
+        // fires, so its delivery can say how late it is.
+        context.watches[0].due_at_ms = Some(1_000);
         let fires = evaluate(&[], std::slice::from_ref(&live), &context);
         assert_eq!(fires[1].fire_keys, ["wt.watch:aaaaaa:wake"]);
+        assert_eq!(fires[1].watch.as_ref().unwrap().due_at_ms, Some(1_000));
+        assert_eq!(fires[2].watch.as_ref().unwrap().due_at_ms, None);
+        let stored: crate::types::WatchFire =
+            serde_json::from_value(serde_json::to_value(fires[1].watch.as_ref().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(stored.due_at_ms, Some(1_000));
         assert_eq!(fires[1].quiesce_slugs, ["one"]);
         let removing = AutomationRow {
             removing: true,

@@ -414,6 +414,7 @@ mod tests {
             text: String::new(),
             cleared_gate: None,
             landing: wt_core::OwnerLanding::NotLanded,
+            due_at_ms: None,
         });
         let pending = [watch, fire("a", "s")];
         let cancellable = cancellable_fires(CancellableFiresInput {

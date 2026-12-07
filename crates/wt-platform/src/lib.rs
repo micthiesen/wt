@@ -2,6 +2,7 @@
 
 mod admission;
 pub mod blocking;
+pub mod idle_sleep;
 pub mod install;
 pub mod lock;
 pub mod process;

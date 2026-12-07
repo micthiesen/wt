@@ -229,6 +229,17 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut idle_close =
             crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
         let mut idle_closes = JoinSet::new();
+        // When an engine last judged watches, read before this one rewrites
+        // the report: a long gap since then is wakes missed while nothing ran.
+        let mut evaluation_gap = crate::late_watches::EvaluationGap::new(
+            last_report_ms(&context.config),
+            crate::late_watches::missed_gap_ms(),
+        );
+        let mut keep_awake = crate::keep_awake::KeepAwake::new(
+            context.config.service.keep_awake,
+            crate::keep_awake::SystemInhibitor,
+        );
+        let mut notices = JoinSet::new();
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -318,6 +329,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     }
                     continue;
                 }
+                _ = notices.join_next(), if !notices.is_empty() => continue,
                 closed = idle_closes.join_next(), if !idle_closes.is_empty() => {
                     match closed {
                         Some(Ok(closed)) => if let Some(sweep) = idle_close.as_mut() { sweep.finish(closed); },
@@ -544,6 +556,23 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 if let Some(deploys) = deploys_rx.borrow().data() {
                     known.probe_errors.extend(wt_core::VerifyStage::ALL.into_iter().filter_map(|stage| Some((stage, deploys.get(stage).error.clone()?))));
                 }
+                // Before this pass stamps anything met: what came due while
+                // nothing was judging watches is still unmet here.
+                if facts.state_ready && let Some(since) = evaluation_gap.pass(now) {
+                    let missed = crate::late_watches::missed(&watches, since, now, wt_ops::watch_actions::late_grace_ms());
+                    if !missed.is_empty() {
+                        let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
+                        let text = crate::late_watches::notice(&missed, clock);
+                        tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "timed watches came due while nothing evaluated them");
+                        let notify_context = context.clone();
+                        notices.spawn(async move {
+                            if let Some(Err(error)) = wt_ops::watch_actions::notify_command(&notify_context, "wt · missed wake-ups", &text).await {
+                                tracing::warn!(%error, "the missed wake-ups notice did not reach [notify] command");
+                            }
+                        });
+                    }
+                }
+                keep_awake.update(crate::watch_facts::next_due(&watches), now);
                 let stamps = crate::watch_facts::stamps(&watches, &known, &row_landings, now);
                 if !stamps.is_empty() && applied_stamps.as_ref() != Some(&(revision, stamps.clone())) {
                     let write = stamps.clone();
@@ -725,6 +754,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         }
         // Closes in flight end with the source's cancellation.
         while idle_closes.join_next().await.is_some() {}
+        notices.abort_all();
+        // Released here, before an in-place restart's exec, so the
+        // successor (same pid) never finds this one's assertion running.
+        drop(keep_awake);
         // The queue ends with the engine: say so, and leave no report of
         // fires that nothing will dispatch.
         report_queue_changes(&engine_id, &reported, &[], now_ms(), |_| "engine stopped");
@@ -1437,6 +1470,16 @@ pub fn queue_report_path(config: &wt_config::Config) -> std::path::PathBuf {
         .join(format!("automations-queue.{id}.json"))
 }
 const QUEUE_REPORT_HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// When the last engine for this repository recorded itself, from its queue
+/// report; `None` when there is none or it cannot be read.
+fn last_report_ms(config: &wt_config::Config) -> Option<i64> {
+    let raw = std::fs::read_to_string(queue_report_path(config)).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()?
+        .get("updated_at_ms")?
+        .as_i64()
+}
 
 impl QueueReport {
     fn write(

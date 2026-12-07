@@ -314,7 +314,10 @@ command = ["./scripts/push-to-phone", "{{title}}", "{{body}}"]
 (`wt · <slug>`) and `{{body}}` replaced inside each argument. A non-zero exit
 is reported; the notification counts as delivered when either the banner or
 the command succeeded, and is tried again later when neither did. It applies
-to watches only: `builtin:notify` rules keep raising the banner alone.
+to watches only: `builtin:notify` rules keep raising the banner alone. The
+one exception is the notice that timed watches came due while nothing was
+evaluating them (titled `wt · missed wake-ups`), which goes to the attention
+feed and to this command, once per gap.
 
 ## `[history]`: which skill uses a worktree's history records
 
@@ -1166,6 +1169,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | key | required | default | meaning |
 |---|---|---|---|
 | `enabled` | no | `false` | Boards connect to this repository's wt service, starting it when none runs, instead of running the engine in their own process. `WT_SERVICE=on` or `off` decides for one run; another value is ignored with a warning. See [cli.md](cli.md#wt-service-sub). |
+| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board when `enabled` is false) holds off the machine's idle sleep, and lets go once none is: on macOS a `caffeinate -i -w <its pid>` child, on Linux `systemd-inhibit --what=idle` where it exists (else nothing, logged once). It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([cli.md](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)). Unset holds nothing. |
 | `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. A service run by a login unit (`wt service install`) keeps running whatever this says, since its manager would start it again. |
 
 Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.

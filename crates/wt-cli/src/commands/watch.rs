@@ -482,10 +482,37 @@ async fn report_set(ctx: &AppContext, set: &SetWatch, does: &str, read: &ReadCon
     read.print();
     println!("  cancel: wt watch cancel {}", watch.id);
     if !super::automations::engine_running(ctx).await {
-        println!(
-            "  nothing is evaluating watches right now: this repository's engine checks them, and it runs in the wt service (wt service start) or in an open wt board"
-        );
+        println!("  {}", not_evaluating(&ctx.config));
     }
+    if let Some(hint) = sleep_hint(watch, &ctx.config, clock().now_ms) {
+        println!("  hint: {hint}");
+    }
+}
+
+/// The line saying nothing judges watches now: where they are judged, and
+/// what happens to one that comes due meanwhile.
+fn not_evaluating(config: &wt_config::Config) -> &'static str {
+    if config.service.enabled {
+        "nothing is evaluating watches right now: the wt service judges them and it is not running (wt service start, or open a board, which starts it). A watch that comes due meanwhile fires once it runs, saying how late it is"
+    } else {
+        "nothing is evaluating watches right now: with [service] enabled = false an open wt board judges them, and none is open. A watch that comes due meanwhile fires once one opens, saying how late it is"
+    }
+}
+
+/// How far ahead a timed watch must be before its setter is told about
+/// sleep: a machine rarely idles to sleep within half an hour of use.
+const SLEEP_HINT_AFTER_MS: i64 = 30 * 60_000;
+
+/// For a time well ahead, with no [service] keep_awake: a sleeping machine
+/// delivers it late.
+fn sleep_hint(watch: &Watch, config: &wt_config::Config, now_ms: i64) -> Option<&'static str> {
+    let due = match watch.when.as_slice() {
+        [only] if watch.timed() => only.known_at_ms()?,
+        _ => return None,
+    };
+    (config.service.keep_awake.is_none() && due.saturating_sub(now_ms) > SLEEP_HINT_AFTER_MS).then_some(
+        "if this machine is asleep at that time, it fires when the machine wakes, saying how late it is; [service] keep_awake = \"<duration>\" holds off idle sleep for that long before a timed watch (not a closed lid)",
+    )
 }
 
 /// `✓ watch abc234: wakes one at 01:01 tomorrow (00:01 UTC)`.
@@ -861,9 +888,7 @@ pub async fn run_watch(ctx: &AppContext, args: &WatchArgs) -> Result<i32> {
         println!("{}", listing_text(watch, clock, evaluating));
     }
     if !evaluating {
-        println!(
-            "\nnothing is evaluating watches right now: this repository's engine checks them, and it runs in the wt service (wt service start) or in an open wt board"
-        );
+        println!("\n{}", not_evaluating(&ctx.config));
     }
     Ok(0)
 }

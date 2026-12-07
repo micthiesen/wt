@@ -700,6 +700,9 @@ pub struct ServiceConfig {
     /// The service stays up after its last board leaves, so watches and
     /// automations keep running; off, it exits once idle.
     pub keep_running: bool,
+    /// While a timed watch is due within this long, the process running the
+    /// engine holds off the machine's idle sleep. Unset: never.
+    pub keep_awake: Option<wt_core::watch::Delay>,
 }
 /// What the pass that removes leftover files may do unasked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -634,9 +634,29 @@ pub fn deliverable(
                     .filter_map(|action| Some((action, watch.then.get(action)?.to_owned())))
                     .collect(),
                 cleared_gate: wt_store::cleared_gate(watch).map(str::to_owned),
+                due_at_ms: due_at_ms(watch),
             }
         })
         .collect()
+}
+
+/// When a watch that waits for a time and nothing else was due. A time
+/// beside another condition is not when the watch fires, so it has none.
+pub fn due_at_ms(watch: &Watch) -> Option<i64> {
+    match watch.when.as_slice() {
+        [only] if watch.timed() => only.known_at_ms(),
+        _ => None,
+    }
+}
+
+/// The earliest instant a pending timed watch is due, met ones aside: what
+/// [service] keep_awake holds the machine awake for.
+pub fn next_due(watches: &[Watch]) -> Option<i64> {
+    watches
+        .iter()
+        .filter(|watch| !watch.is_met())
+        .filter_map(due_at_ms)
+        .min()
 }
 
 /// What decides which facts watches need: who they are and what they wait
@@ -871,6 +891,14 @@ mod tests {
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].held, "12:30");
         assert_eq!(delivered[0].actions, [(WatchAction::Wake, "go".to_owned())]);
+        // The time it was due travels with it; a watch on anything else,
+        // or on a time and something else, has none.
+        assert_eq!(delivered[0].due_at_ms, Some(NOON + 30 * 60_000));
+        for conditions in [&["merged"][..], &["12:30", "merged"]] {
+            let mut other = watch("cccccc", "one", conditions);
+            other.met_at_ms = Some(NOON);
+            assert_eq!(deliverable(&[other], &live, NOON)[0].due_at_ms, None);
+        }
 
         for rows in [&second, &BTreeMap::new()] {
             let live = live_owners(rows, &watches, &none, read_later);

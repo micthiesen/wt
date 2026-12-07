@@ -128,7 +128,7 @@ pub(crate) async fn engine_running(ctx: &AppContext) -> bool {
 }
 
 /// Where the engine runs, for messages that say nothing runs it now.
-pub(crate) const ENGINE_WHERE: &str = "the engine runs in the wt service (wt service start) or in an open wt board for this repository";
+pub(crate) const ENGINE_WHERE: &str = "the engine runs in the wt service (wt service start), or in an open wt board when [service] enabled is false";
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()

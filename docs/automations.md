@@ -133,6 +133,15 @@ its own process and without storing a watch, so it never reaches this engine.
   it: wt done <id> -m "<what you did and what you saw>"`, and the history
   records `due: <what>` instead of `woke the session`. The step holds
   cleanup until `wt done` closes it or sets it again.
+- **Late and missed.** A fire carries the instant a watch set for a time
+  alone was due, so a delivery more than 2 minutes after it says when it was
+  due and how late it is (the wake prompt and the notification body). When
+  the engine finds that more than 5 minutes passed since watches were last
+  judged (the earlier engine's queue report at start, its own last pass after
+  a sleep), it raises one attention warning listing the timed watches due in
+  that gap and sends it to `[notify] command` when one is set. See
+  [cli.md](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)
+  and [`[service] keep_awake`](configuration.md#service).
 - **Exempt from the breaker and from cancellation.** A global pause, a
   paused worktree and `Ctrl+Shift+A` hold watch fires and never consume their
   keys: the watch delivers when the pause ends. Evaluation continues while

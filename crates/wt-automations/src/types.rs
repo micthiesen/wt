@@ -143,6 +143,9 @@ pub struct MetWatch {
     pub actions: Vec<(WatchAction, String)>,
     /// The gate this watch already cleared.
     pub cleared_gate: Option<String>,
+    /// The instant a watch that waits for a time alone was due. A watch on
+    /// anything else has none: it is never late.
+    pub due_at_ms: Option<i64>,
 }
 
 /// One action of a met watch, as its fire carries it.
@@ -167,6 +170,11 @@ pub struct WatchFire {
     /// be closed by hand.
     #[serde(default = "unknown_landing")]
     pub landing: OwnerLanding,
+    /// When a watch on a time alone was due, so a delivery long after it
+    /// can say so. Kept in the fire because a deferred fire is delivered
+    /// from the ledger, after its watch may be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
 }
 
 fn unknown_landing() -> OwnerLanding {

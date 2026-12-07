@@ -3220,6 +3220,7 @@ mod tests {
                 .map(|(action, text)| (*action, (*text).to_owned()))
                 .collect(),
             cleared_gate: None,
+            due_at_ms: None,
         }
     }
 

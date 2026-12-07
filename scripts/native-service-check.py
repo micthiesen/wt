@@ -283,6 +283,49 @@ sys.exit(main(sys.argv[1:]) or 0)
 '''
 
 
+# A Pi stand-in for the late-wake check: answers wt's control socket the way
+# the bundled extension does and records every message it is sent.
+FAKE_PI = r'''
+import json, os, socket, sys, time
+
+if sys.argv[1:] == ["--version"]:
+    print("1.2.0")
+    sys.exit(0)
+args = sys.argv[1:]
+control = args[args.index("--wt-control") + 1]
+session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--session") + 1]
+received = __RECEIVED__
+started = int(time.time() * 1000)
+server = socket.socket(socket.AF_UNIX)
+try:
+    os.unlink(control)
+except FileNotFoundError:
+    pass
+server.bind(control)
+server.listen(8)
+while True:
+    connection, _ = server.accept()
+    with connection:
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        request = json.loads(data)
+        if request.get("op") == "send":
+            with open(received, "a") as log:
+                log.write(json.dumps(request["text"]) + "\n")
+            result = {"status": "accepted"}
+        elif request.get("op") == "status":
+            result = {"session_id": session, "cwd": request["cwd"], "state": "waiting", "queued": 0,
+                      "compacting": False, "context_percent": None, "status_since": started, "session_file": None}
+        else:
+            result = {}
+        connection.sendall((json.dumps({"id": request["id"], "ok": True, "result": result}) + "\n").encode())
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -765,6 +808,81 @@ def main():
             wt("service", "start")
             assert status()["manager"] == "none" and managed_pid() is None
             wt("service", "stop")
+        # 16. A wake whose time passes while the service is stopped arrives
+        # late and says so, the gap raises one notice (attention feed and
+        # [notify] command), and [service] keep_awake holds one idle-sleep
+        # assertion that an in-place restart does not double.
+        received = root / "pi-received.jsonl"
+        fake_pi = root / "fixture-bin" / "pi"
+        fake_pi.write_text(f"#!{sys.executable}\n" + FAKE_PI.replace("__RECEIVED__", repr(str(received))))
+        fake_pi.chmod(0o755)
+        told = root / "notified.jsonl"
+        notifier = root / "notify.py"
+        notifier.write_text("import json, sys\n"
+                            f"open({str(told)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        text = config.read_text().replace("keep_running = false", 'keep_running = true\nkeep_awake = "1h"')
+        config.write_text(text + '[harness]\nprimary = "pi"\n'
+                          f'[notify]\ncommand = [{json.dumps(sys.executable)}, {json.dumps(str(notifier))}, "{{{{title}}}}", "{{{{body}}}}"]\n')
+        late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
+        wt("service", "start", extra=late_env)
+        engine = one_service()
+        said = wt("wake", "25s", "--slug", "bench-000", "-m", "native late wake", extra=late_env).stdout
+        assert "wakes bench-000" in said, said
+        due = time.monotonic() + 25
+
+        def sleep_holds(pid):
+            listed = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+            return [line for line in listed.splitlines()
+                    if len(line.split(None, 2)) == 3 and line.split(None, 2)[1] == str(pid)
+                    and re.match(r"(/usr/bin/)?caffeinate -i -w \d+$|systemd-inhibit ", line.split(None, 2)[2])]
+
+        holds = sys.platform == "darwin" or shutil.which("systemd-inhibit") is not None
+        if holds:
+            wait(lambda: len(sleep_holds(engine)) == 1, 15, "keep_awake started one idle-sleep assertion")
+            wt("events", "restart", extra=late_env)
+            assert one_service() == engine, "events restart did not restart in place"
+            wait(lambda: len(sleep_holds(engine)) == 1, 15, "the restarted engine holds one assertion")
+            time.sleep(2)
+            assert len(sleep_holds(engine)) == 1, sleep_holds(engine)
+            result["keep_awake_after_restart"] = sleep_holds(engine)
+        assert time.monotonic() < due - 2, "the wake came due before the service could be stopped"
+        wt("service", "stop")
+        assert not sleep_holds(engine), "the idle-sleep assertion outlived the service"
+        assert not received.exists(), "the wake was delivered before it was due"
+        time.sleep(max(0.0, due - time.monotonic()) + 7)
+        wt("service", "start", extra=late_env)
+        prompts = wait(lambda: received.exists() and received.read_text().splitlines(), 60,
+                       "the late wake reached the fake Pi session")
+        prompt = json.loads(prompts[0])
+        result["late_wake_prompt"] = prompt
+        assert re.match(r"\[wt\] It is \d\d:\d\d: the wake-up (you set|\S+ set for you), due .+, arrives .+ late\.\n"
+                        r"Check that the step still makes sense now before you act on it\.\n", prompt), prompt
+        assert prompt.endswith("native late wake"), prompt
+        notices = wait(lambda: told.exists() and told.read_text().splitlines(), 20,
+                       "the missed wake-ups notice reached [notify] command")
+        notice = json.loads(notices[0])
+        result["missed_notice"] = notice
+        assert notice[0] == "wt · missed wake-ups", notice
+        assert notice[1].startswith("1 timed watch came due while nothing was evaluating watches"), notice
+        assert "wake-up for bench-000, due " in notice[1], notice
+
+        def attention_lines():
+            found = 0
+            for log in root.rglob("*.log"):
+                for line in log.read_text(errors="replace").splitlines():
+                    if "wt_attention" in line and "came due while nothing was evaluating" in line:
+                        found += 1
+            return found
+
+        wait(attention_lines, 10, "the attention feed has the missed wake-ups notice")
+        # Started again soon after: no gap, no second notice.
+        wt("service", "stop")
+        wt("service", "start", extra=late_env)
+        attached(0)
+        time.sleep(4)
+        assert len(told.read_text().splitlines()) == 1, told.read_text()
+        assert len(received.read_text().splitlines()) == 1, received.read_text()
+        wt("service", "stop")
         result.update(
             ok=True,
             runtime_s=round(time.monotonic() - started, 1),
@@ -772,6 +890,7 @@ def main():
                      "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
                      "state dir self-check", "hung lock holder", "in-process board holds the lock",
                      "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service",
+                     "late wake says so", "missed wake-ups notice once", "keep_awake one assertion across restart",
                      *(["launchd install", "manager start/stop/restart", "manager crash restart",
                         "board asks the manager", "login-shell environment", "hanging shell falls back",
                         "uninstall"] if sys.platform == "darwin" else [])],

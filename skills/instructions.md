@@ -54,7 +54,7 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
 - What outlives the session (a deploy, a release, a time hours away, another
   worktree's merge) is `wt wake <condition>... -m "<what to do then>"`, then
   end the turn; "tell me when X" is `wt notify`. Never sleep or poll. A wake
-  fires only while wt is running.
+  fires while wt's engine (service or board) runs, and says when it is late.
 - Conditions (all must hold; `wt watch` lists them): a time (`3h`); `merged`,
   `production`, `green`, `settled`, `reviewed`, `evicted` (says why GitHub
   dropped the merge); `pr:3806:merged`; `wt:<slug>:merged`; `check:<id>=<arg>`;

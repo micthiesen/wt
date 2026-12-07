@@ -693,11 +693,22 @@ fn service_section_defaults_and_the_environment_override() {
     let config = Config::from_raw(toml_value(&base), &options(root.path(), &home, &[])).unwrap();
     assert!(!config.service.enabled);
     assert!(config.service.keep_running);
+    assert_eq!(config.service.keep_awake, None);
 
-    let text = format!("{base}\n[service]\nenabled = true\nkeep_running = false\n");
+    let text =
+        format!("{base}\n[service]\nenabled = true\nkeep_running = false\nkeep_awake = \"90m\"\n");
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
     assert!(config.service.enabled);
     assert!(!config.service.keep_running);
+    assert_eq!(
+        config.service.keep_awake.map(wt_core::watch::Delay::as_ms),
+        Some(90 * 60_000)
+    );
+    let bad = format!("{base}\n[service]\nkeep_awake = \"soon\"\n");
+    let error = Config::from_raw(toml_value(&bad), &options(root.path(), &home, &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("service.keep_awake"), "{error}");
     let off = options(root.path(), &home, &[("WT_SERVICE", "off")]);
     assert!(
         !Config::from_raw(toml_value(&text), &off)

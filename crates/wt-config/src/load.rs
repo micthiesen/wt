@@ -725,6 +725,13 @@ impl Config {
         let update_raw: StartupCheckSection = section(&raw, "update", &mut errors);
         let maintenance_raw: MaintenanceSection = section(&raw, "maintenance", &mut errors);
         let service_raw: ServiceSection = section(&raw, "service", &mut errors);
+        let keep_awake = service_raw.keep_awake.as_deref().and_then(|text| {
+            let window = wt_core::watch::Delay::parse(text.trim());
+            if window.is_none() {
+                errors.push(format!("service.keep_awake: \"{text}\" is not a duration such as \"30m\", \"2h\" or \"1d\" (more than zero, at most a year)"));
+            }
+            window
+        });
         let service_enabled = match env(&options.env, "WT_SERVICE").map(str::trim) {
             None | Some("") => service_raw.enabled,
             Some("on") => true,
@@ -798,6 +805,7 @@ impl Config {
             service: ServiceConfig {
                 enabled: service_enabled,
                 keep_running: service_raw.keep_running,
+                keep_awake,
             },
             warnings,
         })
@@ -2046,12 +2054,14 @@ impl Default for MaintenanceSection {
 struct ServiceSection {
     enabled: bool,
     keep_running: bool,
+    keep_awake: Option<String>,
 }
 impl Default for ServiceSection {
     fn default() -> Self {
         Self {
             enabled: false,
             keep_running: true,
+            keep_awake: None,
         }
     }
 }
