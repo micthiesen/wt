@@ -1102,3 +1102,35 @@ fn a_landing_commit_stamped_before_a_restart_carries_the_watch_past_removal() {
         }
     );
 }
+
+/// Two engines (the service and a board, or two boards) see the same gap
+/// after a sleep, each from its own last pass: one claims the notice. A
+/// later gap is a new one.
+#[test]
+fn one_engine_claims_the_missed_wake_notice_for_a_gap() {
+    let (temp, mut first) = store();
+    let mut second = Store::open(
+        temp.path().join("wt.sqlite"),
+        RepositoryIdentity::new("repo", "/repo"),
+    )
+    .unwrap();
+    let woke = NOON + 8 * 3_600_000;
+    assert!(first.claim_missed_wake_notice(NOON, woke).unwrap());
+    assert!(
+        !second
+            .claim_missed_wake_notice(NOON + 400, woke + 700)
+            .unwrap()
+    );
+    assert!(!first.claim_missed_wake_notice(NOON, woke + 1_000).unwrap());
+    let later = woke + 3_600_000;
+    assert!(
+        second
+            .claim_missed_wake_notice(woke + 60_000, later)
+            .unwrap()
+    );
+    assert!(
+        !first
+            .claim_missed_wake_notice(woke + 59_000, later + 300)
+            .unwrap()
+    );
+}

@@ -230,11 +230,13 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
         let mut idle_closes = JoinSet::new();
         // When an engine last judged watches, read before this one rewrites
-        // the report: a long gap since then is wakes missed while nothing ran.
-        let mut evaluation_gap = crate::late_watches::EvaluationGap::new(
-            last_report_ms(&context.config),
-            crate::late_watches::missed_gap_ms(),
-        );
+        // the report: a long gap since then is wakes missed while nothing
+        // judged them. Carried into this engine's report until it judges, so
+        // a restart while facts fail does not hide the gap.
+        let prior = prior_report(&context.config);
+        queue_report.judged_at_ms = prior.judged_ms;
+        let mut evaluation_gap =
+            crate::late_watches::EvaluationGap::new(prior, crate::late_watches::missed_gap_ms());
         let mut keep_awake = crate::keep_awake::KeepAwake::new(
             context.config.service.keep_awake,
             crate::keep_awake::SystemInhibitor,
@@ -343,6 +345,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 }
                 _ = ticker.tick() => {},
             }
+            evaluation_gap.begin(now_ms());
             let git = git_rx.borrow_and_update().clone();
             let metadata = metadata_rx.borrow_and_update().clone();
             let github = github_rx.borrow_and_update().clone();
@@ -556,22 +559,12 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 if let Some(deploys) = deploys_rx.borrow().data() {
                     known.probe_errors.extend(wt_core::VerifyStage::ALL.into_iter().filter_map(|stage| Some((stage, deploys.get(stage).error.clone()?))));
                 }
-                // Before this pass stamps anything met: what came due while
-                // nothing was judging watches is still unmet here.
-                if facts.state_ready && let Some(since) = evaluation_gap.pass(now) {
-                    let missed = crate::late_watches::missed(&watches, since, now, wt_ops::watch_actions::late_grace_ms());
-                    if !missed.is_empty() {
-                        let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
-                        let text = crate::late_watches::notice(&missed, clock);
-                        tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "timed watches came due while nothing evaluated them");
-                        let notify_context = context.clone();
-                        notices.spawn(async move {
-                            if let Some(Err(error)) = wt_ops::watch_actions::notify_command(&notify_context, "wt · missed wake-ups", &text).await {
-                                tracing::warn!(%error, "the missed wake-ups notice did not reach [notify] command");
-                            }
-                        });
-                    }
-                }
+                let gap = if facts.state_ready {
+                    queue_report.judged_at_ms = Some(now);
+                    evaluation_gap.judged(now)
+                } else {
+                    None
+                };
                 keep_awake.update(crate::watch_facts::next_due(&watches), now);
                 let stamps = crate::watch_facts::stamps(&watches, &known, &row_landings, now);
                 if !stamps.is_empty() && applied_stamps.as_ref() != Some(&(revision, stamps.clone())) {
@@ -609,6 +602,21 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             tracing::info!(watch = %watch.id, slug = %watch.slug, "dropped a watch whose worktree is gone");
                         },
                         Err(error) => latest_error = Some(format!("cannot settle watches of removed worktrees: {error:#}")),
+                    }
+                }
+                // `watches` is the snapshot from before this pass's stamps:
+                // what came due while nothing judged watches is still unmet
+                // here. Listed only if it fires on this pass: the same
+                // owner and pause rules that deliver it.
+                if let Some(gap) = gap {
+                    let fires_now = |watch: &wt_core::watch::Watch| {
+                        !facts.globally_paused
+                            && !wt_automations::watch_paused(&facts.context, &watch.slug)
+                            && crate::watch_facts::owned(watch, &live)
+                    };
+                    let missed = crate::late_watches::missed(&watches, gap.since_ms, now, wt_ops::watch_actions::late_grace_ms(), fires_now);
+                    if !missed.is_empty() {
+                        notices.spawn(raise_missed_notice(context.clone(), missed, gap, now));
                     }
                 }
                 known_landings.retain(|slug, _| watches.iter().any(|watch| watch.slug == *slug));
@@ -1448,6 +1456,10 @@ fn report_queue_changes(
 struct QueueReport {
     last: Option<(String, Instant)>,
     paused: bool,
+    /// When this engine last judged watches, or the previous one did until
+    /// it has: the next engine measures a missed-wake gap from it. Not part
+    /// of the compared body, which would rewrite the report every second.
+    judged_at_ms: Option<i64>,
 }
 
 /// Per repository: a cache root can be shared by repositories identified by
@@ -1471,14 +1483,44 @@ pub fn queue_report_path(config: &wt_config::Config) -> std::path::PathBuf {
 }
 const QUEUE_REPORT_HEARTBEAT: Duration = Duration::from_secs(60);
 
-/// When the last engine for this repository recorded itself, from its queue
-/// report; `None` when there is none or it cannot be read.
-fn last_report_ms(config: &wt_config::Config) -> Option<i64> {
-    let raw = std::fs::read_to_string(queue_report_path(config)).ok()?;
-    serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()?
-        .get("updated_at_ms")?
-        .as_i64()
+/// What the last engine for this repository recorded in its queue report;
+/// nothing when there is none or it cannot be read.
+fn prior_report(config: &wt_config::Config) -> crate::late_watches::Prior {
+    std::fs::read_to_string(queue_report_path(config))
+        .map(|raw| crate::late_watches::Prior::from_report(&raw))
+        .unwrap_or_default()
+}
+
+/// Raise the one notice for timed watches missed in `gap`, once across
+/// every engine judging this repository: each sees the gap, and the durable
+/// claim picks one.
+async fn raise_missed_notice(
+    context: AppContext,
+    missed: Vec<crate::late_watches::Missed>,
+    gap: crate::late_watches::Gap,
+    now: i64,
+) {
+    let claimed = context
+        .database
+        .call(move |store| Ok(store.claim_missed_wake_notice(gap.since_ms, now)?))
+        .await;
+    match claimed {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            // Raised unclaimed: another engine may raise it too, which
+            // beats a gap nobody hears about.
+            tracing::warn!(error = %format!("{error:#}"), "cannot claim the missed wake-ups notice");
+        }
+    }
+    let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
+    let text = crate::late_watches::notice(&missed, gap, clock);
+    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "timed watches came due while nothing judged them");
+    if let Some(Err(error)) =
+        wt_ops::watch_actions::notify_command(&context, "wt · missed wake-ups", &text).await
+    {
+        tracing::warn!(%error, "the missed wake-ups notice did not reach [notify] command");
+    }
 }
 
 impl QueueReport {
@@ -1505,6 +1547,7 @@ impl QueueReport {
         let report = serde_json::json!({
             "pid": std::process::id(),
             "updated_at_ms": now_ms(),
+            "judged_at_ms": self.judged_at_ms,
             "paused": paused,
             "error": error,
             "queued": queued,

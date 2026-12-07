@@ -1285,6 +1285,13 @@ async fn a_real_empty_server_lists_no_panes() {
         ])
         .status();
     if !started.is_ok_and(|status| status.success()) {
+        // CI installs tmux, so there a server that cannot start is a failure.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "tmux could not start a server at {}",
+            socket.display()
+        );
+        eprintln!("skipping a_real_empty_server_lists_no_panes: tmux could not start a server");
         return;
     }
     let listed = client.list_all_panes(&cancel).await;

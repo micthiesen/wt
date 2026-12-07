@@ -804,6 +804,7 @@ impl Config {
             },
             service: ServiceConfig {
                 enabled: service_enabled,
+                configured_enabled: service_raw.enabled,
                 keep_running: service_raw.keep_running,
                 keep_awake,
             },

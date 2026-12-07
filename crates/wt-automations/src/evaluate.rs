@@ -302,6 +302,13 @@ fn evaluate_own_checks(
     fires
 }
 
+/// Whether a paused worktree holds this worktree's watch fires. They are
+/// not consumed and deliver when the pause ends; a global pause holds them
+/// in the engine (`AutomationPassInput::globally_paused`) instead.
+pub fn watch_paused(context: &AutomationEvalContext, slug: &str) -> bool {
+    context.pauses.slugs.contains(slug)
+}
+
 /// One fire per action a met watch still owes. Clearing a gate and telling
 /// the person need nothing from the worktree, so they neither wait for it
 /// nor need its row. Waking the session waits for the gate to be cleared
@@ -313,7 +320,7 @@ fn evaluate_watches(
 ) -> Vec<AutomationFire> {
     let mut fires = Vec::new();
     for watch in &context.watches {
-        if context.pauses.slugs.contains(&watch.slug) {
+        if watch_paused(context, &watch.slug) {
             continue;
         }
         let owes_unblock = watch

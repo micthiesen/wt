@@ -33,6 +33,7 @@ pub fn config_fingerprint(config: &wt_config::Config) -> String {
     // without either having changed what the engine would do.
     let mut config = config.clone();
     config.service.enabled = false;
+    config.service.configured_enabled = false;
     format!("{:x}", Sha256::digest(format!("{config:?}").as_bytes()))
 }
 

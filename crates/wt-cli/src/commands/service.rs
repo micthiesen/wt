@@ -857,29 +857,63 @@ enum ManagedStart {
     Gone,
 }
 
-/// Ask the manager to start the service under the lock install and
-/// uninstall hold, rechecking the unit there: a board must not load a unit
-/// again between uninstall's unload and its removal of the file. Never
-/// waits for that lock; a board asks again a few seconds later.
-async fn start_managed(
+/// What to ask the service manager for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnitAsk {
+    Start,
+    Restart,
+}
+
+/// Whether a caller waits for the unit lock: a board never does (it asks
+/// again a few seconds later), a `wt service` command does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockWait {
+    Never,
+    Wait,
+}
+
+/// Every start or restart through the manager goes through here: under the
+/// lock install and uninstall hold, rechecking the unit there. A start
+/// between uninstall's unload and its removal of the file would leave
+/// launchd running a job whose plist is gone, which nothing then sees.
+async fn ask_managed(
     home: &Path,
     unit: &Unit,
     commands: &impl super::service_unit::Commands,
+    ask: UnitAsk,
+    wait: LockWait,
 ) -> Result<ManagedStart> {
-    let Some(_lock) = FileLock::try_acquire(
-        &home.join(".cache/wt"),
-        UNITS_LOCK,
-        "start the wt service unit",
-    )
-    .await?
-    else {
+    let dir = home.join(".cache/wt");
+    let purpose = match ask {
+        UnitAsk::Start => "start the wt service unit",
+        UnitAsk::Restart => "restart the wt service unit",
+    };
+    let lock = match wait {
+        LockWait::Never => FileLock::try_acquire(&dir, UNITS_LOCK, purpose).await?,
+        LockWait::Wait => {
+            Some(FileLock::acquire(&dir, UNITS_LOCK, purpose, &CancellationToken::new()).await?)
+        }
+    };
+    let Some(_lock) = lock else {
         return Ok(ManagedStart::Busy);
     };
     if !unit.installed() {
         return Ok(ManagedStart::Gone);
     }
-    unit.start(commands).await?;
+    match ask {
+        UnitAsk::Start => unit.start(commands).await?,
+        UnitAsk::Restart => unit.restart(commands).await?,
+    }
     Ok(ManagedStart::Asked)
+}
+
+/// A board's start through the manager: never waits for the unit lock.
+async fn start_managed(
+    home: &Path,
+    unit: &Unit,
+    commands: &impl super::service_unit::Commands,
+) -> Result<ManagedStart> {
+    ask_managed(home, unit, commands, UnitAsk::Start, LockWait::Never).await
 }
 
 /// How often a starting board asks the manager to start the service while
@@ -1045,7 +1079,28 @@ pub(crate) async fn start_board(
                             && target == Target::Development);
                     if !in_place || restart_in_place(&paths, reason.describe()).await?.is_none() {
                         match &managed {
-                            Some(unit) => unit.restart(&processes).await?,
+                            Some(unit) => match ask_managed(
+                                &options.home,
+                                unit,
+                                &processes,
+                                UnitAsk::Restart,
+                                LockWait::Never,
+                            )
+                            .await?
+                            {
+                                ManagedStart::Asked => {}
+                                // An install or uninstall is under way: this
+                                // restart has not happened, so it does not
+                                // count, and the next pass sees what it left.
+                                ManagedStart::Busy => {
+                                    restarts -= 1;
+                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                    continue;
+                                }
+                                // Uninstalled meanwhile, which stopped it:
+                                // start it as without one.
+                                ManagedStart::Gone => managed = None,
+                            },
                             None => stop_with(&paths, Control::Shutdown).await?,
                         }
                     }
@@ -1706,19 +1761,29 @@ pub(crate) async fn command(
                 let before = running_status(options, config)
                     .await
                     .map(|status| status.started_at_ms);
-                unit.restart(&Processes::new()).await?;
-                let status = wait_answer(&paths, Some(&unit), |status| {
-                    Some(status.started_at_ms) != before
-                })
+                let asked = ask_managed(
+                    &options.home,
+                    &unit,
+                    &Processes::new(),
+                    UnitAsk::Restart,
+                    LockWait::Wait,
+                )
                 .await?;
-                println!(
-                    "wt service restarted by {}: pid {}, wt {} ({})",
-                    unit.manager_name(),
-                    status.pid,
-                    status.version,
-                    status.build
-                );
-                return Ok(0);
+                // Gone: uninstalled while this waited; restart it as without one.
+                if asked != ManagedStart::Gone {
+                    let status = wait_answer(&paths, Some(&unit), |status| {
+                        Some(status.started_at_ms) != before
+                    })
+                    .await?;
+                    println!(
+                        "wt service restarted by {}: pid {}, wt {} ({})",
+                        unit.manager_name(),
+                        status.pid,
+                        status.version,
+                        status.build
+                    );
+                    return Ok(0);
+                }
             }
             // Stop, then start from this shell: the new service takes this
             // shell's environment, which an in-place restart would not.
@@ -1925,8 +1990,18 @@ async fn start_and_wait(
     if lock_held_settled(paths).await {
         bail!("{}", unanswering_holder(paths));
     }
-    if let Some(unit) = installed_unit(options, config) {
-        unit.start(&Processes::new()).await?;
+    if let Some(unit) = installed_unit(options, config)
+        // Gone: uninstalled while this waited; spawn it as without one.
+        && ask_managed(
+            &options.home,
+            &unit,
+            &Processes::new(),
+            UnitAsk::Start,
+            LockWait::Wait,
+        )
+        .await?
+            != ManagedStart::Gone
+    {
         let status = wait_answer(paths, Some(&unit), |_| true).await?;
         println!(
             "wt service started by {}: pid {}, wt {} ({})",
@@ -2031,10 +2106,12 @@ fn require_owned(unit: &Unit, ownership: Ownership) -> Result<()> {
 
 /// A login service while boards run their own engine would be a second
 /// engine beside each of them: automations, wakes and merge retries twice.
-fn require_enabled(enabled: bool) -> Result<()> {
-    if !enabled {
+/// The configured value decides, not `WT_SERVICE`: the variable sets one
+/// run, and boards run without it keep their own engine.
+fn require_enabled(service: &wt_config::ServiceConfig) -> Result<()> {
+    if !service.configured_enabled {
         bail!(
-            "the wt service is not enabled for this repository, so boards run the engine in their own process and a service started at login would run a second one beside them. Set [service] enabled = true in the configuration first (WT_SERVICE=on decides for one run only), then run wt service install"
+            "the wt service is disabled for this repository ([service] enabled = false), so boards run the engine in their own process and a service started at login would run a second one beside them. Remove that setting or set it to true first, then run wt service install"
         );
     }
     Ok(())
@@ -2050,7 +2127,7 @@ async fn install(
     let Some(unit) = unit_for(options, config) else {
         bail!("wt service install supports launchd (macOS) and systemd (Linux) only");
     };
-    require_enabled(config.service.enabled)?;
+    require_enabled(&config.service)?;
     // The unit outlives this executable: only the install's stable
     // launcher follows updates, and a development binary would be run at
     // every login whatever it has become.
@@ -2255,11 +2332,25 @@ mod tests {
         assert_eq!(install_root_of(&root_path.join("target/debug/wt")), None);
     }
 
+    /// `WT_SERVICE=on` resolves `enabled` for one run; the configured
+    /// value still refuses, and the refusal offers no way around it.
     #[test]
     fn install_refuses_while_the_service_is_disabled() {
-        let error = require_enabled(false).unwrap_err().to_string();
-        assert!(error.contains("[service] enabled = true"), "{error}");
-        assert!(require_enabled(true).is_ok());
+        let service = |enabled, configured_enabled| wt_config::ServiceConfig {
+            enabled,
+            configured_enabled,
+            keep_running: true,
+            keep_awake: None,
+        };
+        let error = require_enabled(&service(false, false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[service] enabled = false"), "{error}");
+        assert!(!error.contains("WT_SERVICE"), "{error}");
+        assert!(require_enabled(&service(true, false)).is_err());
+        assert!(require_enabled(&service(true, true)).is_ok());
+        // WT_SERVICE=off for one run does not refuse a configured service.
+        assert!(require_enabled(&service(false, true)).is_ok());
     }
 
     /// A board asks the manager only under the unit lock, after checking the
@@ -2308,6 +2399,103 @@ mod tests {
             ManagedStart::Busy
         );
         drop(held);
+    }
+
+    /// A restart, and a `wt service` start, go through the same unit lock
+    /// as install and uninstall: a board's never runs under a held lock, a
+    /// command's waits for it and then finds the unit gone if uninstall
+    /// removed it meanwhile.
+    #[tokio::test]
+    async fn restarts_and_command_starts_take_the_unit_lock() {
+        #[derive(Default)]
+        struct Recorded(std::sync::Mutex<Vec<String>>);
+        impl super::super::service_unit::Commands for Recorded {
+            async fn run(
+                &self,
+                program: &'static str,
+                args: Vec<String>,
+            ) -> Result<super::super::service_unit::Output> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{program} {}", args.join(" ")));
+                Ok(super::super::service_unit::Output {
+                    ok: true,
+                    ..Default::default()
+                })
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let unit = Unit {
+            kind: ServiceManager::Systemd,
+            name: "wt-host-x.service".into(),
+            path: home.path().join("wt-host-x.service"),
+            launcher: PathBuf::from("/x/bin/wt"),
+            main_clone: PathBuf::from("/x/repo"),
+            environment: BTreeMap::new(),
+            log: PathBuf::from("/x/service.log"),
+            uid: 501,
+        };
+        std::fs::write(&unit.path, "unit").unwrap();
+        let commands = Recorded::default();
+        let held = FileLock::try_acquire(&home.path().join(".cache/wt"), UNITS_LOCK, "uninstall")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ask_managed(
+                home.path(),
+                &unit,
+                &commands,
+                UnitAsk::Restart,
+                LockWait::Never
+            )
+            .await
+            .unwrap(),
+            ManagedStart::Busy
+        );
+        assert!(commands.0.lock().unwrap().is_empty());
+        // Uninstall removes the file and releases the lock while a command
+        // waits for it.
+        let path = unit.path.clone();
+        let uninstall = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::remove_file(path).unwrap();
+            drop(held);
+        });
+        for ask in [UnitAsk::Restart, UnitAsk::Start] {
+            assert_eq!(
+                ask_managed(home.path(), &unit, &commands, ask, LockWait::Wait)
+                    .await
+                    .unwrap(),
+                ManagedStart::Gone
+            );
+        }
+        uninstall.await.unwrap();
+        assert!(commands.0.lock().unwrap().is_empty());
+        std::fs::write(&unit.path, "unit").unwrap();
+        assert_eq!(
+            ask_managed(
+                home.path(),
+                &unit,
+                &commands,
+                UnitAsk::Restart,
+                LockWait::Wait
+            )
+            .await
+            .unwrap(),
+            ManagedStart::Asked
+        );
+        assert!(
+            commands
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.contains("restart")),
+            "{:?}",
+            commands.0.lock().unwrap()
+        );
     }
 
     /// A state file from a build that wrote fewer fields still reads.

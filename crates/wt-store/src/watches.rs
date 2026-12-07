@@ -23,6 +23,8 @@ const KEY: &str = "watches";
 const ID_ALPHABET: &[u8; 32] = b"abcdefghjkmnopqrstuvwxyz23456789";
 const ID_LENGTH: usize = 6;
 const CLEARED_GATE: &str = "clearedGate";
+/// When the last notice of timed watches missed in a gap was raised.
+const MISSED_WAKE_NOTICE: &str = "missedWakeNoticeAt";
 
 /// The gate text a watch has already cleared, for the wake that follows.
 pub fn cleared_gate(watch: &Watch) -> Option<&str> {
@@ -399,6 +401,28 @@ impl Store {
             crate::mutations::clear_gate(state, log, &watch.slug)?;
             log.best_effort(|log| record(log, &watch, WatchChange::ClearedGate, None, None));
             Ok((UnblockDelivery::Cleared, true))
+        })
+    }
+
+    /// Claim the one notice of timed watches missed in a gap that began at
+    /// `since_ms`. Every engine judging this repository's watches (the
+    /// service, in-process boards) sees the same gap within seconds of the
+    /// others; the first to claim it raises the notice. False when a notice
+    /// was raised after the gap began, which covers this gap too.
+    pub fn claim_missed_wake_notice(
+        &mut self,
+        since_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        self.mutate_wt_state(|state| {
+            let raised = state.get(MISSED_WAKE_NOTICE).and_then(Value::as_i64);
+            if raised.is_some_and(|at| at >= since_ms) {
+                return Ok((false, false));
+            }
+            if let Some(state) = state.as_object_mut() {
+                state.insert(MISSED_WAKE_NOTICE.to_owned(), Value::from(now_ms));
+            }
+            Ok((true, true))
         })
     }
 

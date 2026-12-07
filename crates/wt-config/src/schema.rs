@@ -697,6 +697,10 @@ pub struct ServiceConfig {
     /// Boards connect to this repository's wt service, starting it when
     /// none runs, instead of running the engine in their own process.
     pub enabled: bool,
+    /// `[service] enabled` as configured, before `WT_SERVICE`: what every
+    /// board run without the variable does, which a login service must
+    /// agree with.
+    pub configured_enabled: bool,
     /// The service stays up after its last board leaves, so watches and
     /// automations keep running; off, it exits once idle.
     pub keep_running: bool,

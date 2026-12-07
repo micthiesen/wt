@@ -595,7 +595,10 @@ pub fn has_orphans(
         })
 }
 
-fn owned(watch: &Watch, live: &BTreeMap<String, Option<String>>) -> bool {
+/// Whether a watch's actions go to its owner: the worktree it was set on is
+/// live, or it outlived that worktree by design. One that is not is dropped
+/// or rewritten by `Store::drop_orphans`, never delivered as it stands.
+pub fn owned(watch: &Watch, live: &BTreeMap<String, Option<String>>) -> bool {
     watch.owner_gone
         || live
             .get(&watch.slug)

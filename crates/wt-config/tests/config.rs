@@ -717,11 +717,15 @@ fn service_section_defaults_and_the_environment_override() {
             .enabled
     );
     let on = options(root.path(), &home, &[("WT_SERVICE", "on")]);
+    let overridden = Config::from_raw(toml_value(&base), &on).unwrap().service;
+    assert!(overridden.enabled);
+    // What boards run without the variable do: wt service install reads it.
+    assert!(!overridden.configured_enabled);
     assert!(
-        Config::from_raw(toml_value(&base), &on)
+        Config::from_raw(toml_value(&text), &off)
             .unwrap()
             .service
-            .enabled
+            .configured_enabled
     );
     let odd = options(root.path(), &home, &[("WT_SERVICE", "yes")]);
     let config = Config::from_raw(toml_value(&text), &odd).unwrap();
