@@ -266,6 +266,20 @@ const OPS_NONE: &str = "OPS: none";
 /// What `ready` says on a branch with no commits or changes of its own.
 const NOTHING_TO_MERGE: &str = "this branch has nothing to merge (no commits or changes of its own). If the task's deliverable is not a PR (a plan, an investigation, an ops run), end it with wt status verified -m \"<evidence>\": the board then shows it under Landed as done and cleanup removes it.";
 
+/// Whether `ready` hands over a branch with no commits or changes of its
+/// own, which would wait for a merge that never comes.
+async fn nothing_to_merge(
+    ctx: &AppContext,
+    state: &Value,
+    record: &WorktreeRecord,
+    work_state: WorkState,
+    merged: Option<&Merged>,
+) -> bool {
+    work_state == WorkState::Ready
+        && merged.is_none()
+        && landing::own_work(ctx, state, record).await == Some(false)
+}
+
 fn ops_lines_refusal(supplied: &str) -> Option<String> {
     let line = OPS_PHASE_LINES
         .iter()
@@ -1004,11 +1018,8 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                     .await
                     .map(Merged::Pr)
             };
-            // `ready` hands a branch over to be merged. With nothing of its
-            // own to merge, the row would wait for a merge that never comes.
-            let nothing_to_merge = work_state == WorkState::Ready
-                && merged.is_none()
-                && landing::own_work(ctx, &state, &record).await == Some(false);
+            let nothing_to_merge =
+                nothing_to_merge(ctx, &state, &record, work_state, merged.as_ref()).await;
             if nothing_to_merge {
                 println!("{NOTHING_TO_MERGE}");
             }
@@ -2171,6 +2182,44 @@ mod tests {
                 .to_string()
                 .contains("cancelled")
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// `ready` points at `verified` only on a branch with nothing of its
+    /// own: a commit or an uncommitted change is work to merge.
+    #[tokio::test]
+    async fn ready_says_nothing_to_merge_only_without_work_of_its_own() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let record = Inventory::read(ctx)
+            .await
+            .unwrap()
+            .resolve(Some("one"))
+            .unwrap()
+            .clone();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&ctx.cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        // Work is counted from origin's trunk, as a fetched clone has it.
+        git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        let state = read_state(&ctx.database).await.unwrap();
+        let says = |work_state| nothing_to_merge(ctx, &state, &record, work_state, None);
+        assert!(says(WorkState::Ready).await);
+        assert!(!says(WorkState::Working).await);
+        let merged = Merged::Branch(record.target.branch.clone());
+        assert!(!nothing_to_merge(ctx, &state, &record, WorkState::Ready, Some(&merged)).await);
+
+        std::fs::write(ctx.cwd.join("tracked.txt"), "edited\n").unwrap();
+        assert!(!says(WorkState::Ready).await, "an uncommitted change");
+        git(&["commit", "-qam", "mine"]);
+        assert!(!says(WorkState::Ready).await, "a commit of its own");
         fixture.close().await.unwrap();
     }
 
