@@ -683,7 +683,10 @@ impl TmuxClient {
                 cancellation,
             )
             .await?;
-        if !result.status.success() && tmux_server_definitely_absent(&result.stderr_text()) {
+        if !result.status.success()
+            && (tmux_server_definitely_absent(&result.stderr_text())
+                || server_without_sessions(&result, self.list_sessions(cancellation)).await?)
+        {
             return Ok(Vec::new());
         }
         checked("list-panes", result).and_then(|output| parse_panes(&output.stdout_text()))
@@ -1679,6 +1682,21 @@ fn show_option_args(scope: &OptionScope, option: &str, value_only: bool) -> Vec<
     }
     args.push(option.into());
     args
+}
+
+/// `list-panes -a` on a server that has no sessions (wt keeps its server
+/// with `exit-empty off`) fails `no current target` instead of listing
+/// nothing, which made every session lookup, and so every wake, fail until a
+/// session was started by hand. Only an empty session inventory says the
+/// failure means no panes.
+async fn server_without_sessions(
+    result: &ProcessOutput,
+    inventory: impl std::future::Future<Output = Result<Vec<SessionInfo>, TmuxError>>,
+) -> Result<bool, TmuxError> {
+    if result.status.code() == Some(1) && result.stderr_text().trim() == "no current target" {
+        return Ok(inventory.await?.is_empty());
+    }
+    Ok(false)
 }
 
 fn tmux_session_absent(stderr: &str) -> bool {

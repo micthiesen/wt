@@ -1225,6 +1225,78 @@ fn probe_output(code: i32, stderr: &str) -> wt_platform::process::ProcessOutput 
 }
 
 #[tokio::test]
+async fn listing_panes_on_a_server_with_no_sessions_is_an_empty_list() {
+    let session = || crate::SessionInfo {
+        name: "one".into(),
+        id: "$1".into(),
+        created_at: 0,
+        attached_clients: 0,
+        window_count: 1,
+        harness_session_id: None,
+    };
+    assert!(
+        crate::server_without_sessions(&probe_output(1, "no current target\n"), async {
+            Ok(vec![])
+        })
+        .await
+        .unwrap()
+    );
+    assert!(
+        !crate::server_without_sessions(&probe_output(1, "no current target"), async {
+            Ok(vec![session()])
+        })
+        .await
+        .unwrap()
+    );
+    assert!(
+        !crate::server_without_sessions(&probe_output(1, "Permission denied"), async {
+            panic!("other failures must not request inventory")
+        })
+        .await
+        .unwrap()
+    );
+}
+
+/// Against a real server kept with no sessions.
+#[tokio::test]
+async fn a_real_empty_server_lists_no_panes() {
+    let dir = tempfile::Builder::new()
+        .prefix("wt-tx-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let server = crate::TmuxServer::at(dir.path().join("s"))
+        .with_cwd(dir.path())
+        .with_config_file("/dev/null");
+    let client = crate::TmuxClient::new(wt_platform::process::ProcessRunner::default(), server);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let socket = dir.path().join("s");
+    let started = std::process::Command::new("tmux")
+        .arg("-S")
+        .arg(&socket)
+        .args([
+            "-f",
+            "/dev/null",
+            "start-server",
+            ";",
+            "set",
+            "-g",
+            "exit-empty",
+            "off",
+        ])
+        .status();
+    if !started.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let listed = client.list_all_panes(&cancel).await;
+    let _ = std::process::Command::new("tmux")
+        .arg("-S")
+        .arg(&socket)
+        .arg("kill-server")
+        .status();
+    assert_eq!(listed.unwrap(), []);
+}
+
+#[tokio::test]
 async fn missing_current_target_requires_inventory_and_keeps_exact_identity() {
     for (target, names, expected) in [
         ("=gone", vec![], false),
