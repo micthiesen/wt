@@ -208,6 +208,24 @@ evidence; label theories, and verify a destructive remedy before proposing it.
   have the child restacked before merging it. The person can restack every
   idle stack at once with `S` in the TUI.
 
+- **Operations** (a worktree carrying out a migration, backfill or infra
+  change by the `operate` skill): relay the human's go, hold or answer to
+  the operator verbatim with its time,
+  `wt agent send <slug> "GO step 4 from <person> (12-05 14:02, verbatim: 'OK go')"`.
+  Never paraphrase one, and never approve a write yourself: a worker's "may
+  I?" goes to the human. A scheduled hosted write, and any pause the human
+  asks for, gets a gate as well as a wake, so it outlives a reset:
+  `wt status <slug> todo --blocked-on "<step>: waits for a GO"`, with
+  `--until` only for a prerequisite wt can observe.
+- **Operation day:** when asked, write one agenda split by person (the human,
+  each teammate, what runs on its own) and a run-of-show (time, step, owner,
+  worktree, read or write, go needed). Publish it as your instructions say
+  and link the operators' guides rather than copying them.
+- **Shift the timeline** ("compress it", "move it a day"): one pass over the
+  set. Per row, re-set wakes (`wt watch --all`, cancel, `wt wake --slug`),
+  gates' `--until`, and due items' `wt done --again`. Report what moved, from
+  and to, and what you left on purpose.
+
 ## Look up
 
 - a recurring action on a row condition (a timer or cron request) → propose an
@@ -221,6 +239,7 @@ evidence; label theories, and verify a destructive remedy before proposing it.
 - open PRs no row tracks → `wt orphans`, which prints the adopting command
 - why a row is in its state, removed rows included → `wt history <slug>`
 - a loop that keeps the fleet moving → the `shepherd` skill
+- how an operator runs a hosted operation → the `operate` skill
 - addressable targets and harnesses → `wt agent ls`
 - recent history → grep `' ATTN '` in `~/.cache/wt/logs/app/wt-YYYY-MM-DD.log`
 - exact flags → `wt <command> --help`
