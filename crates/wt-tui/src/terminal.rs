@@ -23,7 +23,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio_util::sync::CancellationToken;
 use wt_runtime::SourceHandle;
 
-use crate::{Board, Model, TerminalHandoff, UiActions, model::InputResult, render::render};
+use crate::{Board, Model, UiActions, model::InputResult, render::render};
 
 /// Room for a whole frame's escape sequences; a full repaint of a large
 /// terminal is a few tens of kilobytes.
@@ -206,8 +206,21 @@ pub async fn run(
     source: SourceHandle<Board>,
     actions: UiActions,
     cancel: CancellationToken,
+    runner: &dyn SessionRunner,
 ) -> io::Result<()> {
-    run_inner(source, actions, cancel, None).await
+    run_inner(source, actions, cancel, runner, None).await
+}
+
+/// Runs a session's command on this terminal while the board is suspended.
+/// The composition supplies it, so this crate starts no process itself.
+pub trait SessionRunner {
+    /// Run `command` with the terminal's stdin and stdout until it exits.
+    /// `Err` says why it could not start. Dropping the future must stop the
+    /// command: the terminal drops it only when it is itself stopping.
+    fn run(
+        &self,
+        command: crate::HandoffCommand,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::HandoffExit, String>>>>;
 }
 
 /// Run the TUI and query OSC 10/11 colors while wt owns the raw terminal.
@@ -217,6 +230,7 @@ pub async fn run_with_palette_probe<'a, F, Fut>(
     source: SourceHandle<Board>,
     actions: UiActions,
     cancel: CancellationToken,
+    runner: &dyn SessionRunner,
     on_palette: F,
 ) -> io::Result<()>
 where
@@ -224,7 +238,7 @@ where
     Fut: Future<Output = ()> + 'a,
 {
     let callback: PaletteCallback<'a> = Box::new(move |colors| Box::pin(on_palette(colors)));
-    run_inner(source, actions, cancel, Some(callback)).await
+    run_inner(source, actions, cancel, runner, Some(callback)).await
 }
 
 type PaletteCallback<'a> =
@@ -285,6 +299,7 @@ async fn run_inner<'a>(
     source: SourceHandle<Board>,
     mut actions: UiActions,
     cancel: CancellationToken,
+    runner: &dyn SessionRunner,
     on_palette: Option<PaletteCallback<'a>>,
 ) -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
@@ -329,6 +344,7 @@ async fn run_inner<'a>(
         requests: &actions.requests,
         background: &actions.background,
         views: &actions.views,
+        events: &actions.events,
     };
     let mut wave_at: Option<tokio::time::Instant> = None;
     let mut screen: Option<ratatui::buffer::Buffer> = None;
@@ -523,17 +539,14 @@ async fn run_inner<'a>(
                         // the return publishes the selection again.
                         outbox.views.send_if_modified(|views| views.selected.take().is_some());
                         drop(events);
-                        let suspended = suspend_for_handoff(
+                        let suspended = hand_off(
                             ticket,
                             &mut guard,
                             &cancel,
                             &mut actions.replies,
-                            |reply| {
-                                // No key can ask for a session while one holds
-                                // the terminal. Dropping a ticket releases
-                                // its controller.
-                                drop(apply_reply(&mut model, reply, outbox, &source, &mut log_refresh));
-                            },
+                            outbox.events,
+                            runner,
+                            |reply| apply_reply(&mut model, reply, outbox, &source, &mut log_refresh),
                         )
                         .await?;
                         model.restart_confirm_settle();
@@ -723,6 +736,7 @@ struct Outbox<'a> {
     requests: &'a tokio::sync::mpsc::Sender<crate::UiRequest>,
     background: &'a tokio::sync::mpsc::Sender<crate::UiRequest>,
     views: &'a tokio::sync::watch::Sender<crate::ViewState>,
+    events: &'a tokio::sync::mpsc::UnboundedSender<crate::UiEvent>,
 }
 
 /// The refresh of an open Log overlay: at most one request in flight, the
@@ -813,19 +827,23 @@ fn publish_view(outbox: Outbox<'_>, action: &crate::UiAction) -> bool {
     view
 }
 
-/// Apply a host reply and send what it queued. Returns the session the
-/// terminal should be handed to, if the reply carries one.
+/// Apply a host reply and send what it queued. Returns the operation and
+/// command the terminal should be handed to, if the reply carries one.
 fn apply_reply(
     model: &mut Model,
     reply: crate::UiReply,
     outbox: Outbox<'_>,
     source: &SourceHandle<Board>,
     log_refresh: &mut LogRefresh,
-) -> Option<TerminalHandoff> {
+) -> Option<(u64, crate::HandoffCommand)> {
     log_refresh.answered(&reply);
     let history_was_open = model.history.active;
     let perf_was_open = model.show_perf;
     let handoff = model.reply(reply);
+    for event in std::mem::take(&mut model.events) {
+        // A controller that is gone waits on nothing.
+        let _ = outbox.events.send(event);
+    }
     send_background(model, outbox);
     std::mem::take(&mut model.reread).send(source);
     send_follow_up(model, outbox);
@@ -845,50 +863,123 @@ fn apply_reply(
     handoff
 }
 
-async fn suspend_for_handoff(
-    ticket: TerminalHandoff,
+async fn hand_off(
+    first: (u64, crate::HandoffCommand),
     guard: &mut TerminalGuard,
     cancel: &CancellationToken,
     replies: &mut tokio::sync::mpsc::Receiver<crate::UiReply>,
-    on_reply: impl FnMut(crate::UiReply),
+    events: &tokio::sync::mpsc::UnboundedSender<crate::UiEvent>,
+    runner: &dyn SessionRunner,
+    on_reply: impl FnMut(crate::UiReply) -> Option<(u64, crate::HandoffCommand)>,
 ) -> io::Result<HandoffResult> {
     guard.suspend()?;
-    if ticket.ready.send(()).is_err() {
-        guard.resume()?;
-        return Ok(HandoffResult::Resumed(Err(
-            "session handoff could not start".into(),
-        )));
-    }
-    let result = wait_for_handoff(ticket.resumed, cancel, replies, on_reply).await;
-    // Even cancellation restores the screen before the UI loop exits. Dropping
-    // the receiver above tells the controller to terminate and reap its child.
+    let result = run_handoff(first, cancel, replies, events, runner, on_reply).await;
+    // Even cancellation restores the screen before the UI loop exits.
     guard.resume()?;
     Ok(result)
 }
 
-/// Wait for the session to give the terminal back. Host replies are still
-/// applied, undrawn: a creation does not start its checkout until the model
-/// acknowledges it, and the user may stay in the session for hours.
-async fn wait_for_handoff(
-    resumed: tokio::sync::oneshot::Receiver<Result<(), String>>,
+/// What woke the suspended terminal.
+enum HandoffWake {
+    Cancelled,
+    Exited(Result<crate::HandoffExit, String>),
+    Reply(Option<Box<crate::UiReply>>),
+}
+
+/// Run the operation's commands until the controller ends the handoff.
+/// Between commands (an F10/F11/F12 switch) the board stays suspended. Host
+/// replies are still applied, undrawn: a creation does not start its
+/// checkout until the model acknowledges it, and the user may stay in the
+/// session for hours. Once a command runs, only this terminal stops it: a
+/// controller that stops waiting leaves it running, and the board resumes
+/// when it exits.
+async fn run_handoff(
+    (operation_id, command): (u64, crate::HandoffCommand),
     cancel: &CancellationToken,
     replies: &mut tokio::sync::mpsc::Receiver<crate::UiReply>,
-    mut on_reply: impl FnMut(crate::UiReply),
+    events: &tokio::sync::mpsc::UnboundedSender<crate::UiEvent>,
+    runner: &dyn SessionRunner,
+    mut on_reply: impl FnMut(crate::UiReply) -> Option<(u64, crate::HandoffCommand)>,
 ) -> HandoffResult {
-    tokio::pin!(resumed);
+    // Nobody would hear how the command ended, or end the handoff.
+    if events.is_closed() {
+        return HandoffResult::Resumed(Err("session handoff could not start".into()));
+    }
+    let decline = |operation_id| {
+        let _ = events.send(crate::UiEvent {
+            operation_id,
+            kind: crate::UiEventKind::HandoffDeclined,
+        });
+    };
+    let mut session = Some(runner.run(command));
+    let mut ended: Option<Result<(), String>> = None;
     let mut controller_open = true;
     loop {
-        tokio::select! {
+        if session.is_none() {
+            if let Some(ended) = ended.take() {
+                return HandoffResult::Resumed(ended);
+            }
+            if !controller_open {
+                return HandoffResult::Resumed(
+                    Err("session handoff ended without a result".into()),
+                );
+            }
+        }
+        let wake = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return HandoffResult::Cancelled,
-            result = &mut resumed => return HandoffResult::Resumed(
-                result.unwrap_or_else(|_| Err("session handoff ended without a result".into()))
-            ),
-            reply = replies.recv(), if controller_open => match reply {
-                Some(reply) => on_reply(reply),
-                // The UI loop reports a stopped controller once it resumes.
-                None => controller_open = false,
-            },
+            // Dropping the running command stops it: quitting wt ends the
+            // session client it started.
+            _ = cancel.cancelled() => HandoffWake::Cancelled,
+            outcome = async {
+                match session.as_mut() {
+                    Some(session) => session.await,
+                    None => std::future::pending().await,
+                }
+            }, if session.is_some() => HandoffWake::Exited(outcome),
+            reply = replies.recv(), if controller_open => HandoffWake::Reply(reply.map(Box::new)),
+        };
+        match wake {
+            HandoffWake::Cancelled => return HandoffResult::Cancelled,
+            HandoffWake::Exited(outcome) => {
+                session = None;
+                let kind = match outcome {
+                    Ok(exit) => crate::UiEventKind::HandoffExited(exit),
+                    Err(message) => crate::UiEventKind::HandoffNotStarted { message },
+                };
+                let _ = events.send(crate::UiEvent { operation_id, kind });
+            }
+            // The UI loop reports a stopped controller once it resumes.
+            HandoffWake::Reply(None) => controller_open = false,
+            HandoffWake::Reply(Some(mut reply))
+                if reply.operation_id == Some(operation_id) && reply.handoff.is_some() =>
+            {
+                match reply.handoff.take() {
+                    Some(crate::HandoffStep::Run(next)) if session.is_none() && ended.is_none() => {
+                        session = Some(runner.run(next));
+                    }
+                    Some(crate::HandoffStep::Run(_)) => decline(operation_id),
+                    Some(crate::HandoffStep::End { error }) => {
+                        ended = Some(error.map_or(Ok(()), Err));
+                    }
+                    None => {}
+                }
+            }
+            HandoffWake::Reply(Some(reply)) => {
+                let reply = *reply;
+                // The request's own answer: the controller stopped waiting
+                // (cancelled, shut down) without ending the handoff.
+                let finishes = reply.operation_id == Some(operation_id)
+                    && reply.progress.is_none()
+                    && reply.creation_prepared.is_none()
+                    && reply.creation_placement.is_none();
+                // No key can ask for a session while one holds the terminal.
+                if let Some((other, _)) = on_reply(reply) {
+                    decline(other);
+                }
+                if finishes {
+                    ended.get_or_insert(Ok(()));
+                }
+            }
         }
     }
 }
@@ -1096,12 +1187,109 @@ mod input_batch_tests {
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use tokio::sync::{mpsc, oneshot};
+
+    type Ending = oneshot::Sender<Result<crate::HandoffExit, String>>;
+
+    /// A runner whose commands end when the test says so. Each run records
+    /// its program and hands the test the sender that ends it.
+    #[derive(Clone, Default)]
+    struct FakeRunner {
+        started: Rc<RefCell<Vec<(String, Ending)>>>,
+        /// Set when a running command's future is dropped before it ended.
+        stopped: Rc<RefCell<usize>>,
+    }
+
+    impl FakeRunner {
+        fn finish(&self, index: usize, outcome: Result<crate::HandoffExit, String>) {
+            let (_, end) = self.started.borrow_mut().remove(index);
+            end.send(outcome).unwrap();
+        }
+
+        fn programs(&self) -> Vec<String> {
+            self.started
+                .borrow()
+                .iter()
+                .map(|(program, _)| program.clone())
+                .collect()
+        }
+    }
+
+    struct StopOnDrop {
+        stopped: Rc<RefCell<usize>>,
+        armed: bool,
+    }
+
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            if self.armed {
+                *self.stopped.borrow_mut() += 1;
+            }
+        }
+    }
+
+    impl SessionRunner for FakeRunner {
+        fn run(
+            &self,
+            command: crate::HandoffCommand,
+        ) -> Pin<Box<dyn Future<Output = Result<crate::HandoffExit, String>>>> {
+            let (end, ended) = oneshot::channel();
+            self.started
+                .borrow_mut()
+                .push((command.program.to_string_lossy().into_owned(), end));
+            let stop = StopOnDrop {
+                stopped: self.stopped.clone(),
+                armed: true,
+            };
+            Box::pin(async move {
+                let mut stop = stop;
+                let outcome = ended.await.unwrap_or_else(|_| Err("dropped".into()));
+                stop.armed = false;
+                outcome
+            })
+        }
+    }
+
+    fn command(program: &str) -> crate::HandoffCommand {
+        crate::HandoffCommand {
+            program: program.into(),
+            args: Vec::new(),
+            cwd: std::env::temp_dir(),
+        }
+    }
+
+    fn exit(code: i32) -> crate::HandoffExit {
+        crate::HandoffExit {
+            code: Some(code),
+            status: format!("exit status: {code}"),
+            stderr: String::new(),
+            term: Some("xterm-256color".into()),
+        }
+    }
+
+    fn step(id: u64, step: crate::HandoffStep) -> crate::UiReply {
+        crate::UiReply {
+            operation_id: Some(id),
+            handoff: Some(step),
+            ..Default::default()
+        }
+    }
+
+    /// Let the handoff loop take everything already sent.
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
 
     #[tokio::test]
     async fn a_creation_is_acknowledged_while_a_session_holds_the_terminal() {
-        let (host, mut replies) = tokio::sync::mpsc::channel(16);
-        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let (host, mut replies) = mpsc::channel(16);
+        let (events, mut heard) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
         let mut model = Model::default();
         model.begin_action(
             7,
@@ -1110,34 +1298,265 @@ mod handoff_tests {
                 input: "new".into(),
             },
         );
-        // The host resolved the name after the user entered another session
-        // and now waits for the model before it creates the checkout.
-        let (ready, acknowledged) = tokio::sync::oneshot::channel();
-        host.send(crate::UiReply {
-            operation_id: Some(7),
-            creation_prepared: Some(crate::CreationPrepared {
-                key: "new".into(),
-                already_exists: false,
-                ready,
-            }),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+        let handoff = run_handoff(
+            (3, command("tmux")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |reply| {
+                let handoff = model.reply(reply);
+                for event in std::mem::take(&mut model.events) {
+                    events.send(event).unwrap();
+                }
+                handoff
+            },
+        );
         let session = async {
-            tokio::time::timeout(Duration::from_secs(2), acknowledged)
+            // The host resolved the name after the user entered another
+            // session and now waits for the model before it creates the
+            // checkout.
+            host.send(crate::UiReply {
+                operation_id: Some(7),
+                creation_prepared: Some(crate::CreationPrepared {
+                    key: "new".into(),
+                    already_exists: false,
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let event = tokio::time::timeout(Duration::from_secs(2), heard.recv())
                 .await
                 .expect("the creation waited for the session to end")
                 .unwrap();
-            resume.send(Ok(())).unwrap();
+            assert_eq!(
+                event,
+                crate::UiEvent {
+                    operation_id: 7,
+                    kind: crate::UiEventKind::CreationBound,
+                }
+            );
+            runner.finish(0, Ok(exit(0)));
+            settle().await;
+            assert_eq!(
+                heard.try_recv().unwrap(),
+                crate::UiEvent {
+                    operation_id: 3,
+                    kind: crate::UiEventKind::HandoffExited(exit(0)),
+                }
+            );
+            host.send(step(3, crate::HandoffStep::End { error: None }))
+                .await
+                .unwrap();
         };
-        let (result, ()) = tokio::join!(
-            wait_for_handoff(resumed, &cancel, &mut replies, |reply| {
-                drop(model.reply(reply));
-            }),
-            session
-        );
+        let (result, ()) = tokio::join!(handoff, session);
         assert!(matches!(result, HandoffResult::Resumed(Ok(()))));
+    }
+
+    /// F10/F11/F12 inside a session: the controller answers the private
+    /// exit code with the next command, and the board stays suspended
+    /// until it ends the handoff.
+    #[tokio::test]
+    async fn navigation_runs_the_next_command_without_resuming_the_board() {
+        let (host, mut replies) = mpsc::channel(16);
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
+        let handoff = run_handoff(
+            (5, command("agent")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |_| None,
+        );
+        tokio::pin!(handoff);
+        assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+        runner.finish(0, Ok(exit(110)));
+        assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+        assert!(matches!(
+            heard.try_recv().unwrap().kind,
+            crate::UiEventKind::HandoffExited(crate::HandoffExit {
+                code: Some(110),
+                ..
+            })
+        ));
+        host.try_send(step(5, crate::HandoffStep::Run(command("shell"))))
+            .unwrap();
+        assert!(
+            futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none(),
+            "the board resumed between sessions"
+        );
+        assert_eq!(runner.programs(), ["shell"]);
+        runner.finish(0, Ok(exit(0)));
+        assert!(
+            futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none(),
+            "only the controller ends the handoff"
+        );
+        host.try_send(step(
+            5,
+            crate::HandoffStep::End {
+                error: Some("why".into()),
+            },
+        ))
+        .unwrap();
+        assert!(matches!(
+            futures_util::FutureExt::now_or_never(handoff.as_mut()),
+            Some(HandoffResult::Resumed(Err(message))) if message == "why"
+        ));
+        assert_eq!(*runner.stopped.borrow(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_cannot_start_is_reported_and_waits_for_the_end() {
+        let (host, mut replies) = mpsc::channel(16);
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
+        let handoff = run_handoff(
+            (5, command("missing")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |_| None,
+        );
+        tokio::pin!(handoff);
+        assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+        runner.finish(0, Err("No such file or directory".into()));
+        assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+        assert_eq!(
+            heard.try_recv().unwrap().kind,
+            crate::UiEventKind::HandoffNotStarted {
+                message: "No such file or directory".into()
+            }
+        );
+        host.try_send(step(
+            5,
+            crate::HandoffStep::End {
+                error: Some("attach failed".into()),
+            },
+        ))
+        .unwrap();
+        assert!(matches!(
+            handoff.await,
+            HandoffResult::Resumed(Err(message)) if message == "attach failed"
+        ));
+    }
+
+    /// A controller that stops waiting (a cancelled request, a shutdown, a
+    /// service restart) leaves the session to the person in it.
+    #[tokio::test]
+    async fn a_controller_that_stops_waiting_does_not_end_the_running_session() {
+        for gone in [false, true] {
+            let (host, mut replies) = mpsc::channel(16);
+            let (events, _heard) = mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+            let runner = FakeRunner::default();
+            let handoff = run_handoff(
+                (5, command("agent")),
+                &cancel,
+                &mut replies,
+                &events,
+                &runner,
+                |_| None,
+            );
+            tokio::pin!(handoff);
+            if gone {
+                drop(host);
+            } else {
+                // The request's own final answer, with no End before it.
+                host.try_send(crate::UiReply {
+                    operation_id: Some(5),
+                    ..crate::UiReply::no_change("Request cancelled during shutdown")
+                })
+                .unwrap();
+            }
+            assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+            assert_eq!(*runner.stopped.borrow(), 0, "the session was ended");
+            runner.finish(0, Ok(exit(0)));
+            let result = handoff.await;
+            if gone {
+                assert!(matches!(result, HandoffResult::Resumed(Err(_))));
+            } else {
+                assert!(matches!(result, HandoffResult::Resumed(Ok(()))));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quitting_stops_the_running_command() {
+        let (_host, mut replies) = mpsc::channel(16);
+        let (events, _heard) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
+        cancel.cancel();
+        let result = run_handoff(
+            (5, command("agent")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |_| None,
+        )
+        .await;
+        assert!(matches!(result, HandoffResult::Cancelled));
+        assert_eq!(*runner.stopped.borrow(), 1);
+    }
+
+    /// Another operation's session cannot take a terminal one holds.
+    #[tokio::test]
+    async fn another_operations_session_is_declined_while_one_runs() {
+        let (host, mut replies) = mpsc::channel(16);
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
+        let handoff = run_handoff(
+            (5, command("agent")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |reply| {
+                reply.operation_id.zip(match reply.handoff {
+                    Some(crate::HandoffStep::Run(command)) => Some(command),
+                    _ => None,
+                })
+            },
+        );
+        tokio::pin!(handoff);
+        host.try_send(step(9, crate::HandoffStep::Run(command("other"))))
+            .unwrap();
+        assert!(futures_util::FutureExt::now_or_never(handoff.as_mut()).is_none());
+        assert_eq!(
+            heard.try_recv().unwrap(),
+            crate::UiEvent {
+                operation_id: 9,
+                kind: crate::UiEventKind::HandoffDeclined,
+            }
+        );
+        assert_eq!(runner.programs(), ["agent"]);
+    }
+
+    #[tokio::test]
+    async fn no_command_runs_when_the_controller_cannot_hear_it() {
+        let (_host, mut replies) = mpsc::channel(16);
+        let (events, heard) = mpsc::unbounded_channel();
+        drop(heard);
+        let cancel = CancellationToken::new();
+        let runner = FakeRunner::default();
+        let result = run_handoff(
+            (5, command("agent")),
+            &cancel,
+            &mut replies,
+            &events,
+            &runner,
+            |_| None,
+        )
+        .await;
+        assert!(matches!(result, HandoffResult::Resumed(Err(_))));
+        assert!(runner.programs().is_empty());
     }
 }
 
@@ -1153,6 +1572,7 @@ mod request_channel_tests {
             requests: &actions.requests,
             background: &actions.background,
             views: &actions.views,
+            events: &actions.events,
         };
         assert!(publish_view(
             outbox,
@@ -1193,6 +1613,7 @@ mod request_channel_tests {
             requests: &actions.requests,
             background: &actions.background,
             views: &actions.views,
+            events: &actions.events,
         };
         while actions
             .requests
@@ -1242,6 +1663,7 @@ mod request_channel_tests {
             requests: &actions.requests,
             background: &actions.background,
             views: &actions.views,
+            events: &actions.events,
         };
         while actions
             .requests
@@ -1289,6 +1711,7 @@ mod request_channel_tests {
             requests: &actions.requests,
             background: &actions.background,
             views: &actions.views,
+            events: &actions.events,
         };
         let request = |action| crate::UiRequest {
             id: 0,
@@ -1332,6 +1755,7 @@ mod request_channel_tests {
             requests: &actions.requests,
             background: &actions.background,
             views: &actions.views,
+            events: &actions.events,
         };
         let source = SourceHandle::constant(wt_runtime::SourceSnapshot::default());
         let mut model = Model::default();

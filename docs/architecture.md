@@ -325,8 +325,10 @@ The output pane switches between attention, all app activity, and prepared
 session/action tails. Mouse-wheel events scroll the pane beneath the pointer;
 the terminal restores normal mouse handling when the UI suspends or exits.
 Worktree session keys use private tmux client exit codes for direct shell,
-diff and agent navigation. The controller keeps the board suspended while the
-owning host prepares the next session. The handoff resolves its worktree
+diff and agent navigation. The terminal process runs each attach client on
+its own stdin and stdout (`wt_tui::SessionRunner`, implemented by
+`wt_host::attach_client`) and reports how it exited; the board stays
+suspended while the controller has the owning host prepare the next session. The handoff resolves its worktree
 once and retains the attached agent's tmux identity. A session key then reads
 tmux only: the shell and diff keys check that their session exists and create
 it when absent, and the agent key returns to the retained selection, whose
@@ -573,7 +575,8 @@ An expiry while confirmed data still disagrees shows one notice.
 - Creation is a `UiMutation` too: `Pending` projects a selected, non-actionable
   operation row immediately. A read-only host plan pins the canonical branch
   and checkout key; the controller waits for the TUI to bind that identity
-  before sending the creation mutation. Inventory can then replace the
+  (a `CreationBound` event; `CreationDeclined`, or a terminal that left,
+  sends nothing) before sending the creation mutation. Inventory can then replace the
   projected row by exact host and key even before the final reply. Neither
   stage guesses identity from a title, issue number or newly observed row.
   Normal navigation remains available and late replies cannot reclaim a
@@ -958,12 +961,23 @@ remote reply remains ambiguous and never opens an automatic retry path.
 Both failed action replies and raised errors produce one persistent attention
 event. Uncertain writes produce a warning there; no-op notices remain transient.
 Intermediate terminal handoffs carry the originating request ID and input
-generation. A newer prompt or selection can decline the ticket before terminal
-suspension; no attach client starts, the prepared session remains alive, and a
+generation. Every reply and event crossing the terminal boundary is plain data.
+A handoff is a sequence of `HandoffStep`s: `Run` names a command for the
+terminal, which answers on `UiActions::events` (declined, could not start, or
+exited with its code, status text, bounded stderr tail and the terminal's
+`TERM`), and the controller, which keeps every decision about exit codes and
+navigation, answers with the next `Run` or with `End`. The controller routes
+each event to the request that owns its operation ID and ignores the rest; a
+closed event channel answers every wait as a decline. A newer prompt or
+selection can decline the step before terminal suspension; no attach client starts, the prepared session remains alive, and a
 declined sign-in does not execute its continuation. Navigation that declines a
 pending connection cancels its controller wait and releases terminal admission.
 A current handoff transfers ownership to the terminal before the request ends,
-so completing the request does not cancel an active attach client. A late empty completion cannot
+so completing the request does not cancel an active attach client. Once a
+client runs, only the terminal ends it: a controller that shuts down or
+cancels the request stops waiting, and the board resumes when the client
+exits (or when the request's own reply arrives first). Quitting the terminal
+kills the client. A late empty completion cannot
 erase feedback from newer input, including a worktree still being created.
 
 The SSH protocol is framed and versioned. The controller probes the worker,

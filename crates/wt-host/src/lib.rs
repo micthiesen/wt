@@ -5,6 +5,7 @@
 //! (docs/architecture.md).
 
 pub mod action_palette;
+pub mod attach_client;
 pub mod controller;
 pub mod controller_actions;
 pub mod creation_placement;

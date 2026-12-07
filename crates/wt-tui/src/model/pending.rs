@@ -253,14 +253,28 @@ impl Model {
         let Some(id) = id else {
             return;
         };
+        let bound = self.bind_creation(id, prepared);
+        self.events.push(crate::UiEvent {
+            operation_id: id,
+            kind: if bound {
+                crate::UiEventKind::CreationBound
+            } else {
+                crate::UiEventKind::CreationDeclined
+            },
+        });
+    }
+
+    /// Whether the creation's row now carries its key. Without that the
+    /// controller sends no checkout mutation.
+    fn bind_creation(&mut self, id: u64, prepared: crate::CreationPrepared) -> bool {
         let Some(mutation) = self.pending.mutation(id) else {
-            return;
+            return false;
         };
         if !matches!(
             mutation.kind,
             crate::MutationKind::Lifecycle(crate::LifecycleChange::Create { .. })
         ) {
-            return;
+            return false;
         }
         let selected = self.selected_row().is_some_and(|row| {
             Some(&row.key) == mutation.target.key.as_ref() && row.host == mutation.target.host
@@ -293,7 +307,7 @@ impl Model {
             self.pending_selection = Some(prepared.key);
         }
         self.reproject(tokio::time::Instant::now());
-        let _ = prepared.ready.send(());
+        true
     }
 
     /// Resolve what the user saw into the request the host executes: toggles

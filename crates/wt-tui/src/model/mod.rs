@@ -179,6 +179,9 @@ pub struct Model {
     pub(crate) last_menu: Option<(u64, UiAction)>,
     /// Read-only requests sent without foreground feedback.
     pub(crate) background: Vec<UiAction>,
+    /// Answers to the controller about operations a reply handed over,
+    /// sent by the terminal after each reply.
+    pub(crate) events: Vec<crate::UiEvent>,
     /// A palette entry waiting for GitHub to confirm its row's branch.
     pub(crate) palette_wait: Option<palette::PaletteWait>,
     /// What the sources are asked to read again once this input is handled.
@@ -310,6 +313,7 @@ impl Default for Model {
             committed_menu: None,
             last_menu: None,
             background: Vec::new(),
+            events: Vec::new(),
             palette_wait: None,
             reread: Reread::default(),
             source_state: SourceState::Empty,

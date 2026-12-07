@@ -83,7 +83,10 @@ impl Model {
         }
     }
 
-    pub fn reply(&mut self, reply: UiReply) -> Option<crate::TerminalHandoff> {
+    /// Apply a reply. Returns the operation and command of a session the
+    /// terminal should run now; answers for the controller land in
+    /// `events`.
+    pub fn reply(&mut self, reply: UiReply) -> Option<(u64, crate::HandoffCommand)> {
         self.reply_from(reply, false)
     }
 
@@ -99,7 +102,11 @@ impl Model {
         );
     }
 
-    fn reply_from(&mut self, mut reply: UiReply, by_key: bool) -> Option<crate::TerminalHandoff> {
+    fn reply_from(
+        &mut self,
+        mut reply: UiReply,
+        by_key: bool,
+    ) -> Option<(u64, crate::HandoffCommand)> {
         if let Some(progress) = reply.progress.take() {
             if self.pending_request.as_ref().is_some_and(|request| {
                 Some(request.id) == reply.operation_id
@@ -138,6 +145,11 @@ impl Model {
         }
         if let Some(prepared) = reply.creation_prepared.take() {
             self.creation_prepared(reply.operation_id, prepared);
+            return None;
+        }
+        // The terminal ends the handoff it is running; one that reaches the
+        // model ends nothing on screen.
+        if matches!(reply.handoff, Some(crate::HandoffStep::End { .. })) {
             return None;
         }
         let mut completed_request = if self
@@ -222,8 +234,14 @@ impl Model {
                 .ui_generation
                 .is_none_or(|generation| generation == self.ui_generation);
         if reply.handoff.is_some() && !presentation_current {
-            // Dropping the unacknowledged ticket releases its controller wait
-            // without suspending this newer interaction or attaching a client.
+            // Declining releases the controller's wait without suspending
+            // this newer interaction or attaching a client.
+            if let Some(id) = reply.operation_id {
+                self.events.push(crate::UiEvent {
+                    operation_id: id,
+                    kind: crate::UiEventKind::HandoffDeclined,
+                });
+            }
             return None;
         }
         if reply.handoff.is_some()
@@ -508,7 +526,10 @@ impl Model {
         if reply.handoff.is_none() {
             self.show_next_removal_review();
         }
-        reply.handoff
+        match (reply.handoff, reply.operation_id) {
+            (Some(crate::HandoffStep::Run(command)), Some(id)) => Some((id, command)),
+            _ => None,
+        }
     }
 
     /// Where a picker's cursor starts: the section picker on the section

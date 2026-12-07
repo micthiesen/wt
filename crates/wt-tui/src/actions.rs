@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 /// Requests cross the input boundary as data. The controller owns execution,
 /// persistence and refresh; the terminal never waits for an action to finish.
@@ -962,7 +962,7 @@ pub enum UiModal {
     },
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiReply {
     /// Controller-only nonterminal feedback. Never settles a pending write,
     /// consumes menu typeahead, or crosses the worker protocol.
@@ -975,7 +975,9 @@ pub struct UiReply {
     #[serde(default)]
     pub creation_reused: bool,
     /// The controller waits for presentation to bind the optimistic row to
-    /// its exact host-owned key before a checkout can enter inventory.
+    /// its exact host-owned key before a checkout can enter inventory. The
+    /// terminal answers with [`UiEventKind::CreationBound`] or
+    /// [`UiEventKind::CreationDeclined`] for the reply's operation.
     #[serde(skip)]
     pub creation_prepared: Option<CreationPrepared>,
     /// The controller accepted the new row's layout on its own clock.
@@ -998,10 +1000,11 @@ pub struct UiReply {
     /// Host-local keys in a returned modal remain host-local. The model wraps
     /// every resulting action in the captured host, including nested prompts.
     pub modal_host: Option<String>,
-    /// A prepared child terminal session. The UI owns only terminal mode and
-    /// input handoff; the controller owns the child process and its lifecycle.
+    /// A step of a terminal handoff for the reply's operation. The terminal
+    /// runs each command on its own stdin and stdout and reports how it
+    /// ended as a [`UiEvent`]; the controller decides what comes next.
     #[serde(skip)]
-    pub handoff: Option<TerminalHandoff>,
+    pub handoff: Option<HandoffStep>,
     /// A primary harness the controller just persisted. The model shows it
     /// until the board's own value catches up.
     #[serde(default)]
@@ -1051,18 +1054,17 @@ pub enum CreationTitle {
     Issue(String),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreationPlacementAccepted {
     pub key: String,
     pub placement: CreatePlacement,
     pub accepted_at: wt_runtime::Stamp,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreationPrepared {
     pub key: String,
     pub already_exists: bool,
-    pub ready: oneshot::Sender<()>,
 }
 
 impl UiReply {
@@ -1140,16 +1142,81 @@ pub enum ReplyOutcome {
     Uncertain,
 }
 
-#[derive(Debug)]
-pub struct TerminalHandoff {
-    pub ready: oneshot::Sender<()>,
-    pub resumed: oneshot::Receiver<Result<(), String>>,
+/// One step of handing the terminal to a session. The first `Run` of an
+/// operation suspends the board; the board stays suspended through every
+/// further `Run` of that operation (F10/F11/F12 switches) until its `End`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffStep {
+    Run(HandoffCommand),
+    /// Resume the board; `error` is shown as the reason the session failed.
+    End {
+        error: Option<String>,
+    },
+}
+
+/// A command the terminal runs on its own stdin and stdout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffCommand {
+    pub program: std::ffi::OsString,
+    pub args: Vec<std::ffi::OsString>,
+    pub cwd: std::path::PathBuf,
+}
+
+/// How a handoff command ended, as the terminal that ran it saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffExit {
+    pub code: Option<i32>,
+    /// The exit status as the terminal's platform words it.
+    pub status: String,
+    /// The end of what the command wrote to stderr, bounded and sanitized.
+    pub stderr: String,
+    /// The terminal's `TERM`: tmux reads it from the terminal's environment,
+    /// which the controller may not share.
+    pub term: Option<String>,
+}
+
+/// What the terminal tells the controller about an operation it was handed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiEvent {
+    pub operation_id: u64,
+    pub kind: UiEventKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiEventKind {
+    /// Newer input owns the screen, or a session already holds the terminal:
+    /// the handoff's command was not run.
+    HandoffDeclined,
+    HandoffExited(HandoffExit),
+    HandoffNotStarted {
+        message: String,
+    },
+    /// The optimistic row now carries the creation's key; the host may
+    /// create the checkout.
+    CreationBound,
+    /// The row could not be bound; nothing may be created.
+    CreationDeclined,
+}
+
+impl UiEventKind {
+    /// A name for logs, which never carry what the event reported.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::HandoffDeclined => "handoff declined",
+            Self::HandoffExited(_) => "handoff exited",
+            Self::HandoffNotStarted { .. } => "handoff not started",
+            Self::CreationBound => "creation bound",
+            Self::CreationDeclined => "creation declined",
+        }
+    }
 }
 
 /// Which read-only views the terminal has open. This is state, not a request:
 /// the terminal publishes the whole value and the controller applies the
 /// newest, so a view change is never queued behind, or lost among, actions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewState {
     pub history: bool,
     pub perf: bool,
@@ -1164,7 +1231,7 @@ pub struct ViewState {
 
 /// A row on screen: its host (`None` for this machine), its board key, and
 /// its slug, which is the key its own host's Git leaf reads it under.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectedRow {
     pub host: Option<String>,
     pub key: String,
@@ -1206,6 +1273,10 @@ pub struct UiActions {
     pub background: mpsc::Sender<UiRequest>,
     pub views: watch::Sender<ViewState>,
     pub replies: mpsc::Receiver<UiReply>,
+    /// Answers to replies that handed the terminal something (a session, a
+    /// creation to bind). Unbounded so the terminal never waits to send
+    /// one; each answers a step the controller is waiting on.
+    pub events: mpsc::UnboundedSender<UiEvent>,
 }
 
 pub struct ActionController {
@@ -1213,6 +1284,7 @@ pub struct ActionController {
     pub background: mpsc::Receiver<UiRequest>,
     pub views: watch::Receiver<ViewState>,
     pub replies: mpsc::Sender<UiReply>,
+    pub events: mpsc::UnboundedReceiver<UiEvent>,
 }
 
 #[derive(Clone, Debug)]
@@ -1238,18 +1310,21 @@ pub fn action_channel() -> (UiActions, ActionController) {
     )]
     let (views, incoming_views) = watch::channel(ViewState::default());
     let (replies, outgoing) = mpsc::channel(16);
+    let (events, incoming_events) = mpsc::unbounded_channel();
     (
         UiActions {
             requests,
             background,
             views,
             replies: outgoing,
+            events,
         },
         ActionController {
             requests: incoming,
             background: incoming_background,
             views: incoming_views,
             replies,
+            events: incoming_events,
         },
     )
 }

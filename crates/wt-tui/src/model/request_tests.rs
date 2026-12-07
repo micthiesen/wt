@@ -327,20 +327,20 @@ fn accepted_terminal_handoff_keeps_the_attach_client_alive() {
     let cancellation = tokio_util::sync::CancellationToken::new();
     model.pending_request.as_mut().unwrap()._cancel_on_drop =
         Some(cancellation.clone().drop_guard());
-    let (ready, mut suspended) = tokio::sync::oneshot::channel();
-    let (_resume, resumed) = tokio::sync::oneshot::channel();
-
-    let handoff = model
+    let (id, _) = model
         .reply(UiReply {
             operation_id: Some(7),
             ui_generation: Some(model.ui_generation),
-            handoff: Some(crate::TerminalHandoff { ready, resumed }),
+            handoff: Some(crate::HandoffStep::Run(crate::HandoffCommand {
+                program: "tmux".into(),
+                args: Vec::new(),
+                cwd: std::path::PathBuf::new(),
+            })),
             ..Default::default()
         })
         .unwrap();
 
+    assert_eq!(id, 7);
     assert!(model.pending_request.is_none());
     assert!(!cancellation.is_cancelled());
-    handoff.ready.send(()).unwrap();
-    assert_eq!(suspended.try_recv(), Ok(()));
 }

@@ -157,23 +157,27 @@ fn delayed_terminal_handoff_preserves_newer_prompt_or_selection() {
         model.input(KeyEvent::from(newer_input), 20);
         let selected = model.selected;
         let toast = model.toast.clone();
-        let (ready, mut suspended) = tokio::sync::oneshot::channel();
-        let (resume, resumed) = tokio::sync::oneshot::channel();
         assert!(
             model
                 .reply(UiReply {
                     operation_id: Some(42),
                     ui_generation: Some(generation),
-                    handoff: Some(crate::TerminalHandoff { ready, resumed }),
+                    handoff: Some(crate::HandoffStep::Run(crate::HandoffCommand {
+                        program: "tmux".into(),
+                        args: Vec::new(),
+                        cwd: std::path::PathBuf::new(),
+                    })),
                     ..Default::default()
                 })
                 .is_none()
         );
-        assert!(matches!(
-            suspended.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-        ));
-        assert!(resume.is_closed());
+        assert_eq!(
+            model.events,
+            [crate::UiEvent {
+                operation_id: 42,
+                kind: crate::UiEventKind::HandoffDeclined,
+            }]
+        );
         assert_eq!(model.selected, selected);
         assert_eq!(model.toast, toast);
         if newer_input == KeyCode::Char('#') {
@@ -189,18 +193,21 @@ fn ignored_input_keeps_current_terminal_handoff_available() {
     model.input(KeyEvent::from(KeyCode::F(12)), 20);
     let generation = model.ui_generation;
     model.input(KeyEvent::from(KeyCode::Null), 20);
-    let (ready, mut suspended) = tokio::sync::oneshot::channel();
-    let (_resume, resumed) = tokio::sync::oneshot::channel();
-    let ticket = model
+    let (id, command) = model
         .reply(UiReply {
             operation_id: Some(42),
             ui_generation: Some(generation),
-            handoff: Some(crate::TerminalHandoff { ready, resumed }),
+            handoff: Some(crate::HandoffStep::Run(crate::HandoffCommand {
+                program: "tmux".into(),
+                args: Vec::new(),
+                cwd: std::path::PathBuf::new(),
+            })),
             ..Default::default()
         })
         .unwrap();
-    ticket.ready.send(()).unwrap();
-    assert_eq!(suspended.try_recv(), Ok(()));
+    assert_eq!(id, 42);
+    assert_eq!(command.program, "tmux");
+    assert!(model.events.is_empty());
 }
 
 #[test]
@@ -229,22 +236,27 @@ fn stale_special_session_completion_cannot_erase_pending_creation_feedback() {
         feedback.as_ref().unwrap().0,
         "worktree is still being created"
     );
-    let (ready, mut suspended) = tokio::sync::oneshot::channel();
-    let (_resume, resumed) = tokio::sync::oneshot::channel();
     assert!(
         model
             .reply(UiReply {
                 operation_id: Some(2),
                 ui_generation: Some(generation),
-                handoff: Some(crate::TerminalHandoff { ready, resumed }),
+                handoff: Some(crate::HandoffStep::Run(crate::HandoffCommand {
+                    program: "tmux".into(),
+                    args: Vec::new(),
+                    cwd: std::path::PathBuf::new(),
+                })),
                 ..Default::default()
             })
             .is_none()
     );
-    assert!(matches!(
-        suspended.try_recv(),
-        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-    ));
+    assert_eq!(
+        model.events,
+        [crate::UiEvent {
+            operation_id: 2,
+            kind: crate::UiEventKind::HandoffDeclined,
+        }]
+    );
     model.reply(UiReply {
         operation_id: Some(2),
         ui_generation: Some(generation),
@@ -575,17 +587,21 @@ fn snapshot(keys: &[&str]) -> SourceSnapshot<Board> {
 }
 
 fn bind_creation(model: &mut Model, id: u64, key: &str) {
-    let (ready, mut received) = tokio::sync::oneshot::channel();
     model.reply(UiReply {
         operation_id: Some(id),
         creation_prepared: Some(crate::CreationPrepared {
             already_exists: false,
             key: key.into(),
-            ready,
         }),
         ..Default::default()
     });
-    assert_eq!(received.try_recv(), Ok(()));
+    assert_eq!(
+        std::mem::take(&mut model.events),
+        [crate::UiEvent {
+            operation_id: id,
+            kind: crate::UiEventKind::CreationBound,
+        }]
+    );
 }
 
 #[test]
@@ -1546,20 +1562,22 @@ fn failed_or_expired_creation_does_not_acknowledge_a_late_plan() {
         ..Default::default()
     });
     assert_eq!(model.board.rows.len(), 1);
-    let (ready, mut received) = tokio::sync::oneshot::channel();
     model.reply(UiReply {
         operation_id: Some(1),
         creation_prepared: Some(crate::CreationPrepared {
             already_exists: false,
             key: "new".into(),
-            ready,
         }),
         ..Default::default()
     });
-    assert!(matches!(
-        received.try_recv(),
-        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-    ));
+    // Declined: the controller sends no checkout mutation.
+    assert_eq!(
+        model.events,
+        [crate::UiEvent {
+            operation_id: 1,
+            kind: crate::UiEventKind::CreationDeclined,
+        }]
+    );
     assert_eq!(model.selected_row().unwrap().key, "old");
 }
 
@@ -2177,17 +2195,21 @@ fn resolving_an_existing_worktree_does_not_move_it_into_the_create_section() {
             }),
         },
     );
-    let (ready, mut received) = tokio::sync::oneshot::channel();
     model.reply(UiReply {
         operation_id: Some(1),
         creation_prepared: Some(crate::CreationPrepared {
             key: "existing".into(),
             already_exists: true,
-            ready,
         }),
         ..Default::default()
     });
-    assert_eq!(received.try_recv(), Ok(()));
+    assert_eq!(
+        std::mem::take(&mut model.events),
+        [crate::UiEvent {
+            operation_id: 1,
+            kind: crate::UiEventKind::CreationBound,
+        }]
+    );
     let other = model
         .board
         .sections

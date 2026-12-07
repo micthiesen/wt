@@ -24,12 +24,12 @@ mod theme;
 
 pub use actions::{
     ActionController, ActionSurface, CleanupTarget, ConfirmAction, CreatePlacement, CreatePlan,
-    CreationPlacementAccepted, CreationPrepared, CreationTitle, FailedRemovalSeen, IdleKind,
-    IdleScope, IdleSession, LiveSessionIdentity, NotifyChange, PickerAction, PickerOption, PrPin,
-    RemovalRevision, RemovalSeen, ReplyOutcome, RestackHandoff, RestackMember, RestackUnit,
-    ReviewerOption, Seen, SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim,
-    TerminalHandoff, TextAction, UiAction, UiActions, UiModal, UiReply, UiRequest, UrlKind,
-    ViewState, action_channel,
+    CreationPlacementAccepted, CreationPrepared, CreationTitle, FailedRemovalSeen, HandoffCommand,
+    HandoffExit, HandoffStep, IdleKind, IdleScope, IdleSession, LiveSessionIdentity, NotifyChange,
+    PickerAction, PickerOption, PrPin, RemovalRevision, RemovalSeen, ReplyOutcome, RestackHandoff,
+    RestackMember, RestackUnit, ReviewerOption, Seen, SelectedRow, SessionMode, SessionSelection,
+    SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent, UiEventKind, UiModal,
+    UiReply, UiRequest, UrlKind, ViewState, action_channel,
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;
@@ -59,6 +59,6 @@ pub use mutations::{
     ReorderStep, RowChange, SETTLING_DOMAINS, STATUS_SORT_PINS, UiMutation, plan_reorder,
     reorder_refusal, unit_at_creation_position, unit_rank,
 };
-pub use terminal::{run, run_with_palette_probe};
+pub use terminal::{SessionRunner, run, run_with_palette_probe};
 #[doc(hidden)]
 pub use terminal_probe::{decode_terminal_probe_bytes, decode_terminal_probe_chunks};

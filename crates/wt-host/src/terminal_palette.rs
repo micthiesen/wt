@@ -26,7 +26,8 @@ pub async fn run(
             .with_config_file(config_path),
     );
     let palette_cancel = cancel.clone();
-    wt_tui::run_with_palette_probe(source, actions, cancel, move |observation| async move {
+    let runner = crate::attach_client::AttachClient;
+    wt_tui::run_with_palette_probe(source, actions, cancel, &runner, move |observation| async move {
         if let Some((foreground, background)) = observation {
             let save_root = cache_root.clone();
             let save_home = home.clone();

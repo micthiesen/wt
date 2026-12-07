@@ -110,6 +110,8 @@ pub fn start(
         let mut views_open = true;
         let mut perf_revision = port.views.borrow().perf_revision;
         let mut draining = false;
+        let router = EventRouter::default();
+        let mut events_open = true;
         loop {
             while let Some((lane, queued)) = take_available(&mut pending, &busy) {
                 let Queued { request, accepted_at, background } = queued;
@@ -130,6 +132,7 @@ pub fn start(
                 let context = Arc::new(request_context);
                 let fleet = fleet.clone();
                 let replies = port.replies.clone();
+                let router = router.clone();
                 let shutdown = shutdown.clone();
                 let task_lane = lane.clone();
                 let is_preparation = command.is_preparation();
@@ -138,7 +141,7 @@ pub fn start(
                     (log_context.operation.clone(), log_context.target.clone(), log_context.pr);
                 let task = running.spawn(async move {
                     let retry = create_retry(&command);
-                    let request_replies = RequestReplies::new(replies, id, generation);
+                    let request_replies = RequestReplies::new(replies, router, id, generation);
                     let execution = crate::host_dispatch::execute(
                         &context,
                         &fleet,
@@ -276,6 +279,14 @@ pub fn start(
                 },
                 // A running request gave capacity back; admit what waited on it.
                 _ = busy.changed() => {},
+                event = port.events.recv(), if events_open => match event {
+                    Some(event) => router.route(event),
+                    None => {
+                        // The terminal left; nothing it was handed will answer.
+                        events_open = false;
+                        router.close();
+                    }
+                },
                 changed = port.views.changed(), if views_open => match changed {
                     Ok(()) => {
                         let views = port.views.borrow_and_update().clone();
@@ -1140,6 +1151,7 @@ fn sanitize_reply(mut reply: UiReply) -> UiReply {
 /// messages are not operation completions; only handoff tickets carry the ID.
 pub struct RequestReplies {
     sender: tokio::sync::mpsc::Sender<UiReply>,
+    events: EventRouter,
     id: u64,
     generation: u64,
     /// When the request first offered the terminal to a session.
@@ -1147,9 +1159,15 @@ pub struct RequestReplies {
 }
 
 impl RequestReplies {
-    fn new(sender: tokio::sync::mpsc::Sender<UiReply>, id: u64, generation: u64) -> Self {
+    fn new(
+        sender: tokio::sync::mpsc::Sender<UiReply>,
+        events: EventRouter,
+        id: u64,
+        generation: u64,
+    ) -> Self {
         Self {
             sender,
+            events,
             id,
             generation,
             handoff_started: std::sync::OnceLock::new(),
@@ -1170,12 +1188,11 @@ impl RequestReplies {
         already_exists: bool,
         shutdown: &CancellationToken,
     ) -> Result<bool> {
-        let (ready, received) = tokio::sync::oneshot::channel();
+        let mut events = self.events.subscribe(self.id);
         let reply = UiReply {
             creation_prepared: Some(wt_tui::CreationPrepared {
                 key,
                 already_exists,
-                ready,
             }),
             ..Default::default()
         };
@@ -1184,10 +1201,18 @@ impl RequestReplies {
             _ = shutdown.cancelled() => return Ok(false),
             result = self.send(reply) => result?,
         }
-        tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => Ok(false),
-            result = received => Ok(result.is_ok()),
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Ok(false),
+                event = events.recv() => event,
+            };
+            match event {
+                Some(wt_tui::UiEventKind::CreationBound) => return Ok(true),
+                // A terminal that left bound nothing.
+                Some(wt_tui::UiEventKind::CreationDeclined) | None => return Ok(false),
+                Some(other) => ignore_event(self.id, &other, "a creation"),
+            }
         }
     }
 
@@ -1209,6 +1234,102 @@ impl RequestReplies {
     }
 }
 
+fn ignore_event(operation_id: u64, event: &wt_tui::UiEventKind, waiting: &str) {
+    tracing::debug!(
+        operation_id,
+        event = event.name(),
+        waiting,
+        "terminal event ignored"
+    );
+}
+
+/// Routes the terminal's events to the request that owns each operation.
+/// Several terminals may share one controller, so a wait is keyed by its
+/// operation, never by being the only one.
+#[derive(Clone, Default)]
+pub(crate) struct EventRouter(Arc<std::sync::Mutex<Routes>>);
+
+#[derive(Default)]
+struct Routes {
+    /// Each wait's sender, with a number telling it from a later wait for
+    /// the same operation.
+    waiting: HashMap<u64, (u64, tokio::sync::mpsc::UnboundedSender<wt_tui::UiEventKind>)>,
+    next: u64,
+    /// The terminal left: every wait, present or future, hears nothing.
+    closed: bool,
+}
+
+/// A request's wait for the terminal's events about its operation.
+pub(crate) struct EventWait {
+    events: tokio::sync::mpsc::UnboundedReceiver<wt_tui::UiEventKind>,
+    router: EventRouter,
+    id: u64,
+    number: u64,
+}
+
+impl EventWait {
+    /// `None` once the terminal has gone: nothing it was handed will answer.
+    async fn recv(&mut self) -> Option<wt_tui::UiEventKind> {
+        self.events.recv().await
+    }
+}
+
+impl Drop for EventWait {
+    fn drop(&mut self) {
+        let mut routes = self.router.routes();
+        if routes
+            .waiting
+            .get(&self.id)
+            .is_some_and(|(number, _)| *number == self.number)
+        {
+            routes.waiting.remove(&self.id);
+        }
+    }
+}
+
+impl EventRouter {
+    fn routes(&self) -> std::sync::MutexGuard<'_, Routes> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Listen for the operation's events. Subscribe before sending the reply
+    /// they answer, so an answer cannot arrive unheard.
+    fn subscribe(&self, id: u64) -> EventWait {
+        let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+        let mut routes = self.routes();
+        routes.next += 1;
+        let number = routes.next;
+        if !routes.closed {
+            routes.waiting.insert(id, (number, sender));
+        }
+        EventWait {
+            events,
+            router: self.clone(),
+            id,
+            number,
+        }
+    }
+
+    fn route(&self, event: wt_tui::UiEvent) {
+        let routes = self.routes();
+        let delivered = routes
+            .waiting
+            .get(&event.operation_id)
+            .is_some_and(|(_, waiting)| waiting.send(event.kind.clone()).is_ok());
+        if !delivered {
+            ignore_event(event.operation_id, &event.kind, "nothing");
+        }
+    }
+
+    fn close(&self) {
+        let mut routes = self.routes();
+        routes.closed = true;
+        routes.waiting.clear();
+    }
+}
+
 pub async fn handoff_prepared(
     prepared: wt_app_core::harness::PreparedSession,
     replies: &RequestReplies,
@@ -1217,133 +1338,124 @@ pub async fn handoff_prepared(
     handoff_navigable(prepared, replies, shutdown, None).await
 }
 
+/// Hand the terminal to a session. The terminal runs each command and says
+/// how it ended; this decides what follows (another session for a private
+/// navigation code, or the board) and ends the handoff. A shutdown stops
+/// only this wait: the session the terminal runs is the person's to end.
 pub async fn handoff_navigable(
     mut prepared: wt_app_core::harness::PreparedSession,
     replies: &RequestReplies,
     shutdown: &CancellationToken,
     mut navigation: Option<wt_app_core::harness::SessionNavigation<'_>>,
 ) -> Result<UiReply> {
-    let (ready, suspended) = tokio::sync::oneshot::channel();
-    let (resume, resumed) = tokio::sync::oneshot::channel();
-    tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => return Ok(UiReply::no_change("")),
-        result = replies.send(UiReply {
-            handoff: Some(wt_tui::TerminalHandoff { ready, resumed }),
-            ..Default::default()
-        }) => {
-            if result.is_err() {
-                if shutdown.is_cancelled() {
+    let result: Result<()> = loop {
+        let mut events = replies.events.subscribe(replies.id);
+        let step = wt_tui::HandoffStep::Run(wt_tui::HandoffCommand {
+            program: prepared.program,
+            args: prepared.args,
+            cwd: prepared.cwd,
+        });
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Ok(UiReply::no_change("")),
+            result = replies.send(UiReply {
+                handoff: Some(step),
+                ..Default::default()
+            }) => {
+                if result.is_err() {
+                    if shutdown.is_cancelled() {
+                        return Ok(UiReply::no_change(""));
+                    }
+                    bail!("terminal closed before session attach");
+                }
+            }
+        }
+        let exit = loop {
+            let event = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Ok(UiReply::no_change("")),
+                event = events.recv() => event,
+            };
+            match event {
+                // A newer UI intent can decline the step before suspension,
+                // and a terminal that left runs nothing. No attach client
+                // was started; the prepared session stays alive.
+                Some(wt_tui::UiEventKind::HandoffDeclined) => {
+                    tracing::info!(
+                        operation_id = replies.id,
+                        ui_generation = replies.generation,
+                        "terminal handoff declined by newer input before attach"
+                    );
                     return Ok(UiReply::no_change(""));
                 }
-                bail!("terminal closed before session attach");
-            }
-        }
-    }
-    tokio::select! {
-        _ = shutdown.cancelled() => return Ok(UiReply::no_change("")),
-        result = suspended => if result.is_err() {
-            // A newer UI intent can decline this ticket before suspension.
-            // No attach client was spawned; the prepared session stays alive.
-            tracing::info!(operation_id = replies.id, ui_generation = replies.generation,
-                "terminal handoff declined by newer input before attach");
-            return Ok(UiReply::no_change(""));
-        },
-    }
-    let result: Result<()> = async {
-        loop {
-            let mut child = tokio::process::Command::new(prepared.program)
-                .args(prepared.args)
-                .current_dir(prepared.cwd)
-                .stdin(std::process::Stdio::inherit())
-                .stdout(std::process::Stdio::inherit())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .context("attach tmux client")?;
-            let mut stderr_tail = Vec::new();
-            let status = {
-                let stderr = child.stderr.take().context("attach stderr pipe")?;
-                let capture = forward_attach_stderr(stderr, std::io::stderr(), &mut stderr_tail);
-                tokio::pin!(capture);
-                let mut drained = false;
-                let status = loop {
-                    tokio::select! {
-                        _ = shutdown.cancelled() => { child.kill().await?; return Ok(()); },
-                        status = child.wait() => break status?,
-                        _ = &mut capture, if !drained => drained = true,
-                    }
-                };
-                // A descendant may inherit the pipe. It must not keep the board
-                // suspended after the attach client has already exited.
-                if !drained {
-                    let _ = tokio::time::timeout(Duration::from_millis(250), capture).await;
-                }
-                status
-            };
-            // Private detach codes select another session. Callers without
-            // worktree navigation return to the board for these codes.
-            if !status.success() && !matches!(status.code(), Some(110..=112)) {
-                let detail =
-                    wt_core::sanitize_terminal_text(&String::from_utf8_lossy(&stderr_tail));
-                let detail = detail.trim();
-                if detail.is_empty() {
-                    bail!("tmux client exited with {status}");
-                }
-                // tmux rejects the inherited TERM's terminfo; name it, since
-                // the board's process environment is otherwise invisible.
-                if detail.contains("open terminal failed") {
-                    let term = std::env::var("TERM").map_or_else(
-                        |_| "unset".into(),
-                        |term| wt_core::sanitize_terminal_text(&term),
+                None => {
+                    tracing::info!(
+                        operation_id = replies.id,
+                        "terminal left during its handoff"
                     );
-                    bail!("tmux client exited with {status}: {detail} (TERM={term})");
+                    return Ok(UiReply::no_change(""));
                 }
-                bail!("tmux client exited with {status}: {detail}");
+                Some(wt_tui::UiEventKind::HandoffNotStarted { message }) => {
+                    break Err(anyhow::anyhow!("attach tmux client: {message}"));
+                }
+                Some(wt_tui::UiEventKind::HandoffExited(exit)) => break Ok(exit),
+                Some(other) => ignore_event(replies.id, &other, "a session"),
             }
-            if let Some(navigation) = &mut navigation
-                && let Some(next) = navigation.next(status.code()).await?
-            {
-                prepared = next;
-                continue;
+        };
+        let exit = match exit {
+            Ok(exit) => exit,
+            Err(error) => break Err(error),
+        };
+        // Private detach codes select another session. Callers without
+        // worktree navigation return to the board for these codes.
+        if exit.code != Some(0) && !matches!(exit.code, Some(110..=112)) {
+            break Err(exit_failure(&exit));
+        }
+        if let Some(navigation) = &mut navigation {
+            match navigation.next(exit.code).await {
+                Ok(Some(next)) => {
+                    prepared = next;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => break Err(error),
             }
-            return Ok(());
+        }
+        break Ok(());
+    };
+    let end = wt_tui::HandoffStep::End {
+        error: result.as_ref().err().map(|error| format!("{error:#}")),
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
+        sent = replies.send(UiReply { handoff: Some(end), ..Default::default() }) => {
+            if sent.is_err() {
+                tracing::debug!(operation_id = replies.id, "terminal left before its handoff ended");
+            }
         }
     }
-    .await;
-    let _ = resume.send(
-        result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}")),
-    );
     result?;
     Ok(UiReply::message("Returned from session"))
 }
 
-/// Keep stderr visible during the handoff and retain a bounded diagnostic for
-/// the board, which otherwise replaces that output as soon as attach fails.
-async fn forward_attach_stderr(
-    mut input: impl tokio::io::AsyncRead + Unpin,
-    mut terminal: impl std::io::Write,
-    tail: &mut Vec<u8>,
-) -> std::io::Result<()> {
-    use tokio::io::AsyncReadExt;
-    const LIMIT: usize = 8 * 1024;
-    let mut chunk = [0; 4096];
-    loop {
-        let count = input.read(&mut chunk).await?;
-        if count == 0 {
-            return Ok(());
-        }
-        tail.extend_from_slice(&chunk[..count]);
-        if tail.len() > LIMIT {
-            tail.drain(..tail.len() - LIMIT);
-        }
-        // A failed terminal write must not stop draining the child's pipe.
-        let _ = terminal.write_all(&chunk[..count]);
-        let _ = terminal.flush();
+fn exit_failure(exit: &wt_tui::HandoffExit) -> anyhow::Error {
+    let status = wt_core::sanitize_terminal_text(&exit.status);
+    let detail = wt_core::sanitize_terminal_text(&exit.stderr);
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return anyhow::anyhow!("tmux client exited with {status}");
     }
+    // tmux rejects the terminal's TERM terminfo; name it, since the
+    // terminal's process environment is otherwise invisible.
+    if detail.contains("open terminal failed") {
+        let term = exit
+            .term
+            .as_deref()
+            .map_or_else(|| "unset".into(), wt_core::sanitize_terminal_text);
+        return anyhow::anyhow!("tmux client exited with {status}: {detail} (TERM={term})");
+    }
+    anyhow::anyhow!("tmux client exited with {status}: {detail}")
 }
 
 #[cfg(test)]
@@ -1481,11 +1593,31 @@ mod tests {
         );
     }
 
+    fn replies_for(
+        id: u64,
+        generation: u64,
+    ) -> (
+        RequestReplies,
+        EventRouter,
+        tokio::sync::mpsc::Receiver<UiReply>,
+    ) {
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let router = EventRouter::default();
+        (
+            RequestReplies::new(sender, router.clone(), id, generation),
+            router,
+            receiver,
+        )
+    }
+
+    fn event(operation_id: u64, kind: wt_tui::UiEventKind) -> wt_tui::UiEvent {
+        wt_tui::UiEvent { operation_id, kind }
+    }
+
     #[tokio::test]
     async fn creation_waits_for_exact_identity_presentation_before_permission_to_mutate() {
         for acknowledge in [false, true] {
-            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-            let replies = RequestReplies::new(sender, 71, 8);
+            let (replies, router, mut receiver) = replies_for(71, 8);
             let shutdown = CancellationToken::new();
             let worker = tokio::spawn(async move {
                 replies
@@ -1493,28 +1625,48 @@ mod tests {
                     .await
                     .unwrap()
             });
-            let mut reply = receiver.recv().await.unwrap();
+            let reply = receiver.recv().await.unwrap();
             assert_eq!(reply.operation_id, Some(71));
             assert_eq!(reply.ui_generation, Some(8));
-            let ticket = reply.creation_prepared.take().unwrap();
-            assert_eq!(ticket.key, "canonical-key");
+            assert_eq!(reply.creation_prepared.unwrap().key, "canonical-key");
+            // Another operation's answer and a session's are not this one's.
+            router.route(event(72, wt_tui::UiEventKind::CreationBound));
+            router.route(event(71, wt_tui::UiEventKind::HandoffDeclined));
+            tokio::task::yield_now().await;
             assert!(
                 !worker.is_finished(),
                 "host mutation escaped before presentation"
             );
-            if acknowledge {
-                ticket.ready.send(()).unwrap();
-            } else {
-                drop(ticket);
-            }
+            router.route(event(
+                71,
+                if acknowledge {
+                    wt_tui::UiEventKind::CreationBound
+                } else {
+                    wt_tui::UiEventKind::CreationDeclined
+                },
+            ));
             assert_eq!(worker.await.unwrap(), acknowledge);
         }
     }
 
     #[tokio::test]
+    async fn a_terminal_that_leaves_binds_no_creation() {
+        let (replies, router, mut receiver) = replies_for(71, 8);
+        let shutdown = CancellationToken::new();
+        let worker = tokio::spawn(async move {
+            replies
+                .prepare_creation("canonical-key".into(), false, &shutdown)
+                .await
+                .unwrap()
+        });
+        receiver.recv().await.unwrap();
+        router.close();
+        assert!(!worker.await.unwrap());
+    }
+
+    #[tokio::test]
     async fn shutdown_cancels_creation_waiting_for_identity_acknowledgement() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-        let replies = RequestReplies::new(sender, 72, 8);
+        let (replies, _router, mut receiver) = replies_for(72, 8);
         let shutdown = CancellationToken::new();
         let cancel = shutdown.clone();
         let worker = tokio::spawn(async move {
@@ -1523,53 +1675,65 @@ mod tests {
                 .await
                 .unwrap()
         });
-        let ticket = receiver.recv().await.unwrap();
+        receiver.recv().await.unwrap();
         shutdown.cancel();
         assert!(!worker.await.unwrap());
-        drop(ticket);
+    }
+
+    #[test]
+    fn an_event_for_no_waiting_operation_is_ignored() {
+        let router = EventRouter::default();
+        let mut waiting = router.subscribe(5);
+        router.route(event(6, wt_tui::UiEventKind::HandoffDeclined));
+        assert!(waiting.events.try_recv().is_err());
+        drop(waiting);
+        // A finished wait hears nothing more, and a new one only its own.
+        router.route(event(5, wt_tui::UiEventKind::HandoffDeclined));
+        let mut again = router.subscribe(5);
+        assert!(again.events.try_recv().is_err());
+        router.route(event(5, wt_tui::UiEventKind::CreationBound));
+        assert_eq!(
+            again.events.try_recv().unwrap(),
+            wt_tui::UiEventKind::CreationBound
+        );
     }
     use wt_tui::UiAction;
 
-    #[tokio::test]
-    async fn attach_stderr_is_forwarded_in_full_but_only_keeps_a_bounded_tail() {
-        let mut output = Vec::new();
-        let mut tail = Vec::new();
-        let mut diagnostic = vec![b'x'; 32 * 1024];
-        diagnostic.extend_from_slice(b"\nno such session: missing\n");
-        forward_attach_stderr(diagnostic.as_slice(), &mut output, &mut tail)
-            .await
-            .unwrap();
-        assert_eq!(output, diagnostic);
-        assert_eq!(tail, diagnostic[diagnostic.len() - 8 * 1024..]);
+    fn session(program: &str) -> wt_app_core::harness::PreparedSession {
+        wt_app_core::harness::PreparedSession {
+            program: program.into(),
+            args: Vec::new(),
+            cwd: std::env::temp_dir(),
+        }
+    }
+
+    fn exited(code: i32, stderr: &str, term: Option<&str>) -> wt_tui::UiEventKind {
+        wt_tui::UiEventKind::HandoffExited(wt_tui::HandoffExit {
+            code: Some(code),
+            status: format!("exit status: {code}"),
+            stderr: stderr.into(),
+            term: term.map(str::to_owned),
+        })
+    }
+
+    fn run_step(reply: UiReply) -> wt_tui::HandoffCommand {
+        match reply.handoff {
+            Some(wt_tui::HandoffStep::Run(command)) => command,
+            other => panic!("expected a command, got {other:?}"),
+        }
     }
 
     #[tokio::test]
-    async fn declined_stale_handoff_releases_controller_without_starting_client() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("attached");
-        let marker_arg = marker.to_string_lossy().into_owned();
-        let (replies, mut received) = tokio::sync::mpsc::channel(1);
+    async fn a_declined_handoff_releases_the_controller_without_ending_it() {
+        let (replies, router, mut received) = replies_for(42, 7);
         let task = tokio::spawn(async move {
-            handoff_prepared(
-                wt_app_core::harness::PreparedSession {
-                    program: "sh".into(),
-                    args: vec![
-                        "-c".into(),
-                        "touch \"$1\"".into(),
-                        "attach-test".into(),
-                        marker_arg.into(),
-                    ],
-                    cwd: std::env::temp_dir(),
-                },
-                &RequestReplies::new(replies, 42, 7),
-                &CancellationToken::new(),
-            )
-            .await
+            handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
         });
         let reply = received.recv().await.unwrap();
         assert_eq!(reply.operation_id, Some(42));
         assert_eq!(reply.ui_generation, Some(7));
-        drop(reply);
+        assert_eq!(run_step(reply).program, "tmux");
+        router.route(event(42, wt_tui::UiEventKind::HandoffDeclined));
         let result = tokio::time::timeout(Duration::from_secs(1), task)
             .await
             .unwrap()
@@ -1578,44 +1742,129 @@ mod tests {
         assert!(!result.failed);
         assert_eq!(result.outcome, Some(wt_tui::ReplyOutcome::NoChange));
         assert!(result.message.is_empty());
-        assert!(
-            !marker.exists(),
-            "declined handoff must not start an attach client"
-        );
+        // Nothing ran, so there is nothing to end.
+        assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_leaves_mid_session_releases_the_controller() {
+        let (replies, router, mut received) = replies_for(42, 7);
+        let task = tokio::spawn(async move {
+            handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
+        });
+        received.recv().await.unwrap();
+        router.close();
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the controller waited on a terminal that left")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.outcome, Some(wt_tui::ReplyOutcome::NoChange));
     }
 
     #[tokio::test]
     async fn failed_attach_retains_the_cause_after_resuming_the_board() {
-        let (replies, mut received) = tokio::sync::mpsc::channel(1);
+        let (replies, router, mut received) = replies_for(1, 7);
         let task = tokio::spawn(async move {
-            handoff_prepared(
-                wt_app_core::harness::PreparedSession {
-                    program: "sh".into(),
-                    args: vec![
-                        "-c".into(),
-                        "printf '\\033[31mno such session: missing\\033[0m\\n' >&2; exit 1".into(),
-                    ],
-                    cwd: std::env::temp_dir(),
-                },
-                &RequestReplies::new(replies, 1, 7),
-                &CancellationToken::new(),
-            )
-            .await
+            handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
         });
-        let handoff = received.recv().await.unwrap().handoff.unwrap();
-        handoff.ready.send(()).unwrap();
-        let resumed = handoff.resumed.await.unwrap().unwrap_err();
-        assert!(resumed.contains("no such session: missing"), "{resumed}");
-        assert!(!resumed.contains('\x1b'));
-        let error = task.await.unwrap().unwrap_err().to_string();
+        received.recv().await.unwrap();
+        router.route(event(
+            1,
+            exited(1, "\x1b[31mno such session: missing\x1b[0m\n", None),
+        ));
+        let Some(wt_tui::HandoffStep::End {
+            error: Some(resumed),
+        }) = received.recv().await.unwrap().handoff
+        else {
+            panic!("the handoff ended without its failure");
+        };
+        assert_eq!(
+            resumed,
+            "tmux client exited with exit status: 1: no such session: missing"
+        );
+        let error = format!("{:#}", task.await.unwrap().unwrap_err());
         assert_eq!(resumed, error);
+    }
+
+    /// tmux reads the terminal's TERM, which in a service is not the
+    /// controller's own.
+    #[tokio::test]
+    async fn an_unusable_terminal_is_named_by_the_terminal_s_term() {
+        for (term, named) in [(Some("xterm-ghostty"), "xterm-ghostty"), (None, "unset")] {
+            let (replies, router, mut received) = replies_for(1, 7);
+            let task = tokio::spawn(async move {
+                handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
+            });
+            received.recv().await.unwrap();
+            router.route(event(
+                1,
+                exited(
+                    1,
+                    "open terminal failed: missing or unsuitable terminal",
+                    term,
+                ),
+            ));
+            let error = format!("{:#}", task.await.unwrap().unwrap_err());
+            assert_eq!(
+                error,
+                format!(
+                    "tmux client exited with exit status: 1: open terminal failed: missing or unsuitable terminal (TERM={named})"
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_could_not_start_fails_the_request() {
+        let (replies, router, mut received) = replies_for(1, 7);
+        let task = tokio::spawn(async move {
+            handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
+        });
+        received.recv().await.unwrap();
+        router.route(event(
+            1,
+            wt_tui::UiEventKind::HandoffNotStarted {
+                message: "No such file or directory (os error 2)".into(),
+            },
+        ));
+        let error = format!("{:#}", task.await.unwrap().unwrap_err());
+        assert_eq!(
+            error,
+            "attach tmux client: No such file or directory (os error 2)"
+        );
+        assert!(matches!(
+            received.recv().await.unwrap().handoff,
+            Some(wt_tui::HandoffStep::End { error: Some(_) })
+        ));
+    }
+
+    /// A private navigation code with no worktree to navigate returns to the
+    /// board, like a clean exit.
+    #[tokio::test]
+    async fn a_session_without_navigation_returns_to_the_board_on_a_navigation_code() {
+        let (replies, router, mut received) = replies_for(1, 7);
+        let task = tokio::spawn(async move {
+            handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await
+        });
+        received.recv().await.unwrap();
+        router.route(event(1, exited(110, "", None)));
+        assert_eq!(
+            received.recv().await.unwrap().handoff,
+            Some(wt_tui::HandoffStep::End { error: None })
+        );
+        assert_eq!(
+            task.await.unwrap().unwrap().message,
+            "Returned from session"
+        );
     }
 
     #[tokio::test]
     async fn a_session_request_records_its_preparation_apart_from_the_time_attached() {
         let accepted = Instant::now();
         let (sender, mut received) = tokio::sync::mpsc::channel(4);
-        let replies = Arc::new(RequestReplies::new(sender, 9, 1));
+        let router = EventRouter::default();
+        let replies = Arc::new(RequestReplies::new(sender, router.clone(), 9, 1));
         // Preparation: resolving the target, starting the session. A notice
         // sent meanwhile is not the handoff.
         tokio::time::sleep(Duration::from_millis(80)).await;
@@ -1623,26 +1872,12 @@ mod tests {
         assert!(replies.handoff_started().is_none());
         let session = tokio::spawn({
             let replies = replies.clone();
-            async move {
-                handoff_prepared(
-                    wt_app_core::harness::PreparedSession {
-                        program: "sleep".into(),
-                        args: vec!["1".into()],
-                        cwd: std::env::temp_dir(),
-                    },
-                    &replies,
-                    &CancellationToken::new(),
-                )
-                .await
-            }
+            async move { handoff_prepared(session("tmux"), &replies, &CancellationToken::new()).await }
         });
-        let handoff = loop {
-            if let Some(handoff) = received.recv().await.unwrap().handoff {
-                break handoff;
-            }
-        };
-        handoff.ready.send(()).unwrap();
-        handoff.resumed.await.unwrap().unwrap();
+        while received.recv().await.unwrap().handoff.is_none() {}
+        // The second the person sits in the session.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        router.route(event(9, exited(0, "", None)));
         session.await.unwrap().unwrap();
         let run = accepted.elapsed();
         let prepared = replies
@@ -1679,28 +1914,91 @@ mod tests {
         );
     }
 
+    /// A shutdown stops the controller's wait; the session the terminal runs
+    /// is the person's to end.
     #[tokio::test]
     async fn shutdown_during_handoff_is_a_no_change_not_an_attach_failure() {
-        let (replies, mut received) = tokio::sync::mpsc::channel(1);
+        let (replies, _router, mut received) = replies_for(3, 4);
         let shutdown = CancellationToken::new();
         let worker_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
-            handoff_prepared(
-                wt_app_core::harness::PreparedSession {
-                    program: "sh".into(),
-                    args: vec!["-c".into(), "exit 9".into()],
-                    cwd: std::env::temp_dir(),
-                },
-                &RequestReplies::new(replies, 3, 4),
-                &worker_shutdown,
-            )
-            .await
+            handoff_prepared(session("tmux"), &replies, &worker_shutdown).await
         });
-        let ticket = received.recv().await.unwrap().handoff.unwrap();
+        received.recv().await.unwrap();
         shutdown.cancel();
         let reply = task.await.unwrap().unwrap();
         assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::NoChange));
-        drop(ticket);
+    }
+
+    /// Through the whole controller: a creation whose row the terminal could
+    /// not bind creates nothing.
+    #[tokio::test]
+    async fn a_declined_creation_sends_no_checkout_mutation() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let scope = TaskScope::new();
+        let host = Arc::new(crate::host_service::HostService::start(
+            &scope,
+            fixture.ctx.clone(),
+            CancellationToken::new(),
+        ));
+        let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
+        let (mut actions, port) = wt_tui::action_channel();
+        let controller = start(&scope, fixture.ctx.clone(), fleet, port);
+        // Nobody waits on an unknown operation; it changes nothing.
+        actions
+            .events
+            .send(event(999, wt_tui::UiEventKind::CreationBound))
+            .unwrap();
+        actions
+            .requests
+            .send(wt_tui::UiRequest {
+                id: 11,
+                generation: 1,
+                action: UiAction::Create {
+                    placement: None,
+                    input: "declined-tree".into(),
+                },
+                cancellation: None,
+            })
+            .await
+            .unwrap();
+        let reply = loop {
+            let mut reply = tokio::time::timeout(Duration::from_secs(30), actions.replies.recv())
+                .await
+                .expect("the controller answers")
+                .expect("the controller is running");
+            if reply.operation_id != Some(11) || reply.progress.is_some() {
+                continue;
+            }
+            if let Some(prepared) = reply.creation_prepared.take() {
+                assert_eq!(prepared.key, "declined-tree");
+                actions
+                    .events
+                    .send(event(11, wt_tui::UiEventKind::CreationDeclined))
+                    .unwrap();
+                continue;
+            }
+            break reply;
+        };
+        assert_eq!(reply.message, "Creation cancelled before checkout started");
+        assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::NoChange));
+        let checkout = fixture.ctx.config.paths.worktree_root.join("declined-tree");
+        assert!(!checkout.exists(), "a declined creation made a checkout");
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "declined-tree"])
+            .current_dir(&fixture.ctx.config.paths.main_clone)
+            .output()
+            .unwrap();
+        assert!(
+            branches.stdout.is_empty(),
+            "a declined creation made a branch"
+        );
+        scope.cancel();
+        controller.shutdown().await.unwrap();
+        let _ = scope.shutdown(Duration::from_secs(5)).await;
+        fixture.close().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
