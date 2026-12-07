@@ -1115,14 +1115,33 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
             }
         }
     };
-    let mut header = vec![vec![
+    let phase = vec![
         Span::styled(format!("{glyph} "), theme::fg(color)),
         Span::styled(text, theme::bold(color)),
-    ]];
-    // Someone is still at work on a landed row, or is asked something.
+    ];
+    // A landed row that asks for a person leads with the ask, in the red
+    // its marker wears: what it owes follows, and a green `done` must not
+    // be the first thing read on a row that waits on someone.
+    let asks = badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human);
+    let (mut header, color) = if asks {
+        let red = badges::LandedNeed::Human.color();
+        let state = WorkState::NeedsHuman;
+        let text = if derived {
+            format!("{} · live", state.as_str())
+        } else {
+            state.as_str().to_owned()
+        };
+        let ask = vec![
+            Span::styled(format!("{} ", banner_glyph(state)), theme::fg(red)),
+            Span::styled(text, theme::bold(red)),
+        ];
+        (vec![ask, phase], red)
+    } else {
+        (vec![phase], color)
+    };
+    // Someone is still at work on a landed row.
     if row.owed_phase.is_some()
-        && let Some(state @ (WorkState::NeedsHuman | WorkState::Working | WorkState::Review)) =
-            effective
+        && let Some(state @ (WorkState::Working | WorkState::Review)) = effective
     {
         header.push(vec![Span::styled(
             state.as_str(),
@@ -2438,21 +2457,25 @@ fn summary_lines(height: usize) -> usize {
     }
 }
 
-/// Where a landed row sorts in its pane: by the block it waits in, most
-/// urgent first, with a failed removal beside what is due and a removal in
-/// flight last.
+/// Where a landed row sorts in its pane: one that asks for a person first,
+/// then by the block it waits in, most urgent first, with a failed removal
+/// beside what is due and a removal in flight last.
 fn landed_rank(row: &BoardRow) -> usize {
     let blocks = crate::OwedBlock::ALL.len();
     match &row.removal {
-        Some(removal) if removal.error.is_some() => 0,
-        Some(_) => blocks + 1,
-        None if super::list::being_removed(row) => blocks + 1,
-        None => row.owed_block.map_or(blocks, |block| {
-            crate::OwedBlock::ALL
-                .iter()
-                .position(|candidate| *candidate == block)
-                .unwrap_or(blocks)
-        }),
+        Some(removal) if removal.error.is_some() => 1,
+        Some(_) => blocks + 2,
+        None if super::list::being_removed(row) => blocks + 2,
+        // A row that asks for a person leads, whatever it owes.
+        None if badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human) => 0,
+        None => {
+            1 + row.owed_block.map_or(blocks, |block| {
+                crate::OwedBlock::ALL
+                    .iter()
+                    .position(|candidate| *candidate == block)
+                    .unwrap_or(blocks)
+            })
+        }
     }
 }
 
@@ -2693,25 +2716,28 @@ fn landed_summary(
     width: usize,
     wrap_lines: usize,
 ) -> Vec<Line<'static>> {
-    // Each count wears the marker its rows wear in the list (with a
-    // production branch, the merge or production glyph in the phase's
-    // colour; without one, the dots and the green merge glyph), taken from
+    // Each count wears the marker its rows wear in the list (the merge or
+    // production glyph in the colour of what the rows need), taken from
     // its most urgent row: an overdue one, if any, for what is due.
     let kind = |row: &BoardRow| -> Option<usize> {
         if let Some(removal) = &row.removal {
-            return Some(if removal.error.is_some() { 3 } else { 4 });
+            return Some(if removal.error.is_some() { 4 } else { 5 });
         }
         if super::list::being_removed(row) {
-            return Some(4);
+            return Some(5);
         }
-        Some(match row.owed_block? {
-            crate::OwedBlock::Due => 0,
-            crate::OwedBlock::Done => 2,
-            _ => 1,
+        let block = row.owed_block?;
+        if badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human) {
+            return Some(0);
+        }
+        Some(match block {
+            crate::OwedBlock::Due => 1,
+            crate::OwedBlock::Done => 3,
+            _ => 2,
         })
     };
-    let mut counts = [0usize; 5];
-    let mut marks: [Option<(badges::Badge, bool)>; 5] = [None; 5];
+    let mut counts = [0usize; 6];
+    let mut marks: [Option<(badges::Badge, bool)>; 6] = [None; 6];
     for row in members {
         let Some(kind) = kind(row) else { continue };
         counts[kind] += 1;
@@ -2720,13 +2746,21 @@ fn landed_summary(
             marks[kind] = Some((badges::marker(row, policy), overdue));
         }
     }
-    let words = ["due", "waiting", "done", "removal failed", "removing"];
-    let pieces: Vec<_> = (0..5)
+    let words = [
+        WorkState::NeedsHuman.as_str(),
+        "due",
+        "waiting",
+        "done",
+        "removal failed",
+        "removing",
+    ];
+    let pieces: Vec<_> = (0..6)
         .filter(|&kind| counts[kind] > 0)
         .filter_map(|kind| {
             let (mark, _) = marks[kind]?;
-            // Only what is due or failed is loud in words too.
-            let text = if matches!(kind, 0 | 3) {
+            // Only what asks for someone, is due or failed is loud in
+            // words too.
+            let text = if matches!(kind, 0 | 1 | 4) {
                 mark.color
             } else {
                 theme::FG_MID
@@ -2921,7 +2955,7 @@ fn section_keys(
             None => {}
         }
     }
-    if landed && super::list::landed_counts(members)[2] > 0 {
+    if landed && super::list::landed_counts(members)[3] > 0 {
         keys.push("c cleans up");
     }
     if fixed || !section.rows.is_empty() {
@@ -4112,6 +4146,23 @@ mod tests {
         let mut busy = landed(OwedPhase::Waiting, vec![timed]);
         busy.work.as_mut().unwrap().effective_state = Some(WorkState::Working);
         assert_eq!(block(&busy, 200)[0], "◷ waiting · 1 owed · working");
+        // A row that asks for a person leads with the ask, in red, in
+        // every phase: a green `done` is not the first thing read.
+        let red = badges::LandedNeed::Human.color();
+        let mut asks = landed(OwedPhase::Done, Vec::new());
+        asks.work.as_mut().unwrap().effective_state = Some(WorkState::NeedsHuman);
+        let styled = banner(&asks, &Times::new(), 200);
+        assert_eq!(plain(&styled)[0], "● needs-human · ✓ done");
+        assert_eq!(styled[0].spans[1].style.fg, Some(red));
+        assert_eq!(color_of(&styled, "done"), Some(theme::OK));
+        // The rail beside the note is the ask's colour too.
+        assert_eq!(color_of(&styled, "│"), Some(red));
+        busy.work.as_mut().unwrap().effective_state = Some(WorkState::NeedsHuman);
+        busy.work.as_mut().unwrap().derived = true;
+        assert_eq!(
+            block(&busy, 200)[0],
+            "● needs-human · live · ◷ waiting · 1 owed"
+        );
     }
 
     #[test]
@@ -4544,19 +4595,19 @@ mod tests {
             usize::MAX,
         ));
         let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
-        let (dot, merge) = (glyphs::DOT, glyphs::MERGE);
+        let merge = glyphs::MERGE;
         // One line a row, most urgent first, saying what it waits for next
         // as its row in the block does; nothing it owes is spelled out.
         assert_eq!(
             lines,
             [
-                format!("{dot} 1 due · {dot} 4 waiting · {merge} 1 done"),
+                format!("{merge} 1 due · {merge} 4 waiting · {merge} 1 done"),
                 String::new(),
-                format!("{dot}  Title of due              due staging"),
-                format!("{dot}  Title of stg              staging"),
-                format!("{dot}  Title of prod             production"),
-                format!("{dot}  Title of sched            Fri 09:00"),
-                format!("{dot}  Title of gate             other work"),
+                format!("{merge}  Title of due              due staging"),
+                format!("{merge}  Title of stg              staging"),
+                format!("{merge}  Title of prod             production"),
+                format!("{merge}  Title of sched            Fri 09:00"),
+                format!("{merge}  Title of gate             other work"),
                 format!("{merge}  Title of done             done"),
                 String::new(),
                 "TAB expand · V notes · c cleans up".to_owned(),

@@ -183,16 +183,63 @@ pub(crate) fn status_verb(row: &BoardRow) -> (Badge, String) {
     (badge(glyphs::CLEAN, theme::FG_DIM), "clean".into())
 }
 
-/// The dot of a landed row that still owes something: warn while
-/// something is due, red once anything is overdue, dim while everything it
-/// owes waits. `None` for a row that owes nothing, which wears the merge
-/// glyph.
-pub(crate) fn owed_phase_badge(phase: wt_core::OwedPhase, overdue: bool) -> Option<Badge> {
-    match phase {
-        wt_core::OwedPhase::Done => None,
-        _ if overdue => Some(badge(glyphs::DOT, theme::ERR)),
-        wt_core::OwedPhase::Due => Some(badge(glyphs::DOT, theme::WARN)),
-        wt_core::OwedPhase::Waiting => Some(badge(glyphs::DOT, theme::FG_DIM)),
+/// What a row in the Landed block still asks for, most urgent first. Its
+/// marker's colour, its label and the block's counts all read from here, so
+/// the three cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LandedNeed {
+    /// A person: a live session of the row waits on one, or its agent
+    /// asserted needs-human. Landing answers neither, and cleanup keeps
+    /// such a row, so it must not sit in the colour of a row that waits.
+    Human,
+    /// Something it owes has been due too long.
+    Overdue,
+    Due,
+    Waiting,
+    Done,
+}
+
+impl LandedNeed {
+    /// `None` outside the Landed block: there the asserted state speaks.
+    pub(crate) fn of(row: &BoardRow) -> Option<Self> {
+        let phase = row.owed_phase?;
+        let state = row.work.as_ref().and_then(|work| work.effective_state);
+        Some(if state == Some(WorkState::NeedsHuman) {
+            Self::Human
+        } else {
+            Self::of_phase(phase, row.owes.iter().any(|item| item.overdue))
+        })
+    }
+
+    /// Overdue is one state, even while the deploy it waits for is awaited.
+    pub(crate) fn of_phase(phase: wt_core::OwedPhase, overdue: bool) -> Self {
+        match phase {
+            wt_core::OwedPhase::Done => Self::Done,
+            _ if overdue => Self::Overdue,
+            wt_core::OwedPhase::Due => Self::Due,
+            wt_core::OwedPhase::Waiting => Self::Waiting,
+        }
+    }
+
+    /// Red asks for a person, as the needs-human dot does; yellow is a
+    /// check to run; blue is a change still moving through the release
+    /// (the hue of an open pull request); green owes nothing. Waiting is
+    /// not the teal of a watch: beside the green of the rows that are done
+    /// the two read as one colour, and most of the block is one or the
+    /// other.
+    pub(crate) fn color(self) -> Color {
+        match self {
+            Self::Human => work_state_color(WorkState::NeedsHuman),
+            Self::Overdue => theme::ERR,
+            Self::Due => theme::WARN,
+            Self::Waiting => theme::ACCENT_ALT,
+            Self::Done => theme::OK,
+        }
+    }
+
+    /// The marker of a row landed on the base with this need.
+    pub(crate) fn merged(self) -> Badge {
+        badge(glyphs::MERGE, self.color())
     }
 }
 
@@ -218,25 +265,33 @@ fn stamped(row: &BoardRow, work: Badge) -> Badge {
     }
 }
 
-/// Leftmost glyph of a worktree row. With a production branch configured,
-/// release position owns the shape and work status owns the color. Without
-/// one, the loud mechanical states keep the slot. A landed row follows
-/// where it stands with what it owes instead of its asserted state.
+/// Leftmost glyph of a worktree row. In the Landed block the shape says
+/// where the work ended up (the production glyph once released, the merge
+/// glyph on the base, the row's own finished shape when nothing landed) and
+/// the colour says what the row still needs, not its asserted state.
+/// Elsewhere, with a production branch configured, release position owns
+/// the shape and work status the colour; without one, the loud mechanical
+/// states keep the slot.
 pub(crate) fn marker(row: &BoardRow, policy: &DisplayPolicy) -> Badge {
     let work = stamped(row, work_status_badge(row.work.as_ref()));
-    let owed = row
-        .owed_phase
-        .and_then(|phase| owed_phase_badge(phase, row.owes.iter().any(|item| item.overdue)));
-    // A landed row that owes nothing is green whatever its asserted state,
-    // as the merge glyph it wears without a production branch is.
-    let color = match row.owed_phase {
-        Some(wt_core::OwedPhase::Done) => theme::OK,
-        _ => owed.map_or(work.color, |owed| owed.color),
+    let landed = match (row.git.landed_on, policy.production) {
+        (Some(LandingKind::Production), true) => Some(glyphs::PRODUCTION),
+        (Some(_), _) => Some(glyphs::MERGE),
+        (None, _) => None,
     };
-    let base = match (row.git.landed_on, policy.production) {
-        (Some(LandingKind::Production), true) => badge(glyphs::PRODUCTION, color),
-        (Some(LandingKind::Base), true) => badge(glyphs::MERGE, color),
-        _ => owed.unwrap_or_else(|| loud_status_badge(row).unwrap_or(work)),
+    let base = match (LandedNeed::of(row), landed) {
+        (Some(need), shape) if need != LandedNeed::Done => {
+            badge(shape.unwrap_or(work.glyph), need.color())
+        }
+        // A landed row that owes nothing is green whatever state it
+        // asserted before the merge.
+        (need, Some(shape)) if policy.production => {
+            badge(shape, need.map_or(work.color, LandedNeed::color))
+        }
+        // Without a production branch a finished row keeps the loud
+        // states, which end in the same green merge glyph; a row that
+        // ended with nothing to land keeps its quiet finished mark.
+        _ => loud_status_badge(row).unwrap_or(work),
     };
     // A recorded removal recedes; its title is crossed out.
     if row.removal.is_some() {
@@ -1144,6 +1199,79 @@ mod tests {
         assert_eq!(marker(&row, &policy).glyph, glyphs::SLASH);
     }
 
+    /// A landed row that asks for a person says so in red in every phase:
+    /// landing answers no question, and cleanup keeps such a row.
+    #[test]
+    fn a_landed_row_that_asks_for_a_person_is_red_whatever_it_owes() {
+        use wt_core::{OwedKind, OwedPhase, OwedState};
+        let asks = work_state_color(WorkState::NeedsHuman);
+        let production = DisplayPolicy {
+            production: true,
+            ..Default::default()
+        };
+        let mut landed = row();
+        landed.work = Some(work(WorkState::NeedsHuman));
+        for (phase, owes) in [
+            (OwedPhase::Done, Vec::new()),
+            (
+                OwedPhase::Waiting,
+                vec![OwedView::new(OwedKind::Check, OwedState::Waiting, "check")],
+            ),
+            (
+                OwedPhase::Due,
+                vec![OwedView::new(OwedKind::Step, OwedState::Due, "confirm")],
+            ),
+        ] {
+            landed.owed_phase = Some(phase);
+            landed.owes = owes;
+            assert_eq!(LandedNeed::of(&landed), Some(LandedNeed::Human));
+            // The shape still says where the change is.
+            for (on, policy, glyph) in [
+                (LandingKind::Base, DisplayPolicy::default(), glyphs::MERGE),
+                (LandingKind::Base, production.clone(), glyphs::MERGE),
+                (
+                    LandingKind::Production,
+                    production.clone(),
+                    glyphs::PRODUCTION,
+                ),
+            ] {
+                landed.git.landed_on = Some(on);
+                assert_eq!(marker(&landed, &policy), badge(glyph, asks), "{phase:?}");
+            }
+        }
+        // A session that waits on a person derives the same state.
+        landed.work.as_mut().unwrap().derived = true;
+        assert_eq!(marker(&landed, &production).color, asks);
+        // Any other asserted state leaves the colour to what the row owes.
+        for state in [WorkState::Ready, WorkState::Working, WorkState::Review] {
+            landed.work = Some(work(state));
+            assert_eq!(marker(&landed, &production).color, theme::WARN, "{state:?}");
+        }
+        // Outside the Landed block the asserted state speaks for itself.
+        landed.owed_phase = None;
+        assert_eq!(LandedNeed::of(&landed), None);
+        // A row that ended with nothing to land keeps its own shape: quiet
+        // when it owes nothing, in the need's colour while it owes.
+        let mut ended = row();
+        ended.work = Some(work(WorkState::Verified));
+        ended.owed_phase = Some(OwedPhase::Done);
+        assert_eq!(
+            marker(&ended, &production),
+            badge(glyphs::MERGE, theme::FG_DIM)
+        );
+        ended.owed_phase = Some(OwedPhase::Waiting);
+        ended.owes = vec![OwedView::new(OwedKind::Step, OwedState::Waiting, "rerun")];
+        assert_eq!(
+            marker(&ended, &production),
+            badge(glyphs::MERGE, LandedNeed::Waiting.color())
+        );
+        // On its way out a row recedes, whatever it asked.
+        landed.owed_phase = Some(OwedPhase::Done);
+        landed.work = Some(work(WorkState::NeedsHuman));
+        landed.removal = Some(crate::RemovalView::default());
+        assert_eq!(marker(&landed, &production).color, theme::FG_DIM);
+    }
+
     #[test]
     fn a_landed_rows_marker_follows_what_it_owes_and_loud_git_state_otherwise() {
         use wt_core::{OwedKind, OwedPhase, OwedState};
@@ -1153,10 +1281,11 @@ mod tests {
         landed.work = Some(work(WorkState::Ready));
         landed.owed_phase = Some(OwedPhase::Done);
         assert_eq!(marker(&landed, &policy), badge(glyphs::MERGE, theme::OK));
-        // Something due keeps the dot, in warn, whatever state was asserted.
+        // Something due keeps the landing's shape, in warn, whatever state
+        // was asserted.
         landed.owes = vec![OwedView::new(OwedKind::Step, OwedState::Due, "confirm")];
         landed.owed_phase = Some(OwedPhase::Due);
-        assert_eq!(marker(&landed, &policy), badge(glyphs::DOT, theme::WARN));
+        assert_eq!(marker(&landed, &policy), badge(glyphs::MERGE, theme::WARN));
         let production = DisplayPolicy {
             production: true,
             ..Default::default()
@@ -1166,14 +1295,22 @@ mod tests {
             marker(&landed, &production),
             badge(glyphs::PRODUCTION, theme::WARN)
         );
-        // Everything it owes still waits: the dot recedes.
+        // Everything it owes still waits: a calm hue of its own, not the
+        // gray of a row with nothing to say.
         landed.owes = vec![OwedView::new(OwedKind::Check, OwedState::Waiting, "check")];
         landed.owed_phase = Some(OwedPhase::Waiting);
-        assert_eq!(marker(&landed, &policy), badge(glyphs::DOT, theme::FG_DIM));
+        let waits = LandedNeed::Waiting.color();
+        assert_eq!(marker(&landed, &policy), badge(glyphs::MERGE, waits));
+        assert_eq!(
+            marker(&landed, &production),
+            badge(glyphs::PRODUCTION, waits)
+        );
+        // Told apart from done at a glance, and from a row with no state.
+        assert!(![theme::OK, theme::FG_DIM, WAITING].contains(&waits));
         // Overdue is one state: red, even while its deploy is awaited.
         landed.owes[0].overdue = true;
         landed.owes[0].awaiting_deploy = true;
-        assert_eq!(marker(&landed, &policy), badge(glyphs::DOT, theme::ERR));
+        assert_eq!(marker(&landed, &policy), badge(glyphs::MERGE, theme::ERR));
         let mut busy = row();
         busy.busy = Some(crate::BusyView {
             op: "remove".into(),

@@ -585,13 +585,45 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
     assert_eq!(
         lines[1].replace('\u{a0}', " "),
         format!(
-            "{dot} 3 due · {dot} 8 waiting · {merge} 4 done · {conflict} 1 removal failed · {trash} 2 removing",
-            dot = glyphs::DOT,
+            "{merge} 3 due · {merge} 8 waiting · {merge} 4 done · {conflict} 1 removal failed · {trash} 2 removing",
             merge = glyphs::MERGE,
             conflict = glyphs::CONFLICT,
             trash = glyphs::TRASH,
         )
     );
+}
+
+/// A landed row that asks for a person leads the pane and has a count of
+/// its own, in the red its marker wears, whatever it owes.
+#[test]
+fn the_landed_pane_leads_with_the_rows_that_ask_for_a_person() {
+    let mut rows = landed_rows();
+    for slug in ["login-flake", "old-banner"] {
+        let row = rows.iter_mut().find(|row| row.slug == slug).unwrap();
+        row.work = Some(work(WorkState::NeedsHuman, Some("Rotate the key")));
+    }
+    let lines = inner(&header_pane(
+        crate::LANDED_SECTION,
+        crate::LANDED_TITLE,
+        rows,
+        94,
+        40,
+    ));
+    assert_eq!(
+        lines[1].replace('\u{a0}', " "),
+        format!(
+            "{merge} 2 needs-human · {merge} 3 due · {merge} 7 waiting · {merge} 3 done · {conflict} 1 removal failed · {trash} 2 removing",
+            merge = glyphs::MERGE,
+            conflict = glyphs::CONFLICT,
+            trash = glyphs::TRASH,
+        )
+    );
+    let at = |needle: &str| lines.iter().position(|line| line.contains(needle)).unwrap();
+    // Both ask before anything is due, in the words the list gives them.
+    for title in ["Fix the flaky login test", "Remove the holiday banner"] {
+        assert!(at(title) < at("due staging"), "{title}");
+        assert!(find_line(&lines, title).ends_with("needs-human"));
+    }
 }
 
 #[test]
@@ -612,7 +644,7 @@ fn a_short_pane_folds_the_rows_it_cannot_show_and_keeps_its_keys() {
     assert!(!lines.join("\n").contains("Docs typo"));
     // Too narrow for one line, the counts keep their words over two.
     assert!(
-        lines[1].starts_with(glyphs::DOT) && lines[1].contains("due"),
+        lines[1].starts_with(glyphs::MERGE) && lines[1].contains("due"),
         "{}",
         lines[1]
     );
@@ -626,7 +658,7 @@ fn a_short_pane_folds_the_rows_it_cannot_show_and_keeps_its_keys() {
         10,
     ));
     assert!(
-        tiny[1].starts_with(glyphs::DOT) && !tiny[1].contains("due"),
+        tiny[1].starts_with(glyphs::MERGE) && !tiny[1].contains("due"),
         "{}",
         tiny[1]
     );

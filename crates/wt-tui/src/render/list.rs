@@ -507,6 +507,13 @@ pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String,
         return Some(("removing".to_owned(), theme::FG_DIM));
     }
     let block = row.owed_block?;
+    // A person is asked: that is what the row waits for, whatever it owes.
+    if let Some(need @ badges::LandedNeed::Human) = badges::LandedNeed::of(row) {
+        return Some((
+            wt_core::WorkState::NeedsHuman.as_str().to_owned(),
+            need.color(),
+        ));
+    }
     // The list is ordered most urgent first: due checks by stage, then due
     // steps.
     let due_stage = row.owes.iter().find(|item| item.due()).and_then(|item| {
@@ -535,24 +542,32 @@ pub(crate) fn being_removed(row: &BoardRow) -> bool {
     row.removal.is_some() || row.busy.as_ref().is_some_and(|busy| busy.op == "remove")
 }
 
-/// How many rows of the Landed block have something due, wait, and are
-/// done. The header and the block's details pane both count from here.
-pub(crate) fn landed_counts(rows: &[&BoardRow]) -> [usize; 3] {
+/// How many rows of the Landed block ask for a person, have something due,
+/// wait, and are done. A row that asks for a person is counted there alone,
+/// whatever it owes. The header and the block's details pane both count
+/// from here.
+pub(crate) fn landed_counts(rows: &[&BoardRow]) -> [usize; 4] {
     use crate::OwedBlock;
-    let count = |wanted: fn(OwedBlock) -> bool| {
-        rows.iter()
-            .filter(|row| {
-                row.removal.is_none()
-                    && row.busy.as_ref().is_none_or(|busy| busy.op != "remove")
-                    && row.owed_block.is_some_and(wanted)
-            })
-            .count()
-    };
-    [
-        count(|block| block == OwedBlock::Due),
-        count(|block| !matches!(block, OwedBlock::Due | OwedBlock::Done)),
-        count(|block| block == OwedBlock::Done),
-    ]
+    let mut counts = [0; 4];
+    for row in rows {
+        if being_removed(row) {
+            continue;
+        }
+        let Some(block) = row.owed_block else {
+            continue;
+        };
+        let kind = if badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human) {
+            0
+        } else {
+            match block {
+                OwedBlock::Due => 1,
+                OwedBlock::Done => 3,
+                _ => 2,
+            }
+        };
+        counts[kind] += 1;
+    }
+    counts
 }
 
 /// One form of the Landed header: its pieces and their colours.
@@ -582,8 +597,9 @@ fn cut_label(label: &LandedLabel, room: usize) -> LandedLabel {
     cut
 }
 
-/// The counts as coloured pieces. Only `N due` is loud, in the colour its
-/// rows' own `due` labels take; the rest stay as quiet as theirs.
+/// The counts as coloured pieces. Only `N needs-human` and `N due` are
+/// loud, in the colour their rows' own labels take; the rest stay as quiet
+/// as theirs.
 fn landed_count_label(rows: &[&BoardRow], short: bool) -> LandedLabel {
     let due = if rows
         .iter()
@@ -594,8 +610,10 @@ fn landed_count_label(rows: &[&BoardRow], short: bool) -> LandedLabel {
         theme::WARN
     };
     let waiting = if short { "wait" } else { "waiting" };
+    let human = if short { "human" } else { "needs-human" };
     let mut label = LandedLabel::new();
     for (count, (word, color)) in landed_counts(rows).into_iter().zip([
+        (human, badges::LandedNeed::Human.color()),
         ("due", due),
         (waiting, theme::FG_DIM),
         ("done", theme::FG_DIM),
@@ -1723,6 +1741,72 @@ mod tests {
         let lines = drawn(&filed, 70);
         assert!(plain(&lines[0]).starts_with(" ── Batch ─"));
         assert!(lines[1..].iter().all(|line| !plain(line).contains("due")));
+    }
+
+    /// A landed row that asks for a person says so where it would say what
+    /// it waits for, and the header counts it apart, open or folded.
+    #[test]
+    fn a_landed_row_that_asks_for_a_person_says_so_and_is_counted_first() {
+        let asks = || {
+            Some(crate::WorkPresentation {
+                effective_state: Some(wt_core::WorkState::NeedsHuman),
+                ..Default::default()
+            })
+        };
+        let mut board = landed_board();
+        // One that waits for production and the one that owes nothing.
+        board.rows[4].work = asks();
+        board.rows[7].work = asks();
+        let red = badges::LandedNeed::Human.color();
+        let lines = drawn(&board, 70);
+        assert!(
+            plain(&lines[0]).starts_with(" ── Landed · 2 needs-human · 3 due · 3 waiting ─"),
+            "{}",
+            plain(&lines[0])
+        );
+        let count = lines[0]
+            .line
+            .spans
+            .iter()
+            .find(|span| span.content == "2 needs-human")
+            .unwrap();
+        assert_eq!(count.style.fg, Some(red));
+        for row in [5, 8] {
+            let spans = &lines[row].line.spans;
+            let label = spans
+                .iter()
+                .find(|span| span.content.trim() == "needs-human")
+                .unwrap_or_else(|| panic!("{}", plain(&lines[row])));
+            assert_eq!(label.style.fg, Some(red));
+            // The marker says it too, in the shape of where the row landed.
+            let marker = spans
+                .iter()
+                .find(|span| span.content.starts_with(glyphs::MERGE))
+                .unwrap();
+            assert_eq!(marker.style.fg, Some(red));
+        }
+        // A row that only waits keeps its own label and the waiting hue.
+        assert!(plain(&lines[4]).contains("staging"));
+        // Narrow, the word shortens with the others; folded, it stays first.
+        assert!(
+            plain(&drawn(&board, 40)[0]).ends_with("Landed · 2 human · 3 due · 3 wait"),
+            "{}",
+            plain(&drawn(&board, 40)[0])
+        );
+        board.sections[0].folded = true;
+        assert!(
+            plain(&drawn(&board, 70)[0])
+                .trim_end()
+                .ends_with("  2 needs-human · 3 due · 3 waiting"),
+            "{}",
+            plain(&drawn(&board, 70)[0])
+        );
+        // On its way out a row is no longer counted as asking.
+        board.rows[4].removal = Some(crate::RemovalView::default());
+        assert_eq!(
+            landed_counts(&board.rows.iter().collect::<Vec<_>>()),
+            [1, 3, 3, 0]
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ differs from the current observed HEAD, and overdue post-merge verification is
 red. A yellow hourglass replaces the marker while a
 worktree initializes: from the creation request until its checkout exists, and
 then while the dependency install that creation started is still running. The
-ordinary marker returns when the worktree is ready for a session. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, solid while HEAD is the stamped commit and hollow once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends with the star and `<skill>`. A landed row's marker follows what it still owes, not its asserted state: a yellow dot while something is due (red once anything is overdue), a dim dot while everything it owes waits, and the green merge glyph when it owes nothing. With `[branch] production` set, the shape says where the change is instead (the merge glyph on the base, the production glyph once released) and the colour still says what it owes: yellow or red while something is due, dim while it waits, green when it owes nothing. Landed
+ordinary marker returns when the worktree is ready for a session. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, solid while HEAD is the stamped commit and hollow once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends with the star and `<skill>`. A landed row's marker says where the change is with its shape and what the row still needs with its colour, not its asserted state. The shape is the merge glyph, or with `[branch] production` set the production glyph once the change is released. The colour is red when the row asks for a person (one of its sessions waits on one, or its status is needs-human: landing answers neither) or something it owes is overdue, yellow while something is due, blue while everything it owes waits, and green when it owes nothing. A row that ended with nothing to land keeps its own shape (the dim merge glyph of `verified`, the slash of `dropped`) and takes those colours only while it asks or owes. Landed
 means the branch's own commits reached the base: its PR merged at this HEAD,
 or at a head this checkout holds only copies of (rebased onto a newer base,
 or with the base merged in, after the push), or its HEAD is in the base and
@@ -77,13 +77,15 @@ Every landed local row, and every row whose work ended with nothing to land
 [owed.md](owed.md#the-landed-block)), is drawn in one derived block,
 **Landed**, instead of its section. The block sits after the manual sections and the Inbox, is
 hidden while empty, and folds like a section. Its header counts its rows by where they stand, leaving out a count
-of zero, open or folded; only `N due` is coloured, as its rows' own `due`
+of zero, open or folded. `N needs-human` comes first, in red: the rows that
+ask for a person, each counted there alone whatever it owes. Of the rest
+only `N due` is coloured, as its rows' own `due`
 labels are (red once anything is overdue). Folded, the name is on the left
 and the counts are at the right edge (`[×29] Landed      3 due · 24 waiting ·
 2 done`); it shows no marker tally, since a landed row's marker says only
 what the counts already do. The counts outrank the rule: a pane too narrow
 for the whole header first shortens and then drops the rule's dashes, then
-says `wait` for `waiting` (`Landed · 3 due · 24 wait · 2 done`), and the
+says `wait` for `waiting` and `human` for `needs-human` (`Landed · 3 due · 24 wait · 2 done`), and the
 folded header last drops the name (`[×29] 3 due · 24 wait · 2 done`). A
 count is cut only in a pane narrower than that shortest form.
 
@@ -110,7 +112,9 @@ time and the order can change once when the landing events arrive.
 Each row says, dim and right-aligned just left of its glyph cluster, what it
 waits for next: `due staging`, `due production` or `due` (yellow, red once
 anything is overdue), `staging`, `production`, the time its next item comes
-due (`22:32`, `Fri 18:12`), `other work`, or `done`. The label is the
+due (`22:32`, `Fri 18:12`), `other work`, or `done`. A row that asks for a
+person says `needs-human` there instead, in red like its marker: that is
+what it waits for, and its own pane says what it owes and what it asks. Otherwise the label is the
 heading `wt owed --all` lists the row under
 ([how a row is filed](owed.md#the-landed-block)), so the two agree. The label
 and the glyph cluster outrank the title: a long title is cut with an
@@ -173,11 +177,11 @@ there are notes, and drops whole keys rather than cut one.
 #### The Landed block's pane
 
 The Landed block's pane is the same roll call, counting what its header
-counts plus the rows on their way out (`● 3 due · ● 8 waiting · 4 done ·
-1 removal failed · 2 removing`). Each count wears the marker its rows wear
-in the list, so with a production branch the counts wear the merge or
-production glyph in the phase's colour, as the rows below them do. Its rows
-sort most urgent first: what is due and a failed removal, then by what they
+counts plus the rows on their way out (`1 needs-human · 3 due · 8 waiting ·
+4 done · 1 removal failed · 2 removing`). Each count wears the marker its rows wear
+in the list: the merge glyph (or the production glyph, with a production
+branch) in the colour of what the rows need, as the rows below them do. Its rows
+sort most urgent first: the rows that ask for a person, what is due and a failed removal, then by what they
 wait for, then the rows that owe nothing, then removals in flight. Against the
 pane's right edge, in one column, is what the row waits for next, in the words its
 row in the block uses (`due staging`, `production`, `Fri 09:00`, `other
@@ -522,8 +526,10 @@ the asserted state, and says nothing else: `● due` for one thing due, `● due
 production`, `scheduled`, `waiting on other work`, as
 `wt owed --all` heads them), or `✓ done`. The claim's
 risk and age are not repeated: they were about a merge that has happened. A
-state that still asks for someone follows the phase (`· working`, `·
-review`, `· needs-human`). A row with nothing owed lists nothing.
+row that asks for a person leads with that instead, in red (`● needs-human ·
+✓ done`, or `● needs-human · live` while one of its sessions waits on
+someone), and its note's rail is red too. A row someone is still at work on
+says so after the phase (`· working`, `· review`). A row with nothing owed lists nothing.
 
 In the list, the first slot of the badge cluster (`watch` in
 `[ui].hidden_badges`) carries one mark for what the row owes: a filled dot

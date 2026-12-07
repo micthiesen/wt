@@ -2090,26 +2090,27 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
         "ready but gated on an external prerequisite",
         "blocked gate",
     ));
-    for (phase, overdue, label) in [
+    // A landed row's colour says what it still needs; its shape is the
+    // merge or production glyph below.
+    for (need, label) in [
         (
-            wt_core::OwedPhase::Due,
-            false,
+            badges::LandedNeed::Human,
+            "landed · asks for you (a session waits, or needs-human)",
+        ),
+        (
+            badges::LandedNeed::Overdue,
+            "landed · a check it owes is overdue",
+        ),
+        (
+            badges::LandedNeed::Due,
             "landed · something it owes is due (wt owed, wt done)",
         ),
         (
-            wt_core::OwedPhase::Waiting,
-            false,
+            badges::LandedNeed::Waiting,
             "landed · what it owes is not due yet",
         ),
-        (
-            wt_core::OwedPhase::Due,
-            true,
-            "landed · a check it owes is overdue",
-        ),
     ] {
-        if let Some(badge) = badges::owed_phase_badge(phase, overdue) {
-            work_items.push(glyph_item(badge, label, "owed owes verify"));
-        }
+        work_items.push(glyph_item(need.merged(), label, "owed owes verify landed"));
     }
 
     let row = |edit: &dyn Fn(&mut BoardRow)| {
@@ -2164,7 +2165,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
         ),
         glyph_item(
             loud(row(&|row| row.git.landed_on = Some(LandingKind::Base))),
-            "merged into the base branch",
+            "merged into the base branch · owes nothing",
             "landed",
         ),
     ];
@@ -2174,7 +2175,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
                 glyph: glyphs::PRODUCTION,
                 color: theme::FG_DIM,
             },
-            "in production (color is the work status)",
+            "in production (colored as a landed row, or by work status)",
             "landed release",
         ));
     }

@@ -250,18 +250,27 @@ ENV
   echo "new file nobody committed" > "$FX/wts/landed-dirty/scratch.md"
   # The third landed shape, and the only one where LANDING is what makes
   # the row loud: a merged branch still owing a check that could not run
-  # until it deployed. It renders the work dot instead of the merge
-  # glyph, sorts as needs-testing instead of sinking, and is kept by the
-  # sweep — none of which any other row on a local board can show.
+  # until it deployed. Its merge glyph turns from green to the yellow of
+  # a due check, it sorts as needs-testing instead of sinking, and it is
+  # kept by the sweep — none of which any other row on a local board can
+  # show.
   new_wt landed-unverified
   commit_in landed-unverified "Landed work whose proof lives in staging"
   land_in_trunk landed-unverified
-  wtfx section mv landed-clean landed-dirty landed-unverified "Landed" >/dev/null
+  # A landed row that still asks for a person: landing answers no
+  # question, so its merge glyph is red, it says `needs-human` where it
+  # would say what it waits for, and the sweep leaves it alone.
+  new_wt landed-asks
+  commit_in landed-asks "Landed work that still needs a person"
+  land_in_trunk landed-asks
+  wtfx section mv landed-clean landed-dirty landed-unverified landed-asks "Landed" >/dev/null
   wtfx status landed-unverified ready --risk low \
     --verify-in-staging "sign in with Google on staging, revoke the grant, confirm the reconnect prompt" \
     -m "Sample landed-unverified note.
 REVERT:   safe
 IF WRONG: nothing real is behind this row" >/dev/null
+  wtfx status landed-asks needs-human \
+    -m "ASK: rotate the staging OAuth secret in the provider console; the agent has no access" >/dev/null
 
   # Work that needed no code: verified with nothing of its own to land,
   # owing a step. It never lands, yet is drawn in Landed by what it owes.
@@ -332,10 +341,12 @@ IF WRONG: nothing real is behind this row" >/dev/null
 board:
   Inbox                 plain / dirty / no-commit rows, plus the two split
                         children (no rail, "-> Hold: Verify on Dev" reference)
-  Landed                three merged rows = the `c` sweep's candidate set;
-                        landed-dirty holds uncommitted work and
-                        landed-unverified still owes a post-merge check,
-                        so both must be KEPT by the sweep, not destroyed
+  Landed                four merged rows = the `c` sweep's candidate set;
+                        landed-dirty holds uncommitted work,
+                        landed-unverified still owes a post-merge check
+                        and landed-asks waits on a person (red marker,
+                        `needs-human`), so all three must be KEPT by the
+                        sweep, not destroyed
   Statuses              one row per work state, ready at low and high risk
   Chain                 depth 0/1/2 co-located: rail steps right per level,
                         plus a stacked row with zero commits of its own
