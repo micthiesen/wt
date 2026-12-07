@@ -1615,7 +1615,7 @@ fn gate_note(gate: &str, watch: &wt_core::watch::Watch) -> Option<String> {
 fn clears_text(watch: &wt_core::watch::Watch, already: bool) -> String {
     format!(
         "{}{} (watch {}{})",
-        watch.when_summary(),
+        watch.when_summary_with_utc(),
         if watch.then.wake.is_some() {
             ", and then wakes this session"
         } else {

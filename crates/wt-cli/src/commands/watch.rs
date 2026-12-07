@@ -648,7 +648,7 @@ fn duplicates_check(record: Option<&wt_core::WorkStatusRecord>, wake: &Watch) ->
 
 /// What cancelling a watch leaves behind that its setter may not expect.
 fn print_cancelled(watch: &Watch) {
-    println!("✓ cancelled {} ({})", watch.id, watch.summary_with_utc());
+    println!("✓ cancelled {}: {}", watch.id, watch.summary_with_utc());
     if let Some(gate) = &watch.then.unblock {
         println!(
             "  the gate \"{gate}\" stays set and no longer clears by itself; clear it with: wt status {} --unblock",
