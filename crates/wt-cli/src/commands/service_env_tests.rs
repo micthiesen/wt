@@ -170,3 +170,14 @@ fn a_restart_in_place_keeps_the_source() {
         "minimal (capture failed: why)"
     );
 }
+
+#[test]
+fn a_capture_without_a_path_is_a_failure() {
+    let shell = Path::new("/bin/fixture");
+    assert_eq!(
+        usable(Vec::new(), shell),
+        Err("/bin/fixture printed no PATH".to_owned())
+    );
+    let captured: Vec<(OsString, OsString)> = vec![("PATH".into(), "/login".into())];
+    assert_eq!(usable(captured.clone(), shell), Ok(captured));
+}

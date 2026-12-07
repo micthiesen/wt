@@ -19,8 +19,8 @@ use wt_platform::process::{CommandSpec, ProcessRunner};
 /// it exits, the same minute `wt service stop` waits for, plus margin;
 /// the managers' defaults (20 s and 90 s) would kill a launchd drain early.
 pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(70);
-/// Bounds every manager command. `bootout`, `kickstart -k` and `stop`
-/// wait for the job to exit, so this outlasts [`EXIT_TIMEOUT`].
+/// Bounds every manager command. `bootout`, `stop` and `restart` wait
+/// for the job to exit, so this outlasts [`EXIT_TIMEOUT`].
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// One repository's unit, whether or not it is installed.
@@ -252,6 +252,15 @@ impl Unit {
         }
     }
 
+    /// Have an installed unit enabled and running, as `install` leaves it,
+    /// without unloading it.
+    pub async fn ensure(&self, commands: &impl Commands) -> Result<()> {
+        match self.kind {
+            ServiceManager::Systemd => self.load(commands).await,
+            _ => self.start(commands).await,
+        }
+    }
+
     /// Stop the service so the manager does not bring it back: until the
     /// next login, or until [`Self::start`].
     pub async fn stop(&self, commands: &impl Commands) -> Result<()> {
@@ -268,11 +277,13 @@ impl Unit {
     pub async fn restart(&self, commands: &impl Commands) -> Result<()> {
         match self.kind {
             ServiceManager::Systemd => self.systemctl(commands, &["restart", &self.name]).await,
-            _ if self.loaded(commands).await? => {
-                self.launchctl(commands, &["kickstart", "-k", &self.target()])
-                    .await
+            // Not `kickstart -k`, which kills the job outright: `bootout`
+            // sends SIGTERM and allows `ExitTimeOut`, so the service drains
+            // accepted work first.
+            _ => {
+                self.stop(commands).await?;
+                self.start(commands).await
             }
-            _ => self.bootstrap(commands).await,
         }
     }
 
@@ -321,12 +332,19 @@ impl Unit {
         Ok(())
     }
 
+    /// Load the job. Another board, or launchd itself at login, may load it
+    /// between a caller's check and this call; loaded is what was asked.
     async fn bootstrap(&self, commands: &impl Commands) -> Result<()> {
-        self.launchctl(
-            commands,
-            &["bootstrap", &self.domain(), &self.path.to_string_lossy()],
-        )
-        .await
+        let result = self
+            .launchctl(
+                commands,
+                &["bootstrap", &self.domain(), &self.path.to_string_lossy()],
+            )
+            .await;
+        match result {
+            Err(_) if self.loaded(commands).await? => Ok(()),
+            result => result,
+        }
     }
 
     async fn launchctl(&self, commands: &impl Commands, args: &[&str]) -> Result<()> {

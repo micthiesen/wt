@@ -943,6 +943,7 @@ pub(crate) async fn start_board(
                 .map_or(Duration::ZERO, |_| super::service_env::CAPTURE_BOUND)
     };
     let mut asked_manager: Option<Instant> = None;
+    let mut manager_error: Option<String> = None;
     let began = Instant::now();
     let mut deadline = Instant::now() + wait();
     let mut spawned: Option<Spawned> = None;
@@ -1044,13 +1045,12 @@ pub(crate) async fn start_board(
                 && asked_manager.is_none_or(|at| at.elapsed() >= MANAGER_ASK_EVERY)
             {
                 asked_manager = Some(Instant::now());
-                unit.start(&processes).await.with_context(|| {
-                    format!(
-                        "ask {} to start the wt service ({}); run this board in-process with WT_SERVICE=off",
-                        unit.manager_name(),
-                        unit.path.display()
-                    )
-                })?;
+                // Asked again until the deadline: a failure may be a race
+                // with another board or the manager itself.
+                if let Err(error) = unit.start(&processes).await {
+                    tracing::warn!(%error, "could not ask the service manager to start the wt service");
+                    manager_error = Some(format!("{error:#}"));
+                }
             }
         } else if !lock_held(&paths).await {
             match spawned.as_ref().map(Spawned::running) {
@@ -1121,10 +1121,13 @@ pub(crate) async fn start_board(
             }
             if let Some(unit) = &managed {
                 bail!(
-                    "{} did not start the wt service within {}s (see {}); check `wt service status`, or run this board in-process with WT_SERVICE=off",
+                    "{} did not start the wt service within {}s (see {}{}); check `wt service status`, or run this board in-process with WT_SERVICE=off",
                     unit.manager_name(),
                     wait().as_secs(),
-                    paths.log.display()
+                    paths.log.display(),
+                    manager_error
+                        .as_deref()
+                        .map_or_else(String::new, |error| format!("; {error}"))
                 );
             }
             return fall_back(
@@ -1985,7 +1988,8 @@ async fn install(
         require_owned(&unit, unit.ownership(&processes).await)?;
         let current =
             std::fs::read_to_string(&unit.path).ok().as_deref() == Some(rendered.as_str());
-        if current && !force && unit.loaded(&processes).await? {
+        if current && !force {
+            unit.ensure(&processes).await?;
             let status = wait_answer(paths, Some(&unit), |_| true).await?;
             println!(
                 "{} is installed and current; the wt service runs under {} (pid {})",
@@ -1997,10 +2001,8 @@ async fn install(
         }
         unit.unload(&processes).await?;
     }
-    // A service a board started holds the lock the manager's needs.
-    if lock_held_settled(paths).await {
-        stop_with(paths, Control::Shutdown).await?;
-    }
+    // The file first: from then on boards ask the manager rather than
+    // spawning a service beside it.
     private_dir(&paths.dir)?;
     let dir = unit
         .path
@@ -2011,6 +2013,10 @@ async fn install(
     std::io::Write::write_all(&mut file, rendered.as_bytes())?;
     file.persist(&unit.path)
         .with_context(|| format!("write {}", unit.path.display()))?;
+    // A service a board started holds the lock the manager's needs.
+    if lock_held_settled(paths).await {
+        stop_with(paths, Control::Shutdown).await?;
+    }
     unit.load(&processes).await?;
     let status = wait_answer(paths, Some(&unit), |_| true).await?;
     println!(

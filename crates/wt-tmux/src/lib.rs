@@ -526,8 +526,6 @@ impl TmuxClient {
         self
     }
 
-    /// Returns an empty list only when the server is definitely absent.
-    /// Permission, spawn, and malformed-output failures remain errors.
     /// Whether a server answers on this socket. Only tmux saying that no
     /// server runs counts as absent; anything unclear counts as present.
     pub async fn server_answers(&self, cancellation: &CancellationToken) -> bool {
@@ -568,6 +566,8 @@ impl TmuxClient {
         checked("start-server", result).map(|_| ())
     }
 
+    /// Returns an empty list only when the server is definitely absent.
+    /// Permission, spawn, and malformed-output failures remain errors.
     pub async fn list_sessions(
         &self,
         cancellation: &CancellationToken,

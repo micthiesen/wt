@@ -725,9 +725,12 @@ def main():
             attached(1)
             assert one_service() == managed_pid()
             before = one_service()
+            asked = len(calls())
             said = wt("service", "restart").stdout
             assert "restarted by launchd" in said, said
-            assert any(call.startswith("kickstart -k") for call in calls())
+            # bootout lets the service drain; kickstart -k would kill it.
+            assert [call.split()[0] for call in calls()[asked:] if not call.startswith("print")] == \
+                ["bootout", "bootstrap"], calls()[asked:]
             assert one_service() == managed_pid() != before
             attached(1)
             assert m.quit() == 0

@@ -815,8 +815,9 @@ attention feed, naming `wt service stop`.
 - `wt service restart`: stop it the same way and start it again from this
   shell, so the new service takes this shell's environment; attached boards
   reconnect to the new one. With a login unit installed the manager
-  restarts it (`launchctl kickstart -k`, `systemctl --user restart`) and
-  it reads the login shell's environment again.
+  restarts it (`launchctl bootout` then `bootstrap`, so it drains first;
+  `systemctl --user restart`) and the new process reads the login shell's
+  environment again.
 - `wt service install [--force]`: start this repository's service at login
   and after a crash (below). A current unit is left alone unless `--force`.
 - `wt service uninstall`: stop the service and remove the unit; `wt` or
@@ -958,8 +959,9 @@ service a board spawned keeps the board's environment, as before.
 
 A board of a managed service starts wt's private tmux server itself when
 none answers, on connect and on each reconnect, off the input path
-(`start-server` with wt's tmux configuration and `exit-empty off`), so
-sessions take the terminal's context rather than the service's. If the
+(`start-server` with wt's tmux configuration and `exit-empty off`, so the
+server stays up with no session until it is killed), so sessions take the
+terminal's context rather than the service's. If the
 service still has to start the server, it logs that once at info.
 
 ### `wt events <sub>`

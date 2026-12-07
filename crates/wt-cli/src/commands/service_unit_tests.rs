@@ -246,8 +246,15 @@ async fn launchd_branches_load_start_stop_and_restart_through_the_gui_domain() {
     );
     unit.start(&fake).await.unwrap();
     assert_eq!(fake.calls(), [format!("launchctl kickstart {target}")]);
+    // A restart stops through bootout, which lets the service drain.
     unit.restart(&fake).await.unwrap();
-    assert_eq!(fake.calls(), [format!("launchctl kickstart -k {target}")]);
+    assert_eq!(
+        fake.calls(),
+        [
+            format!("launchctl bootout {target}"),
+            format!("launchctl bootstrap gui/501 {plist}")
+        ]
+    );
     unit.stop(&fake).await.unwrap();
     assert_eq!(fake.calls(), [format!("launchctl bootout {target}")]);
     // Stopping what is not loaded does nothing; restarting loads it.
@@ -296,6 +303,41 @@ async fn systemd_branches_use_the_user_manager() {
             "systemctl --user daemon-reload".to_owned(),
         ]
     );
+}
+
+/// A bootstrap that loses a race with another loader still leaves the job
+/// loaded, which is what start asked for.
+#[tokio::test]
+async fn a_bootstrap_that_lost_a_race_is_a_start() {
+    struct Raced {
+        prints: Mutex<usize>,
+    }
+    impl Commands for Raced {
+        async fn run(&self, _: &'static str, args: Vec<String>) -> Result<Output> {
+            let ok = match args.first().map(String::as_str) {
+                // Unloaded when start checks, loaded right after.
+                Some("print") => {
+                    let mut prints = self.prints.lock().unwrap();
+                    *prints += 1;
+                    *prints > 1
+                }
+                _ => false,
+            };
+            Ok(Output {
+                ok,
+                stderr: "Bootstrap failed: 5: Input/output error".into(),
+                ..Output::default()
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let raced = Raced {
+        prints: Mutex::new(0),
+    };
+    unit(ServiceManager::Launchd, dir.path())
+        .start(&raced)
+        .await
+        .unwrap();
 }
 
 /// A failed manager command is an error naming it, never a silent success.

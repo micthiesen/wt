@@ -99,7 +99,9 @@ pub(crate) unsafe fn adopt_login_environment() {
     }
     let current: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let shell = login_shell(&current);
-    let source = match capture(&shell, &base(&current, &shell), CAPTURE_BOUND) {
+    let captured = capture(&shell, &base(&current, &shell), CAPTURE_BOUND)
+        .and_then(|captured| usable(captured, &shell));
+    let source = match captured {
         Ok(captured) => {
             for (name, value) in imports(&captured) {
                 // SAFETY: the caller guarantees a single thread.
@@ -126,6 +128,22 @@ pub(crate) unsafe fn adopt_login_environment() {
         std::env::var("PATH").unwrap_or_default()
     );
     let _ = SOURCE.set(source);
+}
+
+/// A capture without a PATH (an `env` that printed nothing) would leave
+/// the service with less than the minimal environment: a failure.
+fn usable(
+    captured: Vec<(OsString, OsString)>,
+    shell: &Path,
+) -> Result<Vec<(OsString, OsString)>, String> {
+    if captured
+        .iter()
+        .any(|(name, value)| name == "PATH" && !value.is_empty())
+    {
+        Ok(captured)
+    } else {
+        Err(format!("{} printed no PATH", shell.display()))
+    }
 }
 
 /// The user's login shell: `SHELL`, else the password database's.
