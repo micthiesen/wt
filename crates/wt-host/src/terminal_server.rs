@@ -172,25 +172,39 @@ impl TerminalServer {
     /// Begin draining: from now on requests are refused, and boards that
     /// connect are refused, with `reason`. Connections stay open so the
     /// replies of accepted work still reach their boards; `serve`'s token
-    /// says goodbye once that work has drained. The first reason stays.
+    /// says goodbye once that work has drained. The first reason stays,
+    /// except that a stop overrides a restart still draining: someone who
+    /// stops the service (or signals it) while it restarts means it to stay
+    /// stopped.
     pub fn begin_stop(&self, reason: GoodbyeReason) {
-        self.inner.stopping.send_if_modified(|stopping| {
-            if stopping.is_some() {
-                return false;
-            }
-            *stopping = Some(reason);
-            true
-        });
+        self.inner
+            .stopping
+            .send_if_modified(|stopping| upgrade(stopping, reason));
+    }
+
+    /// What the service will do once it has drained, if it is stopping.
+    pub fn stopping(&self) -> Option<GoodbyeReason> {
+        *self.inner.stopping.borrow()
     }
 
     fn request_stop(&self, reason: GoodbyeReason) {
-        self.inner.requested.send_if_modified(|requested| {
-            if requested.is_some() {
-                return false;
+        self.inner
+            .requested
+            .send_if_modified(|requested| upgrade(requested, reason));
+        if self.stopping().is_some() {
+            self.begin_stop(reason);
+        }
+    }
+
+    /// The stop that will actually happen, as a control client is told.
+    fn outcome(&self) -> GoodbyeReason {
+        let requested = *self.inner.requested.borrow();
+        match (self.stopping(), requested) {
+            (Some(GoodbyeReason::Shutdown), _) | (_, Some(GoodbyeReason::Shutdown)) => {
+                GoodbyeReason::Shutdown
             }
-            *requested = Some(reason);
-            true
-        });
+            _ => GoodbyeReason::Restart,
+        }
     }
 
     pub fn status(&self) -> ControlStatus {
@@ -393,14 +407,14 @@ impl TerminalServer {
                 tracing::info!(%reason, "wt service restart requested");
                 self.request_stop(GoodbyeReason::Restart);
                 ControlReply::Goodbye {
-                    reason: GoodbyeReason::Restart,
+                    reason: self.outcome(),
                 }
             }
             Control::Shutdown => {
                 tracing::info!("wt service stop requested");
                 self.request_stop(GoodbyeReason::Shutdown);
                 ControlReply::Goodbye {
-                    reason: GoodbyeReason::Shutdown,
+                    reason: self.outcome(),
                 }
             }
         }
@@ -415,6 +429,18 @@ impl TerminalServer {
             ));
         }
         None
+    }
+}
+
+/// Set `slot` to `reason` when it is empty, or when it holds a restart
+/// and `reason` is a stop; whether it changed.
+fn upgrade(slot: &mut Option<GoodbyeReason>, reason: GoodbyeReason) -> bool {
+    match (*slot, reason) {
+        (None, _) | (Some(GoodbyeReason::Restart), GoodbyeReason::Shutdown) => {
+            *slot = Some(reason);
+            true
+        }
+        _ => false,
     }
 }
 

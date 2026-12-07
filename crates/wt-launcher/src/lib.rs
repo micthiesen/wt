@@ -27,7 +27,10 @@ pub const BUILD_ID_ENV: &str = "WT_BUILD_ID";
 pub const LAUNCHED_BUILD_ID_ENV: &str = "WT_LAUNCHED_BUILD_ID";
 pub const TARGET_ENV: &str = "WT_TARGET";
 pub const BOOT_ATTEMPT_TOKEN_ENV: &str = "WT_BOOT_ATTEMPT_TOKEN";
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the launcher waits for a pending build's boot probe. A wt
+/// service restarting in place through the launcher is absent for up to
+/// this long, so whoever waits for it waits at least this.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchPlan {

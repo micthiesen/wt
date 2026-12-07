@@ -330,6 +330,10 @@ async fn hosting(context: &AppContext) -> String {
         (Some(pid), Some(service)) if service.pid == pid => {
             format!("running, hosted by the wt service (pid {pid})")
         }
+        (Some(pid), _) if !context.config.service.enabled => format!(
+            "running, hosted by pid {pid} (the {} launch agent, a board running in-process, or `wt events serve`)",
+            "com.wt.events"
+        ),
         (Some(pid), _) => format!(
             "running, hosted by pid {pid} (a board running in-process, or `wt events serve`)"
         ),
@@ -342,6 +346,30 @@ async fn hosting(context: &AppContext) -> String {
         }
         (None, None) => "not running: no wt board is open ([service] enabled = false, so an open board hosts it)".into(),
     }
+}
+
+/// With the wt service disabled nothing hosts the listener while no board
+/// is open, so the agent commands keep operating the legacy launch agent
+/// as they did before the service. `None` for the commands that do not
+/// differ.
+async fn legacy(context: &AppContext, command: Option<&EventsCommand>) -> Result<Option<i32>> {
+    let agent = events::Agent::of(context);
+    let action = match command {
+        Some(EventsCommand::Install) => "install",
+        Some(EventsCommand::Uninstall) => "uninstall",
+        Some(EventsCommand::Start) => "load",
+        Some(EventsCommand::Stop) => "unload",
+        Some(EventsCommand::Restart) => "restart",
+        _ => return Ok(None),
+    };
+    if action == "install" {
+        events::install_agent(&agent).await?;
+        println!(
+            "with [service] enabled = false the launch agent hosts the listener; with the wt service enabled it runs inside the service instead"
+        );
+        return Ok(Some(0));
+    }
+    events::agent_mutation(&agent, action).await.map(Some)
 }
 
 #[derive(Debug, Clone, Args)]
@@ -357,16 +385,21 @@ pub enum EventsCommand {
     Serve,
     /// Show who hosts the listener, and the snapshot it writes.
     Status,
-    /// Retire the legacy launchd agent and create a webhook secret if
-    /// needed; the listener runs inside the wt service.
+    /// With the wt service enabled: retire the legacy launchd agent and
+    /// create a webhook secret if needed (the listener runs inside the
+    /// service). Disabled: install the launchd agent that hosts it.
     Install,
-    /// Retire the legacy launchd agent.
+    /// Service enabled: retire the legacy launchd agent. Disabled: stop
+    /// and remove it.
     Uninstall,
-    /// Make sure the wt service, which hosts the listener, is running.
+    /// Service enabled: make sure the wt service, which hosts the
+    /// listener, is running. Disabled: load the launchd agent.
     Start,
-    /// The listener stops with the wt service (`wt service stop`).
+    /// Service enabled: the listener stops with the wt service (`wt
+    /// service stop`). Disabled: unload the launchd agent.
     Stop,
-    /// Restart the wt service in place, and with it the listener.
+    /// Service enabled: restart the wt service in place, and with it the
+    /// listener. Disabled: reload the launchd agent.
     Restart,
     /// What `wt service reconcile` does; builds before the wt service
     /// run this after `wt update`.
@@ -377,6 +410,11 @@ pub enum EventsCommand {
 }
 
 pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
+    if !context.config.service.enabled
+        && let Some(code) = legacy(context, args.command.as_ref()).await?
+    {
+        return Ok(code);
+    }
     match args.command.as_ref() {
         Some(EventsCommand::Serve) => {
             events::serve(context)

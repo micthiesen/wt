@@ -95,7 +95,7 @@ def main() -> int:
         launchctl = fake_bin / "launchctl"
         launchctl.write_text(
             "#!/usr/bin/env python3\n"
-            "import os, pathlib, sys\n"
+            "import json, os, pathlib, plistlib, sys, time\n"
             "log = pathlib.Path(os.environ['WT_TEST_LAUNCH_LOG'])\n"
             "action = sys.argv[1] if len(sys.argv) > 1 else ''\n"
             "state_file = pathlib.Path(os.environ['WT_TEST_LAUNCH_STATE'])\n"
@@ -115,6 +115,13 @@ def main() -> int:
             "  print('service was not loaded', file=sys.stderr); sys.exit(1)\n"
             " state_file.unlink(missing_ok=True)\n"
             " sys.exit(0)\n"
+            "if action == 'load':\n"
+            " # Loading records this check's own process as the daemon, on the build under test.\n"
+            " state_file.write_text('loaded')\n"
+            " events = pathlib.Path(os.environ['WT_TEST_EVENTS_DIR']); events.mkdir(parents=True, exist_ok=True)\n"
+            " state = {'pid': int(os.environ['WT_TEST_PID']), 'port': 8765, 'writerSha': os.environ['WT_TEST_BUILD'], 'startedAt': int(time.time() * 1000), 'lastEventAt': None, 'lastFetchAt': None, 'eventCount': 0, 'lastError': None}\n"
+            " (events / 'state.json').write_text(json.dumps(state))\n"
+            " sys.exit(0)\n"
             "print('unexpected launchctl ' + action, file=sys.stderr); sys.exit(1)\n",
             encoding="utf-8",
         )
@@ -132,10 +139,15 @@ def main() -> int:
                 "XDG_CONFIG_HOME": str(config_home),
                 "WT_CONFIG": str(config_path),
                 "WT_INSTALL_ROOT": str(install_root),
-                "WT_SERVICE": "off",
+                # Retirement is what an enabled service does; the disabled
+                # section below switches this off.
+                "WT_SERVICE": "on",
                 "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                 "WT_TEST_LAUNCH_LOG": str(root / "launchctl.log"),
                 "WT_TEST_LAUNCH_STATE": str(root / "launchd-loaded"),
+                "WT_TEST_EVENTS_DIR": str(cache / "events"),
+                "WT_TEST_PID": str(os.getpid()),
+                "WT_TEST_BUILD": build,
             }
         )
         wt = lambda *argv, ok=True: checked([str(binary), *argv], env=env, cwd=repo, ok=ok)
@@ -268,7 +280,38 @@ def main() -> int:
                 daemon.kill()
                 daemon.communicate(timeout=3)
                 raise RuntimeError("events daemon did not stop after SIGTERM")
-        print("native events loopback, HMAC, and legacy launch agent retirement fixtures passed")
+        # With the service disabled the launch agent still hosts the
+        # listener: install, start, restart, reconcile and uninstall operate
+        # it as before the service.
+        env["WT_SERVICE"] = "off"
+        log.unlink(missing_ok=True)
+        state_path.unlink(missing_ok=True)
+        wt("events", "install")
+        plist = plistlib.loads(plist_path.read_bytes())
+        assert plist["ProgramArguments"] == [str(stable), "events", "serve"], plist
+        assert not log.exists(), "install loaded the agent"
+        wt("events", "start")
+        assert log.read_text().splitlines()[-1] == "load -w " + str(plist_path)
+        assert json.loads(state_path.read_text())["pid"] == os.getpid()
+        assert "launch agent" in wt("events", "status").stdout
+        # An update moves a stale agent onto the installed build.
+        state_path.write_text(daemon_state(2147483647).replace(build, "old-build"))
+        reconciled = wt("service", "reconcile").stdout
+        assert f"restarted GitHub events daemon on build {build}" in reconciled, reconciled
+        assert plist_path.exists(), "the disabled service's reconcile retired the agent"
+        assert log.read_text().splitlines()[-2:] == ["unload -w " + str(plist_path), "load -w " + str(plist_path)]
+        assert wt("service", "reconcile").stdout == "", "reconcile spoke with the agent current"
+        # The fake load names this check as the daemon; an unload waits for
+        # a live recorded daemon, so each step starts from an exited one.
+        state_path.write_text(daemon_state(2147483647))
+        wt("events", "restart")
+        state_path.write_text(daemon_state(2147483647))
+        wt("events", "stop")
+        assert log.read_text().splitlines()[-1] == "unload -w " + str(plist_path)
+        state_path.write_text(daemon_state(2147483647))
+        wt("events", "uninstall")
+        assert not plist_path.exists()
+        print("native events loopback, HMAC, legacy launch agent retirement and service-disabled agent fixtures passed")
     return 0
 
 

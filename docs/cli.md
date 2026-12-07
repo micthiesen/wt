@@ -799,7 +799,9 @@ attention feed, naming `wt service stop`.
   to be released. It refuses new requests, lets accepted work finish and
   deliver its replies, and says goodbye. Boards then show `the wt service
   was stopped (wt service start)` and come back when it is started again;
-  no board starts it on its own. A service that holds the lock but does not
+  no board starts it on its own. A stop that arrives while a restart is
+  draining wins: the service drains and exits instead of running again,
+  and a later restart request is answered with that stop. A service that holds the lock but does not
   answer is sent SIGTERM, but only once its pid is proven: the lock is held
   and that process began no later than the start time it recorded.
 - `wt service restart`: stop it the same way and start it again from this
@@ -821,7 +823,10 @@ or `Shutdown`), decoded tolerantly, so a newer build can stop or restart an
 older service and the reverse. Boards still need the exact build.
 
 A board starting the service spawns `wt service run` from its own
-executable in a new session, with the main clone as its working directory,
+executable in a new session, through a short-lived intermediate process
+so the service is never the board's child (a board that re-execs itself
+would otherwise leave it an unreaped zombie once it exits), with the main
+clone as its working directory,
 its stdio appended to `service.log` (rotated to `service.log.1` past 1 MiB
 at the next start), and the board's environment with the configuration
 selectors pinned as wt pins them for tmux sessions, so the service loads the
@@ -834,7 +839,9 @@ engine. A service draining accepted work is waited for, with `waiting for N
 accepted action(s) to finish`. If a process holds the lock and its status
 does not answer, `wt` exits non-zero naming its pid and `wt service
 restart` (or, for an in-process board, saying to quit it): it never runs a
-second engine beside a hung one. Two boards starting together
+second engine beside a hung one. One whose status answers but which does
+not take the board's hello (a build whose hello this one cannot read) is
+named the same way, with its build, rather than waited on. Two boards starting together
 end with one service; the other spawned process finds the lock taken and
 exits quietly.
 
@@ -853,7 +860,8 @@ connection is lost keeps its last board under a one-line notice, fails new
 actions at once, answers requests still owed as uncertain (a session it
 runs is left alone and ends quietly), and reconnects with backoff from
 100 ms to 2 s: after a crash it starts the service again itself; after a
-restart it waits up to 10 seconds for whoever restarted it before starting it
+restart it waits up to 20 seconds (longer than the launcher's 15-second boot
+probe of a freshly installed build) for whoever restarted it before starting it
 itself; after a stop it only waits. A reconnecting board that finds another
 build serving stays disconnected with `the wt service runs another build;
 restart wt`, unless that build is the installed one and it is not: then it
@@ -877,8 +885,13 @@ this user. Nothing installs the service at login yet.
 
 ### `wt events <sub>`
 
-The GitHub webhook listener runs inside the wt service, or inside an open
-board when the service is off; see [github-events.md](github-events.md#where-the-listener-runs).
+The GitHub webhook listener runs inside the wt service, or, when the
+service is off, in the legacy launch agent when one is installed and
+otherwise inside an open board; see
+[github-events.md](github-events.md#where-the-listener-runs). The table
+describes the commands with the service enabled; with it disabled,
+`install`, `uninstall`, `start`, `stop` and `restart` operate the launch
+agent as before the service.
 
 | sub | what it does |
 |---|---|

@@ -107,17 +107,19 @@ fn a_crash_starts_the_service_at_once_and_then_rests() {
 }
 
 /// After a restart goodbye the board waits for whoever asked, and starts
-/// the service itself only once nothing answered for 10 s.
+/// the service itself only once nothing answered for 20 s: longer than the
+/// launcher's 15 s boot probe of a freshly installed successor.
 #[test]
 fn a_restart_waits_for_its_owner_then_starts_the_service() {
     let mut reconnect = Reconnect::new(Loss::Restarting, ms(1_000));
     assert!(!retry(reconnect.after(Attempt::Absent, ms(1_000))).1);
     assert!(!retry(reconnect.after(Attempt::Busy, ms(5_000))).1);
-    assert!(!retry(reconnect.after(Attempt::Absent, ms(10_999))).1);
-    assert!(retry(reconnect.after(Attempt::Absent, ms(11_000))).1);
-    assert!(!retry(reconnect.after(Attempt::Absent, ms(12_000))).1);
+    assert!(!retry(reconnect.after(Attempt::Absent, ms(16_000))).1);
+    assert!(!retry(reconnect.after(Attempt::Absent, ms(20_999))).1);
+    assert!(retry(reconnect.after(Attempt::Absent, ms(21_000))).1);
+    assert!(!retry(reconnect.after(Attempt::Absent, ms(22_000))).1);
     assert_eq!(
-        reconnect.after(Attempt::Answered(Skew::Connect), ms(12_500)),
+        reconnect.after(Attempt::Answered(Skew::Connect), ms(22_500)),
         Next::Adopt
     );
 }

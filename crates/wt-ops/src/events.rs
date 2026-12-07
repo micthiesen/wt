@@ -162,7 +162,15 @@ pub async fn host_listener(context: AppContext, cancel: CancellationToken) {
     if context.config.github.events.is_none() {
         return;
     }
-    match retire_legacy_agent(&Agent::of(&context)).await {
+    // With the service disabled the legacy agent, when installed, is what
+    // receives webhooks while no board is open: it stays, and this process
+    // listens only while it is not loaded.
+    let retire = if context.config.service.enabled {
+        retire_legacy_agent(&Agent::of(&context)).await
+    } else {
+        Ok(Retired::Absent)
+    };
+    match retire {
         Ok(Retired::Absent) => {}
         Ok(Retired::Removed(plist)) => tracing::info!(
             plist = %plist.display(),
@@ -187,7 +195,21 @@ pub async fn host_listener(context: AppContext, cancel: CancellationToken) {
         }
     };
     let mut said = false;
+    let mut deferred = false;
     loop {
+        if !context.config.service.enabled && legacy_agent_loaded(&Agent::of(&context)).await {
+            if !deferred {
+                deferred = true;
+                tracing::info!(
+                    "the GitHub events launch agent is loaded; it hosts the listener, and this process reads its snapshot"
+                );
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(BIND_RETRY) => {}
+            }
+            continue;
+        }
         let config = match daemon_config(&context.config, secret.clone()) {
             Ok(config) => config,
             Err(error) => {
@@ -323,6 +345,22 @@ impl LegacyLaunchd for Launchd<'_, '_> {
             .await
             .with_context(|| format!("remove {}", self.plist.display()))
     }
+}
+
+/// Whether launchd has the legacy `com.wt.events` agent loaded. Unknown
+/// (an unreadable job table) counts as loaded only when its plist exists,
+/// so a process never binds the port beside an agent that may hold it.
+pub async fn legacy_agent_loaded(agent: &Agent<'_>) -> bool {
+    if !cfg!(target_os = "macos")
+        || !tokio::fs::try_exists(plist_path(agent.home))
+            .await
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    launch_agent_status(agent)
+        .await
+        .map_or(true, |status| status.loaded)
 }
 
 /// Retire the legacy launch agent under the per-user events lock. The
@@ -696,8 +734,13 @@ async fn launch_agent_status(agent: &Agent<'_>) -> Result<LaunchAgentStatus> {
 }
 
 pub async fn ensure_secret_for_install(context: &AppContext) -> Result<Option<String>> {
-    let events = context
-        .config
+    ensure_secret(&context.config).await
+}
+
+/// The configured webhook secret, generating and storing one in the
+/// configured secret file when there is none.
+async fn ensure_secret(config: &Config) -> Result<Option<String>> {
+    let events = config
         .github
         .events
         .as_ref()
@@ -959,6 +1002,350 @@ fn agent_matches(
             == Some(log("daemon.err.log").as_str())
 }
 
+// The legacy launch agent, operated while this repository's wt service is
+// disabled: then no service hosts the listener, and an installed agent
+// keeps receiving webhooks with no board open, as before the service.
+
+/// What [`reconcile`] did with the per-user launch agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconciled {
+    /// `[github.events]` is not configured or no launch agent is installed.
+    NotInstalled,
+    /// The agent belongs to another configuration or its ownership is unknown.
+    Foreign,
+    /// The running daemon already carries the installed build.
+    Current,
+    /// The agent was reloaded onto this build.
+    Restarted { build: String },
+}
+
+/// Reload this configuration's launch agent when its daemon is not running
+/// the build the launcher now starts. Disabled integrations and foreign or
+/// unknown launch agents are left alone.
+pub async fn reconcile(agent: &Agent<'_>) -> Result<Reconciled> {
+    if agent.config.github.events.is_none() {
+        return Ok(Reconciled::NotInstalled);
+    }
+    let plist = plist_path(agent.home);
+    if !tokio::fs::try_exists(&plist).await.unwrap_or(false) {
+        return Ok(Reconciled::NotInstalled);
+    }
+    let _lock = lock_user_events(agent).await?;
+    if !owns_agent(agent, &plist).await? {
+        return Ok(Reconciled::Foreign);
+    }
+    let build = agent_build(agent.home).await;
+    let events_dir = events_directory(agent.config);
+    let prior_state = wt_events::read_state(&events_dir).await.ok().flatten();
+    if prior_state.as_ref().is_some_and(|state| {
+        state.writer_sha.as_deref() == Some(build.as_str()) && daemon_alive(state)
+    }) {
+        return Ok(Reconciled::Current);
+    }
+    let prior_pid = prior_state.and_then(|state| state.pid);
+    let result = while_unloaded(
+        unload_agent(agent, &plist),
+        install_agent_locked(agent, &plist),
+        reload_after_unload(agent, &plist),
+    )
+    .await?;
+    if !result.status.success() {
+        bail!(
+            "could not reload GitHub events launch agent: {}",
+            result.stderr_text().trim()
+        )
+    }
+    wait_for_new_daemon(agent, &build, prior_pid, Duration::from_secs(10)).await?;
+    Ok(Reconciled::Restarted { build })
+}
+
+/// Rewrite the plist between an unload and a reload of the launch agent.
+/// `unload -w` disables the job even when confirming the unload then fails
+/// (cancellation, a `launchctl list` error, a daemon slow to exit), so the
+/// reload runs whatever the unload reported and the earliest failure is the
+/// one returned. A failed unload leaves the old plist to be reloaded, as
+/// does a failed rewrite.
+async fn while_unloaded<T>(
+    unload: impl Future<Output = Result<()>>,
+    change: impl Future<Output = Result<()>>,
+    reload: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let unloaded = unload.await;
+    let changed = match &unloaded {
+        Ok(()) => change.await,
+        Err(_) => Ok(()),
+    };
+    let reloaded = reload.await;
+    unloaded?;
+    let reloaded = reloaded?;
+    changed?;
+    Ok(reloaded)
+}
+
+/// Reload after a completed unload. `unload -w` also disables the job, so a
+/// cancellation between the two would leave the daemon off until a manual
+/// restart; the reload therefore ignores cancellation and relies on its own
+/// launchctl timeout.
+async fn reload_after_unload(
+    agent: &Agent<'_>,
+    plist: &Path,
+) -> Result<wt_platform::process::ProcessOutput> {
+    launchctl_with(agent, "load", plist, &CancellationToken::new()).await
+}
+
+pub async fn install_agent(agent: &Agent<'_>) -> Result<()> {
+    ensure_configured(agent)?;
+    let _lock = lock_user_events(agent).await?;
+    let plist = plist_path(agent.home);
+    if tokio::fs::try_exists(&plist).await? && !owns_agent(agent, &plist).await? {
+        bail!(
+            "events launch agent already exists but its repository ownership is unknown or belongs elsewhere; leaving it unchanged"
+        )
+    }
+    if resolve_secret(agent.config).await.is_err() {
+        ensure_secret(agent.config).await?;
+        if resolve_secret(agent.config).await.is_err() {
+            bail!(
+                "a persistent webhook secret is required before installing the agent; set [github.events].secret or secret_file"
+            )
+        }
+    }
+    let events_dir = events_directory(agent.config);
+    tokio::fs::create_dir_all(&events_dir).await?;
+    tokio::fs::create_dir_all(plist.parent().unwrap()).await?;
+    let xml = plist_contents(agent)?;
+    write_atomic(&plist, xml.as_bytes()).await?;
+    println!("installed launchd agent at {}", plist.display());
+    Ok(())
+}
+
+pub async fn agent_mutation(agent: &Agent<'_>, action: &str) -> Result<i32> {
+    let _lock = lock_user_events(agent).await?;
+    let plist = plist_path(agent.home);
+    if action == "install" {
+        install_agent_locked(agent, &plist).await?;
+        return Ok(0);
+    }
+    if !tokio::fs::try_exists(&plist).await? {
+        bail!(
+            "no launchd agent at {}; run `wt events install` first",
+            plist.display()
+        );
+    }
+    if !owns_agent(agent, &plist).await? {
+        bail!("events launch agent belongs to another configuration or its ownership is unknown");
+    }
+    if action == "uninstall" {
+        unload_agent(agent, &plist).await?;
+        tokio::fs::remove_file(&plist).await?;
+        println!("removed {}", plist.display());
+        return Ok(0);
+    }
+    let old_pid = if action == "restart" {
+        wt_events::read_state(&events_directory(agent.config))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|state| state.pid)
+    } else {
+        None
+    };
+    let verb = if action == "restart" { "load" } else { action };
+    let result = if action == "restart" {
+        while_unloaded(
+            unload_agent(agent, &plist),
+            install_agent_locked(agent, &plist),
+            reload_after_unload(agent, &plist),
+        )
+        .await?
+    } else {
+        if action == "load" {
+            install_agent_locked(agent, &plist).await?;
+        }
+        launchctl(agent, verb, &plist).await?
+    };
+    if !result.status.success() {
+        bail!("launchctl {verb} failed: {}", result.stderr_text().trim());
+    }
+    if action == "restart" {
+        let build = agent_build(agent.home).await;
+        wait_for_new_daemon(agent, &build, old_pid, Duration::from_secs(10)).await?;
+    }
+    if verb != "load" {
+        println!("stopped {LAUNCHD_LABEL}");
+        return Ok(0);
+    }
+    if action != "restart" {
+        // launchctl returns before the daemon has written its state.
+        let build = agent_build(agent.home).await;
+        let _ = wait_for_new_daemon(agent, &build, None, Duration::from_secs(3)).await;
+    }
+    match running_daemon(agent).await {
+        Some(daemon) => println!("started {LAUNCHD_LABEL}: {daemon}"),
+        None => println!("started {LAUNCHD_LABEL}"),
+    }
+    Ok(0)
+}
+
+/// The live daemon's version, build and pid, for a command that just started
+/// it: which build answers is otherwise a second command away.
+pub async fn running_daemon(agent: &Agent<'_>) -> Option<String> {
+    let state = wt_events::read_state(&events_directory(agent.config))
+        .await
+        .ok()
+        .flatten()
+        .filter(daemon_alive)?;
+    let build = state.writer_sha.as_deref()?;
+    let version = state
+        .writer_version
+        .as_deref()
+        .filter(|_| state.writer_version_sha == state.writer_sha);
+    let pid = state
+        .pid
+        .map_or(String::new(), |pid| format!(", pid {pid}"));
+    Some(match version {
+        Some(version) => format!("wt {version} ({build}){pid}"),
+        None => format!("build {build}{pid}"),
+    })
+}
+
+async fn install_agent_locked(agent: &Agent<'_>, plist: &Path) -> Result<()> {
+    ensure_configured(agent)?;
+    tokio::fs::create_dir_all(events_directory(agent.config)).await?;
+    ensure_secret(agent.config).await?;
+    if resolve_secret(agent.config).await.is_err() {
+        bail!(
+            "a persistent webhook secret is required before installing the agent; set [github.events].secret or secret_file"
+        )
+    }
+    tokio::fs::create_dir_all(plist.parent().unwrap()).await?;
+    write_atomic(plist, plist_contents(agent)?.as_bytes()).await?;
+    Ok(())
+}
+
+async fn wait_for_new_daemon(
+    agent: &Agent<'_>,
+    build: &str,
+    prior_pid: Option<u32>,
+    timeout: Duration,
+) -> Result<()> {
+    let events_dir = events_directory(agent.config);
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let state = wt_events::read_state(&events_dir).await.ok().flatten();
+        if state.as_ref().is_some_and(|state| {
+            state.writer_sha.as_deref() == Some(build)
+                && state.pid != prior_pid
+                && daemon_alive(state)
+        }) {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "events daemon did not become ready within {}s",
+                timeout.as_secs()
+            );
+        }
+        tokio::select! {
+            _ = agent.cancellation.cancelled() => bail!("events daemon wait cancelled"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
+}
+
+fn plist_contents(agent: &Agent<'_>) -> Result<String> {
+    let events = agent
+        .config
+        .github
+        .events
+        .as_ref()
+        .context("[github.events] is not configured")?;
+    let _ = events;
+    let launcher =
+        install_root(agent.home)
+            .join("bin")
+            .join(if cfg!(windows) { "wt.exe" } else { "wt" });
+    if !launcher.is_file() {
+        bail!(
+            "native stable launcher is missing at {}; install wt before installing the GitHub events agent",
+            launcher.display()
+        );
+    }
+    let (global, repo) = config_environment(agent);
+    let mut env = vec![
+        ("HOME", agent.home.to_string_lossy().into_owned()),
+        (
+            "PATH",
+            std::env::var("PATH")
+                .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into()),
+        ),
+        ("WT_CONFIG", global),
+    ];
+    env.push(("WT_REPO_CONFIG", repo));
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        env.push(("XDG_CONFIG_HOME", xdg.to_string_lossy().into_owned()));
+    }
+    let dir = events_directory(agent.config);
+    let arguments = [
+        launcher.to_string_lossy().into_owned(),
+        "events".into(),
+        "serve".into(),
+    ];
+    let arg_lines = arguments
+        .iter()
+        .map(|arg| format!("    <string>{}</string>", xml_escape(arg)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let env_lines = env
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "    <key>{}</key>\n    <string>{}</string>",
+                xml_escape(key),
+                xml_escape(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array>\n{arg_lines}\n</array>\n<key>EnvironmentVariables</key><dict>\n{env_lines}\n</dict>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n<key>StandardOutPath</key><string>{}</string>\n<key>StandardErrorPath</key><string>{}</string>\n</dict></plist>\n",
+        xml_escape(&dir.join("daemon.out.log").to_string_lossy()),
+        xml_escape(&dir.join("daemon.err.log").to_string_lossy())
+    ))
+}
+
+fn ensure_configured(agent: &Agent<'_>) -> Result<()> {
+    agent
+        .config
+        .github
+        .events
+        .as_ref()
+        .context("[github.events] is not configured")?;
+    Ok(())
+}
+
+async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("agent path has no parent")?;
+    tokio::fs::create_dir_all(parent).await?;
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    tokio::fs::write(&tmp, bytes).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 fn config_environment(agent: &Agent<'_>) -> (String, String) {
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1090,6 +1477,46 @@ pub fn repository_identity(config: &wt_config::Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_unload_still_reloads_the_agent_and_reports_the_unload() {
+        let steps = std::sync::Mutex::new(Vec::new());
+        let step = |name: &'static str, result: Result<()>| {
+            let steps = &steps;
+            async move {
+                steps.lock().unwrap().push(name);
+                result
+            }
+        };
+        let error = while_unloaded(
+            step(
+                "unload",
+                Err(anyhow::anyhow!("cancelled before confirming")),
+            ),
+            step("install", Ok(())),
+            step("load", Ok(())),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "cancelled before confirming");
+        // The old plist is reloaded: nothing rewrote it after a failed unload.
+        assert_eq!(*steps.lock().unwrap(), ["unload", "load"]);
+        steps.lock().unwrap().clear();
+        let error = while_unloaded(
+            step("unload", Ok(())),
+            step("install", Err(anyhow::anyhow!("no secret"))),
+            step("load", Ok(())),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "no secret");
+        assert_eq!(*steps.lock().unwrap(), ["unload", "install", "load"]);
+    }
+
+    #[test]
+    fn plist_xml_escaping_handles_path_specials() {
+        assert_eq!(xml_escape("a&b<c>\"'"), "a&amp;b&lt;c&gt;&quot;&apos;");
+    }
 
     #[test]
     fn the_status_budget_line_is_shown_only_for_the_current_window() {

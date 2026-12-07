@@ -109,6 +109,11 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// two starts by one board, so a service that cannot start is not spawned
 /// in a loop.
 pub const START_AFTER: Duration = Duration::from_secs(10);
+/// How long a board waits after a restart goodbye before it starts the
+/// service itself. A restart in place execs the stable launcher, which may
+/// probe a freshly installed build for up to its probe timeout before the
+/// successor binds the socket.
+pub const RESTART_GRACE: Duration = Duration::from_secs(wt_launcher::PROBE_TIMEOUT.as_secs() + 5);
 
 /// How the connection ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +213,7 @@ impl Reconnect {
             .is_none_or(|at| now.saturating_sub(at) >= START_AFTER);
         match self.loss {
             Loss::Crashed => rested,
-            Loss::Restarting => now.saturating_sub(self.lost_at) >= START_AFTER && rested,
+            Loss::Restarting => now.saturating_sub(self.lost_at) >= RESTART_GRACE && rested,
             Loss::Stopped => false,
         }
     }

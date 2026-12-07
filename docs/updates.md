@@ -76,9 +76,12 @@ On macOS, it removes debug and local symbols so the fixture stays below the
 
 After `wt update` or the startup offer installs a build, wt runs that build's
 hidden `wt service reconcile` (90-second timeout). It runs the build directly,
-not through the launcher, so it does not confirm the build's pending boot
-before anyone has used it. The new build decides, because it reads a
-service of any build over the control channel.
+not through the launcher, so the command itself does not confirm the
+build's pending boot. A service it restarts does exec the launcher, and
+that start confirms the boot: a service that starts on the new build counts
+as a successful boot of it, and a build that cannot start fails the
+launcher's boot probe and rolls back. The new build decides, because it
+reads a service of any build over the control channel.
 For each wt service of this user that runs from this install on another
 build, it restarts the service in place: the service drains accepted work,
 says goodbye to its boards, and execs the stable launcher, which runs the
@@ -86,7 +89,9 @@ new build in the same process. It prints one line per service it moved and
 nothing when every service is current or none runs; a service on its way out
 is left to start on the new build next time, and a development or another
 install's service is named and left alone. It also retires the legacy GitHub
-events launch agent ([github-events.md](github-events.md#moving-off-the-launch-agent)).
+events launch agent when the repository's service is enabled, and moves it
+onto the new build when the service is disabled
+([github-events.md](github-events.md#moving-off-the-launch-agent)).
 Builds before the service call `wt events reconcile` after an install, which
 does the same. A failure or timeout only warns and suggests `wt service
 restart`; the update stays installed.

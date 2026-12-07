@@ -1245,6 +1245,43 @@ async fn raw_control(socket: &std::path::Path, hello: &str, request: &str) -> St
     line
 }
 
+/// A stop that arrives while a restart drains wins: the service will not
+/// run again, the stopping client is told so, and a later restart request
+/// is told it will stop.
+#[tokio::test]
+async fn a_stop_during_a_restart_drain_wins() {
+    let service = Service::start().await;
+    let control = |request| crate::terminal_client::control(&service.socket, request);
+    let restart = || Control::Restart {
+        reason: "a test".into(),
+    };
+    assert_eq!(
+        control(restart()).await.unwrap(),
+        ControlReply::Goodbye {
+            reason: GoodbyeReason::Restart
+        }
+    );
+    service.server.begin_stop(GoodbyeReason::Restart);
+    assert_eq!(service.server.stopping(), Some(GoodbyeReason::Restart));
+    assert_eq!(
+        control(Control::Shutdown).await.unwrap(),
+        ControlReply::Goodbye {
+            reason: GoodbyeReason::Shutdown
+        }
+    );
+    assert_eq!(service.server.stopping(), Some(GoodbyeReason::Shutdown));
+    assert_eq!(
+        control(restart()).await.unwrap(),
+        ControlReply::Goodbye {
+            reason: GoodbyeReason::Shutdown
+        }
+    );
+    // A signal during the drain upgrades the same way.
+    service.server.begin_stop(GoodbyeReason::Restart);
+    assert_eq!(service.server.stopping(), Some(GoodbyeReason::Shutdown));
+    service.finish().await;
+}
+
 /// A drain refuses new requests with its reason while the replies of what
 /// it accepted still arrive, then says goodbye; status and stop requests
 /// come over their own connections.

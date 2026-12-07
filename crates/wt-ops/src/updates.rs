@@ -318,9 +318,11 @@ pub async fn startup_check(
 /// the control protocol. A failure or timeout leaves the update in place
 /// and only warns.
 pub async fn reconcile_after_install(paths: &InstallPaths, cancel: &CancellationToken) {
-    // The installed build itself, not the launcher: through the launcher
-    // this would be the build's first launch, confirming its pending boot
-    // before anyone used it, so a build that then fails would not roll back.
+    // The installed build itself, not the launcher, so this command is not
+    // what confirms the pending boot. A service it restarts in place does
+    // exec the launcher, and that start confirms it: a service that starts
+    // on the new build counts as a successful boot. A build that cannot
+    // start still fails the launcher's boot probe and rolls back.
     let store = StateStore::new(paths.clone());
     let current = tokio::task::spawn_blocking(move || store.load())
         .await

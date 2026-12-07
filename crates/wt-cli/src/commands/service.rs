@@ -90,6 +90,11 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 /// the next spawn, to service.log.1.
 const LOG_LIMIT: u64 = 1024 * 1024;
 const LOCK_KEY: &str = "service";
+/// How long a restart in place may leave the lock free before the waiter
+/// concludes no successor is coming. The successor execs the stable
+/// launcher, which may first probe a freshly installed build for up to its
+/// probe timeout; a few seconds more cover the successor's own start.
+const SUCCESSOR_GRACE: Duration = Duration::from_secs(wt_launcher::PROBE_TIMEOUT.as_secs() + 5);
 
 impl ServicePaths {
     pub fn new(home: &Path, repo_id: &str) -> Self {
@@ -285,6 +290,14 @@ pub(crate) async fn run(
         );
         return Ok(0);
     };
+    let (mut terminate, mut interrupt, mut hangup) = {
+        use tokio::signal::unix::{SignalKind, signal};
+        (
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::hangup())?,
+        )
+    };
     let started_at_ms = now_ms();
     let fingerprint = config_fingerprint(&config);
     let keep_running = config.service.keep_running;
@@ -336,6 +349,21 @@ pub(crate) async fn run(
         }
     };
     server.begin_stop(reason);
+    // A signal while a restart drains means stop: the service must not
+    // exec a successor nobody wants (a stop request upgrades the same way,
+    // in the server). The application's own signal task ends when the
+    // drain cancels the scope, so this one listens for itself.
+    let signalled = tokio::spawn({
+        let server = server.clone();
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+                _ = hangup.recv() => {}
+            }
+            server.begin_stop(GoodbyeReason::Shutdown);
+        }
+    });
     let drained = crate::drain_engine(
         engine.controller,
         scope,
@@ -343,6 +371,8 @@ pub(crate) async fn run(
         scope_drained,
     )
     .await;
+    signalled.abort();
+    let reason = server.stopping().unwrap_or(reason);
     goodbye.cancel();
     let served = served.await.context("terminal server task")?;
     if read_state(&paths.state).is_some_and(|state| state.pid == std::process::id()) {
@@ -552,7 +582,7 @@ impl Spawner {
         }
     }
 
-    pub fn spawn(&self) -> Result<tokio::process::Child> {
+    pub async fn spawn(&self) -> Result<Spawned> {
         use std::os::unix::process::CommandExt as _;
         private_dir(&self.paths.dir)?;
         rotate(&self.paths.log);
@@ -579,22 +609,88 @@ impl Spawner {
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
-        // SAFETY: setsid is async-signal-safe and touches only the child.
-        // Its own session keeps the board's terminal hangup and job control
-        // away from it: the service outlives the board.
+        // The service runs as a grandchild: an intermediate child starts
+        // its own session, forks the service, reports its pid on `report`
+        // and exits. setsid alone would leave the service the board's
+        // child, a zombie nobody reaps after the board re-execs itself,
+        // which every liveness check would still count as running.
+        let (pids, report) = pid_pipe()?;
+        // SAFETY: setsid, fork, write and _exit are async-signal-safe; the
+        // closure touches only the forked child and the pipe it inherited.
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 if libc::setsid() == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
-                Ok(())
+                match libc::fork() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    0 => Ok(()),
+                    pid => {
+                        let bytes = pid.to_ne_bytes();
+                        libc::write(report, bytes.as_ptr().cast(), bytes.len());
+                        libc::_exit(0)
+                    }
+                }
             });
         }
-        let child = tokio::process::Command::from(command)
+        let mut intermediate = tokio::process::Command::from(command)
             .spawn()
             .with_context(|| format!("start {} service run", executable.display()))?;
-        tracing::info!(pid = child.id(), "started the wt service");
-        Ok(child)
+        // SAFETY: `report` is this process's open write end, closed once.
+        unsafe { libc::close(report) };
+        let _ = intermediate.wait().await;
+        let mut bytes = [0_u8; std::mem::size_of::<libc::pid_t>()];
+        use std::io::Read as _;
+        std::fs::File::from(pids)
+            .read_exact(&mut bytes)
+            .context("the wt service's starter did not report its pid")?;
+        let pid = u32::try_from(libc::pid_t::from_ne_bytes(bytes))
+            .context("the wt service's starter reported an invalid pid")?;
+        tracing::info!(pid, "started the wt service");
+        Ok(Spawned { pid })
+    }
+}
+
+/// A pipe whose read end this process keeps and whose write end the
+/// service's intermediate starter inherits; both close on exec.
+fn pid_pipe() -> Result<(std::os::fd::OwnedFd, libc::c_int)> {
+    use std::os::fd::FromRawFd as _;
+    let mut fds = [0; 2];
+    // SAFETY: pipe writes two descriptors into the array it is given.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("create the service pid pipe");
+    }
+    for fd in fds {
+        // SAFETY: fd is a descriptor pipe just returned.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // SAFETY: fds[0] is a fresh descriptor this process owns.
+    Ok((unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) }, fds[1]))
+}
+
+/// A service this process started. It is not this process's child, so it
+/// is watched by pid; the pid is checked within seconds of the start, too
+/// soon for the system to have given it to another process.
+pub(crate) struct Spawned {
+    pid: u32,
+}
+
+impl Spawned {
+    fn running(&self) -> bool {
+        wt_ops::events::pid_alive(self.pid)
+    }
+
+    /// Stop it, waiting a few seconds for it to go.
+    async fn stop(&self) {
+        if !self.running() {
+            return;
+        }
+        // SAFETY: kill has no memory-safety preconditions.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.running() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -613,7 +709,7 @@ impl terminal_client::ServiceStarter for Starter {
             if lock_held(&self.0.paths).await {
                 return;
             }
-            if let Err(error) = self.0.spawn() {
+            if let Err(error) = self.0.spawn().await {
                 tracing::warn!(%error, event_channel = "attention", "could not start the wt service again");
             }
         })
@@ -642,7 +738,7 @@ pub(crate) async fn start_board(
     };
     let began = Instant::now();
     let mut deadline = Instant::now() + start_wait();
-    let mut spawned: Option<tokio::process::Child> = None;
+    let mut spawned: Option<Spawned> = None;
     let mut spawns = 0;
     let mut restarts = 0;
     let mut draining_said = None;
@@ -731,30 +827,27 @@ pub(crate) async fn start_board(
         }
         // Nothing answered: start it unless something holds its lock.
         if !lock_held(&paths).await {
-            let exited = match spawned.as_mut().map(tokio::process::Child::try_wait) {
-                Some(Ok(Some(status))) => Some(status),
-                _ => None,
-            };
-            match exited {
-                // It lost the lock to another board's service, which has
-                // since gone too: start one again, a few times at most.
-                Some(status) if status.success() && spawns < 3 => spawned = None,
-                Some(status) => {
+            match spawned.as_ref().map(Spawned::running) {
+                // It may have lost the lock to another board's service,
+                // which has since gone too: start one again, a few times
+                // at most.
+                Some(false) if spawns < 3 => spawned = None,
+                Some(false) => {
                     return fall_back(
                         &paths,
                         &mut spawned,
                         &format!(
-                            "the wt service exited as it started ({status}; see {})",
+                            "the wt service exited as it started (see {})",
                             paths.log.display()
                         ),
                     )
                     .await;
                 }
-                None => {}
+                _ => {}
             }
             if spawned.is_none() {
                 spawns += 1;
-                match spawner.spawn() {
+                match spawner.spawn().await {
                     Ok(child) => spawned = Some(child),
                     Err(error) => {
                         return fall_back(
@@ -771,19 +864,31 @@ pub(crate) async fn start_board(
             // A service draining accepted work answers its status while it
             // refuses boards: wait for it, saying so; only a holder whose
             // status does not answer is hung.
-            if let Ok(ControlReply::Status(status)) =
-                terminal_client::control(&paths.socket, Control::Status).await
-            {
-                if status.stopping.is_some() && draining_said != Some(status.in_flight) {
-                    draining_said = Some(status.in_flight);
-                    eprintln!(
-                        "wt: the wt service is stopping; waiting for {} accepted action(s) to finish",
-                        status.in_flight
-                    );
+            match terminal_client::control(&paths.socket, Control::Status).await {
+                Ok(ControlReply::Status(status)) if status.stopping.is_some() => {
+                    if draining_said != Some(status.in_flight) {
+                        draining_said = Some(status.in_flight);
+                        eprintln!(
+                            "wt: the wt service is stopping; waiting for {} accepted action(s) to finish",
+                            status.in_flight
+                        );
+                    }
+                    deadline = Instant::now() + Duration::from_secs(1);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
                 }
-                deadline = Instant::now() + Duration::from_secs(1);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
+                // It answers its status but not this board's hello (a
+                // build whose hello this one cannot read, a hello that
+                // times out): waiting longer would wait forever.
+                Ok(ControlReply::Status(status)) => bail!(
+                    "the wt service (pid {}, wt {}, build {}) answers its status but not this board (wt {}, build {}); run `wt service restart`, or run this board in-process with WT_SERVICE=off",
+                    status.pid,
+                    status.version,
+                    status.build,
+                    wt_app_core::build_info::version(),
+                    build
+                ),
+                _ => {}
             }
             if lock_held_settled(&paths).await {
                 bail!("{}", unanswering_holder(&paths));
@@ -824,14 +929,11 @@ fn unanswering_holder(paths: &ServicePaths) -> String {
 /// slow spawn taking the lock, another board, `wt service start`).
 async fn fall_back(
     paths: &ServicePaths,
-    spawned: &mut Option<tokio::process::Child>,
+    spawned: &mut Option<Spawned>,
     why: &str,
 ) -> Result<BoardStart> {
-    if let Some(child) = spawned.as_mut()
-        && matches!(child.try_wait(), Ok(None))
-    {
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    if let Some(spawned) = spawned.take() {
+        spawned.stop().await;
     }
     let lock = match private_dir(&paths.dir) {
         Ok(()) => {
@@ -925,10 +1027,19 @@ async fn restart_in_place(paths: &ServicePaths, reason: &str) -> Result<Option<C
         },
     )
     .await;
-    if !matches!(asked, Ok(ControlReply::Goodbye { .. })) {
-        return Ok(None);
+    match asked {
+        Ok(ControlReply::Goodbye {
+            reason: GoodbyeReason::Restart,
+        }) => wait_for_successor(paths, &before).await,
+        // Someone stopped it meanwhile: it will not come back by itself.
+        Ok(ControlReply::Goodbye {
+            reason: GoodbyeReason::Shutdown,
+        }) => {
+            wait_released(paths).await?;
+            Ok(None)
+        }
+        _ => Ok(None),
     }
-    wait_for_successor(paths, &before).await
 }
 
 /// Wait for the service that replaces `before`: a status from a later
@@ -967,8 +1078,7 @@ async fn wait_for_successor(
                 let since = *unanswered_since.get_or_insert(now);
                 if lock_held(paths).await {
                     released_since = None;
-                } else if now.duration_since(*released_since.get_or_insert(now))
-                    >= Duration::from_secs(3)
+                } else if now.duration_since(*released_since.get_or_insert(now)) >= SUCCESSOR_GRACE
                 {
                     return Ok(None);
                 }
@@ -1310,18 +1420,43 @@ pub(crate) async fn reconcile(options: &LoadOptions, token: &CancellationToken) 
                 processes: &processes,
                 cancellation: token,
             };
-            match wt_ops::events::retire_legacy_agent(&agent).await {
-                Ok(wt_ops::events::Retired::Absent) => {}
-                Ok(wt_ops::events::Retired::Removed(plist)) => println!(
-                    "retired the GitHub events launch agent ({}); the listener runs inside the wt service now",
-                    plist.display()
-                ),
-                Ok(wt_ops::events::Retired::Foreign(plist)) => println!(
-                    "left the GitHub events launch agent at {} alone: it belongs to another configuration; run `wt events uninstall` there",
-                    plist.display()
-                ),
-                Err(error) => {
-                    eprintln!("could not retire the GitHub events launch agent: {error:#}")
+            if !config.service.enabled {
+                // No service hosts the listener: an installed agent stays
+                // and moves onto the installed build, as before the service.
+                match wt_ops::events::reconcile(&agent).await {
+                    Ok(
+                        wt_ops::events::Reconciled::NotInstalled
+                        | wt_ops::events::Reconciled::Current,
+                    ) => {}
+                    Ok(wt_ops::events::Reconciled::Foreign) => println!(
+                        "GitHub events agent belongs to another configuration; run `wt events restart` there"
+                    ),
+                    Ok(wt_ops::events::Reconciled::Restarted { build }) => {
+                        match wt_ops::events::running_daemon(&agent).await {
+                            Some(daemon) => println!(
+                                "restarted GitHub events daemon on build {build}: {daemon}"
+                            ),
+                            None => println!("restarted GitHub events daemon on build {build}"),
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("could not move the GitHub events launch agent: {error:#}")
+                    }
+                }
+            } else {
+                match wt_ops::events::retire_legacy_agent(&agent).await {
+                    Ok(wt_ops::events::Retired::Absent) => {}
+                    Ok(wt_ops::events::Retired::Removed(plist)) => println!(
+                        "retired the GitHub events launch agent ({}); the listener runs inside the wt service now",
+                        plist.display()
+                    ),
+                    Ok(wt_ops::events::Retired::Foreign(plist)) => println!(
+                        "left the GitHub events launch agent at {} alone: it belongs to another configuration; run `wt events uninstall` there",
+                        plist.display()
+                    ),
+                    Err(error) => {
+                        eprintln!("could not retire the GitHub events launch agent: {error:#}")
+                    }
                 }
             }
         }
@@ -1441,7 +1576,7 @@ async fn start_and_wait(
     if lock_held_settled(paths).await {
         bail!("{}", unanswering_holder(paths));
     }
-    let mut child = Spawner::new(options, config).spawn()?;
+    let child = Spawner::new(options, config).spawn().await?;
     let deadline = Instant::now() + start_wait();
     loop {
         if let Ok(ControlReply::Status(status)) =
@@ -1453,12 +1588,12 @@ async fn start_and_wait(
             );
             return Ok(0);
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if !child.running() {
             if lock_held_settled(paths).await {
                 bail!("{}", unanswering_holder(paths));
             }
             bail!(
-                "the wt service exited as it started ({status}); see {}",
+                "the wt service exited as it started; see {}",
                 paths.log.display()
             );
         }

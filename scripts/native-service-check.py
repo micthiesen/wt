@@ -265,6 +265,10 @@ def main():
         a = board("a")
         a.settled()
         first = one_service()
+        # Started through an intermediate, so no board is left to reap it.
+        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(first)], capture_output=True,
+                                    text=True).stdout.strip())
+        assert parent != a.pid, "the service is the board's child"
         result["cold_start_to_connected_ms"] = connected_ms()[0]
         b = board("b")
         b.settled()
