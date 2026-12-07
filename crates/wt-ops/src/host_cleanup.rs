@@ -388,7 +388,22 @@ async fn close_tabs_on_port(context: &AppContext, port: u16) -> Vec<String> {
         .map(str::trim)
         .collect::<std::collections::BTreeSet<_>>();
     let mut warnings = Vec::new();
-    for app in APPS.iter().copied().filter(|app| running.contains(app)) {
+    let open: Vec<&str> = APPS
+        .iter()
+        .copied()
+        .filter(|app| running.contains(app))
+        .collect();
+    if open.is_empty() {
+        return warnings;
+    }
+    if !in_gui_session(context).await {
+        tracing::debug!(
+            port,
+            "not in the GUI session; leaving browser tabs on the dev port open"
+        );
+        return warnings;
+    }
+    for app in open {
         let escaped_app = applescript_quote(app);
         let script = format!(
             "tell application {escaped_app}\n set out to \"\"\n repeat with w in windows\n repeat with t in tabs of w\n set out to out & (URL of t) & linefeed\n end repeat\n end repeat\n return out\nend tell"
@@ -433,6 +448,25 @@ async fn close_tabs_on_port(context: &AppContext, port: u16) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// Whether this process is in the user's GUI login session. A process under
+/// tmux or ssh is not: AppleScript there cannot see a running browser, so
+/// `tell application` makes LaunchServices open it again, and a Chromium
+/// browser answers that reopen event by bringing its windows to the front,
+/// over whatever the person is typing in. Unknown counts as outside.
+async fn in_gui_session(context: &AppContext) -> bool {
+    let spec = command("launchctl", ["managername"], Duration::from_secs(5));
+    match run(context, spec, &context.cancellation).await {
+        Ok(output) => output.status.success() && is_gui_manager(&output.stdout_text()),
+        Err(_) => false,
+    }
+}
+
+/// `launchctl managername` prints `Aqua` in the GUI session and
+/// `Background` (or `StandardIO`, `System`) elsewhere.
+fn is_gui_manager(manager: &str) -> bool {
+    manager.trim() == "Aqua"
 }
 
 async fn run(
@@ -603,6 +637,15 @@ mod tests {
         let root = Path::new("/Users/me/worktrees/a");
         assert!(path_is_within(&cwd[&123], root));
         assert!(!path_is_within(&cwd[&124], root));
+    }
+
+    #[test]
+    fn only_the_gui_session_may_talk_to_browsers() {
+        assert!(is_gui_manager("Aqua\n"));
+        // What tmux panes and ssh logins report.
+        assert!(!is_gui_manager("Background\n"));
+        assert!(!is_gui_manager("StandardIO\n"));
+        assert!(!is_gui_manager(""));
     }
 
     #[test]
