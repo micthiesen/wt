@@ -772,6 +772,25 @@ request write report an uncertain outcome and are never retried automatically.
 Input is bounded at 2 MiB, each output stream at 2 MiB, and execution at 120
 seconds. Four requests can run concurrently; shutdown drains accepted requests.
 
+### `wt service run`
+
+Runs this repository's engine (sources, action controller, automations,
+maintenance) in the foreground as a process of its own, and serves boards
+over a private Unix socket until SIGTERM or Ctrl+C. Opt-in for now: a board
+connects to it only when started with `WT_SERVICE=on`, and then opens no
+database and starts no sources or controller of its own; with `WT_SERVICE=on`
+and no service running, `wt` exits with a message saying so. Nothing starts,
+restarts or installs the service yet.
+
+One service per repository: it holds a lock in
+`~/.local/state/wt/service/<digest of repo_id>/` (mode 0700) for its whole
+life, binds `terminal.sock` there (mode 0600; under `/tmp/wt-<uid>/` when
+that path would not fit a socket address), and writes `state.json` (pid,
+build, version, start time, configuration fingerprint), removed on exit. A
+board of a different build is refused with both builds named. On shutdown
+every board is told the service is going away, then accepted work drains as
+it does when an in-process board quits.
+
 ### `wt events <sub>`
 
 The optional daemon can run in the foreground on supported platforms. Automatic

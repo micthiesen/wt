@@ -18,7 +18,14 @@ impl wt_tui::SessionRunner for AttachClient {
 }
 
 async fn attach(command: wt_tui::HandoffCommand) -> Result<wt_tui::HandoffExit, String> {
-    let mut child = tokio::process::Command::new(command.program)
+    let mut process = tokio::process::Command::new(command.program);
+    for (name, value) in command.env {
+        match value {
+            Some(value) => process.env(name, value),
+            None => process.env_remove(name),
+        };
+    }
+    let mut child = process
         .args(command.args)
         .current_dir(command.cwd)
         .stdin(std::process::Stdio::inherit())
@@ -106,6 +113,7 @@ mod tests {
                 "printf '\\033[31mno such session: missing\\033[0m\\n' >&2; exit 3".into(),
             ],
             cwd: std::env::temp_dir(),
+            env: Vec::new(),
         })
         .await
         .unwrap();
@@ -119,12 +127,34 @@ mod tests {
         assert!(!exit.stderr.contains('\x1b'));
     }
 
+    /// The controller's pinned variables reach the client, set or removed,
+    /// whatever the terminal's own environment holds.
+    #[tokio::test]
+    async fn a_client_runs_with_the_variables_its_controller_pinned() {
+        let exit = attach(wt_tui::HandoffCommand {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf '%s|%s' \"$TMUX_TMPDIR\" \"${HOME-unset}\" >&2".into(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: vec![
+                ("TMUX_TMPDIR".into(), Some("/pinned/by/service".into())),
+                ("HOME".into(), None),
+            ],
+        })
+        .await
+        .unwrap();
+        assert_eq!(exit.stderr, "/pinned/by/service|unset");
+    }
+
     #[tokio::test]
     async fn a_client_that_cannot_start_says_why() {
         let error = attach(wt_tui::HandoffCommand {
             program: "/nonexistent/wt-attach-client".into(),
             args: Vec::new(),
             cwd: std::env::temp_dir(),
+            env: Vec::new(),
         })
         .await
         .unwrap_err();

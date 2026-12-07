@@ -28,6 +28,7 @@ pub mod remote;
 pub mod restack;
 pub mod rollback;
 pub mod section;
+pub mod service;
 pub mod skills;
 pub mod status;
 pub mod title;

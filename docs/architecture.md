@@ -1025,7 +1025,9 @@ stops counting. With one terminal the merge is that terminal's value.
 A terminal leaves when its endpoint is dropped (its reply receiver, event
 channel or views close) or when it overflows its reply bound. Requests it
 sent before leaving are still forwarded. The controller then drops its queued
-reads, background reads and session entries (cancelling their tokens),
+reads, background reads, session entries and whatever waits for that
+terminal's own screen (a perf investigation, a managed sign-in), cancelling
+their tokens,
 cancels those running, and every handoff or creation waiting on the terminal
 resolves as declined. Its accepted writes run to the end. Every failed or
 uncertain outcome is already on the attention feed as it is made; a refusal
@@ -1045,6 +1047,55 @@ terminal. A `Wait` terminal must be alone on its controller.
 Shutdown closes the hub: no terminal attaches, attached terminals' request
 channels are closed and drained, and the controller drains accepted work
 exactly as before once every terminal's channels are drained.
+
+### Terminal service
+
+The engine can run as its own process, `wt service run`, with boards as its
+clients over a Unix stream socket. Opt-in for now: a board connects only when
+`WT_SERVICE=on`. Both modes compose the engine through one function
+(`wt_cli::start_engine`, drained by `drain_engine`); the in-process board
+attaches to the hub directly and a socket client attaches through
+`wt_host::terminal_server`.
+
+The protocol is `wt_app_core::terminal_protocol`: NDJSON frames with the
+worker protocol's framing and size bound. A board sends `Hello`, then
+`Request` (its own id and generation, the action, and which of its queues it
+came from), `Cancel`, `Event`, `Views` and `Demand`. The service answers
+`Hello` or `Refuse` (a different build or protocol, naming both builds), then
+`Board` (a snapshot's data, state and domain stamps), `Reply` (a `UiReply`
+with the fields its own serialized form skips) and `Goodbye`. Handoff commands
+carry non-UTF-8 program, argument, directory and environment bytes exactly.
+
+Server, per connection: each request gets a cancellation token that a
+`Cancel` fires; a user request that finds its queue full is refused aloud and
+a background read is dropped, as in process; `Views` update the connection's
+seat in the hub's view merge, and a `SetHistoryActive`/`SetPerf` arriving
+as a request is folded into those views rather than run around the merge;
+`Demand` is forwarded to the board source. Board frames are encoded once per
+snapshot and shared by every connection; a connection that writes slowly
+skips to the newest instead of queueing, so it delays nobody else. Every
+frame read before a disconnect reaches the hub before the endpoint is
+dropped. Relaying an accepted or uncertain reply holds stamp-only board
+changes for settlement, as the in-process model does.
+
+Client: `wt_host::terminal_client` presents a relay `SourceHandle<Board>`
+(`relay_channel`, persistence `Never`: it publishes every frame it hears)
+and a `UiActions` pumped over the socket, so the terminal loop cannot tell
+the modes apart. Frames are decoded on their own task. Stamps stay on the
+service's clock: `ServiceHello::clock_epoch` sets the endpoint's
+`ControllerClock`, which the model uses to recognise the controller's own
+accept stamps. When the connection is lost the board keeps its last data
+under a failed state naming the reason, every owed request that could have
+written is answered uncertain (a menu read fails), and later requests fail
+with "the wt service is not connected". The connection (`Link`) is separate
+from what the board is owed (`Session`), so a reconnect can hand the same
+handles a new link.
+
+A client board keeps what belongs to the person's terminal: the skills
+prompt, display-time overlay, palette probe and the session runner. A
+handoff command names its program as resolved on the service's `PATH` and
+pins `TMUX_TMPDIR`, so the board attaches the same tmux binary and server
+the service used; `TERM`, locale and `TMUX` stay the board's own.
 
 The SSH protocol is framed and versioned. The controller probes the worker,
 checks its role and protocol, and provisions the exact native build before

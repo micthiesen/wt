@@ -264,6 +264,7 @@ def main():
     parser.add_argument("--create", action="store_true", help="verify immediate creation feedback and background setup")
     parser.add_argument("--create-section", action="store_true", help="create below the cursor in a custom section")
     parser.add_argument("--removal", action="store_true", help="verify overlapping removal menus and quit while a durable removal is held")
+    parser.add_argument("--service", action="store_true", help="run the engine as `wt service run` and the board as its client (WT_SERVICE=on)")
     args = parser.parse_args()
     if args.removal and (args.create or args.sections or args.exit_signal != "quit"):
         parser.error("--removal uses its own quit scenario; do not combine with --create, --sections or --exit-signal")
@@ -347,10 +348,21 @@ def main():
         subprocess.run([str(binary), "section", "mv", "--only", "--",
                         "bench-000", "bench-001", "bench-002", "Creation batch"],
                        env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
+    service = None
+    board_env = env
+    if args.service:
+        service = fixture.start_service(binary, env, main_clone, root)
+        # Warm: the service has read the fleet before the board starts.
+        deadline = time.monotonic() + 15
+        while not startup_metadata_sample_seen(app_logs.glob("wt-native.*.log")):
+            assert time.monotonic() < deadline, "the service never scanned the fixture"
+            time.sleep(0.05)
+        board_env = dict(env, WT_SERVICE="on")
+    launched = time.monotonic()
     pid, master = pty.fork()
     if pid == 0:
         os.chdir(main_clone)
-        os.execve(binary, [str(binary)], env)
+        os.execve(binary, [str(binary)], board_env)
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
     os.set_blocking(master, False)
     capture = bytearray()
@@ -437,6 +449,7 @@ def main():
         wait_for(lambda data: all(title in re.sub(
             rb"\x1b\[[0-?]*[ -/]*[@-~]|\s+", b"", data
         ) for title in (b"Fixturework0", b"Fixturework1", b"Fixturework2")))
+        launch_to_titles_ms = (time.monotonic() - launched) * 1000
         # Watch registration and its initial metadata fingerprint are separate
         # startup events. The latter may legitimately repaint after half a
         # second of silence. Observe it, then require a full Git quiet window
@@ -735,6 +748,12 @@ def main():
                 break
         assert reaped, "native terminal did not shut down"
         if args.exit_signal == "quit" and not args.create and not args.removal:
+            # In service mode the write runs on in the service after the
+            # board has gone, so it may land a moment after the board exits.
+            deadline = time.monotonic() + (10 if args.service else 0)
+            while stored_slug("bench-001").get("manualTitle") != "Queued title survives quit" \
+                    and time.monotonic() < deadline:
+                time.sleep(0.05)
             with sqlite3.connect(f"file:{root / 'state/wt.sqlite'}?mode=ro", uri=True) as state:
                 records = [json.loads(row[0]) for row in state.execute("SELECT data FROM repository_state")]
             assert any(record.get("slugs", {}).get("bench-001", {}).get("manualTitle") == "Queued title survives quit"
@@ -760,7 +779,10 @@ def main():
             created = next(row for row in json.loads(reopened.stdout) if row["slug"] == "created-feedback")
             assert created["section"] == "Creation batch", "a new process lost the creation section"
         assert b"\x1b[?1049l" in capture, "alternate screen was not restored"
-        result = dict(slow_git_seconds=2, injected_key_to_output_ms=latency_ms,
+        if service is not None:
+            assert fixture.stop_service(service) == 0, "the wt service did not shut down cleanly"
+            assert not list(root.glob("home/.local/state/wt/service/*/state.json")), "service state outlived it"
+        result = dict(service=args.service, launch_to_titles_ms=launch_to_titles_ms, slow_git_seconds=2, injected_key_to_output_ms=latency_ms,
                       idle_no_unexpected_frames=True, idle_clock_frames=idle_clock_frames,
                       external_edit_refreshed=True, title_persisted=True,
                       title_edit_git_scans=0, background_origin_fetches=0,
@@ -781,6 +803,8 @@ def main():
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
+        if service is not None and service.poll() is None:
+            fixture.stop_service(service)
         if args.removal:
             removal_release.touch()
         if args.create:

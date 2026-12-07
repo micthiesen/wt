@@ -2,7 +2,7 @@
 //! Rendering reads only the prepared snapshot and model state.
 
 pub(crate) mod details;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod frame_cost;
 mod list;
 mod overlays;

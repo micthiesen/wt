@@ -333,6 +333,10 @@ impl<T> SourceSnapshot<T> {
         self.data = data;
     }
 
+    pub(crate) fn set_domains(&mut self, domains: DomainMap) {
+        self.domains = Arc::new(domains);
+    }
+
     pub(crate) fn set_meta(&mut self, domain: Domain, meta: DomainMeta) {
         Arc::make_mut(&mut self.domains).insert(domain, meta);
     }

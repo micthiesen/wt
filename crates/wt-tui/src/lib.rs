@@ -12,6 +12,7 @@ mod menus;
 mod model;
 mod mouse;
 mod mutations;
+mod os_text;
 mod output;
 mod refresh_wave;
 mod render;
@@ -23,13 +24,14 @@ mod terminal_probe;
 mod theme;
 
 pub use actions::{
-    ActionController, ActionSurface, CleanupTarget, ConfirmAction, CreatePlacement, CreatePlan,
-    CreationPlacementAccepted, CreationPrepared, CreationTitle, FailedRemovalSeen, HandoffCommand,
-    HandoffExit, HandoffStep, IdleKind, IdleScope, IdleSession, LiveSessionIdentity, NotifyChange,
-    PickerAction, PickerOption, PrPin, RemovalRevision, RemovalSeen, ReplyOutcome, RestackHandoff,
-    RestackMember, RestackUnit, ReviewerOption, Seen, SelectedRow, SessionMode, SessionSelection,
-    SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent, UiEventKind, UiModal,
-    UiReply, UiRequest, UrlKind, ViewState, action_channel, action_channel_with_replies,
+    ActionController, ActionSurface, CleanupTarget, ConfirmAction, ControllerClock,
+    CreatePlacement, CreatePlan, CreationPlacementAccepted, CreationPrepared, CreationTitle,
+    FailedRemovalSeen, HandoffCommand, HandoffExit, HandoffStep, IdleKind, IdleScope, IdleSession,
+    LiveSessionIdentity, NotifyChange, PickerAction, PickerOption, PrPin, RemovalRevision,
+    RemovalSeen, ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, ReviewerOption, Seen,
+    SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction,
+    UiActions, UiEvent, UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState,
+    action_channel, action_channel_with_replies,
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;
@@ -60,5 +62,31 @@ pub use mutations::{
     reorder_refusal, unit_at_creation_position, unit_rank,
 };
 pub use terminal::{SessionRunner, run, run_with_palette_probe};
+
+/// Fixtures for other crates' tests.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod testing {
+    /// A board with every shape the renderer draws, for `rows` worktrees.
+    pub fn busy_board(rows: usize) -> crate::Board {
+        crate::render::frame_cost::busy_board(rows)
+    }
+
+    /// Begin `action` as request `id`, as a key that sent it would.
+    pub fn begin(model: &mut crate::Model, id: u64, action: &crate::UiAction) {
+        model.begin_action(id, action);
+    }
+
+    /// Use `clock` as the controller's, as the terminal does with its
+    /// endpoint's.
+    pub fn set_clock(model: &mut crate::Model, clock: crate::ControllerClock) {
+        model.controller_clock = clock;
+    }
+
+    /// Whether request `id`'s change is still shown as pending.
+    pub fn is_pending(model: &crate::Model, id: u64) -> bool {
+        model.pending.contains(id)
+    }
+}
 #[doc(hidden)]
 pub use terminal_probe::{decode_terminal_probe_bytes, decode_terminal_probe_chunks};

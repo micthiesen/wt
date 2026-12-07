@@ -30,6 +30,7 @@ pub mod query_cache;
 pub mod session_discovery;
 pub mod session_overrides;
 pub mod skills;
+pub mod terminal_protocol;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub mod watch_view;

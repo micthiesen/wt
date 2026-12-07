@@ -261,11 +261,34 @@ async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Re
     Ok(())
 }
 
-struct SocketGuard(PathBuf);
+/// Removes the socket it names when dropped.
+pub(crate) struct SocketGuard(PathBuf);
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+/// Bind `socket` readable and writable by this user only, replacing a
+/// socket a previous server left. Call it holding the lock that makes this
+/// process the socket's only server: an existing socket is then stale.
+pub(crate) async fn bind_private_socket(socket: &Path) -> Result<(UnixListener, SocketGuard)> {
+    use std::os::unix::fs::PermissionsExt;
+    match tokio::fs::symlink_metadata(socket).await {
+        Ok(metadata) => {
+            use std::os::unix::fs::FileTypeExt;
+            if !metadata.file_type().is_socket() {
+                bail!("refusing to replace non-socket path {}", socket.display());
+            }
+            tokio::fs::remove_file(socket).await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let listener = UnixListener::bind(socket)?;
+    let guard = SocketGuard(socket.to_owned());
+    tokio::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).await?;
+    Ok((listener, guard))
 }
 
 pub async fn serve(context: &AppContext) -> Result<i32> {
@@ -277,20 +300,7 @@ pub async fn serve(context: &AppContext) -> Result<i32> {
     let _lock = FileLock::try_acquire(parent, "server", "controller services")
         .await?
         .context("controller service is already running")?;
-    match tokio::fs::symlink_metadata(&socket).await {
-        Ok(metadata) => {
-            use std::os::unix::fs::FileTypeExt;
-            if !metadata.file_type().is_socket() {
-                bail!("refusing to replace non-socket controller path");
-            }
-            tokio::fs::remove_file(&socket).await?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let listener = UnixListener::bind(&socket)?;
-    let _socket_guard = SocketGuard(socket.clone());
-    tokio::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).await?;
+    let (listener, _socket_guard) = bind_private_socket(&socket).await?;
     let tunnel_cancel = CancellationToken::new();
     let tunnels = tokio::spawn(wt_ops::controller_tunnels::run(
         context.clone(),

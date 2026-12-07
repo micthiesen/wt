@@ -181,7 +181,7 @@ impl HostSnapshot {
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)?;
     if bytes.len() >= MAX_FRAME_BYTES {
-        bail!("host protocol frame exceeds 8 MiB");
+        bail!("protocol frame exceeds 8 MiB");
     }
     bytes.push(b'\n');
     Ok(bytes)
@@ -202,7 +202,7 @@ pub async fn read<T: serde::de::DeserializeOwned, R: tokio::io::AsyncBufRead + U
         return Ok(None);
     }
     if length > MAX_FRAME_BYTES || bytes.last() != Some(&b'\n') {
-        bail!("truncated or oversized host protocol frame");
+        bail!("truncated or oversized protocol frame");
     }
     Ok(Some(serde_json::from_slice(&bytes)?))
 }

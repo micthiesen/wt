@@ -1155,12 +1155,22 @@ pub enum HandoffStep {
     },
 }
 
-/// A command the terminal runs on its own stdin and stdout.
+/// A command the terminal runs on its own stdin and stdout. It runs in the
+/// terminal's process, whose environment can differ from the controller's
+/// that prepared it: everything it depends on beyond the terminal's own
+/// terminal (`TERM`, locale) is in its arguments or in `env`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffCommand {
+    #[serde(with = "crate::os_text")]
     pub program: std::ffi::OsString,
+    #[serde(with = "crate::os_text::list")]
     pub args: Vec<std::ffi::OsString>,
+    #[serde(with = "crate::os_text::path")]
     pub cwd: std::path::PathBuf,
+    /// Variables the controller pins for this command: set to its value, or
+    /// removed for `None`. The rest of the environment is the terminal's.
+    #[serde(default, with = "crate::os_text::env")]
+    pub env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
 }
 
 /// How a handoff command ended, as the terminal that ran it saw it.
@@ -1264,6 +1274,41 @@ impl ViewState {
     }
 }
 
+/// Which process clock the controller's stamps are on: the controller's
+/// accept stamps and the board's own domain stamps share it. For a board in
+/// the controller's process it is this process's; a board that talks to a
+/// service learns the service's from its hello. Shared so a reconnect can
+/// change it under a running board.
+#[derive(Clone, Debug)]
+pub struct ControllerClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl Default for ControllerClock {
+    fn default() -> Self {
+        Self::this_process()
+    }
+}
+
+impl ControllerClock {
+    pub fn this_process() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            wt_runtime::Stamp::process_epoch(),
+        )))
+    }
+
+    pub fn set(&self, epoch: u64) {
+        self.0.store(epoch, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether `stamp` was taken on the controller's clock.
+    pub fn owns(&self, stamp: &wt_runtime::Stamp) -> bool {
+        stamp.is_ordered() && stamp.epoch() == self.epoch()
+    }
+}
+
 pub struct UiActions {
     /// What the user asked for. Nothing else is sent here, so only the
     /// user's own backlog can fill it.
@@ -1277,6 +1322,8 @@ pub struct UiActions {
     /// creation to bind). Unbounded so the terminal never waits to send
     /// one; each answers a step the controller is waiting on.
     pub events: mpsc::UnboundedSender<UiEvent>,
+    /// The clock the controller's stamps are on.
+    pub clock: ControllerClock,
 }
 
 pub struct ActionController {
@@ -1329,6 +1376,7 @@ pub fn action_channel_with_replies(replies: usize) -> (UiActions, ActionControll
             views,
             replies: outgoing,
             events,
+            clock: ControllerClock::this_process(),
         },
         ActionController {
             requests: incoming,

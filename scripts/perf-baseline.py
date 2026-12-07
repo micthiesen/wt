@@ -31,6 +31,41 @@ def run(argv, cwd=None, env=None):
     return subprocess.run(argv, cwd=cwd, env=env, check=True, capture_output=True).stdout
 
 
+def start_service(binary, env, cwd, root, timeout=30):
+    """Start `wt service run` for a fixture and return it once it serves.
+
+    Boards that should connect to it need WT_SERVICE=on in their own
+    environment. Its output goes to service.log in the fixture.
+    """
+    log_path = root / "service.log"
+    with log_path.open("wb") as log:
+        service = subprocess.Popen([str(binary), "service", "run"], env=env, cwd=cwd,
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if b"wt service: serving" in log_path.read_bytes():
+            return service
+        if service.poll() is not None:
+            raise AssertionError(f"wt service exited with {service.returncode}; see {log_path}")
+        time.sleep(0.05)
+    stop_service(service)
+    raise AssertionError(f"wt service did not start serving; see {log_path}")
+
+
+def stop_service(service, timeout=20):
+    """Stop a service as its manager would (SIGTERM) and return its exit code."""
+    if service.poll() is None:
+        service.send_signal(signal.SIGTERM)
+        try:
+            service.wait(timeout)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait()
+            raise AssertionError("wt service did not stop after SIGTERM")
+    return service.returncode
+
+
 def fixture(root, rows):
     if root.exists():
         raise SystemExit(f"Refusing to overwrite existing benchmark directory: {root}")

@@ -1,6 +1,6 @@
 //! Startup palette observation and persistence for the app-owned TUI.
 
-use std::{io, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
 
 use tokio_util::sync::CancellationToken;
 use wt_runtime::{SourceHandle, TaskScope};
@@ -8,20 +8,54 @@ use wt_tmux::{TmuxClient, TmuxServer, write_terminal_palette_config};
 use wt_tui::{Board, UiActions};
 
 use wt_app_core::context::AppContext;
+use wt_platform::process::ProcessRunner;
+
+/// Where the observed palette is saved and applied. A board needs only
+/// this, not an application context: a board connected to the wt service
+/// opens no database.
+pub struct PaletteTarget {
+    pub cache_root: PathBuf,
+    pub home: PathBuf,
+    pub processes: ProcessRunner,
+    pub tmux_socket: String,
+}
+
+impl PaletteTarget {
+    pub fn new(config: &wt_config::Config, home: PathBuf, processes: ProcessRunner) -> Self {
+        Self {
+            cache_root: config.paths.cache_root.clone(),
+            home,
+            processes,
+            tmux_socket: config.tmux.socket.clone(),
+        }
+    }
+
+    pub fn of(context: &AppContext) -> Self {
+        Self::new(
+            &context.config,
+            context.home.clone(),
+            context.processes.clone(),
+        )
+    }
+}
 
 pub async fn run(
     scope: &TaskScope,
     source: SourceHandle<Board>,
     actions: UiActions,
     cancel: CancellationToken,
-    context: &AppContext,
+    target: PaletteTarget,
 ) -> io::Result<()> {
-    let cache_root = context.config.paths.cache_root.clone();
-    let home = context.home.clone();
+    let PaletteTarget {
+        cache_root,
+        home,
+        processes,
+        tmux_socket,
+    } = target;
     let config_path = cache_root.join("tmux-palette.conf");
     let tmux = TmuxClient::new(
-        context.processes.clone(),
-        TmuxServer::named(context.config.tmux.socket.clone())
+        processes,
+        TmuxServer::named(tmux_socket)
             .with_cwd(&home)
             .with_config_file(config_path),
     );

@@ -65,6 +65,13 @@ impl Queued {
     fn stops_unstarted(&self) -> bool {
         self.background || self.request.action.is_cancellable()
     }
+
+    /// Whether this waits for its own terminal's screen. Once that terminal
+    /// has left, it has nowhere to run (a perf investigation, a managed
+    /// sign-in), cancellable or not.
+    fn on_own_screen(&self, lane: &Lane) -> bool {
+        matches!(lane, Lane::Terminal(_, _, on) if *on == self.terminal.id.get())
+    }
 }
 
 #[derive(Clone)]
@@ -148,6 +155,16 @@ pub fn start(
         let mut streams = BTreeSet::<TerminalId>::new();
         loop {
             while let Some((lane, queued)) = take_available(&mut pending, &busy) {
+                // The terminal may have left after this was queued and
+                // before its `Detached` arrived: the screen it waits for
+                // frees as that terminal's session ends.
+                if queued.terminal.is_gone() && queued.on_own_screen(&lane) {
+                    log_unstarted(&lane, &queued, "cancelled");
+                    if let Some(cancellation) = &queued.request.cancellation {
+                        cancellation.cancel();
+                    }
+                    continue;
+                }
                 let Queued { request, terminal, accepted_at, background, _room } = queued;
                 drop(_room);
                 let wt_tui::UiRequest { id, generation, action: command, cancellation } = request;
@@ -355,7 +372,8 @@ pub fn start(
                     Some(HubInput::Detached(terminal)) => {
                         streams.remove(&terminal);
                         pending.retain(|(lane, queued)| {
-                            let kept = queued.terminal.id != terminal || !queued.stops_unstarted();
+                            let kept = queued.terminal.id != terminal
+                                || !(queued.stops_unstarted() || queued.on_own_screen(lane));
                             if !kept {
                                 log_unstarted(lane, queued, "cancelled");
                                 // Whoever holds the request's token (a
@@ -1478,6 +1496,44 @@ impl EventRouter {
     }
 }
 
+/// What the terminal runs for a prepared session. The terminal may be
+/// another process with another environment (a board connected to the
+/// service), so what the command depends on beyond its arguments is pinned
+/// here, from this process: the program is resolved on this process's
+/// `PATH`, so the client is the same tmux or ssh binary that created the
+/// session, and `TMUX_TMPDIR`, where tmux finds a server named with `-L`,
+/// is this process's value (or removed when it has none). The terminal's
+/// `TERM`, locale and `TMUX` stay its own: they describe its terminal.
+pub(crate) fn handoff_command(
+    prepared: wt_app_core::harness::PreparedSession,
+) -> wt_tui::HandoffCommand {
+    wt_tui::HandoffCommand {
+        program: resolve_program(prepared.program),
+        args: prepared.args,
+        cwd: prepared.cwd,
+        env: vec![("TMUX_TMPDIR".into(), std::env::var_os("TMUX_TMPDIR"))],
+    }
+}
+
+/// A bare program name as the executable this process would run; a name
+/// found nowhere on `PATH` stays bare and fails in the terminal as before.
+fn resolve_program(program: std::ffi::OsString) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    if std::path::Path::new(&program).components().count() != 1 {
+        return program;
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(&program))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .map_or(program, std::path::PathBuf::into_os_string)
+}
+
 pub async fn handoff_prepared(
     prepared: wt_app_core::harness::PreparedSession,
     replies: &RequestReplies,
@@ -1498,11 +1554,7 @@ pub async fn handoff_navigable(
 ) -> Result<UiReply> {
     let result: Result<()> = loop {
         let mut events = replies.events.subscribe(&replies.terminal, replies.id);
-        let step = wt_tui::HandoffStep::Run(wt_tui::HandoffCommand {
-            program: prepared.program,
-            args: prepared.args,
-            cwd: prepared.cwd,
-        });
+        let step = wt_tui::HandoffStep::Run(handoff_command(prepared));
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return Ok(UiReply::no_change("")),
@@ -1511,7 +1563,9 @@ pub async fn handoff_navigable(
                 ..Default::default()
             }) => {
                 if result.is_err() {
-                    if shutdown.is_cancelled() {
+                    // A terminal that left runs nothing; like a shutdown,
+                    // that ends only this wait.
+                    if shutdown.is_cancelled() || replies.terminal.is_gone() {
                         return Ok(UiReply::no_change(""));
                     }
                     bail!("terminal closed before session attach");
@@ -1925,7 +1979,16 @@ pub(crate) mod tests {
         let reply = received.recv().await.unwrap();
         assert_eq!(reply.operation_id, Some(42));
         assert_eq!(reply.ui_generation, Some(7));
-        assert_eq!(run_step(reply).program, "tmux");
+        let command = run_step(reply);
+        assert_eq!(
+            std::path::Path::new(&command.program).file_name(),
+            Some(std::ffi::OsStr::new("tmux"))
+        );
+        // The terminal finds the server where this process does.
+        assert_eq!(
+            command.env,
+            [("TMUX_TMPDIR".into(), std::env::var_os("TMUX_TMPDIR"))]
+        );
         router.route(event(42, wt_tui::UiEventKind::HandoffDeclined));
         let result = tokio::time::timeout(Duration::from_secs(1), task)
             .await

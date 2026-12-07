@@ -335,6 +335,7 @@ fn accepted_terminal_handoff_keeps_the_attach_client_alive() {
                 program: "tmux".into(),
                 args: Vec::new(),
                 cwd: std::path::PathBuf::new(),
+                env: Vec::new(),
             })),
             ..Default::default()
         })

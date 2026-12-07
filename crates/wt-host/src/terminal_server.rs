@@ -1,0 +1,446 @@
+//! The wt service's terminal socket. Each connection is a terminal attached
+//! to the hub (`AttachOptions::client`); this module carries its endpoint
+//! and the board source across the terminal protocol
+//! (`wt_app_core::terminal_protocol`). See docs/architecture.md
+//! ("Terminal service").
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use wt_app_core::terminal_protocol::{
+    BoardFrame, ClientFrame, ClientHello, GoodbyeReason, ServerFrame, ServiceHello, ServiceManager,
+    TERMINAL_PROTOCOL, encode, is_final, read,
+};
+use wt_runtime::{SourceHandle, TaskScope};
+use wt_tui::{Board, UiAction, UiEvent, UiReply, UiRequest, ViewState};
+
+use crate::terminal_hub::{AttachOptions, TerminalHub};
+
+/// How long a connection has to say hello before it is dropped.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long connections have to take their goodbye at shutdown.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
+/// A relayed write keeps stamp-only board changes flowing this long, as the
+/// in-process model's own reply handling does (`model/pending.rs`).
+const SETTLEMENT_WINDOW: Duration = Duration::from_secs(30);
+/// What a user request that finds its queue full is told, as the in-process
+/// terminal says it.
+const BUSY: &str = "actions are busy; try again when one finishes";
+
+/// Encoded board frames, newest only. Each snapshot is encoded once and the
+/// bytes are shared by every connection; a connection that writes slowly
+/// skips the snapshots published meanwhile instead of queueing them.
+#[derive(Clone)]
+pub struct BoardFrames(watch::Receiver<Option<Arc<Vec<u8>>>>);
+
+/// Encode every snapshot `board` publishes. Nothing is compared or
+/// deduplicated here: the board's own stages decide what is a change, stamp
+/// changes that pending writes wait for included.
+pub fn board_frames(scope: &TaskScope, board: SourceHandle<Board>) -> BoardFrames {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the encoded bytes of the board source's own snapshots, for socket writers; nothing in this process reads them as board data"
+    )]
+    let (frames, latest) = watch::channel(None);
+    let cancel = scope.token();
+    scope.spawn(async move {
+        let mut updates = board.subscribe();
+        updates.mark_changed();
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                changed = updates.changed() => if changed.is_err() { break },
+            }
+            let frame = BoardFrame::of(&updates.borrow_and_update());
+            match encode(&ServerFrame::Board(frame)) {
+                Ok(bytes) => {
+                    frames.send_replace(Some(Arc::new(bytes)));
+                }
+                Err(error) => tracing::error!(%error, "board frame not sent to terminals"),
+            }
+        }
+    });
+    BoardFrames(latest)
+}
+
+/// Serves terminals: one hub, one board, any number of connections.
+#[derive(Clone)]
+pub struct TerminalServer {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    hub: TerminalHub,
+    board: SourceHandle<Board>,
+    frames: BoardFrames,
+    hello: ServiceHello,
+}
+
+impl TerminalServer {
+    /// `config` is the service's configuration fingerprint; `started_at_ms`
+    /// when it started, in wall-clock milliseconds.
+    pub fn new(
+        hub: TerminalHub,
+        board: SourceHandle<Board>,
+        frames: BoardFrames,
+        config: String,
+        started_at_ms: u64,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                hub,
+                board,
+                frames,
+                hello: ServiceHello {
+                    protocol: TERMINAL_PROTOCOL,
+                    build: wt_app_core::build_info::build_id().to_owned(),
+                    pid: std::process::id(),
+                    config,
+                    clock_epoch: wt_runtime::Stamp::process_epoch(),
+                    // Until stage 4's lifecycle, a service runs until it
+                    // is stopped and nothing manages it.
+                    keep_running: true,
+                    manager: ServiceManager::None,
+                    started_at_ms,
+                },
+            }),
+        }
+    }
+
+    /// Accept terminals until `shutdown` fires, then say goodbye to each and
+    /// return once they have closed (bounded). Their endpoints are dropped,
+    /// so the hub detaches them; the controller's drain is the caller's.
+    pub async fn serve(self, listener: UnixListener, shutdown: CancellationToken) -> Result<()> {
+        let goodbye = CancellationToken::new();
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        let server = self.clone();
+                        let goodbye = goodbye.clone();
+                        connections.spawn(async move { server.connection(stream, goodbye).await });
+                    }
+                    // One failed accept (EMFILE, an aborted connection)
+                    // belongs to that attempt; pause so it cannot spin.
+                    Err(error) => {
+                        tracing::warn!(%error, "terminal socket accept failed");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                },
+            }
+        }
+        drop(listener);
+        goodbye.cancel();
+        let closed = tokio::time::timeout(GOODBYE_TIMEOUT, async {
+            while connections.join_next().await.is_some() {}
+        })
+        .await;
+        if closed.is_err() {
+            tracing::warn!("a terminal connection did not close after goodbye");
+            connections.abort_all();
+        }
+        Ok(())
+    }
+
+    /// Serve one connection until either side ends it.
+    pub async fn connection(&self, stream: tokio::net::UnixStream, goodbye: CancellationToken) {
+        let (read_half, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let hello =
+            match tokio::time::timeout(HELLO_TIMEOUT, read::<ClientFrame, _>(&mut reader)).await {
+                Ok(Ok(Some(ClientFrame::Hello(hello)))) => hello,
+                Ok(Ok(Some(_))) => {
+                    let _ = refuse(&mut writer, "the first frame must be a hello".into()).await;
+                    return;
+                }
+                _ => return,
+            };
+        if let Some(reason) = self.refusal(&hello) {
+            tracing::info!(pid = hello.pid, %reason, "terminal refused");
+            let _ = refuse(&mut writer, reason).await;
+            return;
+        }
+        let Some(attached) = self.inner.hub.attach(AttachOptions::client()) else {
+            let _ = refuse(&mut writer, "the wt service is shutting down".into()).await;
+            return;
+        };
+        if write(&mut writer, &ServerFrame::Hello(self.inner.hello.clone()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tracing::info!(
+            terminal = attached.id.get(),
+            pid = hello.pid,
+            "terminal connected"
+        );
+        let wt_tui::UiActions {
+            requests,
+            background,
+            views,
+            replies,
+            events,
+            ..
+        } = attached.actions;
+        let mut endpoint = Endpoint {
+            requests,
+            background,
+            views,
+            events,
+            view: ViewState::default(),
+            tokens: Arc::default(),
+        };
+        let done = CancellationToken::new();
+        let (local, local_replies) = mpsc::unbounded_channel();
+        let writing = tokio::spawn(write_loop(
+            writer,
+            replies,
+            local_replies,
+            self.inner.frames.clone(),
+            goodbye,
+            done.clone(),
+            endpoint.tokens.clone(),
+        ));
+        loop {
+            let frame = tokio::select! {
+                biased;
+                () = done.cancelled() => break,
+                frame = read::<ClientFrame, _>(&mut reader) => frame,
+            };
+            let frame = match frame {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::info!(terminal = attached.id.get(), %error, "unreadable terminal frame");
+                    break;
+                }
+            };
+            // Every frame read is handed to the endpoint before the next is
+            // read, so what a terminal sent just before it left (a creation
+            // it bound) reaches the hub before the endpoint is dropped.
+            if endpoint.route(frame, &self.inner.board, &local).is_break() {
+                break;
+            }
+        }
+        done.cancel();
+        drop(endpoint);
+        let _ = writing.await;
+        tracing::info!(terminal = attached.id.get(), "terminal disconnected");
+    }
+
+    fn refusal(&self, hello: &ClientHello) -> Option<String> {
+        let mine = &self.inner.hello;
+        if hello.protocol != mine.protocol || hello.build != mine.build {
+            return Some(format!(
+                "this board is build {} (terminal protocol {}); the wt service runs build {} (protocol {}): restart one of them so both run the same build",
+                hello.build, hello.protocol, mine.build, mine.protocol
+            ));
+        }
+        None
+    }
+}
+
+async fn write(writer: &mut OwnedWriteHalf, frame: &ServerFrame) -> std::io::Result<()> {
+    let bytes = encode(frame).map_err(std::io::Error::other)?;
+    writer.write_all(&bytes).await
+}
+
+async fn refuse(writer: &mut OwnedWriteHalf, reason: String) -> std::io::Result<()> {
+    write(writer, &ServerFrame::Refuse { reason }).await?;
+    writer.shutdown().await
+}
+
+/// One connection's side of its hub endpoint.
+struct Endpoint {
+    requests: mpsc::Sender<UiRequest>,
+    background: mpsc::Sender<UiRequest>,
+    views: watch::Sender<ViewState>,
+    events: mpsc::UnboundedSender<UiEvent>,
+    /// The terminal's views as last sent, with any view request folded in.
+    view: ViewState,
+    /// The cancellation token of each cancellable request not yet answered.
+    tokens: Tokens,
+}
+
+type Tokens = Arc<Mutex<HashMap<u64, CancellationToken>>>;
+
+fn lock(tokens: &Tokens) -> std::sync::MutexGuard<'_, HashMap<u64, CancellationToken>> {
+    tokens
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Endpoint {
+    /// Hand one frame to the hub. Replies the service owes without asking
+    /// the controller (a refusal) go to `local`.
+    fn route(
+        &mut self,
+        frame: ClientFrame,
+        board: &SourceHandle<Board>,
+        local: &mpsc::UnboundedSender<UiReply>,
+    ) -> std::ops::ControlFlow<()> {
+        use std::ops::ControlFlow::{Break, Continue};
+        use wt_app_core::terminal_protocol::Channel;
+        match frame {
+            ClientFrame::Hello(_) => return Break(()),
+            ClientFrame::Request {
+                id,
+                generation,
+                action,
+                channel,
+            } => {
+                // A view change is state, merged across terminals by the
+                // hub; as a request it would skip that merge. The terminal
+                // publishes views itself, so this is folded, never run.
+                if matches!(
+                    action,
+                    UiAction::SetHistoryActive { .. } | UiAction::SetPerf { .. }
+                ) {
+                    self.view.apply(&action);
+                    self.views.send_replace(self.view.clone());
+                    if channel == Channel::User {
+                        let _ = local.send(answer(id, generation, UiReply::no_change("")));
+                    }
+                    return Continue(());
+                }
+                let cancellation = action.is_cancellable().then(CancellationToken::new);
+                if let Some(token) = &cancellation {
+                    lock(&self.tokens).insert(id, token.clone());
+                }
+                let request = UiRequest {
+                    id,
+                    generation,
+                    action,
+                    cancellation,
+                };
+                let queue = match channel {
+                    Channel::User => &self.requests,
+                    Channel::Background => &self.background,
+                };
+                match queue.try_send(request) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(request)) => {
+                        if request.cancellation.is_some() {
+                            lock(&self.tokens).remove(&id);
+                        }
+                        // A background read is asked for again later.
+                        if channel == Channel::User {
+                            let _ = local.send(answer(id, generation, UiReply::failure(BUSY)));
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => return Break(()),
+                }
+            }
+            ClientFrame::Cancel { id } => {
+                if let Some(token) = lock(&self.tokens).remove(&id) {
+                    token.cancel();
+                }
+            }
+            ClientFrame::Event(event) => {
+                if self.events.send(event).is_err() {
+                    return Break(());
+                }
+            }
+            ClientFrame::Views(view) => {
+                self.view = view;
+                self.views.send_replace(self.view.clone());
+            }
+            ClientFrame::Demand(demand) => board.forward(&demand),
+        }
+        Continue(())
+    }
+}
+
+fn answer(id: u64, generation: u64, reply: UiReply) -> UiReply {
+    UiReply {
+        operation_id: Some(id),
+        ui_generation: Some(generation),
+        ..reply
+    }
+}
+
+/// Everything a connection writes. Replies go first; a board frame is the
+/// newest encoded one when the socket has room for it.
+async fn write_loop(
+    mut writer: OwnedWriteHalf,
+    mut replies: mpsc::Receiver<UiReply>,
+    mut local: mpsc::UnboundedReceiver<UiReply>,
+    frames: BoardFrames,
+    goodbye: CancellationToken,
+    done: CancellationToken,
+    tokens: Tokens,
+) {
+    let mut boards = frames.0;
+    boards.mark_changed();
+    loop {
+        let written = tokio::select! {
+            biased;
+            () = goodbye.cancelled() => {
+                let _ = write(&mut writer, &ServerFrame::Goodbye { reason: GoodbyeReason::Shutdown }).await;
+                break;
+            }
+            () = done.cancelled() => break,
+            reply = replies.recv() => match reply {
+                Some(reply) => relay(&mut writer, reply, &tokens).await,
+                // The hub detached this terminal (it stopped reading).
+                None => break,
+            },
+            Some(reply) = local.recv() => relay(&mut writer, reply, &tokens).await,
+            changed = boards.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let bytes = boards.borrow_and_update().clone();
+                match bytes {
+                    Some(bytes) => writer.write_all(&bytes).await,
+                    None => Ok(()),
+                }
+            }
+        };
+        if written.is_err() {
+            break;
+        }
+    }
+    let _ = writer.shutdown().await;
+    done.cancel();
+}
+
+async fn relay(
+    writer: &mut OwnedWriteHalf,
+    reply: UiReply,
+    tokens: &Tokens,
+) -> std::io::Result<()> {
+    if is_final(&reply)
+        && let Some(id) = reply.operation_id
+    {
+        lock(tokens).remove(&id);
+    }
+    // The pending change behind this reply settles on a read that starts
+    // after it; that read may change only stamps, which this process must
+    // then still publish.
+    if matches!(
+        reply.outcome,
+        Some(wt_tui::ReplyOutcome::Accepted(_) | wt_tui::ReplyOutcome::Uncertain)
+    ) {
+        wt_runtime::hold_for_settlement(SETTLEMENT_WINDOW);
+    }
+    write(writer, &ServerFrame::Reply(reply.into())).await
+}
+
+#[cfg(test)]
+#[path = "terminal_server_tests.rs"]
+mod tests;

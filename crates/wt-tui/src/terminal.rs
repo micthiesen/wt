@@ -330,7 +330,10 @@ async fn run_inner<'a>(
     }
     let mut events = EventStream::new();
     let mut snapshots = source.subscribe();
-    let mut model = Model::default();
+    let mut model = Model {
+        controller_clock: actions.clock.clone(),
+        ..Model::default()
+    };
     model.apply(snapshots.borrow_and_update().clone());
     let mut dirty = true;
     let mut input_at = None;
@@ -1257,6 +1260,7 @@ mod handoff_tests {
             program: program.into(),
             args: Vec::new(),
             cwd: std::env::temp_dir(),
+            env: Vec::new(),
         }
     }
 

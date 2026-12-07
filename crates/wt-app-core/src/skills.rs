@@ -13,11 +13,15 @@ use wt_platform::process::CommandSpec;
 use crate::context::AppContext;
 
 fn target_options(context: &AppContext) -> wt_skills::TargetOptions {
+    options_for(&context.config, &context.home)
+}
+
+fn options_for(config: &wt_config::Config, home: &std::path::Path) -> wt_skills::TargetOptions {
     wt_skills::TargetOptions {
-        home: context.home.clone(),
+        home: home.to_owned(),
         codex_home: std::env::var_os("CODEX_HOME").map(PathBuf::from),
         pi_dir: std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from),
-        claude_instructions: match context.config.skills.claude_instructions {
+        claude_instructions: match config.skills.claude_instructions {
             wt_config::ClaudeInstructions::Auto => wt_skills::ClaudeInstructions::Auto,
             wt_config::ClaudeInstructions::Write => wt_skills::ClaudeInstructions::Write,
             wt_config::ClaudeInstructions::Skip => wt_skills::ClaudeInstructions::Skip,
@@ -47,15 +51,32 @@ pub async fn start_prompt(context: &AppContext, harness: HarnessId) -> Result<St
 /// Startup is silent on non-interactive runs and when every managed copy is
 /// already fresh. Modified local copies always require a separate explicit yes.
 pub async fn startup_check(context: &AppContext) -> Result<()> {
+    startup_check_for(
+        &context.config,
+        &context.home,
+        &context.processes,
+        &context.cancellation,
+    )
+    .await
+}
+
+/// [`startup_check`] from what it reads: a board connected to the wt
+/// service has a configuration and a terminal, and no application context.
+pub async fn startup_check_for(
+    config: &wt_config::Config,
+    home: &std::path::Path,
+    processes: &wt_platform::process::ProcessRunner,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
     if std::env::var_os("WT_SKILLS").is_some_and(|value| value == "off")
-        || !context.config.skills.startup_check
+        || !config.skills.startup_check
         || !std::io::stdin().is_terminal()
         || !std::io::stderr().is_terminal()
     {
         return Ok(());
     }
-    let options = target_options(context);
-    let memory = wt_skills::MemoryStore::new(context.home.join(".cache/wt/skills.json"));
+    let options = options_for(config, home);
+    let memory = wt_skills::MemoryStore::new(home.join(".cache/wt/skills.json"));
     let (targets, mut mem, reports) = tokio::task::spawn_blocking({
         let memory = memory.clone();
         move || {
@@ -99,7 +120,7 @@ pub async fn startup_check(context: &AppContext) -> Result<()> {
         } else {
             format!("Install/update {name}? [Y/n] ")
         };
-        let yes = crate::prompt::confirm(&message, !modified, &context.cancellation).await?;
+        let yes = crate::prompt::confirm(&message, !modified, cancellation).await?;
         if yes {
             accepted.insert(name.to_owned());
         } else {
@@ -121,12 +142,10 @@ pub async fn startup_check(context: &AppContext) -> Result<()> {
         if accepted.contains(report.unit.name) {
             for var in report.unit.vars {
                 if !mem.answers.contains_key(var.key) {
-                    let answer = crate::prompt::read_line(
-                        &format!("{}: ", var.prompt),
-                        &context.cancellation,
-                    )
-                    .await?
-                    .unwrap_or_default();
+                    let answer =
+                        crate::prompt::read_line(&format!("{}: ", var.prompt), cancellation)
+                            .await?
+                            .unwrap_or_default();
                     mem.answers.insert(var.key.into(), answer.trim().into());
                     changed = true;
                 }
@@ -179,7 +198,7 @@ pub async fn startup_check(context: &AppContext) -> Result<()> {
                 root.root.display()
             ),
             true,
-            &context.cancellation,
+            cancellation,
         )
         .await?
         {
@@ -231,9 +250,8 @@ pub async fn startup_check(context: &AppContext) -> Result<()> {
             };
             let mut spec = CommandSpec::new(program).args(args).cwd(root);
             spec.timeout = Duration::from_secs(180);
-            let output = context
-                .processes
-                .run(spec, &context.cancellation)
+            let output = processes
+                .run(spec, cancellation)
                 .await
                 .context("run rulesync generator")?;
             if !output.status.success() {

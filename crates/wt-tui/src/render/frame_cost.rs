@@ -2,16 +2,11 @@
 //! what one cursor step costs; run it with
 //! `cargo test -p wt-tui --release frame_cost -- --ignored --nocapture`.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect};
 use wt_core::{OwedKind, OwedState, VerifyStage, WorkRisk, WorkState, WorkStatusRecord};
 
 use crate::{
     ActivityLine, AttentionLine, Board, BoardRow, BoardSection, CheckState, DiffStat,
-    DisplayPolicy, GitPresentation, LANDED_SECTION, Model, OwedView, PrCommentView, PrPresentation,
+    DisplayPolicy, GitPresentation, LANDED_SECTION, OwedView, PrCommentView, PrPresentation,
     PreparedDetailGroup, SessionView, WatchActionKind, WatchConditionView, WatchView,
     WorkPresentation, model::INBOX_SECTION,
 };
@@ -146,7 +141,19 @@ fn busy_row(index: usize) -> BoardRow {
 
 /// A fleet of `rows` worktrees in the inbox, two named sections, the
 /// Landed block and a folded named section, with full activity and attention feeds.
-pub(crate) fn busy_model(rows: usize) -> Model {
+#[cfg(test)]
+pub(crate) fn busy_model(rows: usize) -> crate::Model {
+    let mut model = crate::Model {
+        board: std::sync::Arc::new(busy_board(rows)),
+        ..crate::Model::default()
+    };
+    model.rebuild_items();
+    model.selected = Some(0);
+    model
+}
+
+/// The board [`busy_model`] shows.
+pub(crate) fn busy_board(rows: usize) -> Board {
     let mut board = Board {
         rows: (0..rows).map(busy_row).collect(),
         display: DisplayPolicy {
@@ -196,159 +203,164 @@ pub(crate) fn busy_model(rows: usize) -> Model {
         board.rows[row].git.landed_on = Some(crate::LandingKind::Base);
         board.rows[row].owed_phase = Some(wt_core::OwedPhase::Waiting);
     }
-    let mut model = Model {
-        board: Arc::new(board),
-        ..Model::default()
-    };
-    model.rebuild_items();
-    model.selected = Some(0);
-    model
+    board
 }
 
-/// A real backend over a byte sink, so the cost includes the cell diff and
-/// the escape sequences a terminal would receive.
-fn terminal(width: u16, height: u16) -> (Terminal<CrosstermBackend<Sink>>, Sink) {
-    let sink = Sink::default();
-    let terminal = Terminal::with_options(
-        CrosstermBackend::new(sink.clone()),
-        TerminalOptions {
-            viewport: Viewport::Fixed(Rect::new(0, 0, width, height)),
-        },
-    )
-    .unwrap();
-    (terminal, sink)
-}
+#[cfg(test)]
+mod cost {
+    use std::time::{Duration, Instant};
 
-#[derive(Clone, Default)]
-struct Sink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect};
 
-impl std::io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(bytes);
-        Ok(bytes.len())
+    use super::busy_model;
+
+    /// A real backend over a byte sink, so the cost includes the cell diff and
+    /// the escape sequences a terminal would receive.
+    fn terminal(width: u16, height: u16) -> (Terminal<CrosstermBackend<Sink>>, Sink) {
+        let sink = Sink::default();
+        let terminal = Terminal::with_options(
+            CrosstermBackend::new(sink.clone()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, width, height)),
+            },
+        )
+        .unwrap();
+        (terminal, sink)
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    #[derive(Clone, Default)]
+    struct Sink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-}
 
-fn percentile(samples: &mut [Duration], percent: usize) -> Duration {
-    samples.sort();
-    samples[(samples.len() * percent / 100).min(samples.len() - 1)]
-}
+    fn percentile(samples: &mut [Duration], percent: usize) -> Duration {
+        samples.sort();
+        samples[(samples.len() * percent / 100).min(samples.len() - 1)]
+    }
 
-#[test]
-#[ignore = "prints timings; not an assertion"]
-fn frame_cost_of_holding_a_movement_key() {
-    for rows in [60, 150] {
-        let mut model = busy_model(rows);
-        let (mut terminal, sink) = terminal(200, 60);
-        let down = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
-        let up = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE);
-        terminal
-            .draw(|frame| super::render(frame, &mut model))
-            .unwrap();
-        let (mut input, mut draw, mut bytes) = (Vec::new(), Vec::new(), Vec::new());
-        let stops = model.item_count();
-        for step in 0..stops * 4 {
-            let key = if (step / stops).is_multiple_of(2) {
-                down
-            } else {
-                up
-            };
-            let start = Instant::now();
-            model.input(key, 56);
-            input.push(start.elapsed());
-            sink.0.borrow_mut().clear();
-            let start = Instant::now();
+    #[test]
+    #[ignore = "prints timings; not an assertion"]
+    fn frame_cost_of_holding_a_movement_key() {
+        for rows in [60, 150] {
+            let mut model = busy_model(rows);
+            let (mut terminal, sink) = terminal(200, 60);
+            let down = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+            let up = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE);
             terminal
-                .draw(|frame| super::render(frame, &mut model))
+                .draw(|frame| crate::render::render(frame, &mut model))
                 .unwrap();
-            draw.push(start.elapsed());
-            bytes.push(sink.0.borrow().len());
+            let (mut input, mut draw, mut bytes) = (Vec::new(), Vec::new(), Vec::new());
+            let stops = model.item_count();
+            for step in 0..stops * 4 {
+                let key = if (step / stops).is_multiple_of(2) {
+                    down
+                } else {
+                    up
+                };
+                let start = Instant::now();
+                model.input(key, 56);
+                input.push(start.elapsed());
+                sink.0.borrow_mut().clear();
+                let start = Instant::now();
+                terminal
+                    .draw(|frame| crate::render::render(frame, &mut model))
+                    .unwrap();
+                draw.push(start.elapsed());
+                bytes.push(sink.0.borrow().len());
+            }
+            let moved = |from: usize| -> Vec<Duration> {
+                draw.iter()
+                    .zip(&bytes)
+                    .filter(|(_, bytes)| (**bytes >= 3000) == (from > 0))
+                    .map(|(time, _)| *time)
+                    .collect()
+            };
+            let (mut small, mut large) = (moved(0), moved(1));
+            println!(
+                "  frames under 3000 bytes: {} p50 {:?} p90 {:?}; larger: {} p50 {:?} p90 {:?}",
+                small.len(),
+                percentile(&mut small, 50),
+                percentile(&mut small, 90),
+                large.len(),
+                percentile(&mut large, 50),
+                percentile(&mut large, 90),
+            );
+            let total: Duration = draw.iter().sum();
+            bytes.sort_unstable();
+            println!(
+                "{rows} rows: {} keys; input p50 {:?} max {:?}; frame p50 {:?} p90 {:?} max {:?} mean {:?}; bytes p50 {} max {}",
+                draw.len(),
+                percentile(&mut input, 50),
+                percentile(&mut input, 100),
+                percentile(&mut draw, 50),
+                percentile(&mut draw, 90),
+                percentile(&mut draw, 100),
+                total / draw.len() as u32,
+                bytes[bytes.len() / 2],
+                bytes[bytes.len() - 1],
+            );
+            let mut panes = [
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            let mut test = Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
+            for _ in 0..200 {
+                model.input(down, 56);
+                test.draw(|frame| {
+                    let layout = crate::render::panes(frame.area(), false);
+                    let start = Instant::now();
+                    crate::render::list::render(frame, &mut model, layout.list);
+                    panes[0].push(start.elapsed());
+                    let start = Instant::now();
+                    crate::render::details::render(frame, &mut model, layout.details);
+                    panes[1].push(start.elapsed());
+                    let start = Instant::now();
+                    let _ = model.output_view(
+                        layout.activity.height.saturating_sub(2) as usize,
+                        layout.activity.width.saturating_sub(2) as usize,
+                    );
+                    panes[2].push(start.elapsed());
+                    let start = Instant::now();
+                    crate::render::header(frame, &model, layout.header);
+                    panes[3].push(start.elapsed());
+                    let start = Instant::now();
+                    crate::render::footer(frame, &model, layout.footer);
+                    panes[4].push(start.elapsed());
+                    let start = Instant::now();
+                    crate::render::overlays::render(frame, &mut model, frame.area());
+                    panes[5].push(start.elapsed());
+                })
+                .unwrap();
+                let start = Instant::now();
+                test.draw(|frame| crate::render::render(frame, &mut model))
+                    .unwrap();
+                panes[6].push(start.elapsed());
+            }
+            println!(
+                "  list p50 {:?}; details p50 {:?}; activity p50 {:?}; header {:?}; footer {:?}; overlays {:?}; whole frame on a test backend {:?}",
+                percentile(&mut panes[0], 50),
+                percentile(&mut panes[1], 50),
+                percentile(&mut panes[2], 50),
+                percentile(&mut panes[3], 50),
+                percentile(&mut panes[4], 50),
+                percentile(&mut panes[5], 50),
+                percentile(&mut panes[6], 50),
+            );
         }
-        let moved = |from: usize| -> Vec<Duration> {
-            draw.iter()
-                .zip(&bytes)
-                .filter(|(_, bytes)| (**bytes >= 3000) == (from > 0))
-                .map(|(time, _)| *time)
-                .collect()
-        };
-        let (mut small, mut large) = (moved(0), moved(1));
-        println!(
-            "  frames under 3000 bytes: {} p50 {:?} p90 {:?}; larger: {} p50 {:?} p90 {:?}",
-            small.len(),
-            percentile(&mut small, 50),
-            percentile(&mut small, 90),
-            large.len(),
-            percentile(&mut large, 50),
-            percentile(&mut large, 90),
-        );
-        let total: Duration = draw.iter().sum();
-        bytes.sort_unstable();
-        println!(
-            "{rows} rows: {} keys; input p50 {:?} max {:?}; frame p50 {:?} p90 {:?} max {:?} mean {:?}; bytes p50 {} max {}",
-            draw.len(),
-            percentile(&mut input, 50),
-            percentile(&mut input, 100),
-            percentile(&mut draw, 50),
-            percentile(&mut draw, 90),
-            percentile(&mut draw, 100),
-            total / draw.len() as u32,
-            bytes[bytes.len() / 2],
-            bytes[bytes.len() - 1],
-        );
-        let mut panes = [
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        ];
-        let mut test = Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
-        for _ in 0..200 {
-            model.input(down, 56);
-            test.draw(|frame| {
-                let layout = super::panes(frame.area(), false);
-                let start = Instant::now();
-                super::list::render(frame, &mut model, layout.list);
-                panes[0].push(start.elapsed());
-                let start = Instant::now();
-                super::details::render(frame, &mut model, layout.details);
-                panes[1].push(start.elapsed());
-                let start = Instant::now();
-                let _ = model.output_view(
-                    layout.activity.height.saturating_sub(2) as usize,
-                    layout.activity.width.saturating_sub(2) as usize,
-                );
-                panes[2].push(start.elapsed());
-                let start = Instant::now();
-                super::header(frame, &model, layout.header);
-                panes[3].push(start.elapsed());
-                let start = Instant::now();
-                super::footer(frame, &model, layout.footer);
-                panes[4].push(start.elapsed());
-                let start = Instant::now();
-                super::overlays::render(frame, &mut model, frame.area());
-                panes[5].push(start.elapsed());
-            })
-            .unwrap();
-            let start = Instant::now();
-            test.draw(|frame| super::render(frame, &mut model)).unwrap();
-            panes[6].push(start.elapsed());
-        }
-        println!(
-            "  list p50 {:?}; details p50 {:?}; activity p50 {:?}; header {:?}; footer {:?}; overlays {:?}; whole frame on a test backend {:?}",
-            percentile(&mut panes[0], 50),
-            percentile(&mut panes[1], 50),
-            percentile(&mut panes[2], 50),
-            percentile(&mut panes[3], 50),
-            percentile(&mut panes[4], 50),
-            percentile(&mut panes[5], 50),
-            percentile(&mut panes[6], 50),
-        );
     }
 }

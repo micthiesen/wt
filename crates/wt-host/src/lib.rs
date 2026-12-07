@@ -19,6 +19,8 @@ pub mod remote_board;
 pub mod remote_host;
 pub mod section_actions;
 pub mod session_ui;
+pub mod terminal_client;
 pub mod terminal_hub;
 pub mod terminal_palette;
+pub mod terminal_server;
 mod watch_actions;

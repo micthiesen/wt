@@ -2306,6 +2306,7 @@ pub const ROLES: &[&str] = &[
     "rm",
     "rollback",
     "section",
+    "service",
     "skills",
     "stages",
     "state",

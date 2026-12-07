@@ -6,6 +6,11 @@ publish = false
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Fixtures for other crates' tests: a populated board and a hook to begin a
+# pending change.
+testing = []
+
 [dependencies]
 crossterm.workspace = true
 futures-util.workspace = true

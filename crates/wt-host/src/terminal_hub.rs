@@ -202,6 +202,12 @@ impl TerminalHub {
         Some(Attached { id, actions })
     }
 
+    /// Every attached terminal's views, merged, as the sources follow them.
+    #[cfg(test)]
+    pub(crate) fn merged_views(&self) -> ViewState {
+        self.views.merged.borrow().clone()
+    }
+
     /// Stop admitting terminals, and stop reading requests from the
     /// attached ones once their channels are drained.
     pub(crate) fn close(&self) {
@@ -394,6 +400,13 @@ async fn pump(
                 }
             }
         }
+    }
+    // Answers the terminal sent before it left (a creation it bound, a
+    // session that exited) still count: a socket server hands over every
+    // frame it read before dropping the endpoint, and the loop above may
+    // have left on a closed reply queue before reading them.
+    while let Ok(event) = port.events.try_recv() {
+        router.route(link.id, event);
     }
     // Declines every wait before the routes close: a request that subscribes
     // after this sees the terminal gone and waits for nothing.
@@ -826,6 +839,107 @@ mod tests {
             session.is_cancelled(),
             "the running entry was not cancelled"
         );
+        running.finish().await;
+        drop(logging);
+    }
+
+    /// The "controller request" record for `terminal`'s operation `id`.
+    async fn request_record(
+        output: &Arc<Mutex<Vec<u8>>>,
+        terminal: u64,
+        id: u64,
+    ) -> serde_json::Value {
+        let find = || {
+            let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+            logs.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|record| {
+                    record["fields"]["message"] == "controller request"
+                        && record["fields"]["terminal"] == terminal
+                        && record["fields"]["operation_id"] == id
+                })
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(record) = find() {
+                    break record;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the request was logged")
+    }
+
+    /// What a terminal sent just before it left still reaches the request
+    /// it answers: a socket server hands over every frame it read, then
+    /// drops the endpoint at once.
+    #[tokio::test]
+    async fn an_answer_sent_just_before_leaving_is_heard() {
+        let (logging, output) = crate::controller::tests::capture_logs();
+        let running = Running::new().await;
+        let mut a = running.attach();
+        let terminal = a.id.get();
+        a.actions
+            .requests
+            .send(request(1, 1, enter_main()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handoff_step(&mut a.actions, 1).await,
+            wt_tui::HandoffStep::Run(_)
+        ));
+        a.actions
+            .events
+            .send(UiEvent {
+                operation_id: 1,
+                kind: UiEventKind::HandoffExited(wt_tui::HandoffExit {
+                    code: Some(1),
+                    status: "exit status: 1".into(),
+                    stderr: "lost".into(),
+                    term: None,
+                }),
+            })
+            .unwrap();
+        drop(a);
+        // Unheard, the session would end as if the terminal had only left.
+        let record = request_record(&output, terminal, 1).await;
+        assert_eq!(record["fields"]["outcome"], "failed", "{record}");
+        running.finish().await;
+        drop(logging);
+    }
+
+    /// A request waiting for its terminal's own screen does not run after
+    /// that terminal left, even one that cannot be cancelled.
+    #[tokio::test]
+    async fn what_waits_for_a_departed_terminal_s_screen_never_runs() {
+        let (logging, output) = crate::controller::tests::capture_logs();
+        let running = Running::new().await;
+        let mut a = running.attach();
+        let terminal = a.id.get();
+        a.actions
+            .requests
+            .send(request(1, 1, enter_main()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handoff_step(&mut a.actions, 1).await,
+            wt_tui::HandoffStep::Run(_)
+        ));
+        let investigate = UiAction::PerfInvestigate {
+            report: vec!["slow".into()],
+        };
+        assert!(!investigate.is_cancellable());
+        a.actions
+            .requests
+            .send(request(2, 1, investigate))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(a);
+        let record = request_record(&output, terminal, 2).await;
+        assert_eq!(record["fields"]["outcome"], "cancelled", "{record}");
+        assert_eq!(record["fields"]["run_ms"], 0, "{record}");
         running.finish().await;
         drop(logging);
     }

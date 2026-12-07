@@ -72,6 +72,25 @@ impl Stamp {
         self.epoch != UNORDERED
     }
 
+    /// The process clock this stamp was taken on. Two stamps order only when
+    /// their epochs match, so a process that compares another process's
+    /// stamps learns that process's epoch from it (the terminal protocol's
+    /// hello carries the service's).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// This process's clock epoch: the epoch of every stamp it takes.
+    pub fn process_epoch() -> u64 {
+        clock().epoch
+    }
+
+    /// Test fixtures only: a moment on another process's clock.
+    #[cfg(any(test, feature = "testing"))]
+    pub const fn on_clock_for_test(epoch: u64, offset_ms: i64) -> Self {
+        Self { epoch, offset_ms }
+    }
+
     /// `Some(true)` only when both stamps come from the same process clock and
     /// `self` is not earlier. `None` means the order is unknowable.
     pub fn at_or_after(&self, other: &Stamp) -> Option<bool> {
@@ -128,5 +147,7 @@ mod tests {
         assert!(!foreign.earliest(late).is_ordered());
         assert!(late.local_instant().is_some());
         assert!(foreign.local_instant().is_none());
+        assert_eq!(late.epoch(), Stamp::process_epoch());
+        assert_ne!(foreign.epoch(), Stamp::process_epoch());
     }
 }

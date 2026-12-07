@@ -166,6 +166,7 @@ fn delayed_terminal_handoff_preserves_newer_prompt_or_selection() {
                         program: "tmux".into(),
                         args: Vec::new(),
                         cwd: std::path::PathBuf::new(),
+                        env: Vec::new(),
                     })),
                     ..Default::default()
                 })
@@ -201,6 +202,7 @@ fn ignored_input_keeps_current_terminal_handoff_available() {
                 program: "tmux".into(),
                 args: Vec::new(),
                 cwd: std::path::PathBuf::new(),
+                env: Vec::new(),
             })),
             ..Default::default()
         })
@@ -245,6 +247,7 @@ fn stale_special_session_completion_cannot_erase_pending_creation_feedback() {
                     program: "tmux".into(),
                     args: Vec::new(),
                     cwd: std::path::PathBuf::new(),
+                    env: Vec::new(),
                 })),
                 ..Default::default()
             })

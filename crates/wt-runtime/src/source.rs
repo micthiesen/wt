@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::{CacheSlot, DiskCache};
-use crate::snapshot::{DomainMeta, KeyedStamps};
+use crate::snapshot::{DomainMap, DomainMeta, KeyedStamps};
 use crate::{Confirmed, SourceSnapshot, SourceState, Stamp, TaskScope};
 use wt_core::Domain;
 
@@ -59,6 +59,11 @@ pub enum SourceKind {
         never_reason: Option<&'static str>,
     },
     Derived,
+    /// Another process's source, shown as that process publishes it
+    /// ([`relay_channel`]). Never persisted.
+    Relay {
+        never_reason: &'static str,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -94,7 +99,9 @@ fn snapshot_channel<T>(
 /// Why a source was asked to fetch, weakest first. Requests that coalesce
 /// into one fetch merge to the strongest, so a hint that shares a fetch with a
 /// refresh never weakens it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum Request {
     /// Something the source watches may have changed; the fetch may find
@@ -125,8 +132,10 @@ impl Strongest {
     }
 }
 
-/// What a leaf has been asked to read since it last looked.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a leaf has been asked to read since it last looked. Serializable
+/// so a relay can ask the process whose source it shows (the terminal
+/// protocol's demand frame).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Demand {
     /// Read everything.
     pub whole: Option<Request>,
@@ -147,7 +156,7 @@ pub struct Demand {
 }
 
 /// One domain's part of a scoped request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Scoped {
     pub request: Request,
     /// The rows (for Git, checkout keys) to read; `None` is the whole domain.
@@ -658,6 +667,100 @@ pub fn leaf_channel<T: Send + Sync + 'static>(
     )
 }
 
+/// A source that shows another process's source exactly as that process
+/// published it: its data, its state, and every domain's provenance and
+/// fetch-start stamps, which stay on that process's clock. It fetches
+/// nothing. Its owner publishes each snapshot it receives, never comparing
+/// stamps on its own clock, and passes on to the other process what is asked
+/// of the handle (`RelayPublisher::take_demand`). The handle reads like a
+/// derived source's: scoped requests stay scoped, for the other process's
+/// leaves to serve. It can never produce a `Confirmed` value.
+pub fn relay_channel<T: Send + Sync + 'static>(
+    scope: &TaskScope,
+    name: &'static str,
+    never_reason: &'static str,
+) -> (SourceHandle<T>, RelayPublisher<T>) {
+    scope.registry().record(SourceInfo {
+        name,
+        kind: SourceKind::Relay { never_reason },
+    });
+    let (requests, pending) = mpsc::channel(1);
+    let (sender, snapshots) = snapshot_channel(SourceSnapshot::default());
+    let intake = Intake::default();
+    (
+        SourceHandle {
+            requests,
+            intake: intake.clone(),
+            snapshots,
+            domain: None,
+        },
+        RelayPublisher {
+            snapshots: RelaySnapshots(Arc::new(sender)),
+            requests: pending,
+            intake,
+        },
+    )
+}
+
+/// The publishing side of a [`relay_channel`].
+pub struct RelayPublisher<T> {
+    snapshots: RelaySnapshots<T>,
+    requests: mpsc::Receiver<()>,
+    intake: Intake,
+}
+
+impl<T> RelayPublisher<T> {
+    /// Where received snapshots are published; a decoder task holds a clone.
+    pub fn snapshots(&self) -> RelaySnapshots<T> {
+        self.snapshots.clone()
+    }
+
+    /// Everything asked of the handle since the last call.
+    pub fn take_demand(&mut self) -> Demand {
+        while self.requests.try_recv().is_ok() {}
+        self.intake.take()
+    }
+
+    pub async fn requested(&mut self) -> Option<()> {
+        self.requests.recv().await
+    }
+}
+
+/// Publishes what another process's source published.
+pub struct RelaySnapshots<T>(Arc<watch::Sender<SourceSnapshot<T>>>);
+
+impl<T> Clone for RelaySnapshots<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> RelaySnapshots<T> {
+    /// Show a snapshot as the other process published it. Always published:
+    /// whether a stamp-only change matters is that process's decision, made
+    /// before it sent the snapshot.
+    pub fn publish(&self, data: Option<Arc<T>>, state: SourceState, domains: DomainMap) {
+        self.0.send_modify(|snapshot| {
+            let revision = snapshot.revision().wrapping_add(1);
+            snapshot.set_data(data);
+            snapshot.set_domains(domains);
+            *snapshot = std::mem::take(snapshot).with_state(state);
+            snapshot.set_revision(revision);
+        });
+    }
+
+    /// The other process can no longer be heard. The last data stays
+    /// displayed under a failed state that says why.
+    pub fn fail(&self, reason: impl Into<Arc<str>>) {
+        let state = SourceState::Failed(reason.into());
+        self.0.send_modify(|snapshot| {
+            let revision = snapshot.revision().wrapping_add(1);
+            *snapshot = std::mem::take(snapshot).with_state(state);
+            snapshot.set_revision(revision);
+        });
+    }
+}
+
 fn register_leaf<T>(scope: &TaskScope, spec: &SourceSpec<T>) {
     let (persisted, never_reason) = match &spec.persistence {
         Persistence::Disk(_) => (true, None),
@@ -1061,6 +1164,52 @@ mod tests {
         // A leaf of another domain is not woken at all.
         github.request_domain(Request::Refresh, Domain::Git, None);
         assert_eq!(github_publisher.take_demand(), Demand::default());
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+
+    /// A relay shows the other process's snapshot as sent, stamps and all,
+    /// passes scoped requests on unwidened, and keeps its data when it fails.
+    #[tokio::test]
+    async fn a_relay_publishes_what_it_is_sent_and_relays_what_it_is_asked() {
+        let scope = TaskScope::new();
+        let (handle, mut relay) = relay_channel::<u32>(&scope, "relay", "test fixture");
+        assert!(matches!(
+            &scope.sources()[0].kind,
+            SourceKind::Relay {
+                never_reason: "test fixture"
+            }
+        ));
+        let foreign = Stamp::on_clock_for_test(Stamp::process_epoch() ^ 2, 40);
+        let domains =
+            DomainMap::from([(Domain::Git, DomainMeta::live(foreign, SourceState::Ready))]);
+        let snapshots = relay.snapshots();
+        snapshots.publish(Some(Arc::new(7)), SourceState::Ready, domains.clone());
+        // Identical data and a newer stamp still reach the reader.
+        let newer = Stamp::on_clock_for_test(Stamp::process_epoch() ^ 2, 50);
+        snapshots.publish(
+            Some(Arc::new(7)),
+            SourceState::Ready,
+            DomainMap::from([(Domain::Git, DomainMeta::live(newer, SourceState::Ready))]),
+        );
+        let shown = handle.snapshot();
+        assert_eq!(shown.data().map(|data| **data), Some(7));
+        assert_eq!(shown.domains()[&Domain::Git].observed(), newer);
+        assert_eq!(shown.revision(), 2);
+        handle.request_domain(Request::Refresh, Domain::Github, Some(vec!["one".into()]));
+        assert_eq!(relay.requested().await, Some(()));
+        let demand = relay.take_demand();
+        assert_eq!(demand.whole, None);
+        assert_eq!(
+            demand.scoped[&Domain::Github].rows,
+            Some(["one".to_owned()].into())
+        );
+        snapshots.fail("the other process left");
+        let failed = handle.snapshot();
+        assert_eq!(failed.data().map(|data| **data), Some(7));
+        assert_eq!(
+            failed.state(),
+            &SourceState::Failed("the other process left".into())
+        );
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 

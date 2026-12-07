@@ -247,6 +247,8 @@ enum Command {
     Auth(commands::auth::AuthArgs),
     /// Serve explicitly configured controller capabilities to managed workers.
     Controller(commands::controller_bridge::ControllerArgs),
+    /// Run the engine that boards connect to when WT_SERVICE=on.
+    Service(commands::service::ServiceArgs),
     /// Execute one acknowledged, durable action job.
     #[command(name = "_action-worker", hide = true)]
     ActionWorker(commands::_action_worker::ActionWorkerArgs),
@@ -658,35 +660,26 @@ async fn run_application(
     token: tokio_util::sync::CancellationToken,
     scope_drained: &mut bool,
 ) -> Result<i32> {
-    let processes = process_budget(&config).await;
-    let repository = Arc::new(GitRepository::new(
-        RepositoryConfig {
-            main_clone: config.paths.main_clone.clone(),
-            worktree_root: config.paths.worktree_root.clone(),
-            trunk_branch: config.branch.base.clone(),
-        },
-        processes.clone(),
-    ));
+    if cli.command.is_none() && service_mode() {
+        return run_service_board(options, config, scope, token, scope_drained).await;
+    }
+    if let Some(Command::Service(args)) = &cli.command {
+        return match args.command {
+            commands::service::ServiceCommand::Run => {
+                commands::service::run(options, config, scope, token, scope_drained).await
+            }
+        };
+    }
     if matches!(cli.command, Some(Command::Inventory)) {
+        let processes = process_budget(&config).await;
+        let repository = repository(&config, processes);
         let rows = repository.inventory_status(&token).await?;
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(0);
     }
-    let database = wt_app_core::database::Database::open(&config).await?;
+    let context = open_context(&options, config, token.clone()).await?;
     if let Some(command) = &cli.command {
-        let context = wt_app_core::context::AppContext {
-            config: config.clone(),
-            home: options.home.clone(),
-            cwd: options.cwd,
-            database: database.clone(),
-            repository: repository.clone(),
-            background_processes: processes.clone(),
-            interactive_processes: processes.with_class(ProcessClass::Interactive),
-            processes,
-            cancellation: token,
-            section_writes: Default::default(),
-            caches: wt_app_core::query_cache::store(&config),
-        };
+        let database = context.database.clone();
         let result = dispatch_command(&context, command).await;
         // A failed drain must not replace the command's own failure.
         let shutdown = database.shutdown().await;
@@ -697,22 +690,96 @@ async fn run_application(
         shutdown?;
         return Ok(code);
     }
+    wt_app_core::skills::startup_check(&context).await?;
+    let engine = start_engine(scope, &context, &options);
+    let board = wt_app_core::display_time::overlay(scope, engine.board.clone());
+    let terminal = engine
+        .controller
+        .hub()
+        .attach(wt_host::terminal_hub::AttachOptions::in_process())
+        .context("the action controller stopped before the board attached")?;
+    // A child cancellation token does not cancel its parent. The terminal
+    // token handles Ctrl+C and explicit application shutdown owns the scope.
+    let result = wt_host::terminal_palette::run(
+        scope,
+        board,
+        terminal.actions,
+        token,
+        wt_host::terminal_palette::PaletteTarget::of(&context),
+    )
+    .await;
+    let drained = drain_engine(
+        engine.controller,
+        scope,
+        context.database.clone(),
+        scope_drained,
+    )
+    .await;
+    drained.actions?;
+    drained.scope?;
+    result.context("terminal")?;
+    drained.database?;
+    Ok(0)
+}
+
+/// `WT_SERVICE=on`: the board connects to this repository's wt service
+/// instead of composing the engine itself. Until boards start the service
+/// themselves, it must already be running (`wt service run`).
+fn service_mode() -> bool {
+    std::env::var_os("WT_SERVICE").is_some_and(|value| value == "on")
+}
+
+fn repository(config: &Config, processes: ProcessRunner) -> Arc<GitRepository> {
+    Arc::new(GitRepository::new(
+        RepositoryConfig {
+            main_clone: config.paths.main_clone.clone(),
+            worktree_root: config.paths.worktree_root.clone(),
+            trunk_branch: config.branch.base.clone(),
+        },
+        processes,
+    ))
+}
+
+/// What every command, the in-process board and the service run with: the
+/// process budget, the repository and the state database.
+pub(crate) async fn open_context(
+    options: &LoadOptions,
+    config: Arc<Config>,
+    token: tokio_util::sync::CancellationToken,
+) -> Result<wt_app_core::context::AppContext> {
+    let processes = process_budget(&config).await;
+    let repository = repository(&config, processes.clone());
+    let database = wt_app_core::database::Database::open(&config).await?;
     let caches = wt_app_core::query_cache::store(&config);
-    let install = wt_ops::updates::install_paths(&options).ok();
-    let context = wt_app_core::context::AppContext {
+    Ok(wt_app_core::context::AppContext {
         config,
-        home: options.home,
-        cwd: options.cwd,
-        database: database.clone(),
+        home: options.home.clone(),
+        cwd: options.cwd.clone(),
+        database,
         repository,
         background_processes: processes.clone(),
         interactive_processes: processes.with_class(ProcessClass::Interactive),
         processes,
-        cancellation: token.clone(),
+        cancellation: token,
         section_writes: Default::default(),
         caches,
-    };
-    wt_app_core::skills::startup_check(&context).await?;
+    })
+}
+
+/// The engine a board shows: its sources, the controller and the work that
+/// runs beside them. One composition for the in-process board and the
+/// service, so the two cannot drift apart.
+pub(crate) struct Engine {
+    pub board: wt_runtime::SourceHandle<wt_tui::Board>,
+    pub controller: wt_host::controller::Controller,
+}
+
+pub(crate) fn start_engine(
+    scope: &TaskScope,
+    context: &wt_app_core::context::AppContext,
+    options: &LoadOptions,
+) -> Engine {
+    let install = wt_ops::updates::install_paths(options).ok();
     scope.spawn(wt_ops::maintenance::daily(
         context.clone(),
         install,
@@ -730,19 +797,38 @@ async fn run_application(
         context.clone(),
         commands,
     ));
-    let fleet = wt_host::remote_board::start(scope, &context, host);
-    let board = wt_app_core::display_time::overlay(scope, fleet.board.clone());
+    let fleet = wt_host::remote_board::start(scope, context, host);
+    let board = fleet.board.clone();
     let controller = wt_host::controller::start(scope, context.clone(), fleet);
-    let terminal = controller
-        .hub()
-        .attach(wt_host::terminal_hub::AttachOptions::in_process())
-        .context("the action controller stopped before the board attached")?;
-    // A child cancellation token does not cancel its parent. The terminal
-    // token handles Ctrl+C and explicit application shutdown owns the scope.
-    let result =
-        wt_host::terminal_palette::run(scope, board, terminal.actions, token, &context).await;
+    Engine { board, controller }
+}
+
+/// How each step of an engine's drain ended.
+pub(crate) struct Drained {
+    pub actions: Result<()>,
+    pub scope: Result<()>,
+    pub database: Result<()>,
+}
+
+impl Drained {
+    pub fn into_result(self) -> Result<()> {
+        self.actions?;
+        self.scope?;
+        self.database
+    }
+}
+
+/// Stop the engine in its one order: cancel the scope, let the controller
+/// finish what it accepted, drain the scope's tasks, then checkpoint and
+/// close the database.
+pub(crate) async fn drain_engine(
+    controller: wt_host::controller::Controller,
+    scope: &TaskScope,
+    database: wt_app_core::database::Database,
+    scope_drained: &mut bool,
+) -> Drained {
     scope.cancel();
-    let actions_finished = controller.shutdown().await;
+    let actions = controller.shutdown().await;
     let shutdown = scope.shutdown(Duration::from_secs(5)).await;
     // Even a failed drain consumed its full grace period. The outer error path
     // must report it without waiting through that same grace period again.
@@ -752,14 +838,69 @@ async fn run_application(
     if let Err(error) = database.call(|store| Ok(store.checkpoint()?)).await {
         tracing::debug!(%error, "state database checkpoint at shutdown failed");
     }
-    let database_closed = database.shutdown().await;
-    if let Err(error) = &database_closed {
+    let database = database.shutdown().await;
+    if let Err(error) = &database {
         tracing::error!(%error, "state database shutdown failed");
     }
-    actions_finished?;
+    Drained {
+        actions,
+        scope: shutdown.map_err(Into::into),
+        database,
+    }
+}
+
+/// The board as a client of the wt service: no database, sources,
+/// controller or maintenance in this process. It keeps what belongs to the
+/// person's terminal: the skills prompt, local display times, the palette
+/// probe and the sessions it runs.
+async fn run_service_board(
+    options: LoadOptions,
+    config: Arc<Config>,
+    scope: &TaskScope,
+    token: tokio_util::sync::CancellationToken,
+    scope_drained: &mut bool,
+) -> Result<i32> {
+    let processes = ProcessRunner::with_budget(ProcessBudget::application());
+    wt_app_core::skills::startup_check_for(&config, &options.home, &processes, &token).await?;
+    let paths = commands::service::ServicePaths::new(&options.home, &config.repo_id);
+    let fingerprint = wt_app_core::terminal_protocol::config_fingerprint(&config);
+    let hello = wt_app_core::terminal_protocol::ClientHello {
+        protocol: wt_app_core::terminal_protocol::TERMINAL_PROTOCOL,
+        build: wt_app_core::build_info::build_id().to_owned(),
+        config: fingerprint.clone(),
+        starting: true,
+        pid: std::process::id(),
+    };
+    let connected = match wt_host::terminal_client::connect(scope, &paths.socket, hello).await {
+        Ok(connected) => connected,
+        Err(wt_host::terminal_client::ConnectError::Absent(_)) => {
+            anyhow::bail!(
+                "WT_SERVICE=on, but no wt service is running for this repository (no socket at {}); start one with `wt service run`, or unset WT_SERVICE",
+                paths.socket.display()
+            )
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if connected.hello.config != fingerprint {
+        tracing::warn!(
+            service_pid = connected.hello.pid,
+            "the wt service loaded a different configuration than this board"
+        );
+    }
+    let board = wt_app_core::display_time::overlay(scope, connected.board);
+    let result = wt_host::terminal_palette::run(
+        scope,
+        board,
+        connected.actions,
+        token,
+        wt_host::terminal_palette::PaletteTarget::new(&config, options.home.clone(), processes),
+    )
+    .await;
+    scope.cancel();
+    let shutdown = scope.shutdown(Duration::from_secs(5)).await;
+    *scope_drained = true;
     shutdown?;
     result.context("terminal")?;
-    database_closed?;
     Ok(0)
 }
 
@@ -778,6 +919,7 @@ async fn dispatch_command(
         Command::Dev(args) => commands::dev::run(context, args).await,
         Command::DevSupervisor(args) => commands::dev::run_supervisor_command(context, args).await,
         Command::Workload(_) => unreachable!("workload helper runs before app composition"),
+        Command::Service(_) => unreachable!("the service composes the application itself"),
         Command::DevGiveup(args) => commands::_dev_giveup::run(context, args).await,
         Command::ClaudeHook(args) => commands::_claude_hook::run(args).await,
         Command::Skills(args) => commands::skills::run(context, args).await,

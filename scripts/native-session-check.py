@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--service", action="store_true", help="run the engine as `wt service run` and the board as its client (WT_SERVICE=on)")
     args = parser.parse_args()
     root = args.output.resolve()
     binary = args.binary.resolve()
@@ -48,10 +49,15 @@ def main():
     for key in ("WT_REPO_CONFIG", "WT_REPO_ID", "WT_AGENT", "TMUX", "TMUX_PANE",
                 "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "NO_COLOR", "NO_COLOUR"):
         env.pop(key, None)
+    service = None
+    board_env = env
+    if args.service:
+        service = fixture.start_service(binary, env, main_clone, root)
+        board_env = dict(env, WT_SERVICE="on")
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(main_clone)
-        os.execve(binary, [str(binary)], env)
+        os.execve(binary, [str(binary)], board_env)
     fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
     os.set_blocking(terminal, False)
     transcript = bytearray()
@@ -243,7 +249,9 @@ def main():
                         raise
         assert status == 0, f"UI did not exit cleanly after session handoff: {status}"
         assert tmux("has-session", "-t", "=bench-000-shell").returncode == 0, "UI quit killed user shell"
-        result = {"shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
+        if service is not None:
+            assert fixture.stop_service(service) == 0, "the wt service did not shut down cleanly"
+        result = {"service": args.service, "shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
                   "shell_survived_ui_exit": True, "clean_shutdown": True,
                   "f12_resumed_codex_after_primary_change": True,
                   "named_claude_listed_in_palette": True,
@@ -254,6 +262,8 @@ def main():
         (root / "result.json").write_text(json.dumps(result) + "\n")
         print(json.dumps(result))
     finally:
+        if service is not None and service.poll() is None:
+            fixture.stop_service(service)
         (root / "terminal.ansi").write_bytes(transcript)
         os.close(terminal)
         if not reaped:

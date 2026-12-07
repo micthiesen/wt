@@ -496,9 +496,11 @@ impl Model {
                             // The stamp names the host that executed the
                             // write. The controller runs some writes for
                             // remote rows itself (sections, session
-                            // entry); those are confirmed by this process's
-                            // own reads, on the clock the stamp came from.
-                            if at.local_instant().is_some() && !is_create {
+                            // entry); those are confirmed by the
+                            // controller's own reads, on the clock the
+                            // stamp came from, which need not be this
+                            // process's.
+                            if self.controller_clock.owns(&at) && !is_create {
                                 mutation.target.host = None;
                             }
                             mutation.on_accepted(reply);
