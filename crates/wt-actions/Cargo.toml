@@ -15,6 +15,7 @@ thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 wt-config.workspace = true
 wt-core.workspace = true
 wt-harness.workspace = true
@@ -23,3 +24,4 @@ wt-tmux.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tracing-subscriber.workspace = true

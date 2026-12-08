@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicU64 as RunCounter;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -128,6 +128,9 @@ pub struct ActionService {
     /// Where the checkout gates live (`wt_harness::locks::CheckoutGate`):
     /// an action started in a worktree a restack holds is refused.
     gate_dir: Option<PathBuf>,
+    /// Run files already reported unreadable. Listings rerun on every
+    /// change, so each bad file is reported once per service, not per pass.
+    unreadable: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -170,6 +173,7 @@ impl ActionService {
             command_prefix: Vec::new(),
             opencode_service: wt_harness::OpenCodeService::from_environment().ok(),
             gate_dir: None,
+            unreadable: Arc::default(),
         }
     }
 
@@ -902,8 +906,10 @@ impl ActionService {
                 continue;
             }
             let run_dir = entry.path();
-            let path = run_dir.join("meta.json");
-            let Ok(meta) = read_json::<ActionMeta>(&path).await else {
+            let RunFile::Read(meta) = self
+                .read_run_file::<ActionMeta>(&run_dir, "meta.json")
+                .await
+            else {
                 continue;
             };
             if meta.version != 1 || meta.run_id != entry.file_name().to_string_lossy() {
@@ -911,15 +917,10 @@ impl ActionService {
             }
             // TypeScript workers have metadata and logs but no native job.
             // Preserve their history without ever attempting to execute it.
-            let job = match read_json::<ActionJob>(&run_dir.join("job.json")).await {
-                Ok(job) => Some(job),
-                Err(ActionServiceError::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    None
-                }
-                Err(error) => return Err(error),
-            };
+            let job = self
+                .read_run_file::<ActionJob>(&run_dir, "job.json")
+                .await
+                .ok();
             runs.push(ActionRun {
                 meta,
                 run_dir,
@@ -960,15 +961,12 @@ impl ActionService {
         }
         let mut runs = Vec::with_capacity(retained.len());
         for (meta, run_dir) in retained {
-            let job = match read_json::<ActionJob>(&run_dir.join("job.json")).await {
-                Ok(job) => Some(job),
-                Err(ActionServiceError::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    None
-                }
-                Err(error) => return Err(error),
-            };
+            // An unreadable job still leaves the run's status, from its
+            // metadata, on the board; only its command and directory are lost.
+            let job = self
+                .read_run_file::<ActionJob>(&run_dir, "job.json")
+                .await
+                .ok();
             runs.push(ActionRun {
                 meta,
                 run_dir,
@@ -1016,7 +1014,10 @@ impl ActionService {
                 continue;
             }
             let run_dir = entry.path();
-            let Ok(meta) = read_json::<ActionMeta>(&run_dir.join("meta.json")).await else {
+            let RunFile::Read(meta) = self
+                .read_run_file::<ActionMeta>(&run_dir, "meta.json")
+                .await
+            else {
                 continue;
             };
             if meta.version == 1 && meta.run_id == entry.file_name().to_string_lossy() {
@@ -1052,14 +1053,14 @@ impl ActionService {
             if run.meta.status != ActionRunStatus::Running {
                 continue;
             }
-            let session = match read_json::<ActionJob>(&run.run_dir.join("job.json")).await {
-                Ok(job) => job.session,
-                Err(ActionServiceError::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    format!("{}-action", run.meta.slug)
-                }
-                Err(error) => return Err(error),
+            let session = match self
+                .read_run_file::<ActionJob>(&run.run_dir, "job.json")
+                .await
+            {
+                RunFile::Read(job) => job.session,
+                RunFile::Missing => format!("{}-action", run.meta.slug),
+                // Without its session name the run cannot be judged orphaned.
+                RunFile::Unreadable => continue,
             };
             if active.contains(&session) {
                 continue;
@@ -1088,9 +1089,20 @@ impl ActionService {
             if run.meta.status != ActionRunStatus::Running {
                 continue;
             }
-            if self.restore_completion(&mut run).await? {
-                reconciled += 1;
-                continue;
+            match self.restore_completion(&mut run).await {
+                Ok(true) => {
+                    reconciled += 1;
+                    continue;
+                }
+                Ok(false) => {}
+                // A record nobody can read is no completion. The run ends
+                // below once its session is gone, as one that wrote none:
+                // left running, it would hold its worktree's cleanup and
+                // automations for good.
+                Err(error @ ActionServiceError::InvalidJob { .. }) => {
+                    self.report_unreadable(&run.run_dir.join("done.json"), &error);
+                }
+                Err(error) => return Err(error),
             }
             // The batched observation may predate a concurrent start. Repeat
             // only this orphan candidate's probe under the ownership locks.
@@ -1127,6 +1139,50 @@ impl ActionService {
             reconciled += 1;
         }
         Ok(reconciled)
+    }
+
+    /// Read one file of a run. A missing file is an expected state (a run
+    /// still starting, a run from a TypeScript worker); an unreadable one
+    /// costs only its run, reported once.
+    async fn read_run_file<T: for<'de> Deserialize<'de>>(
+        &self,
+        run_dir: &Path,
+        name: &str,
+    ) -> RunFile<T> {
+        let path = run_dir.join(name);
+        match read_json(&path).await {
+            Ok(value) => RunFile::Read(value),
+            Err(ActionServiceError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                RunFile::Missing
+            }
+            Err(error) => {
+                self.report_unreadable(&path, &error);
+                RunFile::Unreadable
+            }
+        }
+    }
+
+    fn report_unreadable(&self, path: &Path, error: &ActionServiceError) {
+        let first = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.to_path_buf());
+        if first {
+            let run = path
+                .parent()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            tracing::warn!(
+                run,
+                path = %path.display(),
+                %error,
+                "skipping an unreadable action run file"
+            );
+        }
     }
 
     /// The lock held while one run's outcome files are rewritten.
@@ -1404,6 +1460,21 @@ async fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), A
         .await
         .map_err(|source| io_error("replace metadata", path, source))?;
     Ok(())
+}
+
+enum RunFile<T> {
+    Read(T),
+    Missing,
+    Unreadable,
+}
+
+impl<T> RunFile<T> {
+    fn ok(self) -> Option<T> {
+        match self {
+            Self::Read(value) => Some(value),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
 }
 
 async fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, ActionServiceError> {
@@ -1994,6 +2065,94 @@ mod tests {
                 .await
                 .unwrap(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_run_file_costs_only_its_run_and_is_reported_once() {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .finish(),
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut dirs = Vec::new();
+        for started_at in 0..4 {
+            let job = prepared_job(temp.path(), request(temp.path(), &["true"])).await;
+            let dir = job.parent().unwrap().to_path_buf();
+            let mut meta: ActionMeta = read_json(&dir.join("meta.json")).await.unwrap();
+            meta.started_at = started_at;
+            write_json_atomic(&dir.join("meta.json"), &meta)
+                .await
+                .unwrap();
+            dirs.push((dir, meta.run_id));
+        }
+        let [
+            (finished, finished_id),
+            (bad_job, bad_job_id),
+            (bad_meta, bad_meta_id),
+            (bad_done, _),
+        ] = &dirs[..]
+        else {
+            unreachable!()
+        };
+        fs::write(finished.join("done.json"), br#"{"exitCode":0}"#)
+            .await
+            .unwrap();
+        fs::write(bad_job.join("job.json"), "{}").await.unwrap();
+        fs::write(bad_meta.join("meta.json"), "{}").await.unwrap();
+        fs::write(bad_done.join("done.json"), "{}").await.unwrap();
+
+        let service = service(temp.path());
+        for _ in 0..2 {
+            service
+                .reconcile_runs(&CancellationToken::new())
+                .await
+                .unwrap();
+            let runs = service.list_runs_bounded(10).await.unwrap();
+            let ids: Vec<_> = runs.iter().map(|run| run.meta.run_id.as_str()).collect();
+            assert_eq!(ids.len(), 3, "{ids:?}");
+            assert!(!ids.contains(&bad_meta_id.as_str()));
+            let shown = runs
+                .iter()
+                .find(|run| &run.meta.run_id == bad_job_id)
+                .unwrap();
+            assert!(shown.command.is_empty());
+            assert_eq!(service.list_runs(10).await.unwrap().len(), 3);
+        }
+        let finished: ActionMeta = read_json(&finished.join("meta.json")).await.unwrap();
+        assert_eq!(finished.run_id, *finished_id);
+        assert_eq!(finished.status, ActionRunStatus::Succeeded);
+        // Its session is gone and its completion is unreadable: it ended
+        // with no exit code, like a run whose worker wrote none.
+        let ended: ActionMeta = read_json(&bad_done.join("meta.json")).await.unwrap();
+        assert_eq!(ended.status, ActionRunStatus::Failed);
+
+        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let warnings: Vec<_> = logged
+            .lines()
+            .filter(|line| line.contains("WARN"))
+            .collect();
+        assert_eq!(warnings.len(), 3, "{logged}");
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains(bad_job_id.as_str()))
         );
     }
 

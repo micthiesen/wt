@@ -2881,6 +2881,8 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
  "wt-config",
  "wt-core",
  "wt-harness",
