@@ -3027,6 +3027,7 @@ mod tests {
         };
         let other = choice(SessionMode::Resume, Some("s2"));
         let ops = crate::actions::SessionOps {
+            full_permissions: false,
             key: Some("one".into()),
             target: SessionTarget::Harness,
             harness: wt_core::HarnessId::Claude,

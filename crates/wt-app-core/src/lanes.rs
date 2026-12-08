@@ -161,7 +161,8 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         A::StopSession { selection }
         | A::KillSession { selection }
         | A::FreshSession { selection }
-        | A::BackSession { selection } => Lane::SessionControl(host, selection.key),
+        | A::BackSession { selection }
+        | A::SetFullPermissions { selection, .. } => Lane::SessionControl(host, selection.key),
         A::SetSessionHarness { key, .. } => Lane::SessionControl(host, key),
         A::RunAction { surface, .. } => Lane::Action(
             host,

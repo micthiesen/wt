@@ -25,6 +25,7 @@ pub const OP_BACK: &str = "op:back";
 pub const OP_CLOSE: &str = "op:close";
 pub const OP_KILL: &str = "op:kill";
 pub const OP_HARNESS: &str = "op:harness";
+pub const OP_PERMISSIONS: &str = "op:permissions";
 /// The session row of a palette whose ops cannot be offered yet.
 pub const OP_UNAVAILABLE: &str = "op:unavailable";
 /// Prefix of an other live session's value, before its [`session_value`].
@@ -201,7 +202,15 @@ fn ops(
         .filter_map(|entry| entry.selection.live_slot.as_ref())
         .map(|slot| slot.id.clone())
         .collect();
+    let full_permissions = board.session_full_permissions.contains(&menu_key);
+    // Before the state, whose words can be long enough to be cut.
+    let state = if full_permissions && offers_full_permissions(harness) {
+        format!("full permissions · {state}")
+    } else {
+        state
+    };
     let ops = SessionOps {
+        full_permissions,
         start: SessionSelection {
             key: key.clone(),
             target,
@@ -229,14 +238,20 @@ fn ops(
     (ops, state)
 }
 
-/// The keys of the close, kill, fresh and back ops on a surface. `M` keeps
-/// its lowercase letters for its fleet plays (`d` digest, `r` ask about
-/// the row), so its ops take the capitals.
-pub fn op_keys(surface: &ActionSurface) -> [char; 4] {
+/// The keys of the fresh, back, close, kill and permissions ops on a
+/// surface. `M` keeps its lowercase letters for its fleet plays (`d`
+/// digest, `r` ask about the row), so its ops take the capitals.
+pub fn op_keys(surface: &ActionSurface) -> [char; 5] {
     match surface {
-        ActionSurface::Manager { .. } => ['N', 'R', 'D', 'K'],
-        _ => ['n', 'r', 'd', 'k'],
+        ActionSurface::Manager { .. } => ['N', 'R', 'D', 'K', 'P'],
+        _ => ['n', 'r', 'd', 'k', 'p'],
     }
+}
+
+/// Whether wt can start `harness` without permission prompts. Pi asks
+/// none, and OpenCode's permissions come from its own configuration.
+pub fn offers_full_permissions(harness: HarnessId) -> bool {
+    matches!(harness, HarnessId::Claude | HarnessId::Codex)
 }
 
 fn option(value: &str, label: String, chord: Option<char>, detail: Option<String>) -> PickerOption {
@@ -256,7 +271,7 @@ fn op_options(
     entries: &[SessionMenuEntry],
     surface: &ActionSurface,
 ) -> Vec<PickerOption> {
-    let [fresh, back, close, kill] = op_keys(surface);
+    let [fresh, back, close, kill, permissions] = op_keys(surface);
     let live = ops.own.is_some();
     let stop_detail = |word: &str| {
         Some(if live {
@@ -304,6 +319,23 @@ fn op_options(
             stop_detail("force"),
         ),
     ];
+    if offers_full_permissions(ops.harness) {
+        options.push(if ops.full_permissions {
+            option(
+                OP_PERMISSIONS,
+                "session: Normal permissions".into(),
+                Some(permissions),
+                Some("permission prompts again · restarts the session".into()),
+            )
+        } else {
+            option(
+                OP_PERMISSIONS,
+                "session: Full permissions".into(),
+                Some(permissions),
+                Some("no permission prompts · restarts the session".into()),
+            )
+        });
+    }
     if let Some(next) = ops.next {
         options.push(option(
             OP_HARNESS,
@@ -719,6 +751,7 @@ mod tests {
                 OP_BACK,
                 OP_CLOSE,
                 OP_KILL,
+                OP_PERMISSIONS,
                 OP_HARNESS,
                 "session:session:claude:named",
                 crate::OPEN_EDITOR_ACTION_ID,
@@ -736,13 +769,14 @@ mod tests {
             panic!()
         };
         assert_eq!(options[0].label, "session: Attach");
-        assert_eq!(options[5].label, "session: Switch to Codex");
+        assert_eq!(options[5].label, "session: Full permissions");
+        assert_eq!(options[6].label, "session: Switch to Codex");
         assert_eq!(
-            options[6].label,
+            options[7].label,
             "other sessions: Claude Code / named · working"
         );
         let chords: Vec<_> = options.iter().filter_map(|option| option.chord).collect();
-        assert_eq!(chords, ['n', 'r', 'd', 'k', 'z']);
+        assert_eq!(chords, ['n', 'r', 'd', 'k', 'p', 'z']);
         let ops = ops(&modal);
         assert_eq!(ops.harness, HarnessId::Claude);
         assert_eq!(ops.next, Some(HarnessId::Codex));
@@ -810,6 +844,74 @@ mod tests {
             sessions_menu(&board, Some("one"), SessionTarget::Harness),
             LocalMenu::Notice(_)
         ));
+    }
+
+    /// `p` is offered for the harnesses wt can start without prompts; its
+    /// label, detail and the title follow the target's recorded state, and
+    /// its value stays the same either way so a rebuild keeps the cursor.
+    #[test]
+    fn the_permissions_op_follows_the_targets_state_where_the_harness_has_one() {
+        let mut board = board(vec![own(HarnessId::Claude, true, Some("$1"))]);
+        board
+            .session_harness
+            .insert("one".into(), HarnessId::Claude);
+        let option_of = |modal: &UiModal| {
+            let UiModal::Picker { options, .. } = modal else {
+                panic!()
+            };
+            options
+                .iter()
+                .find(|option| option.value.as_deref() == Some(OP_PERMISSIONS))
+                .cloned()
+        };
+        let off = row_menu(&board);
+        let option = option_of(&off).unwrap();
+        assert_eq!(option.label, "session: Full permissions");
+        assert_eq!(
+            option.detail.as_deref(),
+            Some("no permission prompts · restarts the session")
+        );
+        assert_eq!(option.chord, Some('p'));
+        assert!(!ops(&off).full_permissions);
+        assert!(!title(&off).contains("full permissions"));
+
+        board.session_full_permissions.insert("one".into());
+        let on = row_menu(&board);
+        let option = option_of(&on).unwrap();
+        assert_eq!(option.label, "session: Normal permissions");
+        assert_eq!(
+            option.detail.as_deref(),
+            Some("permission prompts again · restarts the session")
+        );
+        assert!(ops(&on).full_permissions);
+        assert!(
+            title(&on).ends_with("· Claude Code · full permissions · working"),
+            "{}",
+            title(&on)
+        );
+        assert_eq!(values(&off), values(&on));
+
+        // Codex has prompts to turn off; Pi and OpenCode are not offered it.
+        for (harness, offered) in [
+            (HarnessId::Codex, true),
+            (HarnessId::Pi, false),
+            (HarnessId::Opencode, false),
+        ] {
+            let mut board = board.clone();
+            board.display.harnesses = vec![harness];
+            board.display.primary = Some(harness);
+            board.session_harness.insert("one".into(), harness);
+            board
+                .session_menus
+                .insert("one".into(), vec![own(harness, false, None)]);
+            let modal = row_menu(&board);
+            assert_eq!(option_of(&modal).is_some(), offered, "{harness:?}");
+            assert_eq!(
+                title(&modal).contains("full permissions"),
+                offered,
+                "{harness:?}"
+            );
+        }
     }
 
     fn ops_of(board: &Board) -> SessionOps {
@@ -956,7 +1058,7 @@ mod tests {
         assert_eq!(ops.target, SessionTarget::Main);
         assert!(ops.own.is_some());
         let letters: String = keys.iter().map(|(chord, _)| *chord).collect();
-        assert_eq!(letters, "nrdkgmzc");
+        assert_eq!(letters, "nrdkpgmzc");
         let (title, keys, ops) = chords(&manager);
         assert_eq!(title, "Manager commands · Claude Code · working");
         assert_eq!(ops.target, SessionTarget::Manager);
@@ -966,6 +1068,7 @@ mod tests {
         assert_eq!(find(OP_BACK), Some('R'));
         assert_eq!(find(OP_CLOSE), Some('D'));
         assert_eq!(find(OP_KILL), Some('K'));
+        assert_eq!(find(OP_PERMISSIONS), Some('P'));
         assert_eq!(find("manager-digest"), Some('d'));
         assert_eq!(find("manager-ask-row"), Some('r'));
         assert_eq!(find("manager-compact"), Some('m'));

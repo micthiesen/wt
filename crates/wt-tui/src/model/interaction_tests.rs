@@ -1267,6 +1267,13 @@ fn a_live_slots_ops_commit_its_own_selection_and_witness() {
                 selection: mine.clone(),
             },
         ),
+        (
+            KeyCode::Char('p'),
+            UiAction::SetFullPermissions {
+                selection: mine.clone(),
+                on: true,
+            },
+        ),
     ] {
         let (result, model) = palette_key(&prepared, None, code);
         assert_eq!(result, InputResult::Action(expected), "{code:?}");
@@ -1339,6 +1346,13 @@ fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
                 selection: start.clone(),
             },
         ),
+        (
+            KeyCode::Char('p'),
+            UiAction::SetFullPermissions {
+                selection: start.clone(),
+                on: true,
+            },
+        ),
     ] {
         let (result, model) = palette_key(&prepared, None, code);
         assert_eq!(result, InputResult::Action(expected), "{code:?}");
@@ -1351,6 +1365,37 @@ fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
         assert_eq!(toast(&model), Some("session isn't live, nothing to close"));
         assert!(matches!(model.interaction, Interaction::Picker(_)));
     }
+}
+
+/// `p` asks for the state the palette offered, resolved against the board
+/// the person saw, and the board shows it while the host works on it.
+#[test]
+fn p_sets_the_permissions_state_the_palette_offered_and_shows_it_at_once() {
+    use wt_core::HarnessId::*;
+    let own = menu_entry(Claude, "own", true, Some("$1"), true);
+    let mut prepared = session_board(vec![own.clone()]);
+    prepared.session_full_permissions.insert("one".into());
+    let (result, mut model) = palette_key(&prepared, None, KeyCode::Char('p'));
+    let action = UiAction::SetFullPermissions {
+        selection: own.selection.clone(),
+        on: false,
+    };
+    assert_eq!(result, InputResult::Action(action.clone()));
+    // Like a fresh start, the op closes the palette.
+    assert!(matches!(model.interaction, Interaction::None));
+    model.begin_action(1, &action);
+    assert!(!model.board.session_full_permissions.contains("one"));
+    let mut model = open_session_palette(&session_board(vec![own.clone()]));
+    let on = UiAction::SetFullPermissions {
+        selection: own.selection,
+        on: true,
+    };
+    assert_eq!(
+        press(&mut model, KeyCode::Char('p')),
+        InputResult::Action(on.clone())
+    );
+    model.begin_action(2, &on);
+    assert!(model.board.session_full_permissions.contains("one"));
 }
 
 #[test]

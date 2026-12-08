@@ -26,6 +26,8 @@ pub struct HarnessTarget {
     pub text: String,
     /// Codex only: deliver into a running turn instead of queueing.
     pub steer: bool,
+    /// A cold start begins without permission prompts.
+    pub full_permissions: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -171,6 +173,7 @@ impl HarnessService {
                     slug: request.slug.clone(),
                     cwd: request.worktree_path.clone(),
                     managed_name: request.managed_name.clone(),
+                    full_permissions: request.full_permissions,
                 },
                 cancel,
             )
@@ -271,6 +274,7 @@ impl HarnessService {
                     slug: request.slug.clone(),
                     cwd: request.worktree_path.clone(),
                     managed_name: request.managed_name.clone(),
+                    full_permissions: request.full_permissions,
                 };
                 Ok(self.claude_sessions.ensure_slot(&target, cancel).await?)
             }
@@ -298,6 +302,7 @@ impl HarnessService {
                             slug: target.slug.clone(),
                             cwd: target.cwd.clone(),
                             managed_name: target.managed_name.clone(),
+                            full_permissions: target.full_permissions,
                         },
                         &target.text,
                         target.sender.as_deref(),
@@ -314,6 +319,7 @@ impl HarnessService {
                             managed_name: target.managed_name.clone(),
                             text: text.clone(),
                             steer: target.steer,
+                            full_permissions: target.full_permissions,
                         },
                         cancel,
                     )
@@ -334,6 +340,7 @@ impl HarnessService {
                             managed_name: target.managed_name.clone(),
                             resume_session_id: None,
                             display_label: target.managed_name.clone(),
+                            full_permissions: false,
                         },
                         &text,
                         cancel,
@@ -448,6 +455,7 @@ mod tests {
         let outcome = service
             .send(
                 &HarnessTarget {
+                    full_permissions: false,
                     generation: 0,
                     id: HarnessId::Claude,
                     slug: "wt".into(),
@@ -514,6 +522,7 @@ mod tests {
             let sent = service
                 .send(
                     &HarnessTarget {
+                        full_permissions: false,
                         generation: 0,
                         id,
                         slug: "one".into(),

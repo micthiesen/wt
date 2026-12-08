@@ -42,7 +42,7 @@ pub use menus::palette::{
     DEV_LOGS_ACTION_ID, OPEN_EDITOR_ACTION_ID, PrFact, blocker,
     reserved_keys as reserved_action_keys, slot_name,
 };
-pub use menus::sessions::{harness_label, session_value, terminal_label};
+pub use menus::sessions::{harness_label, offers_full_permissions, session_value, terminal_label};
 pub use menus::{LoadingOverlay, LocalMenu, Menu, session_menu_key};
 pub use model::{
     ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,

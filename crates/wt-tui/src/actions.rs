@@ -347,6 +347,15 @@ pub enum UiAction {
     BackSession {
         selection: SessionSelection,
     },
+    /// `; p`: start the target's agent sessions with (`on`) or without
+    /// permission prompts from now on, recorded durably by the owning host.
+    /// `on` is the state the palette offered, never a toggle. A live slot
+    /// restarts on the same conversation, with the witness of
+    /// [`UiAction::FreshSession`]; one that is not live is only recorded.
+    SetFullPermissions {
+        selection: SessionSelection,
+        on: bool,
+    },
     /// `; Tab`: the harness a row's (or slot's) `F12`, palette and messages
     /// use from now on. Recorded durably by the owning host.
     SetSessionHarness {
@@ -790,6 +799,10 @@ pub struct SessionOps {
     pub harness: wt_core::HarnessId,
     /// The harness `Tab` switches to; `None` with one visible harness.
     pub next: Option<wt_core::HarnessId>,
+    /// Whether the target's sessions start without permission prompts, as
+    /// the board showed it; `p` asks for the other state.
+    #[serde(default)]
+    pub full_permissions: bool,
     /// The target's own slot for `harness`, when it is live.
     pub own: Option<SessionSelection>,
     /// Starts (or attaches) the slot when none was live: a `New`

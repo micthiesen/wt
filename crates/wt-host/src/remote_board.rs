@@ -562,6 +562,9 @@ fn list_sessions(board: &mut Board, host: &str, remote: &Board) {
         if let Some(harness) = remote.session_harness.get(key) {
             board.session_harness.insert(listed.clone(), *harness);
         }
+        if remote.session_full_permissions.contains(key) {
+            board.session_full_permissions.insert(listed.clone());
+        }
         board.session_menus.insert(listed, entries);
     }
     for (key, terminals) in &remote.terminals {
@@ -919,6 +922,8 @@ mod tests {
                 ),
             ]
             .into(),
+            session_full_permissions: ["one".to_owned(), wt_tui::session_menu_key(None, manager)]
+                .into(),
             terminals: [(
                 "one".to_owned(),
                 vec![wt_tui::TerminalSlotView {
@@ -984,6 +989,7 @@ mod tests {
             board.session_harness,
             [(listed.clone(), wt_core::HarnessId::Codex)].into()
         );
+        assert_eq!(board.session_full_permissions, [listed.clone()].into());
         let terminal = &board.terminals[&listed][0];
         assert_eq!(
             (

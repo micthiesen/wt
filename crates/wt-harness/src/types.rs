@@ -95,6 +95,9 @@ pub struct HarnessSpawnRequest {
     /// A Claude slot's stored conversation generation; other harnesses
     /// ignore it.
     pub generation: u32,
+    /// Start without permission prompts (Claude Code and Codex; the other
+    /// harnesses have no such switch and ignore it).
+    pub full_permissions: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

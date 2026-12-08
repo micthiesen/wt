@@ -615,6 +615,7 @@ impl PiHarness {
     ) -> Result<PiSendOutcome, PiError> {
         self.send_to(
             &HarnessSpawnRequest {
+                full_permissions: false,
                 generation: 0,
                 slug: slug.into(),
                 worktree_path: cwd.into(),
@@ -1357,6 +1358,7 @@ mod tests {
         .unwrap();
         let harness = PiHarness::new(paths, runner, tmux.clone());
         let request = HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             slug: "fixture".into(),
             worktree_path: "/wrong-checkout".into(),
@@ -1451,6 +1453,7 @@ mod tests {
         let started = PiHarness::new(paths, runner, tmux.clone())
             .start(
                 &HarnessSpawnRequest {
+                    full_permissions: false,
                     generation: 0,
                     slug: "fixture".into(),
                     worktree_path: "/checkout".into(),
@@ -1643,6 +1646,7 @@ mod tests {
             TmuxClient::new(runner, wt_tmux::TmuxServer::at(dir.path().join("missing"))),
         );
         let command = harness.build_spawn_command(&HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             worktree_path: "/fixture".into(),
             slug: "fixture".into(),

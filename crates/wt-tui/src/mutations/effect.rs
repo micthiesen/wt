@@ -412,6 +412,16 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 _ => on_board(host, change),
             }
         }
+        UiAction::SetFullPermissions { selection, on } => {
+            let change = RowChange::FullPermissions {
+                menu_key: crate::session_menu_key(selection.key.as_deref(), selection.target),
+                on: *on,
+            };
+            match (selection.target, &selection.key) {
+                (crate::SessionTarget::Harness, Some(key)) => on_row(board, host, key, change),
+                _ => on_board(host, change),
+            }
+        }
         UiAction::CloseIdleSessions { sessions } => {
             let owner = owning_host(
                 host,

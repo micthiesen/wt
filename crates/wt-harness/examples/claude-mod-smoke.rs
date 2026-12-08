@@ -44,6 +44,7 @@ impl Setup {
 
     fn target(&self) -> ClaudeSessionTarget {
         ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: SLUG.into(),
             cwd: self.cwd.clone(),

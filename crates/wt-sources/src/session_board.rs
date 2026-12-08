@@ -313,6 +313,7 @@ fn compose(
     // is one whose sessions have not been read, and its menus say so.
     board.session_menus.clear();
     board.session_harness.clear();
+    board.session_full_permissions.clear();
     board.terminals.clear();
     if inventory_ok && let Some(inventory) = inventory.data() {
         let live = inventory.live_sessions();
@@ -344,6 +345,9 @@ fn compose(
             let menu_key = wt_tui::session_menu_key(Some(&row.key), SessionTarget::Harness);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
+            if agent.sessions.full_permissions {
+                board.session_full_permissions.insert(menu_key.clone());
+            }
             board.session_menus.insert(menu_key, entries);
             board
                 .terminals
@@ -362,6 +366,9 @@ fn compose(
             let menu_key = wt_tui::session_menu_key(None, *target);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
+            if agent.sessions.full_permissions {
+                board.session_full_permissions.insert(menu_key.clone());
+            }
             board.session_menus.insert(menu_key, entries);
         }
     }

@@ -232,6 +232,7 @@ impl UiAction {
             | A::FreshSession { .. }
             | A::BackSession { .. }
             | A::SetSessionHarness { .. }
+            | A::SetFullPermissions { .. }
             | A::CloseIdleSessions { .. }
             | A::RestackIdle { .. }
             | A::DiscoverSessions { .. }

@@ -1121,6 +1121,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "manager".into(),
             cwd: home.path().join("repo"),
@@ -1168,6 +1169,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "task".into(),
             cwd: home.path().join("repo"),
@@ -1200,6 +1202,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "task".into(),
             cwd: home.path().join("repo"),
@@ -1246,6 +1249,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "task".into(),
             cwd: home.path().join("repo"),
@@ -1284,6 +1288,7 @@ mod tests {
         let link = home_path.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let resolved = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: real,
@@ -1342,6 +1347,7 @@ mod tests {
             ClaudeSessionManager::new(super::super::ClaudeHarness::new(paths.clone()), tmux);
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -1416,6 +1422,7 @@ mod tests {
         .with_start_timeout(Duration::from_millis(300));
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -1480,6 +1487,7 @@ exec /bin/sleep 30
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir))
             .with_turn_limits(limit, Duration::from_secs(30));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -1521,6 +1529,7 @@ exec /bin/sleep 30
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir))
             .with_turn_limits(Duration::from_millis(400), Duration::from_millis(1500));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -1604,6 +1613,7 @@ exec /bin/sleep 30
         );
         let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,

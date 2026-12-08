@@ -26,6 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = CodexPaths::new(&home, cache).with_codex_home(codex_home);
     let mut messenger = CodexMessenger::new(paths, ProcessRunner::default(), tmux);
     let target = CodexMessageTarget {
+        full_permissions: false,
         slug: "manager".into(),
         cwd,
         managed_name: None,

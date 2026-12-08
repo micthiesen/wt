@@ -690,14 +690,14 @@ fn action_detail(entry: &ActionEntry, primary: &str) -> String {
 /// Letters a surface keeps for its fixed rows, so configured actions never
 /// take them: custom prompt and movement everywhere, then merge and dev logs
 /// on rows, and open-in-editor and the session ops (fresh, back, close,
-/// kill) on slots. A row's session ops live on `;`, which lists only its
+/// kill, permissions) on slots. A row's session ops live on `;`, which lists only its
 /// fixed letters, and the manager's take capitals, which no configured key
 /// can (keys are lowercased).
 pub fn reserved_keys(surface: &ActionSurface) -> &'static [char] {
     match surface {
         ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l'],
         ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q'],
-        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd'],
+        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd', 'p'],
     }
 }
 

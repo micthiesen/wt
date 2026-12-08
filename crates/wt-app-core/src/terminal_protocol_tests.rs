@@ -407,6 +407,7 @@ async fn a_populated_board_round_trips() {
     });
     board.host_errors.insert("box".into(), "unreachable".into());
     board.section_order = vec!["Auth".into(), "Importer".into()];
+    board.session_full_permissions.insert("@box/one".into());
     let frame = BoardFrame {
         data: Some(Arc::new(board.clone())),
         state: SourceState::Refreshing,

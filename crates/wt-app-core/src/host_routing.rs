@@ -74,6 +74,7 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::FreshSession { .. }
         | UiAction::BackSession { .. }
         | UiAction::SetSessionHarness { .. }
+        | UiAction::SetFullPermissions { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::CloseIdleSessions { .. }
@@ -186,6 +187,7 @@ fn visit_keys(
         | UiAction::KillSession { selection }
         | UiAction::FreshSession { selection }
         | UiAction::BackSession { selection }
+        | UiAction::SetFullPermissions { selection, .. }
         | UiAction::StopSession { selection } => {
             if let Some(key) = &mut selection.key {
                 visit(key)?;

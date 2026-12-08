@@ -781,6 +781,8 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::FreshSession { .. } => "start a fresh conversation",
         A::BackSession { .. } => "resume the earlier conversation",
         A::SetSessionHarness { .. } => "choose session harness",
+        A::SetFullPermissions { on: true, .. } => "turn on full permissions",
+        A::SetFullPermissions { on: false, .. } => "turn off full permissions",
         A::KillSession { .. } => "kill session",
     })
 }
@@ -857,6 +859,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::StopSession { selection }
         | A::FreshSession { selection }
         | A::BackSession { selection }
+        | A::SetFullPermissions { selection, .. }
         | A::KillSession { selection } => selection.key.clone()?,
         A::SetSessionHarness { key, .. } => key.clone()?,
         A::CreateResolved { plan } => plan.key.clone(),

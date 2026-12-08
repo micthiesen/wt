@@ -29,7 +29,7 @@ pub use injection::{
 pub use inspector::{InspectorClient, InspectorError, inspector_socket_path};
 pub use lifecycle::{
     ClaudeLaunchArgs, ClaudeSessionInfo, ClaudeSessionManager, ClaudeSessionManagerError,
-    ClaudeSessionTarget,
+    ClaudeSessionTarget, FULL_PERMISSIONS_ARGS,
 };
 pub use messaging::{
     ClaudeMessageOutcome, ClaudeMessageTransport, ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind,

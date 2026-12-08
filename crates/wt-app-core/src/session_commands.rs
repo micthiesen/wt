@@ -300,6 +300,7 @@ pub(super) async fn prepare_selected(
                     managed_name: None,
                     resume_session_id: live.harness_session_id.clone(),
                     display_label: None,
+                    full_permissions: false,
                 },
                 context,
             )
@@ -388,6 +389,7 @@ pub(super) async fn prepare_selected(
                         managed_name: None,
                         resume_session_id: Some(wanted_id.to_owned()),
                         display_label: None,
+                        full_permissions: false,
                     },
                     context,
                 )
@@ -479,6 +481,7 @@ pub(super) async fn prepare_selected(
         resume_session_id: (selection.mode == SessionMode::Resume)
             .then(|| wanted_id.unwrap().to_owned()),
         display_label: None,
+        full_permissions: agent.sessions.full_permissions,
     };
     if let Err(error) = app
         .ensure_started(selection.harness, &request, context)
@@ -602,6 +605,7 @@ pub async fn stop_managed_session(
             .stop_exact(
                 &wt_harness::ClaudeSessionTarget {
                     generation,
+                    full_permissions: agent.sessions.full_permissions,
                     slug: agent.slug,
                     cwd: agent.cwd,
                     managed_name: claude_name,
@@ -840,6 +844,7 @@ async fn close_idle_session_with(
                     slug: agent.slug.clone(),
                     cwd: agent.cwd.clone(),
                     managed_name: agent.managed_name.clone(),
+                    full_permissions: agent.sessions.full_permissions,
                 },
                 &wt_harness::LiveWitness {
                     tmux_id: witness.id.clone(),
@@ -1036,6 +1041,7 @@ async fn hold_idle_agents_with(
             slug: agent.slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name: managed_name.clone(),
+            full_permissions: agent.sessions.full_permissions,
         };
         let slot = wt_harness::claude_tmux_name(&agent.slug, managed_name.as_deref());
         match app

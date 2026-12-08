@@ -741,6 +741,7 @@ mod tests {
         let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
         let harness = ClaudeHarness::new(paths.clone());
         let req = HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             worktree_path: PathBuf::from("/tmp/wt/demo"),
             slug: "demo".into(),

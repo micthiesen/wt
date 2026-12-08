@@ -49,6 +49,8 @@ pub struct CodexMessageTarget {
     pub text: String,
     /// Deliver into a running turn instead of queueing behind it.
     pub steer: bool,
+    /// A cold start begins without approval prompts or sandbox.
+    pub full_permissions: bool,
 }
 
 #[derive(Clone)]
@@ -203,6 +205,7 @@ impl CodexMessenger {
             managed_name: None,
             resume_session_id: session_id.clone(),
             display_label: None,
+            full_permissions: target.full_permissions,
         };
         let cold_started = if !was_live {
             harness.start(&spawn, cancel).await?
@@ -1437,6 +1440,7 @@ mod tests {
             let outcome = messenger
                 .send_target(
                     &CodexMessageTarget {
+                        full_permissions: false,
                         slug: "unused".into(),
                         cwd: temp.path().into(),
                         managed_name: None,
@@ -1644,6 +1648,7 @@ mod tests {
 
         fn target(&self, text: &str) -> CodexMessageTarget {
             CodexMessageTarget {
+                full_permissions: false,
                 slug: "feature".into(),
                 cwd: self.cwd.clone(),
                 managed_name: None,

@@ -755,6 +755,7 @@ impl OpenCodeHarness {
         let cold_started = self
             .start(
                 &HarnessSpawnRequest {
+                    full_permissions: false,
                     generation: 0,
                     worktree_path: cwd.into(),
                     slug: slug.into(),
@@ -1724,6 +1725,7 @@ else:
         )
         .unwrap();
         let request = HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             worktree_path: dir.path().into(),
             slug: "ready".into(),
@@ -1780,6 +1782,7 @@ else:
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         harness.program = program;
         let request = HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             worktree_path: dir.path().into(),
             slug: "rejected".into(),
@@ -1840,6 +1843,7 @@ else:
         // local identity error. No executable or API process exists here.
         harness.program = dir.path().join("must-not-execute");
         let request = HarnessSpawnRequest {
+            full_permissions: false,
             generation: 0,
             worktree_path: dir.path().into(),
             slug: "invalid".into(),

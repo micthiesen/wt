@@ -72,6 +72,7 @@ pub async fn swap_conversation(
             slug: slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name: managed_name.clone(),
+            full_permissions: agent.sessions.full_permissions,
         };
         let witness = selection
             .live_slot
@@ -233,6 +234,7 @@ pub async fn swap_conversation(
                 managed_name: None,
                 resume_session_id: resume,
                 display_label: None,
+                full_permissions: agent.sessions.full_permissions,
             },
             context,
         )
@@ -248,6 +250,212 @@ pub async fn swap_conversation(
 }
 
 const NOTHING_TO_GO_BACK_TO: &str = "there is no earlier conversation to go back to";
+
+/// Which live session a permissions change may restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiveCheck {
+    /// The one `selection.live_slot` names (none when it names none), as
+    /// a board showed it; anything else is refused as stale.
+    Shown,
+    /// Whichever is live when the request runs, for a caller that showed
+    /// nothing.
+    Current,
+}
+
+/// Record whether the selected target's agent sessions start without
+/// permission prompts (`on`), and restart its live session of
+/// `selection.harness` on the same conversation so the change applies.
+/// The slot is checked and ended as a fresh start does it, under the same
+/// locks; one that is not live is only recorded and the next start uses
+/// it. Returns the reply's message.
+pub async fn set_full_permissions(
+    context: &AppContext,
+    selection: &SessionSelection,
+    on: bool,
+    check: LiveCheck,
+) -> Result<String> {
+    full_permissions_with(context, &AppHarness::new(context), selection, on, check).await
+}
+
+async fn full_permissions_with(
+    context: &AppContext,
+    app: &AppHarness,
+    selection: &SessionSelection,
+    on: bool,
+    check: LiveCheck,
+) -> Result<String> {
+    ensure_harness_selection(selection.target)?;
+    let label = wt_tui::harness_label(selection.harness);
+    if !wt_tui::offers_full_permissions(selection.harness) {
+        bail!("{label} has no permission prompts for wt to turn off");
+    }
+    if selection.mode != SessionMode::Resume && selection.live_slot.is_some() {
+        bail!("a new session selection must not include a live slot");
+    }
+    let mut agent = resolve_target(context, selection.key.as_deref(), selection.target).await?;
+    if agent.remote {
+        bail!("full permissions is recorded on the worktree's host");
+    }
+    if selection.harness == HarnessId::Claude
+        && let Some(name) = selection.managed_name.as_ref()
+    {
+        agent.managed_name = Some(name.clone());
+    }
+    let name = session_name(&agent, selection.harness);
+    let slug = agent.slug.clone();
+    let shown = match check {
+        LiveCheck::Shown => selection.live_slot.clone(),
+        LiveCheck::Current => app
+            .session_inventory(context)
+            .await?
+            .into_iter()
+            .find(|session| session.name == name)
+            .map(|live| wt_tui::LiveSessionIdentity {
+                id: live.id,
+                created_at: live.created_at,
+            }),
+    };
+    let record = {
+        let (database, slug) = (context.database.clone(), slug.clone());
+        move || async move {
+            database
+                .call(move |store| Ok(store.set_target_full_permissions(&slug, on)?))
+                .await
+                .context("record the target's permissions")
+        }
+    };
+    if selection.harness == HarnessId::Claude {
+        let managed_name = agent.managed_name.clone();
+        let key = wt_store::conversation_key(HarnessId::Claude.as_str(), managed_name.as_deref());
+        let current = wt_harness::ClaudeSessionTarget {
+            generation: agent.claude_generation_of(managed_name.as_deref()),
+            slug: slug.clone(),
+            cwd: agent.cwd.clone(),
+            managed_name,
+            full_permissions: agent.sessions.full_permissions,
+        };
+        let witness = shown.as_ref().map(|live| wt_harness::LiveWitness {
+            tmux_id: live.id.clone(),
+            created_at: live.created_at,
+        });
+        // A fresh or back step since the board was read moved the slot to
+        // a conversation this request never named.
+        let validate = {
+            let (database, slug) = (context.database.clone(), slug.clone());
+            let generation = current.generation;
+            async move {
+                let now = database
+                    .call(move |store| Ok(store.read_target_sessions()?))
+                    .await
+                    .map_err(|error| format!("read the slot's conversation: {error:#}"))?
+                    .remove(&slug)
+                    .and_then(|entry| entry.conversations.get(&key).cloned())
+                    .unwrap_or_default();
+                if now.generation != generation {
+                    return Err(
+                        "the slot moved to another conversation meanwhile; nothing was changed"
+                            .to_owned(),
+                    );
+                }
+                Ok(())
+            }
+        };
+        let commit = {
+            let current = current.clone();
+            async move {
+                record().await.map_err(|error| format!("{error:#}"))?;
+                Ok(wt_harness::ClaudeSessionTarget {
+                    full_permissions: on,
+                    ..current
+                })
+            }
+        };
+        match app
+            .claude_sessions
+            .relaunch(
+                &current,
+                witness.as_ref(),
+                validate,
+                commit,
+                &context.cancellation,
+            )
+            .await
+            .context("restart the Claude Code session")?
+        {
+            wt_harness::ReplaceOutcome::Replaced => {}
+            wt_harness::ReplaceOutcome::Stale(why) => {
+                return Err(crate::host_errors::stale(why));
+            }
+        }
+    } else {
+        // Deliveries wait for the restart, so none lands in a closing pane.
+        let lock_dir = context.config.paths.cache_root.join("locks");
+        let _sending = match super::session_commands::send_lock_key(selection.harness, &name) {
+            Some(key) => Some(
+                FileLock::acquire(
+                    &lock_dir,
+                    &key,
+                    "restart the harness session",
+                    &context.cancellation,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let sessions = app.session_inventory(context).await?;
+        let live = sessions.iter().find(|session| session.name == name);
+        match (live, &shown) {
+            (None, None) => {
+                record().await?;
+            }
+            (Some(_), None) => {
+                return Err(crate::host_errors::stale(format!(
+                    "{name} started since the board showed it"
+                )));
+            }
+            (None, Some(_)) => {
+                return Err(crate::host_errors::stale(format!(
+                    "{name} ended since the board showed it"
+                )));
+            }
+            (Some(live), Some(seen)) => {
+                if live.id != seen.id || live.created_at != seen.created_at {
+                    return Err(crate::host_errors::stale(format!(
+                        "{name} was replaced since the board showed it"
+                    )));
+                }
+                // Without the id the restart would open another conversation.
+                let resume = live.harness_session_id.clone().with_context(|| {
+                    format!("{name}'s conversation id is not known; nothing was changed")
+                })?;
+                stop_managed_session(context, selection, SessionEnd::Graceful).await?;
+                wait_until_closed(context, app, &name).await?;
+                record().await?;
+                app.ensure_started(
+                    selection.harness,
+                    &wt_harness::HarnessSpawnRequest {
+                        generation: 0,
+                        worktree_path: agent.cwd.clone(),
+                        slug: slug.clone(),
+                        managed_name: None,
+                        resume_session_id: Some(resume),
+                        display_label: None,
+                        full_permissions: on,
+                    },
+                    context,
+                )
+                .await
+                .context("start the harness again on its conversation")?;
+            }
+        }
+    }
+    Ok(match (shown.is_some(), on) {
+        (true, true) => format!("Restarted {label} with full permissions"),
+        (true, false) => format!("Restarted {label} with permission prompts"),
+        (false, true) => format!("{slug} starts with full permissions from its next session"),
+        (false, false) => format!("{slug} starts with permission prompts from its next session"),
+    })
+}
 
 /// Whether a slot has a conversation to go back to. `by_id`: the harness
 /// resumes by the id recorded at the fresh start (all but Claude Code),
@@ -344,5 +552,173 @@ mod tests {
         };
         assert!(can_go_back(&recorded, true));
         assert!(!can_go_back(&wt_store::SlotConversation::default(), false));
+    }
+
+    /// The whole path from the store to the launch: a stopped slot only
+    /// records the choice; the next start reads it; a stale witness is
+    /// refused with nothing changed; the live slot it names restarts on the
+    /// same conversation in the mode asked for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn full_permissions_is_recorded_then_restarts_the_live_slot_it_was_shown() {
+        use std::os::unix::fs::PermissionsExt;
+        use wt_tui::{LiveSessionIdentity, SessionTarget};
+        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-full-permissions-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy(),
+        );
+        let context = &fixture.ctx;
+        let bin = fixture._root.path().join("bin");
+        let calls = fixture._root.path().join("claude-args");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("claude"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec /bin/sleep 30\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let spawn_path = format!("{}:/usr/bin:/bin", bin.display());
+        let mut app = AppHarness::new(context);
+        app.service = app.service.clone().with_spawn_path(spawn_path.clone());
+        app.claude_sessions = app.claude_sessions.clone().with_spawn_path(spawn_path);
+        let launches = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let wait_for = async |count: usize| {
+            for _ in 0..100 {
+                if launches().len() >= count {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            launches()
+        };
+        let stored = async || {
+            context
+                .database
+                .call(|store| Ok(store.read_target_sessions()?))
+                .await
+                .unwrap()
+                .get("one")
+                .is_some_and(|entry| entry.full_permissions)
+        };
+        let selection = |live_slot: Option<LiveSessionIdentity>| SessionSelection {
+            key: Some("one".into()),
+            target: SessionTarget::Harness,
+            harness: HarnessId::Claude,
+            session_id: None,
+            mode: if live_slot.is_some() {
+                SessionMode::Resume
+            } else {
+                SessionMode::New
+            },
+            live: live_slot.is_some(),
+            live_slot,
+            managed_name: None,
+            seen_live: None,
+        };
+        let cancel = context.cancellation.clone();
+        let bypass = wt_harness::FULL_PERMISSIONS_ARGS.join(" ");
+        let result: Result<()> = async {
+            let said =
+                full_permissions_with(context, &app, &selection(None), true, LiveCheck::Shown)
+                    .await?;
+            anyhow::ensure!(
+                said == "one starts with full permissions from its next session",
+                "{said}"
+            );
+            anyhow::ensure!(stored().await, "the choice was not recorded");
+            anyhow::ensure!(launches().is_empty(), "a stopped slot was started");
+
+            // The next start, as F12 makes it, reads the recorded choice.
+            let agent = resolve_target(context, Some("one"), SessionTarget::Harness).await?;
+            super::super::agent_session(
+                context,
+                &app,
+                &agent,
+                Some("one".into()),
+                SessionTarget::Harness,
+                Some(HarnessId::Claude),
+                None,
+            )
+            .await?;
+            let first = wait_for(1).await;
+            anyhow::ensure!(first.len() == 1 && first[0].ends_with(&bypass), "{first:?}");
+            let live = app
+                .session_inventory(context)
+                .await?
+                .into_iter()
+                .find(|session| session.name == "one")
+                .context("the slot is live")?;
+            let shown = LiveSessionIdentity {
+                id: live.id.clone(),
+                created_at: live.created_at,
+            };
+
+            let stale = full_permissions_with(
+                context,
+                &app,
+                &selection(Some(LiveSessionIdentity {
+                    id: "$999".into(),
+                    ..shown.clone()
+                })),
+                false,
+                LiveCheck::Shown,
+            )
+            .await
+            .expect_err("a slot the board never showed");
+            anyhow::ensure!(
+                stale
+                    .chain()
+                    .any(|cause| cause.is::<crate::host_errors::Stale>()),
+                "{stale:#}"
+            );
+            anyhow::ensure!(stored().await, "a stale request changed the choice");
+            anyhow::ensure!(launches().len() == 1, "a stale request restarted the slot");
+
+            let said = full_permissions_with(
+                context,
+                &app,
+                &selection(Some(shown)),
+                false,
+                LiveCheck::Shown,
+            )
+            .await?;
+            anyhow::ensure!(
+                said == "Restarted Claude Code with permission prompts",
+                "{said}"
+            );
+            anyhow::ensure!(!stored().await, "the choice was not recorded");
+            let all = wait_for(2).await;
+            let conversation = |launch: &str| {
+                launch
+                    .split_whitespace()
+                    .skip_while(|arg| !matches!(*arg, "--session-id" | "--resume"))
+                    .nth(1)
+                    .map(str::to_owned)
+            };
+            anyhow::ensure!(all.len() == 2, "{all:?}");
+            anyhow::ensure!(!all[1].contains("bypassPermissions"), "{all:?}");
+            anyhow::ensure!(
+                conversation(&all[0]).is_some() && conversation(&all[0]) == conversation(&all[1]),
+                "the restart changed conversation: {all:?}"
+            );
+            Ok(())
+        }
+        .await;
+        app.tmux.kill_server(&cancel).await.unwrap();
+        fixture.close().await.unwrap();
+        result.unwrap();
     }
 }

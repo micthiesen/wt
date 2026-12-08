@@ -924,7 +924,8 @@ impl Model {
         cursor: Option<&str>,
     ) -> (InputResult, bool) {
         use crate::menus::sessions::{
-            OP_ATTACH, OP_BACK, OP_CLOSE, OP_FRESH, OP_HARNESS, OP_KILL, other_session,
+            OP_ATTACH, OP_BACK, OP_CLOSE, OP_FRESH, OP_HARNESS, OP_KILL, OP_PERMISSIONS,
+            other_session,
         };
         if value == OP_HARNESS {
             // The palette stays: the switch is projected onto the board and
@@ -953,6 +954,10 @@ impl Model {
             OP_ATTACH => UiAction::SelectSession { selection: slot() },
             OP_FRESH => UiAction::FreshSession { selection: slot() },
             OP_BACK => UiAction::BackSession { selection: slot() },
+            OP_PERMISSIONS => UiAction::SetFullPermissions {
+                selection: slot(),
+                on: !ops.full_permissions,
+            },
             OP_CLOSE | OP_KILL => {
                 let Some(selection) = cursor
                     .and_then(|cursor| other_session(ops, cursor))

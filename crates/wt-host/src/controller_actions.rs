@@ -193,6 +193,7 @@ pub async fn execute_with_shutdown(
         | UiAction::FreshSession { .. }
         | UiAction::BackSession { .. }
         | UiAction::SetSessionHarness { .. }
+        | UiAction::SetFullPermissions { .. }
         | UiAction::CloseIdleSessions { .. }) => crate::session_ui::execute(ctx, action).await,
         UiAction::SelectSession { .. }
         | UiAction::EnterHarness { .. }

@@ -146,6 +146,26 @@ async fn every_mutation_kind_meets_the_contract() {
             board(),
         ),
         (
+            row(RowChange::FullPermissions {
+                menu_key: "a".into(),
+                on: true,
+            }),
+            board(),
+            with(|b| {
+                b.session_full_permissions.insert("a".into());
+            }),
+        ),
+        (
+            row(RowChange::FullPermissions {
+                menu_key: "a".into(),
+                on: false,
+            }),
+            with(|b| {
+                b.session_full_permissions.insert("a".into());
+            }),
+            board(),
+        ),
+        (
             row(LayoutChange::MoveSection {
                 section: Some("batch".into()),
             }),

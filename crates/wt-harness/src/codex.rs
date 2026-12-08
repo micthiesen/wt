@@ -41,6 +41,9 @@ pub use usage::{CodexUsage, read_codex_usage};
 const CODEX_SLOT_INFIX: &str = "-codex";
 const CODEX_MANAGER_PROMPT: &str = "This is the dedicated wt manager session. Read $manager to initialize, then wait for a request.\n\n<!-- wt:codex-slot=manager:v1 -->";
 const CODEX_MAIN_PROMPT: &str = "This is the wt main-clone coding session. Wait for a request.\n\n<!-- wt:codex-slot=main:v1 -->";
+/// What a full-permissions target's `codex` is started with: no approval
+/// prompts and no sandbox.
+pub const CODEX_FULL_PERMISSIONS_ARG: &str = "--dangerously-bypass-approvals-and-sandbox";
 const SCAN_MAX_DAYS: usize = 30;
 const MAX_PREFIX_BYTES: usize = 2 * 1024 * 1024;
 const TAIL_START_BYTES: u64 = 64 * 1024;
@@ -209,6 +212,15 @@ impl CodexHarness {
             vec![CODEX_MAIN_PROMPT.into()]
         } else {
             Vec::new()
+        };
+        // A global option, before `resume`: Codex applies the root's
+        // options to a resumed session too.
+        let args = if request.full_permissions {
+            std::iter::once(CODEX_FULL_PERMISSIONS_ARG.to_owned())
+                .chain(args)
+                .collect()
+        } else {
+            args
         };
         SpawnCommand {
             program: PathBuf::from("codex"),
@@ -1426,6 +1438,7 @@ mod tests {
         let started = CodexHarness::new(paths, runner.clone(), client(&socket))
             .start(
                 &HarnessSpawnRequest {
+                    full_permissions: false,
                     generation: 0,
                     worktree_path: dir.path().into(),
                     slug: "fixture".into(),
@@ -1468,6 +1481,7 @@ mod tests {
         let started = CodexHarness::new(paths, runner, tmux.clone())
             .start(
                 &HarnessSpawnRequest {
+                    full_permissions: false,
                     generation: 0,
                     worktree_path: dir.path().into(),
                     slug: "fixture".into(),
@@ -1481,5 +1495,37 @@ mod tests {
         let reported = started.map(|_| fixture::await_report(&report));
         let _ = tmux.kill_server(&cancel).await;
         assert_eq!(reported.unwrap(), fixture::REPORT);
+    }
+
+    /// Full permissions is a root option, so it reaches Codex for a new
+    /// session and for `resume <id>` alike; without it nothing changes.
+    #[test]
+    fn a_full_permissions_spawn_bypasses_approvals_new_or_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = CodexHarness::new(
+            CodexPaths::new(dir.path(), dir.path().join("cache")),
+            ProcessRunner::new(NonZeroUsize::new(1).unwrap()),
+            TmuxClient::new(
+                ProcessRunner::new(NonZeroUsize::new(1).unwrap()),
+                TmuxServer::at(dir.path().join("tmux.sock")),
+            ),
+        );
+        let request = |resume: Option<&str>, full_permissions| HarnessSpawnRequest {
+            generation: 0,
+            worktree_path: dir.path().into(),
+            slug: "one".into(),
+            managed_name: None,
+            resume_session_id: resume.map(str::to_owned),
+            display_label: None,
+            full_permissions,
+        };
+        let args = |resume, full| harness.build_spawn_command(&request(resume, full)).args;
+        assert_eq!(args(None, true), [CODEX_FULL_PERMISSIONS_ARG]);
+        assert_eq!(
+            args(Some("thread-1"), true),
+            [CODEX_FULL_PERMISSIONS_ARG, "resume", "thread-1"]
+        );
+        assert!(args(None, false).is_empty());
+        assert_eq!(args(Some("thread-1"), false), ["resume", "thread-1"]);
     }
 }

@@ -35,7 +35,9 @@ pub use session_commands::{
 };
 pub use session_commands::{picker_entries, picker_slug, visible_harnesses};
 use session_commands::{session_name, slot_name};
-pub use session_swap::{ConversationSwap, set_session_harness, swap_conversation};
+pub use session_swap::{
+    ConversationSwap, LiveCheck, set_full_permissions, set_session_harness, swap_conversation,
+};
 
 /// How a delivered message reads in the target worktree's history.
 #[derive(Clone, Copy, Debug, Default)]
@@ -846,6 +848,7 @@ impl AppHarness {
                     slug: slug.into(),
                     cwd: cwd.to_owned(),
                     managed_name,
+                    full_permissions: false,
                 },
                 &context.cancellation,
             )
@@ -1172,6 +1175,7 @@ impl AppHarness {
                     sender: sender.map(str::to_owned),
                     text: text.to_owned(),
                     steer,
+                    full_permissions: target.sessions.full_permissions,
                 },
                 &context.cancellation,
             )
@@ -1198,6 +1202,7 @@ impl AppHarness {
                     managed_name: route.target.managed_name.clone(),
                     resume_session_id: None,
                     display_label: None,
+                    full_permissions: route.target.sessions.full_permissions,
                 },
                 &context.cancellation,
             )
@@ -1718,6 +1723,7 @@ async fn agent_slot_session(
         managed_name: agent.managed_name.clone(),
         resume_session_id: None,
         display_label: None,
+        full_permissions: agent.sessions.full_permissions,
     };
     let tmux_name = slot_name(&agent.slug, agent.managed_name.as_deref(), harness_id);
     let prepared = app.attach_command(&tmux_name, &agent.cwd);
@@ -3298,6 +3304,7 @@ mod tests {
         let ctx = &fixture.ctx;
         let auth = claude_launch_auth(ctx).expect("configured selector");
         let target = |slug: &str, cwd: &Path| wt_harness::ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: slug.into(),
             cwd: cwd.to_owned(),

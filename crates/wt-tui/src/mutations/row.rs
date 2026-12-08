@@ -43,6 +43,12 @@ pub enum RowChange {
         menu_key: String,
         harness: wt_core::HarnessId,
     },
+    /// Whether a row's or slot's sessions start without permission prompts
+    /// (`; p`), keyed like `Board::session_full_permissions`.
+    FullPermissions {
+        menu_key: String,
+        on: bool,
+    },
 }
 
 impl Family for RowChange {
@@ -55,6 +61,7 @@ impl Family for RowChange {
             Self::Automations { .. } => "automations",
             Self::Primary { .. } => "primary",
             Self::SessionHarness { .. } => "session-harness",
+            Self::FullPermissions { .. } => "full-permissions",
             // Each watch is its own change: two can be pending at once.
             Self::Notify { change } => return format!("notify:{}", change.value()),
         }
@@ -71,6 +78,8 @@ impl Family for RowChange {
             Self::Automations { paused: false } => "resuming automations".into(),
             Self::Primary { .. } => "switching harness".into(),
             Self::SessionHarness { .. } => "switching harness".into(),
+            Self::FullPermissions { on: true, .. } => "turning on full permissions".into(),
+            Self::FullPermissions { on: false, .. } => "turning off full permissions".into(),
             Self::Notify {
                 change: NotifyChange::Add { .. },
             } => "setting notification".into(),
@@ -82,7 +91,9 @@ impl Family for RowChange {
 
     fn domains(&self) -> &'static [Domain] {
         match self {
-            Self::Primary { .. } | Self::SessionHarness { .. } => &[Domain::Sessions],
+            Self::Primary { .. } | Self::SessionHarness { .. } | Self::FullPermissions { .. } => {
+                &[Domain::Sessions]
+            }
             _ => &[Domain::Metadata],
         }
     }
@@ -103,6 +114,13 @@ impl Family for RowChange {
             }
             Self::SessionHarness { menu_key, harness } => {
                 board.session_harness.insert(menu_key.clone(), *harness);
+            }
+            Self::FullPermissions { menu_key, on } => {
+                if *on {
+                    board.session_full_permissions.insert(menu_key.clone());
+                } else {
+                    board.session_full_permissions.remove(menu_key);
+                }
             }
             _ => {
                 let paused_everywhere = board.automations_paused;
@@ -150,7 +168,9 @@ impl Family for RowChange {
                     Self::Notify {
                         change: NotifyChange::Cancel { id },
                     } => row.watches.retain(|watch| watch.id != *id),
-                    Self::Primary { .. } | Self::SessionHarness { .. } => {}
+                    Self::Primary { .. }
+                    | Self::SessionHarness { .. }
+                    | Self::FullPermissions { .. } => {}
                 }
             }
         }
@@ -189,6 +209,9 @@ impl Family for RowChange {
             } => row.is_none_or(|row| row.watches.iter().all(|watch| watch.id != *id)),
             Self::SessionHarness { menu_key, harness } => {
                 board.session_harness.get(menu_key) == Some(harness)
+            }
+            Self::FullPermissions { menu_key, on } => {
+                board.session_full_permissions.contains(menu_key) == *on
             }
         }
     }

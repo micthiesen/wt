@@ -92,6 +92,11 @@ pub struct Board {
     /// read the target's sessions.
     #[serde(default)]
     pub session_harness: std::collections::BTreeMap<String, wt_core::HarnessId>,
+    /// The targets, keyed like `session_menus`, whose agent sessions start
+    /// without permission prompts. Read with `session_harness`, so a target
+    /// its host has not read is absent.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub session_full_permissions: std::collections::BTreeSet<String>,
     /// Shell and diff terminals keyed by row key, with the tmux identity a
     /// stop request must match. A row its host's inventory covers has an
     /// entry even with no terminal, so a missing one means not read yet.

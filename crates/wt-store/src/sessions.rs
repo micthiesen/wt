@@ -29,6 +29,11 @@ pub struct TargetSessions {
     /// Each harness slot's conversation, keyed by [`conversation_key`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<String, SlotConversation>,
+    /// Start this target's agent sessions without permission prompts
+    /// (Claude Code's `bypassPermissions` mode, Codex's approval and
+    /// sandbox bypass). Kept until turned off or the target is removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_permissions: bool,
 }
 
 /// Which conversation a slot holds. A Claude slot's conversation id is
@@ -101,6 +106,24 @@ impl Store {
                 return Ok((false, false));
             }
             entry.harness = Some(harness.to_owned());
+            write_one(state, slug, &entry)?;
+            Ok((true, true))
+        })
+    }
+
+    /// Record whether the target's agent sessions start without permission
+    /// prompts. Returns whether it changed.
+    pub fn set_target_full_permissions(
+        &mut self,
+        slug: &str,
+        on: bool,
+    ) -> Result<bool, StoreError> {
+        self.mutate_wt_state(|state| {
+            let mut entry = read_all(state).remove(slug).unwrap_or_default();
+            if entry.full_permissions == on {
+                return Ok((false, false));
+            }
+            entry.full_permissions = on;
             write_one(state, slug, &entry)?;
             Ok((true, true))
         })
@@ -365,5 +388,37 @@ mod tests {
         let all = store.read_target_sessions().unwrap();
         assert!(all.contains_key("one") && all.contains_key("wt"));
         assert!(!all.contains_key("gone"));
+    }
+
+    /// Full permissions sits beside the harness choice: it survives other
+    /// writes to the entry, is left out of the stored JSON when off, and
+    /// goes with the worktree's record.
+    #[test]
+    fn full_permissions_is_kept_until_turned_off_or_the_worktree_goes() {
+        let (_dir, mut store) = store();
+        assert!(!store.set_target_full_permissions("one", false).unwrap());
+        assert!(store.set_target_full_permissions("one", true).unwrap());
+        assert!(!store.set_target_full_permissions("one", true).unwrap());
+        store.set_target_harness("one", "codex").unwrap();
+        store
+            .start_fresh_conversation("one", "claude", None)
+            .unwrap();
+        store.set_target_full_permissions("gone", true).unwrap();
+        store.set_target_full_permissions("wt", true).unwrap();
+        let all = store.read_target_sessions().unwrap();
+        assert!(all["one"].full_permissions);
+        assert_eq!(all["one"].harness.as_deref(), Some("codex"));
+        store
+            .reap_wt_state(&BTreeSet::from(["one".to_owned()]))
+            .unwrap();
+        let all = store.read_target_sessions().unwrap();
+        assert!(all["one"].full_permissions && all["wt"].full_permissions);
+        assert!(!all.contains_key("gone"));
+        assert!(store.set_target_full_permissions("one", false).unwrap());
+        let off = serde_json::to_value(&store.read_target_sessions().unwrap()["one"]).unwrap();
+        assert!(off.get("fullPermissions").is_none(), "{off}");
+        store.set_target_full_permissions("one", true).unwrap();
+        store.clear_slug_state("one").unwrap();
+        assert!(!store.read_target_sessions().unwrap().contains_key("one"));
     }
 }

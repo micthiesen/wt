@@ -34,6 +34,8 @@ const PANE_TAIL: u32 = 8;
 /// kind, so the name alone does not say whose session it is.
 const CLAUDE_SLOT_OPTION: &str = "@wt-claude-session-id";
 const HARNESS_SLOT_OPTION: &str = "@wt-harness-session-id";
+/// What a full-permissions target's `claude` is started with.
+pub const FULL_PERMISSIONS_ARGS: [&str; 2] = ["--permission-mode", "bypassPermissions"];
 const CLAUDE_ENV_TO_CLEAR: &[&str] = &[
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -53,6 +55,9 @@ pub struct ClaudeSessionTarget {
     /// The slot's stored conversation generation
     /// ([`crate::claude_conversation_id`]); 0 for a slot never refreshed.
     pub generation: u32,
+    /// Start the process in `bypassPermissions` mode. A live process keeps
+    /// the mode it started with.
+    pub full_permissions: bool,
 }
 
 impl ClaudeSessionTarget {
@@ -341,6 +346,43 @@ impl ClaudeSessionManager {
         V: std::future::Future<Output = Result<(), String>>,
         C: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
     {
+        self.replace(current, witness, validate, commit, true, cancel)
+            .await
+    }
+
+    /// Restart a live slot as the target `commit` returns, on the same
+    /// conversation, with [`Self::replace_conversation`]'s locks, witness
+    /// and order. A slot that was not live is left as it is: `commit` runs
+    /// and the next start uses what it recorded.
+    pub async fn relaunch<V, C>(
+        &self,
+        current: &ClaudeSessionTarget,
+        witness: Option<&crate::LiveWitness>,
+        validate: V,
+        commit: C,
+        cancel: &CancellationToken,
+    ) -> Result<crate::ReplaceOutcome, ClaudeSessionManagerError>
+    where
+        V: std::future::Future<Output = Result<(), String>>,
+        C: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
+    {
+        self.replace(current, witness, validate, commit, false, cancel)
+            .await
+    }
+
+    async fn replace<V, C>(
+        &self,
+        current: &ClaudeSessionTarget,
+        witness: Option<&crate::LiveWitness>,
+        validate: V,
+        commit: C,
+        start_idle: bool,
+        cancel: &CancellationToken,
+    ) -> Result<crate::ReplaceOutcome, ClaudeSessionManagerError>
+    where
+        V: std::future::Future<Output = Result<(), String>>,
+        C: std::future::Future<Output = Result<ClaudeSessionTarget, String>>,
+    {
         let name = self.tmux_name(current);
         let _sending = SessionLock::acquire(
             &self.paths.lock_dir,
@@ -374,6 +416,12 @@ impl ClaudeSessionManager {
             }
         }
         validate.await.map_err(|why| operation("replace", why))?;
+        if live.is_none() && !start_idle {
+            // A dead pane stays for its exit screen; entering it respawns
+            // the pane as the committed target.
+            commit.await.map_err(|why| operation("replace", why))?;
+            return Ok(crate::ReplaceOutcome::Replaced);
+        }
         if let Some(live) = live {
             self.refuse_foreign_slot("replace", current, cancel).await?;
             self.tmux.kill_session_id(&live.id, cancel).await?;
@@ -1205,6 +1253,7 @@ impl ClaudeSessionManager {
                 managed_name: target.managed_name.clone(),
                 resume_session_id: None,
                 display_label: None,
+                full_permissions: target.full_permissions,
             });
         let path = self
             .spawn_path
@@ -1345,6 +1394,11 @@ impl ClaudeSessionManager {
             .filter(|extra| extra.applies_to(target))
         {
             command.extend(extra.args.iter().cloned());
+        }
+        // After the configured arguments, so the target's own choice wins
+        // over a mode they name. Claude Code applies it on `--resume` too.
+        if target.full_permissions {
+            command.extend(FULL_PERMISSIONS_ARGS.map(str::to_owned));
         }
         Ok(CreateSession {
             name: tmux_name.into(),
@@ -1797,6 +1851,7 @@ exec /bin/sleep 30
             .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo-test".into(),
             cwd: tmp.path().to_owned(),
@@ -1909,6 +1964,7 @@ exec /bin/sleep 30
             .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
         let cancel = CancellationToken::new();
         let first = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo-test".into(),
             cwd: tmp.path().to_owned(),
@@ -2056,6 +2112,211 @@ exec /bin/sleep 30
         outcome.unwrap();
     }
 
+    /// A full-permissions target's `claude` starts in bypass mode after the
+    /// slot's configured arguments, so its own choice wins over a mode they
+    /// name; on a new conversation and a resumed one alike. Other targets
+    /// never get it.
+    #[test]
+    fn a_full_permissions_target_starts_in_bypass_mode_new_or_resumed() {
+        let tmp = tempdir().unwrap();
+        let cwd = tmp.path().join("one");
+        fs::create_dir_all(&cwd).unwrap();
+        let (manager, _tmux, paths) = fixture_manager(tmp.path());
+        let manager = manager.with_launch_args(Some(ClaudeLaunchArgs::new(
+            "one",
+            &cwd,
+            vec!["--permission-mode".into(), "plan".into()],
+        )));
+        let target = |full_permissions| ClaudeSessionTarget {
+            slug: "one".into(),
+            cwd: cwd.clone(),
+            managed_name: None,
+            generation: 0,
+            full_permissions,
+        };
+        let args = |full| {
+            manager
+                .launch(&target(full), "one", None)
+                .unwrap()
+                .command
+                .join(" ")
+        };
+        let bypass = FULL_PERMISSIONS_ARGS.join(" ");
+        let new = args(true);
+        assert!(new.contains(" --session-id "), "{new}");
+        assert!(
+            new.ends_with(&format!("--permission-mode plan {bypass}")),
+            "{new}"
+        );
+        assert!(!args(false).contains("bypassPermissions"));
+        let cwd = canonical(&cwd);
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(&cwd))
+            .join(format!("{}.jsonl", target(true).conversation_id(&cwd)));
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        fs::write(&transcript, "{}\n").unwrap();
+        let resumed = args(true);
+        assert!(resumed.contains(" --resume "), "{resumed}");
+        assert!(resumed.ends_with(&bypass), "{resumed}");
+        assert!(!args(false).contains("bypassPermissions"));
+    }
+
+    /// Changing a live slot's mode ends the process the request saw and
+    /// starts the committed target on the same conversation; a stale
+    /// witness changes nothing; a slot that is not live is only recorded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn relaunch_restarts_the_seen_process_on_its_conversation_or_only_records() {
+        let tmp = tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(tmp.path().join("home/.claude/sessions")).unwrap();
+        executable(
+            &bin.join("claude"),
+            r##"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/launches"
+id=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) id="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","startedAt":1,"updatedAt":2}\n' "$$" "$id" "$PWD" > "$HOME/.claude/sessions/$$.json"
+exec /bin/sleep 30
+"##,
+        );
+        let (manager, tmux, paths) = fixture_manager(tmp.path());
+        let manager = manager
+            .with_start_timeout(Duration::from_secs(3))
+            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
+        let cancel = CancellationToken::new();
+        let normal = ClaudeSessionTarget {
+            slug: "repo-test".into(),
+            cwd: tmp.path().to_owned(),
+            managed_name: None,
+            generation: 0,
+            full_permissions: false,
+        };
+        let full = ClaudeSessionTarget {
+            full_permissions: true,
+            ..normal.clone()
+        };
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let launches = || {
+            fs::read_to_string(paths.home.join("launches"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let live = |tmux: TmuxClient| async move {
+            crate::slots::list_running_sessions(&tmux, &CancellationToken::new())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|session| session.name == "repo-test")
+                .map(|live| crate::LiveWitness {
+                    tmux_id: live.id,
+                    created_at: live.created_at,
+                })
+        };
+        let result = async {
+            manager.ensure(&normal, &cancel).await.unwrap();
+            let seen = live(tmux.clone()).await.unwrap();
+            // The conversation exists now, so a restart resumes it.
+            let transcript = paths
+                .config_dir
+                .join("projects")
+                .join(super::super::identity::project_slug(&cwd))
+                .join(format!("{}.jsonl", normal.conversation_id(&cwd)));
+            fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            fs::write(&transcript, "{}\n").unwrap();
+
+            let committed = std::sync::atomic::AtomicBool::new(false);
+            let stale = manager
+                .relaunch(
+                    &normal,
+                    Some(&crate::LiveWitness {
+                        tmux_id: "$999".into(),
+                        created_at: seen.created_at,
+                    }),
+                    async { Ok(()) },
+                    async {
+                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(full.clone())
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(stale, crate::ReplaceOutcome::Stale(_)),
+                "{stale:?}"
+            );
+            assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(live(tmux.clone()).await, Some(seen.clone()));
+            assert_eq!(launches().len(), 1);
+
+            let outcome = manager
+                .relaunch(
+                    &normal,
+                    Some(&seen),
+                    async { Ok(()) },
+                    async { Ok(full.clone()) },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, crate::ReplaceOutcome::Replaced);
+            // The server restarts with the slot, so a new process can reuse
+            // the old id; the launch log tells the processes apart.
+            let now = live(tmux.clone()).await.unwrap();
+            // Starting does not wait for the new process to register.
+            for _ in 0..50 {
+                if launches().len() > 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let all = launches();
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert!(!all[0].contains("bypassPermissions"), "{all:?}");
+            let id = normal.conversation_id(&cwd);
+            assert!(all[1].contains(&format!("--resume {id}")), "{all:?}");
+            assert!(
+                all[1].ends_with(&FULL_PERMISSIONS_ARGS.join(" ")),
+                "{all:?}"
+            );
+
+            // Not live: the commit is recorded and nothing starts.
+            tmux.kill_session_id(&now.tmux_id, &cancel).await.unwrap();
+            let committed = std::sync::atomic::AtomicBool::new(false);
+            let idle = manager
+                .relaunch(
+                    &full,
+                    None,
+                    async { Ok(()) },
+                    async {
+                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(normal.clone())
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(idle, crate::ReplaceOutcome::Replaced);
+            assert!(committed.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(live(tmux.clone()).await, None);
+            assert_eq!(launches().len(), 2);
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(20), result).await;
+        let _ = tmux.kill_server(&cancel).await;
+        outcome.unwrap();
+    }
+
     #[cfg(unix)]
     fn executable(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
@@ -2160,6 +2421,7 @@ exec /bin/sleep 30
         };
         let cancel = CancellationToken::new();
         let wt = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "wt".into(),
             cwd: wt_source.clone(),
@@ -2167,12 +2429,14 @@ exec /bin/sleep 30
         };
         // Same slug, other checkout: an ordinary worktree, not the wt slot.
         let lookalike = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "wt".into(),
             cwd: other.clone(),
             managed_name: Some("review".into()),
         };
         let ordinary = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo-one".into(),
             cwd: other.clone(),
@@ -2391,6 +2655,7 @@ exec /bin/sleep 30
             runner,
         )));
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "wt".into(),
             cwd: wt_source,
@@ -2467,6 +2732,7 @@ exec /bin/sleep 30
         .with_launch_env([("WT_QA_FEATURE".to_owned(), "on and off".to_owned())]);
         let cancel = CancellationToken::new();
         let target = |slug: &str, cwd: &Path| ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: slug.into(),
             cwd: cwd.to_owned(),
@@ -2565,6 +2831,7 @@ exec /bin/sleep 30
         )
         .unwrap();
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -2653,6 +2920,7 @@ exec /bin/sleep 30
                 .and_then(|session| session.extras.session_state)
                 .unwrap();
             let target = ClaudeSessionTarget {
+                full_permissions: false,
                 generation: 0,
                 slug: "repo".into(),
                 cwd: worktree,
@@ -2703,6 +2971,7 @@ exec /bin/sleep 30
             )
             .unwrap();
             let target = ClaudeSessionTarget {
+                full_permissions: false,
                 generation: 0,
                 slug: "repo".into(),
                 cwd,
@@ -2740,6 +3009,7 @@ exec /bin/sleep 30
             tmux_session_id(&tmux, "x-dev").await,
         );
         let target = |slug: &str| ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: slug.into(),
             cwd: tmp.path().to_owned(),
@@ -2808,6 +3078,7 @@ exec /bin/sleep 30
         let created = manager
             .ensure_slot(
                 &ClaudeSessionTarget {
+                    full_permissions: false,
                     generation: 0,
                     slug: "repo".into(),
                     cwd,
@@ -2927,6 +3198,7 @@ exec /bin/sleep 30
             let cancel = CancellationToken::new();
             let own = claude_session_id(&cwd, None);
             let target = ClaudeSessionTarget {
+                full_permissions: false,
                 generation: 0,
                 slug: "repo".into(),
                 cwd: cwd.clone(),
@@ -3024,6 +3296,7 @@ exec /bin/sleep 30
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
@@ -3194,6 +3467,7 @@ exec /bin/sleep 30
             )));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
@@ -3242,6 +3516,7 @@ exec /bin/sleep 30
         let manager = manager.with_spawn_path(unregistered_claude(tmp.path()));
         let cancel = CancellationToken::new();
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: tmp.path().to_owned(),
@@ -3324,6 +3599,7 @@ exec /bin/sleep 30
         fixture_session(&tmux, "repo", &cwd, &[(CLAUDE_SLOT_OPTION, &own)]).await;
         let before = tmux_session_id(&tmux, "repo").await;
         let target = ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd,
@@ -3385,6 +3661,7 @@ exec /bin/sleep 30
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let target = |slug: &str| ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: slug.into(),
             cwd: cwd.clone(),
@@ -3457,6 +3734,7 @@ exec /bin/sleep 30
             path
         };
         let target = |name: Option<&str>| ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),
@@ -3506,6 +3784,7 @@ exec /bin/sleep 30
         let _ = manager
             .ensure(
                 &ClaudeSessionTarget {
+                    full_permissions: false,
                     generation: 0,
                     slug: "repo".into(),
                     cwd: tmp.path().to_owned(),
@@ -3538,6 +3817,7 @@ exec /bin/sleep 30
         let cancel = CancellationToken::new();
         let machine_blocks = super::super::plugin::sideload_blocked(&paths.home, None).is_some();
         let target = |name: &str| ClaudeSessionTarget {
+            full_permissions: false,
             generation: 0,
             slug: "repo".into(),
             cwd: cwd.clone(),

@@ -1554,7 +1554,7 @@ fn the_details_pane_says_each_session_state() {
                 session_state: Some(session.clone()),
                 ..Default::default()
             }];
-            let lines = session_values(&row, &DisplayPolicy::default());
+            let lines = session_values(&row, &DisplayPolicy::default(), false);
             let spans = &lines[0];
             let said = spans
                 .iter()
@@ -1563,4 +1563,41 @@ fn the_details_pane_says_each_session_state() {
             assert_eq!(said.style.fg, Some(badges::session_color(harness, session)));
         }
     }
+}
+
+/// A full-permissions row says so in words on its Claude Code and Codex
+/// session lines, and on the line saying how to start one; Pi has no
+/// prompts to turn off.
+#[test]
+fn full_permissions_is_said_on_the_rows_session_lines() {
+    let said = |lines: &[Spans]| -> Vec<bool> {
+        lines
+            .iter()
+            .map(|spans| {
+                spans
+                    .iter()
+                    .any(|span| span.content == " · full permissions")
+            })
+            .collect()
+    };
+    let mut row = base("one", "One");
+    let policy = DisplayPolicy::default();
+    assert_eq!(said(&session_values(&row, &policy, true)), [true]);
+    assert_eq!(said(&session_values(&row, &policy, false)), [false]);
+    row.sessions = ["Claude", "Pi", "Codex"]
+        .into_iter()
+        .map(|harness| SessionView {
+            id: harness.into(),
+            harness: harness.into(),
+            live: true,
+            ..Default::default()
+        })
+        .collect();
+    let on = said(&session_values(&row, &policy, true));
+    assert_eq!(on.iter().filter(|full| **full).count(), 2, "{on:?}");
+    assert!(
+        said(&session_values(&row, &policy, false))
+            .iter()
+            .all(|full| !full)
+    );
 }

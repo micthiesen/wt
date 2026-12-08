@@ -223,8 +223,17 @@ fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line<'static>> 
         .filter(|group| group.id != "path")
         .collect();
     let label_width = label_column(&groups);
+    let full_permissions = model.board.session_full_permissions.contains(&row.key);
     for group in groups {
-        lines.extend(definition(row, group, policy, label_width, width, now));
+        lines.extend(definition(
+            row,
+            group,
+            policy,
+            full_permissions,
+            label_width,
+            width,
+            now,
+        ));
     }
 
     // What the row owes follows its facts, in full: the pane scrolls.
@@ -365,6 +374,7 @@ fn definition(
     row: &BoardRow,
     group: &PreparedDetailGroup,
     policy: &DisplayPolicy,
+    full_permissions: bool,
     label_width: usize,
     width: usize,
     now: u64,
@@ -376,7 +386,7 @@ fn definition(
         "dev" => vec![dev_value(row)],
         "guide" => vec![guide_value(row)],
         "pr" => pr_value(row, policy, value_width),
-        "claude" => session_values(row, policy),
+        "claude" => session_values(row, policy, full_permissions),
         "git" => vec![git_value(row, value_width, now)],
         _ => group
             .lines
@@ -717,26 +727,40 @@ fn pr_segments(pr: Option<&PrPresentation>, policy: &DisplayPolicy) -> Option<Ve
 }
 
 /// The row's sessions, the one F12 attaches to first. With none, the
-/// primary harness and how to start one.
-fn session_values(row: &BoardRow, policy: &DisplayPolicy) -> Vec<Spans> {
+/// primary harness and how to start one. `full_permissions`: the row's
+/// Claude Code and Codex sessions start without permission prompts, which
+/// their lines (or the line saying how to start one) say.
+fn session_values(row: &BoardRow, policy: &DisplayPolicy, full_permissions: bool) -> Vec<Spans> {
+    let full = |harness: &str, mut spans: Spans| {
+        if full_permissions && matches!(harness.to_ascii_lowercase().as_str(), "claude" | "codex") {
+            spans.push(Span::styled(" · full permissions", theme::fg(theme::WARN)));
+        }
+        spans
+    };
     if row.sessions.is_empty() {
         let harness = if policy.primary_harness.is_empty() {
             "Claude"
         } else {
             policy.primary_harness.as_str()
         };
-        return vec![vec![
-            Span::styled(
-                format!("{}  ", badges::harness_glyph(harness)),
-                theme::fg(badges::harness_color(harness)),
-            ),
-            Span::styled(format!("primary: {harness} · F12 to start"), theme::dim()),
-        ]];
+        return vec![full(
+            harness,
+            vec![
+                Span::styled(
+                    format!("{}  ", badges::harness_glyph(harness)),
+                    theme::fg(badges::harness_color(harness)),
+                ),
+                Span::styled(format!("primary: {harness} · F12 to start"), theme::dim()),
+            ],
+        )];
     }
     let active = badges::active_session(row, policy).map(|session| session.id.as_str());
     let mut sessions = row.sessions.iter().collect::<Vec<_>>();
     sessions.sort_by_key(|session| Some(session.id.as_str()) != active);
-    sessions.into_iter().map(session_spans).collect()
+    sessions
+        .into_iter()
+        .map(|session| full(&session.harness, session_spans(session)))
+        .collect()
 }
 
 fn session_spans(session: &SessionView) -> Spans {

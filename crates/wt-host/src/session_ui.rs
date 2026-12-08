@@ -1,5 +1,6 @@
 //! Host-owned session actions: terminal stop, live session stop and kill,
-//! a slot's fresh start and back step, the target's harness choice, and
+//! a slot's fresh start and back step, the target's harness choice and
+//! permissions, and
 //! closing the idle sessions a board confirmation showed.
 //! Their pickers and confirmations are built from the board
 //! (`wt_tui::menus::sessions`) for local and remote rows alike; the host
@@ -107,6 +108,19 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
             };
             let message =
                 wt_app_core::harness::swap_conversation(context, &selection, swap).await?;
+            Ok(UiReply {
+                message,
+                ..Default::default()
+            })
+        }
+        UiAction::SetFullPermissions { selection, on } => {
+            let message = wt_app_core::harness::set_full_permissions(
+                context,
+                &selection,
+                on,
+                wt_app_core::harness::LiveCheck::Shown,
+            )
+            .await?;
             Ok(UiReply {
                 message,
                 ..Default::default()
