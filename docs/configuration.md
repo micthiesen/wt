@@ -1087,7 +1087,7 @@ Omit for classic poll-only behavior. When present, the GitHub events listener (i
 | `host` | no | `"127.0.0.1"` | Bind address. Keep loopback when the public URL terminates on this machine; set a LAN IP / `0.0.0.0` only if a separate proxy box must reach it (the HMAC secret is then the only auth boundary). |
 | `secret` | no | *(unset)* | Inline HMAC secret for `X-Hub-Signature-256` verification. Prefer `secret_file`; inline wins if both are set. |
 | `secret_file` | no | *(unset)* | Path to a file holding the HMAC secret (home-expanded). `wt events secret` generates one. |
-| `backstop_poll_ms` | no | `600000` | github-query staleness bound while events are configured — only matters if the daemon dies or a delivery is dropped. |
+| `backstop_poll_ms` | no | `600000` | github-query staleness bound while events are configured — only matters if the daemon dies or a delivery is dropped. Also how often the review list is read when no delivery reports a change to it. |
 
 ## `[diff]`
 

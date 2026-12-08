@@ -4,6 +4,8 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
 use wt_github::{GithubClient, GithubOptions, PrChecks, ReviewRequestPr};
 use wt_lifecycle::{CreateOptions, CreateResult};
@@ -19,6 +21,12 @@ use wt_app_core::context::AppContext;
 const REVIEW_SECTION: &str = "Reviews";
 const DEFAULT_BACKSTOP: Duration = Duration::from_secs(60);
 const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// When the list is read again after the events listener reports a delivery
+/// that may have changed it, measured from the report and then from the
+/// first read. The list is a GitHub search, whose index trails the delivery
+/// by seconds and now and then by longer; a single early read that missed
+/// the change would leave it to the backstop.
+const AFTER_DELIVERY: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(27)];
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewRequestSnapshot {
@@ -122,6 +130,29 @@ impl ReviewRequests {
                                 .min(86_400_000.0) as u64,
                         )
                     });
+            if context.config.github.events.is_some() {
+                // The listener has no reader of these pull requests (they are
+                // other people's), so it only marks the list as changed.
+                let (signal, signalled) = mpsc::channel(1);
+                crate::freshness::watch_signal_files(
+                    scope,
+                    vec![
+                        context
+                            .config
+                            .paths
+                            .cache_root
+                            .join("events")
+                            .join(wt_events::REVIEWS_SIGNAL),
+                    ],
+                    move || {
+                        let _ = signal.try_send(());
+                    },
+                );
+                let refresh = snapshot.clone();
+                scope.spawn(read_after_deliveries(scope.token(), signalled, move || {
+                    refresh.refresh();
+                }));
+            }
             let refresh = snapshot.clone();
             let cancellation = scope.token();
             scope.spawn(async move {
@@ -216,6 +247,27 @@ impl ReviewRequests {
             .await
             .context("place review worktree in Reviews section")?;
         Ok(created)
+    }
+}
+
+/// Read the list [`AFTER_DELIVERY`] after each report. Reports that arrive
+/// during those reads are one more round, not one each.
+async fn read_after_deliveries(
+    cancellation: CancellationToken,
+    mut signalled: mpsc::Receiver<()>,
+    read: impl Fn(),
+) {
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => return,
+            signal = signalled.recv() => if signal.is_none() { return },
+        }
+        for wait in AFTER_DELIVERY {
+            tokio::select! {
+                _ = cancellation.cancelled() => return,
+                _ = tokio::time::sleep(wait) => read(),
+            }
+        }
     }
 }
 
@@ -506,6 +558,38 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].updated_at, "new");
         assert_eq!(rows[1].branch, "feature/visible");
+    }
+
+    /// A delivery is followed by two reads, and deliveries during them by
+    /// one more round.
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_delivery_reads_the_list_twice() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || reads.load(std::sync::atomic::Ordering::SeqCst);
+        let (signal, signalled) = mpsc::channel(1);
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn(read_after_deliveries(cancellation.clone(), signalled, {
+            let reads = reads.clone();
+            move || {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }));
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(count(), 0);
+
+        signal.try_send(()).unwrap();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(count(), 1);
+        for _ in 0..5 {
+            let _ = signal.try_send(());
+        }
+        tokio::time::sleep(Duration::from_secs(27)).await;
+        assert_eq!(count(), 2);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(count(), 4);
+
+        cancellation.cancel();
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

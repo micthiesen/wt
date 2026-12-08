@@ -423,6 +423,26 @@ pub(super) fn followed_push<'a>(
         .filter(|branch| fetch_branches.iter().any(|followed| followed == branch))
 }
 
+/// Whether a delivery can change which pull requests ask for the user's
+/// review: a request made or withdrawn, a pull request closed or reopened,
+/// or a person's review, which answers their request. The listener does not
+/// know who the user is, so it reports every such delivery; bots review on
+/// every push and are never the user.
+pub(super) fn changes_review_requests(event: &str, payload: &Value) -> bool {
+    let action = payload.get("action").and_then(Value::as_str);
+    match event {
+        "pull_request" => matches!(
+            action,
+            Some("review_requested" | "review_request_removed" | "closed" | "reopened")
+        ),
+        "pull_request_review" => {
+            action == Some("submitted")
+                && payload.pointer("/review/user/type").and_then(Value::as_str) != Some("Bot")
+        }
+        _ => false,
+    }
+}
+
 /// Whether an event can move origin's refs, so the refresh it schedules
 /// should fetch origin first. Check, status, review and comment events only
 /// change GitHub state the batched query reads. An unknown pull request
@@ -810,6 +830,13 @@ async fn scheduler(
                         }
                     }
                     cached_inventory_at = Some(now);
+                }
+                // The pull request is usually someone else's, so nothing
+                // below reads it: the review list has its own reader.
+                if changes_review_requests(&event.name, &event.payload)
+                    && let Err(e) = atomic_write(&config.events_dir.join(crate::REVIEWS_SIGNAL), event.received_at.to_string().as_bytes()).await
+                {
+                    warn!(error = %e, "cannot write review request marker");
                 }
                 let candidates = extract_event_branches(&event.name, &event.payload, &config.base_branch);
                 let (relevant, known) = match candidates {
@@ -1801,6 +1828,40 @@ mod tests {
     }
 
     #[test]
+    fn deliveries_that_move_the_review_list_are_told_apart() {
+        for action in [
+            "review_requested",
+            "review_request_removed",
+            "closed",
+            "reopened",
+        ] {
+            assert!(
+                changes_review_requests("pull_request", &json!({"action": action})),
+                "{action}"
+            );
+        }
+        assert!(changes_review_requests(
+            "pull_request_review",
+            &json!({"action": "submitted", "review": {"user": {"type": "User"}}})
+        ));
+        for (event, payload) in [
+            ("pull_request", json!({"action": "synchronize"})),
+            ("pull_request", json!({})),
+            (
+                "pull_request_review",
+                json!({"action": "submitted", "review": {"user": {"type": "Bot"}}}),
+            ),
+            ("pull_request_review", json!({"action": "edited"})),
+            ("check_run", json!({"action": "review_requested"})),
+        ] {
+            assert!(
+                !changes_review_requests(event, &payload),
+                "{event} {payload}"
+            );
+        }
+    }
+
+    #[test]
     fn only_ref_changing_events_fetch_origin() {
         for event in ["push", "merge_group"] {
             assert!(changes_refs(event, &json!({})), "{event}");
@@ -2431,6 +2492,43 @@ mod tests {
         wait_for_origin_fetches(&source, 2).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(source.origin_fetches.load(Ordering::SeqCst), 2);
+        assert_eq!(source.fetches.load(Ordering::SeqCst), 1, "no GitHub read");
+        cancel.cancel();
+        daemon.shutdown().await;
+    }
+
+    /// A review requested on someone else's pull request reads nothing here,
+    /// and marks the review list as changed for its own reader.
+    #[tokio::test]
+    async fn a_review_request_on_another_pull_request_marks_the_review_list() {
+        let dir = TempDir::new().unwrap();
+        let source = Arc::new(MockSource::default());
+        let cancel = CancellationToken::new();
+        let daemon = start(test_config(&dir), source.clone(), cancel.clone())
+            .await
+            .unwrap();
+        wait_for_fetches(&source, 1).await;
+        let marker = dir.path().join(crate::REVIEWS_SIGNAL);
+
+        let pushed = br#"{"action":"synchronize","pull_request":{"head":{"ref":"someone-elses"},"base":{"ref":"main"}}}"#;
+        assert_eq!(
+            signed(daemon.local_addr(), "pull_request", pushed).await,
+            200
+        );
+        let asked = br#"{"action":"review_requested","pull_request":{"head":{"ref":"someone-elses"},"base":{"ref":"main"}}}"#;
+        assert!(!marker.exists());
+        assert_eq!(
+            signed(daemon.local_addr(), "pull_request", asked).await,
+            200
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(source.fetches.load(Ordering::SeqCst), 1, "no GitHub read");
         cancel.cancel();
         daemon.shutdown().await;

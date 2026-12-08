@@ -169,6 +169,10 @@ impl BudgetWindows {
 /// taken to prove the pull request was never removed).
 pub const SNAPSHOT_SCHEMA: u32 = 1;
 
+/// The file under the events directory the listener rewrites when a delivery
+/// may have changed which pull requests ask for the user's review.
+pub const REVIEWS_SIGNAL: &str = "reviews.touch";
+
 /// The GitHub data maps are JSON envelopes to retain additive fields written
 /// by newer GitHub API selections.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
