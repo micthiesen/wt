@@ -228,7 +228,12 @@ def main() -> None:
         if not shutil.which(dependency):
             raise SystemExit(f"native cleanup fixture requires {dependency} on PATH")
 
-    with tempfile.TemporaryDirectory(prefix="wt-cleanup-check-", dir="/tmp") as temporary:
+    # The background removal's worker marks its job succeeded and then closes
+    # its log and lock here; on a loaded Linux runner that can land while the
+    # directory is being removed, which failed a release run that had passed.
+    with tempfile.TemporaryDirectory(
+        prefix="wt-cleanup-check-", dir="/tmp", ignore_cleanup_errors=True
+    ) as temporary:
         scratch = Path(temporary)
         home = scratch / "home"
         home.mkdir()

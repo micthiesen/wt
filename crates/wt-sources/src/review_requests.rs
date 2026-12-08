@@ -80,7 +80,19 @@ impl ReviewRequests {
                         if !enabled {
                             return Ok::<_, wt_github::GithubError>(Vec::new());
                         }
-                        client.fetch_review_requests(&cancellation).await
+                        let started = std::time::Instant::now();
+                        let requests = client.fetch_review_requests(&cancellation).await;
+                        // The only record of when the list was read: it is
+                        // not a branch read, so no `GitHub fetch` line has it.
+                        if let Ok(requests) = &requests {
+                            tracing::info!(
+                                target: "wt::reviews",
+                                requests = requests.len(),
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "review requests read"
+                            );
+                        }
+                        requests
                     }
                 }
             },
