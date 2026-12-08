@@ -41,9 +41,12 @@ status-triggered automations by up to a second. The backstop's `git status`
 of every row a minute finds edits deep in working trees, which only the
 display shows; without a board it could pause (its cost is in the git
 children, larger on big checkouts), but the engine would need to know that
-no board is attached. The action-run watcher could follow only runs without
-`done.json` plus those whose output the pane tails: finished runs do not
-change. None of these were changed.
+no board is attached. Neither of these was changed.
+
+The action-run watcher now follows only runs whose record still says running
+or ambiguous: every write to a run's directory happens before its record
+says it ended, and a pruned run shows on the runs directory. Not measured
+separately; in the sample above its polling was the 24%.
 
 ### Cursor trailing a held j or k in a long list (2026-11-26)
 

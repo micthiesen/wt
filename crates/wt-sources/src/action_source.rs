@@ -438,9 +438,11 @@ const ROOT_BY_EVENTS: bool = !cfg!(target_os = "macos");
 const UNRECORDED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The directories the watcher covers: the directory of each run the pane
-/// holds, of each run that has no record yet and, with `ROOT_BY_EVENTS`, the
-/// runs directory. A recursive watch says the same at a price that grows
-/// with history: polled, it stats every file of every saved run each second.
+/// holds that can still change, of each run that has no record yet and, with
+/// `ROOT_BY_EVENTS`, the runs directory. A recursive watch says the same at
+/// a price that grows with history: polled, it stats every file of every
+/// saved run each second. An ended run is not followed for the same reason:
+/// nothing writes to it again, and its leaving shows on the runs directory.
 fn watched_dirs(
     root: &Path,
     history: Option<&ActionHistory>,
@@ -452,7 +454,9 @@ fn watched_dirs(
         .chain(
             history
                 .into_iter()
-                .flat_map(|history| history.runs.iter().map(|run| run.run_dir.clone())),
+                .flat_map(|history| history.runs.iter())
+                .filter(|run| can_change(run))
+                .map(|run| run.run_dir.clone()),
         )
         .chain(unrecorded.iter().cloned())
         .collect()
@@ -881,15 +885,19 @@ fn push_tail_line(lines: &mut VecDeque<String>, label: &str, line: String) {
     }
 }
 
+/// A run whose record or output may still be written: every write to a
+/// run's directory happens before its record says it ended.
+fn can_change(run: &ActionRun) -> bool {
+    matches!(
+        run.meta.status,
+        ActionRunStatus::Running | ActionRunStatus::Ambiguous
+    )
+}
+
 fn has_active_runs(history: &SourceSnapshot<ActionHistory>) -> bool {
-    history.data().is_some_and(|history| {
-        history.runs.iter().any(|run| {
-            matches!(
-                run.meta.status,
-                ActionRunStatus::Running | ActionRunStatus::Ambiguous
-            )
-        })
-    })
+    history
+        .data()
+        .is_some_and(|history| history.runs.iter().any(can_change))
 }
 
 fn project(
@@ -2160,8 +2168,11 @@ mod tests {
         }
         let mut shown_run = run("shown", "running", 110);
         shown_run.run_dir = shown.clone();
+        // An ended run stays in the pane and is not followed.
+        let mut ended_run = run("ended", "succeeded", 100);
+        ended_run.run_dir = root.join("ended");
         let history = ActionHistory {
-            runs: vec![shown_run],
+            runs: vec![shown_run, ended_run],
         };
         // The runs directory is in the watcher's set only where a watch of
         // it is cheap; the watcher itself is tried with it on every backend.
