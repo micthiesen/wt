@@ -189,6 +189,31 @@ fn ownership_is_proven_by_arguments_log_and_selectors() {
     ));
 }
 
+/// A rollback to a build without the service retires a unit by the
+/// launcher it runs, whatever configuration it selects.
+#[test]
+fn a_rollback_retires_units_by_the_launcher_they_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = unit(ServiceManager::Launchd, dir.path());
+    let runs = |plist: &serde_json::Value, launcher: &str| {
+        job_runs_launcher(&plist_job(plist).unwrap(), &ours, Path::new(launcher))
+    };
+    let mut other_config = plist_json(&ours);
+    other_config["EnvironmentVariables"]["WT_CONFIG"] = "/other/config.toml".into();
+    assert!(runs(&other_config, "/home/a/.local/share/wt/bin/wt"));
+    assert!(!runs(&plist_json(&ours), "/elsewhere/bin/wt"));
+    let mut events = plist_json(&ours);
+    events["ProgramArguments"] =
+        serde_json::json!(["/home/a/.local/share/wt/bin/wt", "events", "serve"]);
+    assert!(!runs(&events, "/home/a/.local/share/wt/bin/wt"));
+    let unit = unit(ServiceManager::Systemd, dir.path());
+    assert!(job_runs_launcher(
+        &systemd_job(&unit.render()).unwrap(),
+        &unit,
+        Path::new("/home/a/.local/share/wt/bin/wt")
+    ));
+}
+
 #[test]
 fn systemd_words_read_back_what_was_quoted() {
     for value in ["/a b/c", "x\"y\\z", "100% $HOME", ""] {

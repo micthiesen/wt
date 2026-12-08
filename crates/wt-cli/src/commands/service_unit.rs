@@ -202,10 +202,27 @@ impl Unit {
     /// service. Reads the plist with `plutil` (through `commands`), the unit
     /// file directly.
     pub async fn ownership(&self, commands: &impl Commands) -> Ownership {
+        match self.job(commands).await {
+            Ok(job) => job_ownership(&job, self),
+            Err(why) => Ownership::Unidentifiable(why),
+        }
+    }
+
+    /// Whether the unit file on disk is this service directory's job and
+    /// runs `launcher`, whatever configuration it selects: a rollback to
+    /// a build without the service retires every such unit, since the
+    /// manager would only restart a command that build does not have.
+    pub async fn runs_launcher(&self, commands: &impl Commands, launcher: &Path) -> bool {
+        self.job(commands)
+            .await
+            .is_ok_and(|job| job_runs_launcher(&job, self, launcher))
+    }
+
+    async fn job(&self, commands: &impl Commands) -> Result<Job, String> {
         match self.kind {
             ServiceManager::Systemd => match std::fs::read_to_string(&self.path) {
-                Ok(text) => systemd_ownership(&text, self),
-                Err(error) => Ownership::Unidentifiable(format!("cannot read it: {error}")),
+                Ok(text) => systemd_job(&text),
+                Err(error) => Err(format!("cannot read it: {error}")),
             },
             _ => {
                 let output = commands
@@ -222,16 +239,14 @@ impl Unit {
                     .await;
                 match output {
                     Ok(output) if output.ok => match serde_json::from_str(&output.stdout) {
-                        Ok(parsed) => plist_ownership(&parsed, self),
-                        Err(error) => {
-                            Ownership::Unidentifiable(format!("unreadable plist: {error}"))
-                        }
+                        Ok(parsed) => plist_job(&parsed),
+                        Err(error) => Err(format!("unreadable plist: {error}")),
                     },
-                    Ok(output) => Ownership::Unidentifiable(format!(
+                    Ok(output) => Err(format!(
                         "plutil could not read it: {}",
                         output.stderr.trim()
                     )),
-                    Err(error) => Ownership::Unidentifiable(format!("{error:#}")),
+                    Err(error) => Err(format!("{error:#}")),
                 }
             }
         }
@@ -487,9 +502,18 @@ pub(crate) enum Ownership {
     Unidentifiable(String),
 }
 
-fn plist_ownership(parsed: &serde_json::Value, expected: &Unit) -> Ownership {
+/// What a unit file runs, read the same from either format. A systemd
+/// unit names no label: its file name is its name.
+struct Job {
+    label: Option<String>,
+    arguments: Vec<String>,
+    environment: BTreeMap<String, String>,
+    log: Option<String>,
+}
+
+fn plist_job(parsed: &serde_json::Value) -> Result<Job, String> {
     let Some(label) = parsed.get("Label").and_then(serde_json::Value::as_str) else {
-        return Ownership::Unidentifiable("it has no Label".into());
+        return Err("it has no Label".into());
     };
     let Some(arguments) = parsed
         .get("ProgramArguments")
@@ -498,32 +522,35 @@ fn plist_ownership(parsed: &serde_json::Value, expected: &Unit) -> Ownership {
             arguments
                 .iter()
                 .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
     else {
-        return Ownership::Unidentifiable("it has no ProgramArguments".into());
+        return Err("it has no ProgramArguments".into());
     };
     let environment = parsed
         .get("EnvironmentVariables")
-        .and_then(serde_json::Value::as_object);
+        .and_then(serde_json::Value::as_object)
+        .map(|environment| {
+            environment
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
     let log = parsed
         .get("StandardOutPath")
-        .and_then(serde_json::Value::as_str);
-    decide(
-        label,
-        &arguments,
-        |name| {
-            environment
-                .and_then(|environment| environment.get(name))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        },
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok(Job {
+        label: Some(label.to_owned()),
+        arguments,
+        environment,
         log,
-        expected,
-    )
+    })
 }
 
-fn systemd_ownership(text: &str, expected: &Unit) -> Ownership {
+fn systemd_job(text: &str) -> Result<Job, String> {
     let mut exec = None;
     let mut environment = BTreeMap::new();
     let mut log = None;
@@ -540,17 +567,50 @@ fn systemd_ownership(text: &str, expected: &Unit) -> Ownership {
             log = Some(value.replace("%%", "%"));
         }
     }
-    let Some(exec) = exec else {
-        return Ownership::Unidentifiable("it has no ExecStart".into());
+    let Some(arguments) = exec else {
+        return Err("it has no ExecStart".into());
     };
-    let arguments: Vec<&str> = exec.iter().map(String::as_str).collect();
+    Ok(Job {
+        label: None,
+        arguments,
+        environment,
+        log,
+    })
+}
+
+fn job_runs_launcher(job: &Job, expected: &Unit, launcher: &Path) -> bool {
+    let same = |path: &str| canonical(path) == canonical(&launcher.to_string_lossy());
+    job.label
+        .as_deref()
+        .is_none_or(|label| label == expected.name)
+        && job.arguments.len() == 5
+        && same(&job.arguments[0])
+        && job.arguments[1..] == expected.arguments()
+        && job.log.as_deref() == Some(expected.log.to_string_lossy().as_ref())
+}
+
+fn job_ownership(job: &Job, expected: &Unit) -> Ownership {
     decide(
-        &expected.name,
-        &arguments,
-        |name| environment.get(name).cloned(),
-        log.as_deref(),
+        job.label.as_deref().unwrap_or(&expected.name),
+        &job.arguments.iter().map(String::as_str).collect::<Vec<_>>(),
+        |name| job.environment.get(name).cloned(),
+        job.log.as_deref(),
         expected,
     )
+}
+
+#[cfg(test)]
+fn plist_ownership(parsed: &serde_json::Value, expected: &Unit) -> Ownership {
+    plist_job(parsed).map_or_else(Ownership::Unidentifiable, |job| {
+        job_ownership(&job, expected)
+    })
+}
+
+#[cfg(test)]
+fn systemd_ownership(text: &str, expected: &Unit) -> Ownership {
+    systemd_job(text).map_or_else(Ownership::Unidentifiable, |job| {
+        job_ownership(&job, expected)
+    })
 }
 
 /// The proof, read the same from either file: the job runs a wt launcher

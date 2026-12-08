@@ -2287,6 +2287,89 @@ pub(crate) async fn reconcile(options: &LoadOptions, token: &CancellationToken) 
     Ok(0)
 }
 
+/// After `wt rollback` activated `build`, which has no wt service: unload
+/// and remove every login unit that runs this install's launcher (its
+/// manager would only restart a command that build lacks), then stop every
+/// service still running from this install. Boards started from now on run
+/// their own engine again. Says what it did; a failure is reported and the
+/// rest still runs.
+pub(crate) async fn retire_for_rollback(
+    options: &LoadOptions,
+    install: &wt_update::InstallPaths,
+    build: &str,
+) {
+    let launcher = install.launcher();
+    let root = install
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| install.root().to_owned())
+        .to_string_lossy()
+        .into_owned();
+    let Ok(entries) = std::fs::read_dir(services_root(&options.home)) else {
+        return;
+    };
+    let config_home = options
+        .env
+        .get("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let processes = Processes::new();
+    for entry in entries.flatten() {
+        let paths = ServicePaths::from_dir(entry.path());
+        let Some(digest) = paths.dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Some(unit) = Unit::new(
+            &options.home,
+            config_home.as_deref(),
+            digest,
+            launcher.clone(),
+            PathBuf::new(),
+            BTreeMap::new(),
+            paths.log.clone(),
+        )
+        .filter(Unit::installed)
+            && unit.runs_launcher(&processes, &launcher).await
+        {
+            let removed = async {
+                let _lock = lock_units(options).await?;
+                unit.unload(&processes).await?;
+                std::fs::remove_file(&unit.path)
+                    .with_context(|| format!("remove {}", unit.path.display()))?;
+                unit.forget(&processes).await
+            };
+            match removed.await {
+                Ok(()) => println!(
+                    "removed the wt service unit {}: build {build} has no wt service",
+                    unit.path.display()
+                ),
+                Err(error) => eprintln!(
+                    "could not remove the wt service unit {}: {error:#}",
+                    unit.path.display()
+                ),
+            }
+        }
+        let Ok(ControlReply::Status(status)) =
+            terminal_client::control(&paths.socket, Control::Status).await
+        else {
+            continue;
+        };
+        if status.install_root.as_deref() != Some(root.as_str()) {
+            continue;
+        }
+        match stop_with(&paths, Control::Shutdown).await {
+            Ok(()) => println!(
+                "stopped the wt service (pid {}): build {build} has no wt service; quit its boards and start wt again",
+                status.pid
+            ),
+            Err(error) => eprintln!(
+                "could not stop the wt service (pid {}): {error:#}",
+                status.pid
+            ),
+        }
+    }
+}
+
 /// The running service's own account of itself, when it answers.
 pub(crate) async fn running_status(
     options: &LoadOptions,
