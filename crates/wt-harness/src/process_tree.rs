@@ -5,13 +5,15 @@
 //! The default is that something runs. The agent has to be found in its
 //! pane, by the pid its own status reports or else by its program, and a pane
 //! is free of commands only when every process under the agent is on an
-//! explicit allowlist: `caffeinate`, the harness's own helper programs, and
-//! the MCP servers its configuration starts (matched on the whole configured
-//! command line, so a subtree is allowed only when its root is that server).
+//! explicit allowlist: `caffeinate`, the harness's own helper programs,
+//! Git's file watcher, and the MCP servers its configuration starts (matched
+//! on the whole configured command line, so a subtree is allowed only when
+//! its root is that server).
 //! Programs are compared by name (`argv[0]`, or the script a `node`, `bun`,
 //! `deno` or `python` launcher runs), never by a word found anywhere in the
 //! arguments. Shells and sandbox wrappers are commands like any other, and a
-//! command a shell replaced itself with is seen as itself.
+//! command a shell replaced itself with is seen as itself. The one exception
+//! is the shell Git's file watcher runs in ([`is_git_file_watcher`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -165,6 +167,28 @@ fn is_shell_or_wrapper(row: &ProcessRow) -> bool {
     )
 }
 
+/// Git's file watcher (`git … fsmonitor--daemon run`) or the shell it runs
+/// under. Claude Code keeps one under the agent for as long as the session
+/// lives, inside `sh -c '<stop it when stdin closes>' sh git … fsmonitor--daemon
+/// run`, so the shell's command line ends the same way. It watches files
+/// and does no work, and without this every such session reads as running a
+/// command for ever. Matched on the subcommand where Git reads it, the last
+/// words, never where it is found anywhere; the shell must also name `git`
+/// in its command line, and what else a shell like that runs is judged on
+/// its own.
+fn is_git_file_watcher(row: &ProcessRow) -> bool {
+    let mut last = row.args.split_whitespace().rev();
+    if last.next() != Some("run") || last.next() != Some("fsmonitor--daemon") {
+        return false;
+    }
+    program(&row.args) == "git"
+        || (is_shell_or_wrapper(row)
+            && row
+                .args
+                .split_whitespace()
+                .any(|word| basename(word) == "git"))
+}
+
 /// Whether a process's command line is one of the configured servers.
 fn is_server(row: &ProcessRow, servers: &[Vec<String>]) -> bool {
     let words = row.args.split_whitespace().collect::<Vec<_>>();
@@ -190,13 +214,20 @@ fn is_server(row: &ProcessRow, servers: &[Vec<String>]) -> bool {
     })
 }
 
-/// `wt wait green --timeout 9m`: a process as a person would name it.
+/// `wt wait green --timeout 9m`: a process as a person would name it. A
+/// long command line keeps both ends: what a command does is often its last
+/// words (`git -c … -c … fetch origin`), which a cut at the end loses.
 fn describe(row: &ProcessRow) -> String {
+    const HEAD: usize = 34;
+    const TAIL: usize = 25;
     let mut words = row.args.split_whitespace();
     let first = words.next().map(basename);
     let text = first.into_iter().chain(words).collect::<Vec<_>>().join(" ");
-    if text.chars().count() > 60 {
-        format!("{}…", text.chars().take(59).collect::<String>())
+    let chars = text.chars().collect::<Vec<_>>();
+    if chars.len() > HEAD + 1 + TAIL {
+        let head = chars[..HEAD].iter().collect::<String>();
+        let tail = chars[chars.len() - TAIL..].iter().collect::<String>();
+        format!("{}…{}", head.trim_end(), tail.trim_start())
     } else {
         text
     }
@@ -304,6 +335,7 @@ pub fn pane_work(
             .programs
             .iter()
             .any(|name| *name == program(&row.args))
+            || is_git_file_watcher(row)
         {
             continue;
         }
@@ -503,7 +535,7 @@ mod tests {
                 &Allowlist::builtin(HarnessId::Claude)
             ),
             PaneWork::Running(
-                "node /opt/homebrew/bin/npx -y @modelcontextprotocol/server-…".into()
+                "node /opt/homebrew/bin/npx -y @mod…extprotocol/server-github".into()
             )
         );
         let codex = rows(&[
@@ -545,6 +577,61 @@ mod tests {
             ),
             PaneWork::Idle
         );
+    }
+
+    /// Claude Code 2.1.339 runs Git's file watcher under the agent for the
+    /// whole session (the three processes below, as `ps` showed them): it is
+    /// not a command, and what else such a shell runs still is.
+    #[test]
+    fn gits_file_watcher_under_the_agent_is_not_a_command() {
+        const GIT: &str = "/opt/homebrew/bin/git -c protocol.ext.allow=never -c core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f -c gc.auto=0 --literal-pathspecs -c core.fsmonitor= fsmonitor--daemon run";
+        let shell = format!(
+            "/bin/sh -c exec 3<&0; \"$@\" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh {GIT}"
+        );
+        let mut listing = idle_claude();
+        listing.extend(rows(&[(20, 11, &shell), (21, 20, GIT), (22, 20, &shell)]));
+        assert_eq!(
+            pane_work(&listing, &[10], HarnessId::Claude, Some(11), &github()),
+            PaneWork::Idle
+        );
+        // Something else under that shell is a command.
+        let mut busy = listing.clone();
+        busy.extend(rows(&[(23, 20, "sleep 600")]));
+        assert_eq!(
+            pane_work(&busy, &[10], HarnessId::Claude, Some(11), &github()),
+            PaneWork::Running("sleep 600".into())
+        );
+        // A long Git command is named by its end as well as its start.
+        let mut fetching = idle_claude();
+        let fetch = GIT.replace("fsmonitor--daemon run", "fetch origin main");
+        fetching.extend(rows(&[(20, 11, &fetch)]));
+        assert_eq!(
+            pane_work(&fetching, &[10], HarnessId::Claude, Some(11), &github()),
+            PaneWork::Running(
+                "git -c protocol.ext.allow=never -c…onitor= fetch origin main".into()
+            )
+        );
+        // Another Git command is one, and so is a command that only names
+        // the watcher.
+        for (args, named) in [
+            (
+                "git -c gc.auto=0 fetch origin",
+                "git -c gc.auto=0 fetch origin",
+            ),
+            (
+                "zsh -c git fsmonitor--daemon run; pnpm test",
+                "zsh -c git fsmonitor--daemon run; pnpm test",
+            ),
+            ("watch fsmonitor--daemon run", "watch fsmonitor--daemon run"),
+        ] {
+            let mut other = idle_claude();
+            other.extend(rows(&[(20, 11, args)]));
+            assert_eq!(
+                pane_work(&other, &[10], HarnessId::Claude, Some(11), &github()),
+                PaneWork::Running(named.into()),
+                "{args}"
+            );
+        }
     }
 
     /// Without the pane or the agent in the listing nothing is known, and

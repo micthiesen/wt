@@ -985,8 +985,11 @@ its pane: Claude Code by the pid its registry entry names, Codex and Pi by
 their program (`codex`, `pi`, or the script a `node` launcher runs). When
 the pane or the agent is not found, the session is kept as `state unknown`.
 Under the agent, every process counts as a command unless it is on an
-explicit allowlist, matched on the program and never on a word in its
-arguments: `caffeinate`, Codex's `codex-responses-api-proxy`, and the MCP
+explicit allowlist: `caffeinate` and Codex's `codex-responses-api-proxy`,
+matched on the program and never on a word in its arguments; Git's file
+watcher, which Claude Code keeps running under the agent (`git` whose
+command line ends in `fsmonitor--daemon run`, and the shell it runs in,
+whose command line names `git` and ends the same way); and the MCP
 servers the harness's configuration starts, matched on their whole command
 line (Claude Code's `~/.claude.json` and the checkout's `.mcp.json`,
 Codex's `config.toml` and a trusted project's `.codex/config.toml`; a
