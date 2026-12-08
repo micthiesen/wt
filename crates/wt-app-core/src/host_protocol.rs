@@ -179,9 +179,18 @@ impl HostSnapshot {
 }
 
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    encode_within(value, MAX_FRAME_BYTES)
+}
+
+/// [`encode`] for a stream with its own bound.
+pub fn encode_within<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)?;
-    if bytes.len() >= MAX_FRAME_BYTES {
-        bail!("protocol frame exceeds 8 MiB");
+    if bytes.len() >= limit {
+        bail!(
+            "a protocol frame of {} MiB exceeds the {} MiB limit",
+            bytes.len().div_ceil(1024 * 1024),
+            limit / (1024 * 1024)
+        );
     }
     bytes.push(b'\n');
     Ok(bytes)
@@ -192,16 +201,24 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 pub async fn read<T: serde::de::DeserializeOwned, R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> Result<Option<T>> {
+    read_within(reader, MAX_FRAME_BYTES).await
+}
+
+/// [`read`] for a stream with its own bound.
+pub async fn read_within<T: serde::de::DeserializeOwned, R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Result<Option<T>> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
     let mut bytes = Vec::new();
     let length = reader
-        .take((MAX_FRAME_BYTES + 1) as u64)
+        .take((limit + 1) as u64)
         .read_until(b'\n', &mut bytes)
         .await?;
     if length == 0 {
         return Ok(None);
     }
-    if length > MAX_FRAME_BYTES || bytes.last() != Some(&b'\n') {
+    if length > limit || bytes.last() != Some(&b'\n') {
         bail!("truncated or oversized protocol frame");
     }
     Ok(Some(serde_json::from_slice(&bytes)?))

@@ -163,6 +163,9 @@ async fn every_control_frame_round_trips() {
             reason: "wt was updated".into(),
         }),
         ControlFrame::Request(Control::Shutdown),
+        ControlFrame::Request(Control::Replace {
+            reason: "wt service restart".into(),
+        }),
         ControlFrame::Request(Control::Status),
     ];
     for frame in frames {
@@ -232,6 +235,108 @@ fn control_frames_from_other_builds_read() {
     assert_eq!((status.build.as_str(), status.pid), ("next", 9));
     assert_eq!((status.manager, status.stopping), (None, None));
     assert_eq!(status.install_root, None);
+}
+
+/// What two builds exchange before either knows the other's build: a
+/// board's hello and the service's hello or refusal, and every control
+/// frame. A newer build must still write these as written here, and this
+/// build must read them, or a board could not learn that another build
+/// serves (and relaunch or restart it) and a control client could not
+/// reach a service of another build.
+#[test]
+fn frames_exchanged_before_the_build_is_known_are_frozen() {
+    fn frozen<T: Serialize + serde::de::DeserializeOwned>(value: &T, json: &str) {
+        assert_eq!(serde_json::to_string(value).unwrap(), json);
+        let read: T = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), json);
+    }
+    frozen(
+        &ClientFrame::Hello(ClientHello {
+            protocol: 1,
+            build: "b".into(),
+            config: "c".into(),
+            starting: true,
+            pid: 1,
+        }),
+        r#"{"hello":{"protocol":1,"build":"b","config":"c","starting":true,"pid":1}}"#,
+    );
+    let service = ServiceHello {
+        protocol: 1,
+        build: "b".into(),
+        pid: 7,
+        config: "c".into(),
+        clock_epoch: 3,
+        keep_running: true,
+        manager: ServiceManager::Launchd,
+        started_at_ms: 5,
+    };
+    let service_json = r#"{"protocol":1,"build":"b","pid":7,"config":"c","clock_epoch":3,"keep_running":true,"manager":"launchd","started_at_ms":5}"#;
+    frozen(
+        &ServerFrame::Hello(service.clone()),
+        &format!(r#"{{"hello":{service_json}}}"#),
+    );
+    frozen(
+        &ServerFrame::Refuse {
+            reason: "r".into(),
+            service: Some(service),
+        },
+        &format!(r#"{{"refuse":{{"reason":"r","service":{service_json}}}}}"#),
+    );
+    frozen(
+        &ServerFrame::Refuse {
+            reason: "r".into(),
+            service: None,
+        },
+        r#"{"refuse":{"reason":"r","service":null}}"#,
+    );
+    frozen(
+        &ServerFrame::Goodbye {
+            reason: GoodbyeReason::Restart,
+        },
+        r#"{"goodbye":{"reason":"restart"}}"#,
+    );
+    frozen(
+        &ControlFrame::Hello(ControlHello {
+            role: ControlRole::Control,
+            control_protocol: 2,
+            build: "b".into(),
+            pid: 1,
+        }),
+        r#"{"hello":{"role":"control","control_protocol":2,"build":"b","pid":1}}"#,
+    );
+    for (request, json) in [
+        (Control::Status, r#"{"request":"status"}"#),
+        (Control::Shutdown, r#"{"request":"shutdown"}"#),
+        (
+            Control::Restart { reason: "r".into() },
+            r#"{"request":{"restart":{"reason":"r"}}}"#,
+        ),
+        (
+            Control::Replace { reason: "r".into() },
+            r#"{"request":{"replace":{"reason":"r"}}}"#,
+        ),
+    ] {
+        frozen(&ControlFrame::Request(request), json);
+    }
+    frozen(
+        &ControlReply::Goodbye {
+            reason: GoodbyeReason::Shutdown,
+        },
+        r#"{"goodbye":{"reason":"shutdown"}}"#,
+    );
+    frozen(
+        &ControlReply::Refuse { reason: "r".into() },
+        r#"{"refuse":{"reason":"r"}}"#,
+    );
+    // A hello this build cannot read (a manager a newer build added) is why
+    // a board falls back to the control status, which reads it as absent.
+    assert!(
+        serde_json::from_str::<ServerFrame>(&format!(
+            r#"{{"hello":{}}}"#,
+            service_json.replace("launchd", "runit")
+        ))
+        .is_err()
+    );
 }
 
 /// Whether boards use the service does not change its fingerprint; what the

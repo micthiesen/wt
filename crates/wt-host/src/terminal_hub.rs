@@ -957,6 +957,45 @@ mod tests {
         drop(logging);
     }
 
+    /// A shutdown drops what has not started (here a second session entry
+    /// queued behind the first) and says so to the terminal that asked, so a
+    /// board of the wt service does not report it as possibly run.
+    #[tokio::test]
+    async fn a_shutdown_answers_what_it_drops_unstarted() {
+        let running = Running::new().await;
+        let mut a = running.attach();
+        a.actions
+            .requests
+            .send(request(1, 1, enter_main()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handoff_step(&mut a.actions, 1).await,
+            wt_tui::HandoffStep::Run(_)
+        ));
+        a.actions
+            .requests
+            .send(request(2, 1, enter_main()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let Running {
+            scope,
+            controller,
+            fixture,
+        } = running;
+        scope.cancel();
+        let shutdown = tokio::spawn(controller.shutdown());
+        let dropped = answer(&mut a.actions, 2).await;
+        assert!(!dropped.failed, "{dropped:?}");
+        assert_eq!(dropped.outcome, Some(wt_tui::ReplyOutcome::NoChange));
+        assert_eq!(dropped.message, "Not started: wt is shutting down");
+        drop(a);
+        shutdown.await.unwrap().unwrap();
+        let _ = scope.shutdown(Duration::from_secs(5)).await;
+        fixture.close().await.unwrap();
+    }
+
     /// The controller outlives its last terminal and serves the next.
     #[tokio::test]
     async fn a_terminal_attaches_after_the_last_one_left() {

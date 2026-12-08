@@ -85,6 +85,15 @@ impl Stamp {
         clock().epoch
     }
 
+    /// The earliest moment on the process clock `epoch`: every ordered
+    /// stamp on that clock is at or after it.
+    pub const fn clock_start(epoch: u64) -> Self {
+        Self {
+            epoch,
+            offset_ms: i64::MIN,
+        }
+    }
+
     /// Test fixtures only: a moment on another process's clock.
     #[cfg(any(test, feature = "testing"))]
     pub const fn on_clock_for_test(epoch: u64, offset_ms: i64) -> Self {

@@ -359,9 +359,12 @@ fn parse(output: &[u8]) -> Option<Vec<(OsString, OsString)>> {
 }
 
 /// Whether a variable describes a terminal, another program's session or
-/// one wt process: true of the login shell that printed it, never of the
-/// service.
-fn excluded(name: &str) -> bool {
+/// one wt process: true of the login shell that printed it, and of the
+/// board that spawns a service, never of the service. The engine reads none
+/// of them for itself: `WT_AGENT` names the session a CLI runs in, and
+/// the launcher's variables describe the build it started (a service that
+/// runs through the launcher gets its own).
+pub(crate) fn excluded(name: &str) -> bool {
     const NAMES: &[&str] = &[
         "PWD",
         "OLDPWD",

@@ -718,6 +718,40 @@ def main():
         assert one_service() == hosting, "events restart did not restart the service in place"
         wait(lambda: deliver(base, ping, secret) == 200, 15, "the listener came back after the restart")
         assert "no legacy GitHub events launch agent" in wt("events", "install").stdout
+        # 14b. A stop sent while the service restarts in place is not lost:
+        # the lock crosses the exec, so the stop waits for the successor
+        # and stops it, and no service is left running.
+        restarting_pid = one_service()
+        hosting_started = status()["started_at_ms"]
+        restarter = subprocess.Popen([binary, "events", "restart"], env=env, cwd=main_clone,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        helpers.append(restarter)
+        seen = wait(lambda: (lambda s: ("stopping" if s.get("stopping") else "restarting" if s.get("restarting")
+                                        else "starting" if s.get("starting")
+                                        else "restarted" if s.get("started_at_ms") != hosting_started
+                                        else None))(status())
+                    or (restarter.poll() is not None and "restarted"),
+                    15, "the restart began")
+        # Which phase the stop met; anything but "restarted" is the gap.
+        result["stop_after_restart_met"] = seen
+        stopped = wt("service", "stop", timeout=120, check=False)
+        restarter.communicate(timeout=120)
+        assert stopped.returncode == 0, stopped
+        wait(lambda: restarting_pid not in service_pids(), 15, "the stop after a restart ended the service")
+        time.sleep(1)
+        assert service_pids() == [] and status()["running"] is False, (service_pids(), status())
+        # 14c. Starts racing each other all succeed, with one service: the
+        # later ones wait for the one that is starting instead of calling it
+        # hung.
+        racers = [subprocess.Popen([binary, "service", "start"], env=env, cwd=main_clone,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  for _ in range(4)]
+        helpers.extend(racers)
+        outcomes = [(racer.wait(timeout=120), racer.stdout.read()) for racer in racers]
+        assert all(code == 0 for code, _ in outcomes), outcomes
+        # A racer's own spawn that lost the lock leaves within half a second.
+        wait(lambda: len(service_pids()) == 1, 10, "the racers' extra services left")
+        result["racing_starts"] = [text.strip().splitlines()[-1:] for _, text in outcomes]
         wt("service", "stop")
         # 15. A login unit (macOS: a launchd agent, here a fake launchctl
         # that supervises the job as launchd would). Install replaces a
@@ -933,6 +967,7 @@ def main():
                      "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
                      "state dir self-check", "hung lock holder", "in-process board holds the lock",
                      "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service",
+                     "stop during a restart is not lost", "racing service starts",
                      "late wake says so", "missed wake-ups notice once", "keep_awake one assertion across restart",
                      *(["launchd install", "manager start/stop/restart", "manager crash restart",
                         "board asks the manager", "login-shell environment", "hanging shell falls back",

@@ -21,6 +21,12 @@ pub(crate) struct CreationMove {
 
 impl Model {
     pub fn apply(&mut self, snapshot: SourceSnapshot<Board>) {
+        let clock = self.controller_clock.epoch();
+        if let Some(previous) = self.applied_clock.replace(clock)
+            && previous != clock
+        {
+            self.pending.rebase_accepted(previous, clock);
+        }
         self.source_state = snapshot.state().clone();
         self.local_domains = snapshot.domains().clone();
         if let Some(board) = snapshot.data() {
@@ -578,6 +584,41 @@ mod tests {
         assert_eq!(
             model.observed(&Target::row(None, "one"), Domain::Metadata),
             Some(whole)
+        );
+    }
+
+    /// A write the replaced wt service accepted settles on the new service's
+    /// first read of its rows instead of waiting out its cap.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_accepted_before_the_service_restarted_settles_on_the_new_clock() {
+        let mut model = Model::default();
+        let first =
+            SourceSnapshot::test_live(Some(Board::default()), SourceState::Ready, Domain::Metadata);
+        model.apply(first.clone());
+        let now = tokio::time::Instant::now();
+        model.pending.begin(
+            1,
+            crate::UiMutation {
+                target: Target::board(None),
+                kind: crate::MutationKind::Unprojected {
+                    label: "writing",
+                    domains: &[Domain::Git],
+                },
+            },
+            now,
+        );
+        model.pending.accept(1, Stamp::now(), now);
+        let next = Stamp::process_epoch() ^ 2;
+        let read = KeyedStamps::new(Stamp::on_clock_for_test(next, 5), Default::default());
+        let fresh = first.clone().test_keyed(Domain::Git, read);
+        // Still on the old clock, the new one's read orders against nothing.
+        model.apply(fresh.clone());
+        assert_eq!(model.pending.len(), 1);
+        model.controller_clock.set(next);
+        model.apply(fresh);
+        assert!(
+            model.pending.is_empty(),
+            "the new service's read settled it"
         );
     }
 }

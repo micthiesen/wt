@@ -687,7 +687,7 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
         clippy::disallowed_methods,
         reason = "a test endpoint's lifecycle signal, not board data"
     )]
-    let (stopping, _) = watch::channel(None);
+    let ((stopping, _), (heard, _)) = (watch::channel(None), watch::channel(None));
     let mut endpoint = Endpoint {
         requests,
         background,
@@ -695,7 +695,10 @@ async fn a_full_queue_refuses_user_requests_and_drops_background_reads() {
         events,
         view: ViewState::default(),
         tokens: Arc::default(),
-        stopping: stopping.subscribe(),
+        stop: StopView {
+            stopping: stopping.subscribe(),
+            heard: heard.subscribe(),
+        },
     };
     let (local, mut refused) = mpsc::unbounded_channel();
     let frame = |id, channel| ClientFrame::Request {
@@ -771,8 +774,11 @@ async fn a_failed_write_does_not_end_the_reading() {
         clippy::disallowed_methods,
         reason = "test frames and lifecycle signal, not board data"
     )]
-    let ((_frames_in, frames), (_stopping_in, stopping)) =
-        (watch::channel(None), watch::channel(None));
+    let ((_frames_in, frames), (_stopping_in, stopping), (_heard_in, heard)) = (
+        watch::channel(None),
+        watch::channel(None),
+        watch::channel(None),
+    );
     local_in
         .send(UiReply {
             operation_id: Some(1),
@@ -790,12 +796,228 @@ async fn a_failed_write_does_not_end_the_reading() {
             CancellationToken::new(),
             done.clone(),
             Arc::default(),
-            stopping,
+            StopView { stopping, heard },
         ),
     )
     .await
     .expect("a failed write ends the writer");
     assert!(!done.is_cancelled(), "a failed write ended the reading");
+}
+
+/// Replies the drain queued but the writer has not written yet go out
+/// before the goodbye, so the board hears how its work ended.
+#[tokio::test]
+async fn queued_replies_are_written_before_the_goodbye() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (_read_half, writer) = ours.into_split();
+    let (replies_in, replies) = mpsc::channel(4);
+    let (local_in, local) = mpsc::unbounded_channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test frames and lifecycle signal, not board data"
+    )]
+    let ((_frames_in, frames), (_stopping_in, stopping), (_heard_in, heard)) = (
+        watch::channel(None),
+        watch::channel(Some(GoodbyeReason::Restart)),
+        watch::channel(None),
+    );
+    replies_in
+        .send(UiReply {
+            operation_id: Some(1),
+            ..UiReply::no_change("done")
+        })
+        .await
+        .unwrap();
+    local_in
+        .send(UiReply {
+            operation_id: Some(2),
+            ..UiReply::failure("the wt service is restarting")
+        })
+        .unwrap();
+    let goodbye = CancellationToken::new();
+    goodbye.cancel();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        write_loop(
+            writer,
+            replies,
+            local,
+            BoardFrames(frames),
+            goodbye,
+            CancellationToken::new(),
+            Arc::default(),
+            StopView { stopping, heard },
+        ),
+    )
+    .await
+    .expect("the writer ends after its goodbye");
+    let mut reader = BufReader::new(theirs);
+    let mut heard_ids = Vec::new();
+    loop {
+        match read::<ServerFrame, _>(&mut reader).await.unwrap() {
+            Some(ServerFrame::Reply(reply)) => heard_ids.push(reply.operation_id),
+            Some(ServerFrame::Goodbye { reason }) => {
+                assert_eq!(reason, GoodbyeReason::Restart);
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    heard_ids.sort();
+    assert_eq!(heard_ids, [Some(1), Some(2)]);
+}
+
+/// `Control::Replace` (`wt service restart` from a shell) stops the
+/// process while boards hear a restart; a real stop still wins.
+#[tokio::test]
+async fn a_replaced_service_stops_while_boards_hear_a_restart() {
+    let service = Service::start().await;
+    let client = TaskScope::new();
+    let mut a = board_client(&client, &service.socket).await;
+    let replace = || Control::Replace {
+        reason: "a test".into(),
+    };
+    assert_eq!(
+        crate::terminal_client::control(&service.socket, replace())
+            .await
+            .unwrap(),
+        ControlReply::Goodbye {
+            reason: GoodbyeReason::Shutdown
+        }
+    );
+    let asked = tokio::time::timeout(Duration::from_secs(5), service.server.stop_requested())
+        .await
+        .unwrap();
+    assert_eq!(asked, GoodbyeReason::Shutdown);
+    service.server.begin_drain(asked);
+    assert_eq!(service.server.stopping(), Some(GoodbyeReason::Shutdown));
+    a.actions
+        .requests
+        .send(request(1, 1, fold("late")))
+        .await
+        .unwrap();
+    let refused = answer(&mut a.actions, 1).await;
+    assert_eq!(
+        refused.message, "the wt service is restarting",
+        "{refused:?}"
+    );
+    let lost = a.lost.clone();
+    service.finish().await;
+    lost.cancelled().await;
+    let handle = a.board.clone();
+    eventually("the restart notice", || {
+        failed_with(&handle, "the wt service is restarting")
+    })
+    .await;
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+
+    assert_eq!(
+        heard(Some(GoodbyeReason::Shutdown), Some(GoodbyeReason::Restart)),
+        Some(GoodbyeReason::Restart)
+    );
+    let mut told = Some(GoodbyeReason::Restart);
+    assert!(upgrade(&mut told, GoodbyeReason::Shutdown));
+    assert_eq!(
+        heard(Some(GoodbyeReason::Shutdown), told),
+        Some(GoodbyeReason::Shutdown)
+    );
+    assert_eq!(
+        heard(Some(GoodbyeReason::Restart), Some(GoodbyeReason::Restart)),
+        Some(GoodbyeReason::Restart)
+    );
+}
+
+/// A board too large for a frame reaches boards as a failure that names the
+/// cause; they keep their last board under it until one that fits arrives.
+#[tokio::test]
+async fn a_board_too_large_to_send_fails_on_the_boards() {
+    let snapshot =
+        SourceSnapshot::test_live(Some(Board::default()), SourceState::Ready, Domain::Metadata);
+    let small = board_bytes(&snapshot, 1 << 20).expect("a frame");
+    assert!(matches!(
+        serde_json::from_slice::<ServerFrame>(&small).unwrap(),
+        ServerFrame::Board(_)
+    ));
+    let failed = board_bytes(&snapshot, 16).expect("a frame");
+    let ServerFrame::BoardFailed { reason } = serde_json::from_slice(&failed).unwrap() else {
+        panic!("{}", String::from_utf8_lossy(&failed));
+    };
+    assert!(reason.contains("exceeds"), "{reason}");
+
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = TaskScope::new();
+    let (connected, mut service) = tokio::join!(
+        board_client(&client, &socket),
+        FakeService::accept(&listener, Stamp::process_epoch())
+    );
+    service
+        .send(&ServerFrame::Board(BoardFrame::of(&snapshot)))
+        .await;
+    let handle = connected.board.clone();
+    eventually("the first board", || handle.snapshot().data().is_some()).await;
+    service
+        .send(&ServerFrame::BoardFailed {
+            reason: "the wt service cannot send its board: too big".into(),
+        })
+        .await;
+    eventually("the failure", || {
+        failed_with(&handle, "the wt service cannot send its board: too big")
+    })
+    .await;
+    assert!(handle.snapshot().data().is_some(), "the last board stays");
+    client.cancel();
+    let _ = client.shutdown(Duration::from_secs(5)).await;
+}
+
+/// A board that cannot read a newer build's hello learns that build from
+/// the control status every build reads, and decides about it as about a
+/// refusal; it does not take the service for busy forever.
+#[tokio::test]
+async fn an_unreadable_hello_falls_back_to_the_control_status() {
+    let dir = private_tempdir();
+    let socket = dir.path().join("t.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let serving = tokio::spawn(async move {
+        // The board: a hello with a manager this build does not know.
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read_half, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let _ = read::<serde_json::Value, _>(&mut reader).await;
+        writer
+            .write_all(
+                br#"{"hello":{"protocol":2,"build":"newer","pid":7,"config":"c","clock_epoch":1,"keep_running":true,"manager":"runit","started_at_ms":5,"later":1}}
+"#,
+            )
+            .await
+            .unwrap();
+        // Its control status, as a newer build writes it.
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read_half, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let _ = read::<serde_json::Value, _>(&mut reader).await;
+        let _ = read::<serde_json::Value, _>(&mut reader).await;
+        writer
+            .write_all(
+                br#"{"status":{"control_protocol":3,"build":"newer","version":"v9","pid":7,"started_at_ms":5,"config":"c","manager":"runit","later":true}}
+"#,
+            )
+            .await
+            .unwrap();
+    });
+    let refused = crate::terminal_client::Link::open(&socket, hello())
+        .await
+        .err()
+        .expect("an unreadable hello is not a connection");
+    let crate::terminal_client::ConnectError::Refused(reason, Some(service)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(reason.contains("newer"), "{reason}");
+    assert_eq!(service.build, "newer");
+    assert_eq!(service.manager, ServiceManager::None);
+    serving.await.unwrap();
 }
 
 /// A board that quits sends what it queued just before: a write pressed

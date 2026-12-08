@@ -244,13 +244,25 @@ pub fn start(
                     // Pending menus, session entry and background reads can
                     // stop before they start. Drop them so shutdown drains
                     // only accepted work.
+                    let mut dropped = Vec::new();
                     pending.retain(|(lane, queued)| {
                         let drained = !queued.stops_unstarted();
                         if !drained {
                             log_unstarted(lane, queued, "cancelled");
+                            dropped.push((queued.terminal.clone(), queued.request.id, queued.request.generation, queued.background));
                         }
                         drained
                     });
+                    // Each is answered as never run: a terminal still
+                    // listening (a board of the wt service) settles it
+                    // instead of reporting an outcome it cannot know.
+                    for (terminal, id, generation, background) in dropped {
+                        if id == 0 {
+                            continue;
+                        }
+                        let reply = UiReply::no_change(if background { "" } else { NOT_STARTED_AT_SHUTDOWN });
+                        let _ = terminal.deliver(UiReply { operation_id: Some(id), ui_generation: Some(generation), ..reply }).await;
+                    }
                 },
                 finished = running.join_next_with_id(), if !running.is_empty() => match finished {
                     Some(Ok((id, (lane, reply, cancelled, handoff_started)))) => {
@@ -599,6 +611,8 @@ struct RequestTimes {
 
 /// A background read slower than this is logged like a user's request.
 const SLOW_BACKGROUND: Duration = Duration::from_secs(1);
+/// What a request dropped unstarted by a shutdown is answered.
+const NOT_STARTED_AT_SHUTDOWN: &str = "Not started: wt is shutting down";
 
 /// One record per request: how long it waited for its lane and how long it
 /// ran. Carries names and identifiers only, never a request's content; a

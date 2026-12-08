@@ -311,6 +311,24 @@ impl<T, M: Mutation<T>> Pending<T, M> {
         true
     }
 
+    /// The process whose clock `from` stamped the accepts of local writes
+    /// was replaced by one on clock `to` (the wt service restarted), and
+    /// that clock's reads cannot order against the old stamps. Every read
+    /// the new process makes starts after the old one stopped, and so after
+    /// every write it accepted: those writes are moved to the start of the
+    /// new clock, where its next read of their rows settles them. Deadlines
+    /// stay; writes another host stamped are left alone.
+    pub fn rebase_accepted(&mut self, from: u64, to: u64) {
+        for entry in &mut self.entries {
+            if let Phase::Accepted { at, .. } = &mut entry.phase
+                && at.is_ordered()
+                && at.epoch() == from
+            {
+                *at = Stamp::clock_start(to);
+            }
+        }
+    }
+
     /// The outcome is unknown. Keep showing it, marked, until the deadline.
     pub fn uncertain(&mut self, op: u64, now: Instant) -> bool {
         let deadline = now + self.limits.unconfirmed;
@@ -733,6 +751,37 @@ mod tests {
                 .len(),
             1,
             "the cap still bounds it"
+        );
+    }
+
+    /// A write the replaced service accepted settles on the new service's
+    /// first read that shows it, and only on a read on that service's clock;
+    /// restored data (unordered) and other hosts' writes still never do.
+    #[tokio::test(start_paused = true)]
+    async fn a_restarted_controller_settles_writes_its_predecessor_accepted() {
+        let mut pending = Pending::default();
+        let shown = [("pr", true), ("remote", true)].into_iter().collect();
+        let (old, new) = (Stamp::process_epoch(), Stamp::process_epoch() ^ 2);
+        pending.begin(1, Set("pr", true), Instant::now());
+        pending.accept(1, Stamp::now(), Instant::now());
+        pending.begin(2, Set("remote", true), Instant::now());
+        pending.accept(2, Stamp::on_clock_for_test(old ^ 4, 5), Instant::now());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let fresh = Stamp::on_clock_for_test(new, 0);
+        pending.settle(&shown, |_, _| Some(fresh), Instant::now());
+        assert_eq!(pending.len(), 2, "no order across clocks before the rebase");
+        pending.rebase_accepted(old, new);
+        pending.settle(&shown, |_, _| Some(Stamp::unordered()), Instant::now());
+        assert_eq!(pending.len(), 2, "restored data still settles nothing");
+        pending.settle(&shown, |_, _| Some(fresh), Instant::now());
+        assert_eq!(
+            pending.len(),
+            1,
+            "the new clock's read settled the local write"
+        );
+        assert!(
+            pending.mutation(2).is_some(),
+            "another host's write is not moved"
         );
     }
 

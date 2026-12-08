@@ -17,8 +17,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use wt_app_core::terminal_protocol::{
     BoardFrame, ClientFrame, ClientHello, Control, ControlFrame, ControlReply, ControlStatus,
-    GoodbyeReason, ServerFrame, ServiceHello, ServiceManager, TERMINAL_PROTOCOL, encode,
-    is_control_hello, is_final, read,
+    GoodbyeReason, MAX_FRAME_BYTES, ServerFrame, ServiceHello, ServiceManager, TERMINAL_PROTOCOL,
+    encode, is_control_hello, is_final, read,
 };
 use wt_runtime::{SourceHandle, TaskScope};
 use wt_tui::{Board, UiAction, UiEvent, UiReply, UiRequest, ViewState};
@@ -61,16 +61,30 @@ pub fn board_frames(scope: &TaskScope, board: SourceHandle<Board>) -> BoardFrame
                 () = cancel.cancelled() => break,
                 changed = updates.changed() => if changed.is_err() { break },
             }
-            let frame = BoardFrame::of(&updates.borrow_and_update());
-            match encode(&ServerFrame::Board(frame)) {
-                Ok(bytes) => {
-                    frames.send_replace(Some(Arc::new(bytes)));
-                }
-                Err(error) => tracing::error!(%error, "board frame not sent to terminals"),
+            let bytes = board_bytes(&updates.borrow_and_update(), MAX_FRAME_BYTES);
+            if let Some(bytes) = bytes {
+                frames.send_replace(Some(Arc::new(bytes)));
             }
         }
     });
     BoardFrames(latest)
+}
+
+/// The frame boards get for `snapshot`: the board, or, when it does not
+/// fit in `limit`, a failure that says so. Boards would otherwise keep
+/// showing the last board as current while nothing reaches them.
+fn board_bytes(snapshot: &wt_runtime::SourceSnapshot<Board>, limit: usize) -> Option<Vec<u8>> {
+    let frame = ServerFrame::Board(BoardFrame::of(snapshot));
+    match wt_app_core::host_protocol::encode_within(&frame, limit) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            tracing::error!(%error, "board frame not sent to terminals");
+            encode(&ServerFrame::BoardFailed {
+                reason: format!("the wt service cannot send its board: {error:#}"),
+            })
+            .ok()
+        }
+    }
 }
 
 /// What a service says about itself in every hello.
@@ -106,6 +120,9 @@ struct Inner {
     stopping: watch::Sender<Option<GoodbyeReason>>,
     /// The first stop a control connection asked for.
     requested: watch::Sender<Option<GoodbyeReason>>,
+    /// What boards are told: the stop itself, except that a service being
+    /// replaced (`Control::Replace`) exits while boards hear a restart.
+    heard: watch::Sender<Option<GoodbyeReason>>,
     /// Boards attached now.
     boards: watch::Sender<usize>,
 }
@@ -121,7 +138,8 @@ impl TerminalServer {
             clippy::disallowed_methods,
             reason = "lifecycle signals of the service process, not board data"
         )]
-        let (stopping, requested, boards) = (
+        let (stopping, requested, heard, boards) = (
+            watch::channel(None).0,
             watch::channel(None).0,
             watch::channel(None).0,
             watch::channel(0).0,
@@ -145,6 +163,7 @@ impl TerminalServer {
                 environment: identity.environment,
                 stopping,
                 requested,
+                heard,
                 boards,
             }),
         }
@@ -182,8 +201,22 @@ impl TerminalServer {
     /// stopped.
     pub fn begin_stop(&self, reason: GoodbyeReason) {
         self.inner
+            .heard
+            .send_if_modified(|heard| upgrade(heard, reason));
+        self.begin_drain(reason);
+    }
+
+    /// Begin draining for the stop a control connection asked for
+    /// ([`Self::stop_requested`]); boards hear what that request said.
+    pub fn begin_drain(&self, reason: GoodbyeReason) {
+        self.inner
             .stopping
             .send_if_modified(|stopping| upgrade(stopping, reason));
+    }
+
+    /// What boards are told while the service drains and in its goodbye.
+    fn heard(&self) -> Option<GoodbyeReason> {
+        heard(*self.inner.stopping.borrow(), *self.inner.heard.borrow())
     }
 
     /// What the service will do once it has drained, if it is stopping.
@@ -191,12 +224,17 @@ impl TerminalServer {
         *self.inner.stopping.borrow()
     }
 
-    fn request_stop(&self, reason: GoodbyeReason) {
+    /// A control connection asks the process to end with `reason` and
+    /// boards to hear `told`.
+    fn request_stop(&self, reason: GoodbyeReason, told: GoodbyeReason) {
+        self.inner
+            .heard
+            .send_if_modified(|heard| upgrade(heard, told));
         self.inner
             .requested
             .send_if_modified(|requested| upgrade(requested, reason));
         if self.stopping().is_some() {
-            self.begin_stop(reason);
+            self.begin_drain(reason);
         }
     }
 
@@ -249,7 +287,12 @@ impl TerminalServer {
             }
         }
         drop(listener);
-        self.begin_stop(GoodbyeReason::Shutdown);
+        // A goodbye nobody asked for (the caller's own) refuses late
+        // connections as a stop; one already stopping keeps its reason, which
+        // the caller reads once the connections have closed.
+        if self.stopping().is_none() {
+            self.begin_stop(GoodbyeReason::Shutdown);
+        }
         let closed = tokio::time::timeout(GOODBYE_TIMEOUT, async {
             while connections.join_next().await.is_some() {}
         })
@@ -291,8 +334,7 @@ impl TerminalServer {
                 return;
             }
         };
-        let stopping = *self.inner.stopping.borrow();
-        if let Some(reason) = stopping {
+        if let Some(reason) = self.heard() {
             let _ = refuse(&mut writer, reason.refusal().into(), None).await;
             return;
         }
@@ -332,7 +374,7 @@ impl TerminalServer {
             events,
             view: ViewState::default(),
             tokens: Arc::default(),
-            stopping: self.inner.stopping.subscribe(),
+            stop: self.stop_view(),
         };
         let done = CancellationToken::new();
         let (local, local_replies) = mpsc::unbounded_channel();
@@ -344,7 +386,7 @@ impl TerminalServer {
             goodbye,
             done.clone(),
             endpoint.tokens.clone(),
-            self.inner.stopping.subscribe(),
+            self.stop_view(),
         ));
         loop {
             // A frame the board sent before it left is read even when
@@ -410,18 +452,32 @@ impl TerminalServer {
             Control::Status => ControlReply::Status(self.status()),
             Control::Restart { reason } => {
                 tracing::info!(%reason, "wt service restart requested");
-                self.request_stop(GoodbyeReason::Restart);
+                self.request_stop(GoodbyeReason::Restart, GoodbyeReason::Restart);
                 ControlReply::Goodbye {
                     reason: self.outcome(),
                 }
             }
             Control::Shutdown => {
                 tracing::info!("wt service stop requested");
-                self.request_stop(GoodbyeReason::Shutdown);
+                self.request_stop(GoodbyeReason::Shutdown, GoodbyeReason::Shutdown);
                 ControlReply::Goodbye {
                     reason: self.outcome(),
                 }
             }
+            Control::Replace { reason } => {
+                tracing::info!(%reason, "wt service replacement requested");
+                self.request_stop(GoodbyeReason::Shutdown, GoodbyeReason::Restart);
+                ControlReply::Goodbye {
+                    reason: self.outcome(),
+                }
+            }
+        }
+    }
+
+    fn stop_view(&self) -> StopView {
+        StopView {
+            stopping: self.inner.stopping.subscribe(),
+            heard: self.inner.heard.subscribe(),
         }
     }
 
@@ -439,6 +495,17 @@ impl TerminalServer {
 
 /// Set `slot` to `reason` when it is empty, or when it holds a restart
 /// and `reason` is a stop; whether it changed.
+/// What boards hear of a service stopping for `stopping`, told `heard`:
+/// a stop is a stop unless every request to stop said a restart follows.
+fn heard(stopping: Option<GoodbyeReason>, heard: Option<GoodbyeReason>) -> Option<GoodbyeReason> {
+    match (stopping, heard) {
+        (Some(GoodbyeReason::Shutdown), Some(GoodbyeReason::Restart)) => {
+            Some(GoodbyeReason::Restart)
+        }
+        (stopping, _) => stopping,
+    }
+}
+
 fn upgrade(slot: &mut Option<GoodbyeReason>, reason: GoodbyeReason) -> bool {
     match (*slot, reason) {
         (None, _) | (Some(GoodbyeReason::Restart), GoodbyeReason::Shutdown) => {
@@ -454,6 +521,23 @@ pub fn same_user(stream: &tokio::net::UnixStream) -> bool {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
+}
+
+/// A connection's view of the service stopping.
+struct StopView {
+    stopping: watch::Receiver<Option<GoodbyeReason>>,
+    heard: watch::Receiver<Option<GoodbyeReason>>,
+}
+
+impl StopView {
+    fn draining(&self) -> bool {
+        self.stopping.borrow().is_some()
+    }
+
+    /// What this connection's board is told.
+    fn told(&self) -> Option<GoodbyeReason> {
+        heard(*self.stopping.borrow(), *self.heard.borrow())
+    }
 }
 
 /// Counts one attached board for as long as it lives.
@@ -496,7 +580,7 @@ struct Endpoint {
     view: ViewState,
     /// The cancellation token of each cancellable request not yet answered.
     tokens: Tokens,
-    stopping: watch::Receiver<Option<GoodbyeReason>>,
+    stop: StopView,
 }
 
 type Tokens = Arc<Mutex<HashMap<u64, CancellationToken>>>;
@@ -543,7 +627,7 @@ impl Endpoint {
                 }
                 // A draining service accepts nothing new. Each request
                 // with an id is answered, so the board settles it.
-                if let Some(reason) = *self.stopping.borrow() {
+                if let Some(reason) = self.stop.told() {
                     if id != 0 {
                         let reply = match channel {
                             Channel::User => UiReply::failure(reason.refusal()),
@@ -633,7 +717,7 @@ async fn write_loop(
     goodbye: CancellationToken,
     done: CancellationToken,
     tokens: Tokens,
-    stopping: watch::Receiver<Option<GoodbyeReason>>,
+    stop: StopView,
 ) {
     let mut boards = frames.0;
     boards.mark_changed();
@@ -642,8 +726,24 @@ async fn write_loop(
         let written = tokio::select! {
             biased;
             () = goodbye.cancelled() => {
-                let reason = stopping.borrow().unwrap_or(GoodbyeReason::Shutdown);
-                let _ = write(&mut writer, &ServerFrame::Goodbye { reason }).await;
+                // What the drain answered but this loop has not written yet
+                // goes first: a goodbye ahead of it would leave the board
+                // calling finished work uncertain.
+                let mut flushed = Ok(());
+                while flushed.is_ok() {
+                    let reply = match local.try_recv() {
+                        Ok(reply) => reply,
+                        Err(_) => match replies.try_recv() {
+                            Ok(reply) => reply,
+                            Err(_) => break,
+                        },
+                    };
+                    flushed = relay(&mut writer, reply, &tokens).await;
+                }
+                if flushed.is_ok() {
+                    let reason = stop.told().unwrap_or(GoodbyeReason::Shutdown);
+                    let _ = write(&mut writer, &ServerFrame::Goodbye { reason }).await;
+                }
                 done.cancel();
                 break;
             }
@@ -652,7 +752,7 @@ async fn write_loop(
                 Some(reply) => relay(&mut writer, reply, &tokens).await,
                 // A draining controller has answered everything it will:
                 // the goodbye follows.
-                None if stopping.borrow().is_some() => {
+                None if stop.draining() => {
                     replies_open = false;
                     Ok(())
                 }

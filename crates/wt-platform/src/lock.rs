@@ -47,6 +47,56 @@ impl Drop for FileLock {
 }
 
 impl FileLock {
+    /// Keep this lock held across an `exec`: the open descriptor, still
+    /// locked, no longer closed on exec. A flock belongs to the open file, so
+    /// the image the caller execs holds it from the first instruction, and no
+    /// other process can take it in between. Exec at once, or exit: either
+    /// way the lock is released only when the last holder of the descriptor
+    /// ends. The new image takes it back with [`Self::adopt`].
+    #[cfg(unix)]
+    pub fn into_inheritable(self) -> io::Result<std::os::fd::OwnedFd> {
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the file is moved out once and
+        // its unlock in `Drop` never runs.
+        let file = unsafe { std::ptr::read(&this.file) };
+        let fd = std::os::fd::OwnedFd::from(file);
+        set_cloexec(fd.as_raw_fd(), false)?;
+        Ok(fd)
+    }
+
+    /// Take back a lock an earlier image of this process handed across
+    /// `exec` ([`Self::into_inheritable`]). `None` unless `fd` is open on
+    /// `<lock_dir>/<key>.lock` and holds it. The descriptor is closed on exec
+    /// again either way, so nothing this process starts inherits the lock.
+    #[cfg(unix)]
+    pub fn adopt(
+        fd: std::os::fd::RawFd,
+        lock_dir: &Path,
+        key: &str,
+    ) -> Result<Option<Self>, LockError> {
+        use std::os::fd::FromRawFd as _;
+        use std::os::unix::fs::MetadataExt as _;
+        validate_key(key)?;
+        let path = lock_dir.join(format!("{key}.lock"));
+        // SAFETY: fstat writes into the zeroed struct it is given.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+            return Ok(None);
+        }
+        let _ = set_cloexec(fd, true);
+        let Ok(on_disk) = std::fs::metadata(&path) else {
+            return Ok(None);
+        };
+        if on_disk.dev() != stat.st_dev as u64 || on_disk.ino() != stat.st_ino as u64 {
+            return Ok(None);
+        }
+        // SAFETY: fd is open (fstat succeeded), names the lock file, and was
+        // handed to this image to own; nothing else in this process uses it.
+        let file = unsafe { File::from_raw_fd(fd) };
+        // Locking an open file that already holds the lock succeeds at once.
+        Ok(flock_try(&file, &path, "adopt an inherited lock")?.then_some(Self { file }))
+    }
+
     /// Attempt one non-blocking acquisition. `None` means another process owns
     /// the lock. The lock file is retained after release to avoid inode races.
     pub async fn try_acquire(
@@ -256,6 +306,27 @@ fn open_lock_file(path: &Path) -> Result<File, LockError> {
         })
 }
 
+#[cfg(unix)]
+fn set_cloexec(fd: std::os::fd::RawFd, on: bool) -> io::Result<()> {
+    // SAFETY: fcntl on a descriptor this process owns; F_GETFD/F_SETFD only
+    // read and write its descriptor flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = if on {
+            flags | libc::FD_CLOEXEC
+        } else {
+            flags & !libc::FD_CLOEXEC
+        };
+        if libc::fcntl(fd, libc::F_SETFD, flags) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn validate_key(key: &str) -> Result<(), LockError> {
     if key.is_empty()
         || key == "."
@@ -318,6 +389,69 @@ mod tests {
         drop(first);
         assert!(
             FileLock::try_acquire(directory.path(), "worktree", "test")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// A lock handed across exec stays held by the descriptor alone, and the
+    /// image that adopts it holds it as an ordinary lock: released on drop.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_inheritable_lock_stays_held_until_adopted_and_dropped() {
+        use std::os::fd::IntoRawFd as _;
+        let directory = tempfile::tempdir().unwrap();
+        let lock = FileLock::try_acquire(directory.path(), "service", "test")
+            .await
+            .unwrap()
+            .unwrap();
+        let fd = lock.into_inheritable().unwrap();
+        // SAFETY: F_GETFD reads the flags of a descriptor this test owns.
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_GETFD) };
+        assert_eq!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "the exec'd image must inherit it"
+        );
+        assert!(
+            FileLock::try_acquire(directory.path(), "service", "test")
+                .await
+                .unwrap()
+                .is_none(),
+            "no other opener gets the lock while it is handed over"
+        );
+        // Another lock file's descriptor is not adopted as this one.
+        let other = FileLock::try_acquire(directory.path(), "other", "test")
+            .await
+            .unwrap()
+            .unwrap()
+            .into_inheritable()
+            .unwrap();
+        assert!(
+            FileLock::adopt(other.into_raw_fd(), directory.path(), "service")
+                .unwrap()
+                .is_none()
+        );
+        let adopted = FileLock::adopt(fd.into_raw_fd(), directory.path(), "service")
+            .unwrap()
+            .expect("the handed-over lock is adopted");
+        // SAFETY: as above.
+        let flags = unsafe { libc::fcntl(adopted.file.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "what the adopter starts must not inherit it"
+        );
+        assert!(
+            FileLock::try_acquire(directory.path(), "service", "test")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(adopted);
+        assert!(
+            FileLock::try_acquire(directory.path(), "service", "test")
                 .await
                 .unwrap()
                 .is_some()

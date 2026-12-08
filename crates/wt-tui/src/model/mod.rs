@@ -142,6 +142,9 @@ pub struct Model {
     pub(crate) local_domains: wt_runtime::DomainMap,
     /// The clock of the controller's accept stamps and of `local_domains`.
     pub(crate) controller_clock: crate::ControllerClock,
+    /// The controller clock the board last applied a snapshot on: when it
+    /// changes, the wt service was replaced (`Pending::rebase_accepted`).
+    pub(crate) applied_clock: Option<u64>,
     pub(crate) source_board: Arc<Board>,
     pub(crate) follow_up: Option<UiAction>,
     /// A `follow_up` that found the request queue full, with the input
@@ -302,6 +305,7 @@ impl Default for Model {
             next_op: 0,
             local_domains: Default::default(),
             controller_clock: Default::default(),
+            applied_clock: None,
             follow_up: None,
             follow_up_kept: None,
             abandoned_overlays: Default::default(),

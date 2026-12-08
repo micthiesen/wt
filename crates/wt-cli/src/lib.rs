@@ -466,7 +466,8 @@ pub fn main(info: BuildInfo) {
         Err(_) if gh_guard => std::process::exit(0),
         Ok(code) => {
             // A service that restarts in place runs its successor here,
-            // once its lock, socket, database and runtime are released.
+            // once its socket, database and runtime are released; it hands
+            // over its lock.
             if let Some(successor) = commands::service::take_successor() {
                 let error = successor.exec();
                 eprintln!("wt service: could not restart in place: {error}");
@@ -507,6 +508,8 @@ fn error_chain(error: &anyhow::Error) -> String {
 unsafe fn startup_options() -> LoadOptions {
     let mut options = LoadOptions::default();
     unsafe { std::env::remove_var(wt_launcher::BOOT_ATTEMPT_TOKEN_ENV) };
+    // SAFETY: the caller guarantees a single thread.
+    unsafe { commands::service::take_inherited_lock(&mut options.env) };
     // The row a relaunched board had selected is for this board alone, not
     // for the service, sessions or commands it starts.
     if let Some(row) = options.env.remove(commands::service::SELECT_ENV) {

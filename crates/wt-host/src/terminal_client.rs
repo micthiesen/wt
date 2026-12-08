@@ -25,7 +25,8 @@ use tokio_util::sync::CancellationToken;
 use wt_app_core::service_lifecycle::{Attempt, Loss, Next, Reconnect, Skew, SkewInput, Target};
 use wt_app_core::terminal_protocol::{
     Channel, ClientFrame, ClientHello, Control, ControlFrame, ControlHello, ControlReply,
-    GoodbyeReason, ServerFrame, ServiceHello, TERMINAL_PROTOCOL, encode, is_final, read,
+    ControlStatus, GoodbyeReason, ServerFrame, ServiceHello, TERMINAL_PROTOCOL, encode, is_final,
+    read,
 };
 use wt_runtime::{RelayPublisher, RelaySnapshots, SourceHandle, TaskScope};
 use wt_tui::{
@@ -288,6 +289,7 @@ impl Link {
         let stream = open_stream(socket).await?;
         let (read_half, mut writer) = stream.into_split();
         let mut reader = BufReader::new(read_half);
+        let hello_build = hello.build.clone();
         let bytes = encode(&ClientFrame::Hello(hello)).map_err(ConnectError::Failed)?;
         writer
             .write_all(&bytes)
@@ -299,8 +301,28 @@ impl Link {
                 ConnectError::Failed(anyhow::anyhow!(
                     "the service did not answer within {HELLO_TIMEOUT:?}"
                 ))
-            })?
-            .map_err(ConnectError::Failed)?;
+            })?;
+        let answer = match answer {
+            Ok(answer) => answer,
+            // A newer build's hello or refusal this build cannot read (a
+            // field or value it does not know). Its control status is the
+            // one surface every build reads: the board still learns which
+            // build serves, and so whether to relaunch or restart it.
+            Err(error) => {
+                return Err(match control(socket, Control::Status).await {
+                    Ok(ControlReply::Status(status)) if status.build != hello_build => {
+                        ConnectError::Refused(
+                            format!(
+                                "this board cannot read the hello of the wt service (wt {}, build {})",
+                                status.version, status.build
+                            ),
+                            Some(hello_of(&status)),
+                        )
+                    }
+                    _ => ConnectError::Failed(error),
+                });
+            }
+        };
         match answer {
             Some(ServerFrame::Hello(service)) => Ok(Self {
                 service,
@@ -324,6 +346,24 @@ impl Link {
 
     pub fn service(&self) -> &ServiceHello {
         &self.service
+    }
+}
+
+/// What a board needs of a service's hello to decide about it, from the
+/// service's control status: its build, configuration and manager. Never
+/// used to talk to it.
+fn hello_of(status: &ControlStatus) -> ServiceHello {
+    ServiceHello {
+        protocol: status.protocol,
+        build: status.build.clone(),
+        pid: status.pid,
+        config: status.config.clone(),
+        clock_epoch: 0,
+        keep_running: status.keep_running,
+        manager: status
+            .manager
+            .unwrap_or(wt_app_core::terminal_protocol::ServiceManager::None),
+        started_at_ms: status.started_at_ms,
     }
 }
 
@@ -733,6 +773,7 @@ async fn read_loop(
         };
         match frame {
             ServerFrame::Board(frame) => snapshots.publish(frame.data, frame.state, frame.domains),
+            ServerFrame::BoardFailed { reason } => snapshots.fail(reason),
             ServerFrame::Reply(reply) => {
                 let reply = UiReply::from(reply);
                 owed.observe(&reply);

@@ -18,7 +18,24 @@ use wt_tui::{
     ViewState,
 };
 
-pub use crate::host_protocol::{MAX_FRAME_BYTES, encode, read};
+/// The bound on one frame over the terminal socket. Remote host streams
+/// keep 8 MiB, which guards against a damaged SSH stream; this socket is
+/// local and private to the user, and a board with long log tails and
+/// session menus on a large fleet can pass 8 MiB, so the bound here only
+/// keeps a runaway frame from taking unbounded memory.
+pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// One NDJSON frame for the terminal socket, within [`MAX_FRAME_BYTES`].
+pub fn encode<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
+    crate::host_protocol::encode_within(value, MAX_FRAME_BYTES)
+}
+
+/// The next frame from the terminal socket, within [`MAX_FRAME_BYTES`].
+pub async fn read<T: serde::de::DeserializeOwned, R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> anyhow::Result<Option<T>> {
+    crate::host_protocol::read_within(reader, MAX_FRAME_BYTES).await
+}
 
 /// 1: the first terminal protocol. A terminal and a service of different
 /// builds never talk, so this only names the shape for diagnostics.
@@ -85,7 +102,9 @@ pub enum ClientFrame {
     Demand(Demand),
 }
 
-/// 1: Status, Restart and Shutdown over a control connection.
+/// 1: Status, Restart and Shutdown over a control connection. 2: Replace.
+/// A service that does not know a request refuses it by name, so a caller
+/// can fall back to an older one.
 ///
 /// A control connection is the one surface two builds share: `wt service
 /// status`, `stop` and `restart`, a board restarting a service of another
@@ -94,7 +113,7 @@ pub enum ClientFrame {
 /// fields, every field a reader needs has a default, and a reader ignores
 /// what it does not know. A board connection is not like this: it needs the
 /// exact build.
-pub const CONTROL_PROTOCOL: u32 = 1;
+pub const CONTROL_PROTOCOL: u32 = 2;
 
 /// The first frame of a control connection,
 /// `{"hello":{"role":"control",...}}`. A board's hello names no role.
@@ -177,6 +196,14 @@ pub enum Control {
     },
     /// Drain and exit; boards stay disconnected until it is started again.
     Shutdown,
+    /// Drain and exit as [`Self::Shutdown`], but boards hear a restart:
+    /// the caller starts the next service itself (`wt service restart`
+    /// from a shell, a board replacing a service of another build), so
+    /// they reconnect instead of telling the person to start it.
+    Replace {
+        #[serde(default)]
+        reason: String,
+    },
     /// Answered with [`ServerFrame::Status`].
     Status,
 }
@@ -331,6 +358,12 @@ pub enum ServerFrame {
         service: Option<ServiceHello>,
     },
     Board(BoardFrame),
+    /// The board could not be sent (it would not fit in a frame): boards
+    /// keep their last one and show it as failed with this reason until a
+    /// board that fits arrives.
+    BoardFailed {
+        reason: String,
+    },
     Reply(TerminalReply),
     /// The service is going away; the connection closes after it.
     Goodbye {
