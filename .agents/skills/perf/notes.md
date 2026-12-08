@@ -1,5 +1,50 @@
 # Performance notes
 
+### What the wt service costs when nobody is looking (2026-12-08)
+
+Sealed fixtures (42 worktrees with 1,000 tracked files each, 10 tmux
+sessions, 400 saved action runs, automations on, GitHub off), release builds
+of v0.2.1 (`b5960249`), CPU of the service process from `ps`; git
+children counted separately through a `/usr/bin/time` shim. No board: 1.5
+to 2.7 s of CPU per minute (2.5 to 4.5% of a core, the spread is machine
+load from parallel builds); one idle board attached: 1.8 to 2.6 s. The board
+adds little: the engine does the same work either way. Git children: about
+54 `git` runs a minute either way, 49 of them `status` from the rolling
+backstop (every row once a minute), 0.3 to 0.5 s CPU; 28 `tmux` calls a
+minute.
+
+`sample` (30 s, no board) attributed the busy samples: the scanner thread
+`wt-fs-scan` 48% (the 1 s walk 22%, the 125 ms hot-file tick 26%), the
+`notify` poll threads 24% (almost all the action-run watcher, which polls
+each of the up to 120 run directories the pane holds once a second, finished
+or not), workers 22% (`changed_paths` diffing two walk samples 9%, git
+status reads, automation passes, tmux listings), the 75 ms state-database
+tick 3%. The hot tick spent more on copying the plan and looking each file up
+by path in a `BTreeMap` (`compare_components`) than on its 2,700 `lstat`s a
+second, and `changed_paths` built a set of every path twice a second.
+
+Fix, same timing and output: the plan's hot files are shared, not copied;
+the tick compares in place against a vector aligned with the plan, rebuilt
+only when the plan changes; the walk roots are copied only when a walk is
+due; `changed_paths` is one merge pass over the two sorted samples; walked
+children check only their own name for generated trees. Paired runs, both
+fixtures at once with the builds swapped between runs: no board 2.70 to 2.01
+and 1.52 to 1.15 s/min, board attached 2.57 to 2.01 and 2.25 to 1.74 s/min,
+about 25% less in both states. `changed_paths` fell from 91 to 5 samples and
+the hot tick from 289 to 178.
+
+What is left, and what cutting it would cost: the hot tick and the 75 ms
+state tick are what make a commit or a status reach automations within
+125 ms or 75 ms; with no board the 1 s walk would still find both, so idling
+them without a board saves about a quarter but delays git- and
+status-triggered automations by up to a second. The backstop's `git status`
+of every row a minute finds edits deep in working trees, which only the
+display shows; without a board it could pause (its cost is in the git
+children, larger on big checkouts), but the engine would need to know that
+no board is attached. The action-run watcher could follow only runs without
+`done.json` plus those whose output the pane tails: finished runs do not
+change. None of these were changed.
+
 ### Cursor trailing a held j or k in a long list (2026-11-26)
 
 Report: holding `j` or `k` in a list of 60+ rows, the cursor lags and keeps

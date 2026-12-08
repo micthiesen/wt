@@ -1631,7 +1631,7 @@ fn start_with_notifications(
                         // With notifications the files report themselves.
                         if watch.watcher.is_none() {
                             plan.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hot =
-                                layout.hot_files();
+                                Arc::new(layout.hot_files());
                         }
                         if let Ok(mut current) = router.layout.write() {
                             *current = layout;
@@ -1868,7 +1868,9 @@ fn start_with_notifications(
 #[derive(Default)]
 struct ScanPlan {
     roots: BTreeMap<PathBuf, bool>,
-    hot: Vec<PathBuf>,
+    /// Shared with the scanner, which looks at it eight times a second and
+    /// must not copy it each time.
+    hot: Arc<Vec<PathBuf>>,
     /// Test seam: the thread panics once at its next look.
     #[cfg(test)]
     fail: bool,
@@ -2049,7 +2051,7 @@ fn spawn_scanner(
         .name("wt-fs-scan".into())
         .spawn(move || {
             let _stopped = stopped;
-            let mut seen = BTreeMap::<PathBuf, Option<FileSignature>>::new();
+            let mut looks = HotLooks::default();
             let mut next_walk = std::time::Instant::now();
             while !cancellation.is_cancelled() {
                 // A plan another thread panicked while holding is still a
@@ -2064,38 +2066,22 @@ fn spawn_scanner(
                     );
                     assert!(!fail, "scanner failure injected by a test");
                 }
-                let (roots, hot) = {
-                    let plan = plan
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (plan.roots.clone(), plan.hot.clone())
-                };
-                let mut changed = Vec::new();
-                if seen.len() != hot.len() || !hot.iter().all(|path| seen.contains_key(path)) {
-                    seen.retain(|path, _| hot.binary_search(path).is_ok());
-                }
-                for path in hot {
-                    let now = std::fs::symlink_metadata(&path)
-                        .ok()
-                        .map(|metadata| FileSignature::from_metadata(&metadata));
-                    match seen.get(&path) {
-                        Some(then) if *then == now => {}
-                        // The first look at a file is what later ones are
-                        // compared with. The walk covers the time before it.
-                        None => {
-                            seen.insert(path, now);
-                        }
-                        Some(_) => {
-                            seen.insert(path.clone(), now);
-                            changed.push(path);
-                        }
-                    }
-                }
+                let hot = plan
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hot
+                    .clone();
+                let changed = looks.look(&hot);
                 if !changed.is_empty() && results.blocking_send(Scanned::Hot(changed)).is_err() {
                     break;
                 }
                 let started = std::time::Instant::now();
                 if started >= next_walk {
+                    let roots = plan
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .roots
+                        .clone();
                     let Some(sample) = watch_fingerprint(&roots, &cancellation) else {
                         break;
                     };
@@ -2117,6 +2103,49 @@ fn spawn_scanner(
         tracing::warn!(%error, "cannot start the filesystem scanner");
     }
     (receiver, joined)
+}
+
+/// The scanner's looks at the hot files between walks, kept beside the plan
+/// they were taken for so a tick compares in place rather than looking each
+/// file up by path.
+#[derive(Default)]
+struct HotLooks {
+    plan: Arc<Vec<PathBuf>>,
+    /// One per file of `plan`: `None` until its first look, which is what
+    /// later ones are compared with (the walk covers the time before it).
+    seen: Vec<Option<Option<FileSignature>>>,
+}
+
+impl HotLooks {
+    /// Look at every file of `plan` and return those changed since the last
+    /// look. A file that stays in a new plan keeps its last look.
+    fn look(&mut self, plan: &Arc<Vec<PathBuf>>) -> Vec<PathBuf> {
+        if !Arc::ptr_eq(&self.plan, plan) {
+            let mut kept: BTreeMap<&PathBuf, Option<FileSignature>> = self
+                .plan
+                .iter()
+                .zip(std::mem::take(&mut self.seen))
+                .filter_map(|(path, seen)| Some((path, seen?)))
+                .collect();
+            self.seen = plan.iter().map(|path| kept.remove(path)).collect();
+            self.plan = plan.clone();
+        }
+        let mut changed = Vec::new();
+        for (path, seen) in self.plan.iter().zip(&mut self.seen) {
+            let now = std::fs::symlink_metadata(path)
+                .ok()
+                .map(|metadata| FileSignature::from_metadata(&metadata));
+            match seen {
+                Some(then) if *then == now => {}
+                Some(then) => {
+                    *then = now;
+                    changed.push(path.clone());
+                }
+                None => *seen = Some(now),
+            }
+        }
+        changed
+    }
 }
 
 /// File metadata of the watch set, not a recursive checkout scan. The watch
@@ -2152,15 +2181,44 @@ fn unobserved_paths(
         .collect()
 }
 
+/// The paths added, removed or changed between two samples, in path order.
+/// One pass over both, which are already sorted: this runs after every walk.
 fn changed_paths(previous: &WatchFingerprint, next: &WatchFingerprint) -> Vec<PathBuf> {
-    previous
-        .keys()
-        .chain(next.keys())
-        .filter(|path| previous.get(*path) != next.get(*path))
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut changed = Vec::new();
+    let (mut before, mut after) = (previous.iter().peekable(), next.iter().peekable());
+    loop {
+        let path = match (before.peek().copied(), after.peek().copied()) {
+            (None, None) => break,
+            (Some((old, _)), None) => {
+                before.next();
+                old
+            }
+            (None, Some((new, _))) => {
+                after.next();
+                new
+            }
+            (Some((old, then)), Some((new, now))) => match old.cmp(new) {
+                std::cmp::Ordering::Less => {
+                    before.next();
+                    old
+                }
+                std::cmp::Ordering::Greater => {
+                    after.next();
+                    new
+                }
+                std::cmp::Ordering::Equal => {
+                    before.next();
+                    after.next();
+                    if then == now {
+                        continue;
+                    }
+                    old
+                }
+            },
+        };
+        changed.push(path.clone());
+    }
+    changed
 }
 
 /// Sample the whole watch set. Only cancellation ends a scan early: a sample
@@ -2175,14 +2233,12 @@ fn watch_fingerprint(
     let mut result = BTreeMap::new();
     let mut pending: Vec<_> = paths
         .iter()
+        .filter(|(path, _)| !generated_path(path))
         .map(|(path, recursive)| (path.clone(), *recursive, true))
         .collect();
     while let Some((path, recursive, descend)) = pending.pop() {
         if cancellation.is_cancelled() {
             return None;
-        }
-        if generated_path(&path) {
-            continue;
         }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
@@ -2192,10 +2248,10 @@ fn watch_fingerprint(
             let Ok(entries) = std::fs::read_dir(&path) else {
                 continue;
             };
+            // Its parent passed, so only the new name can be generated.
             for entry in entries.flatten() {
-                let path = entry.path();
-                if !generated_path(&path) {
-                    pending.push((path, recursive, recursive));
+                if !generated_name(&entry.file_name()) {
+                    pending.push((entry.path(), recursive, recursive));
                 }
             }
         }
@@ -2474,20 +2530,24 @@ fn relevant_path(path: &Path) -> bool {
 
 fn generated_path(path: &Path) -> bool {
     path.components().any(|component| match component {
-        Component::Normal(name) => matches!(
-            name.to_str(),
-            Some(
-                "node_modules"
-                    | "target"
-                    | ".next"
-                    | ".turbo"
-                    | "coverage"
-                    | ".cache"
-                    | "fsmonitor--daemon"
-            )
-        ),
+        Component::Normal(name) => generated_name(name),
         _ => false,
     })
+}
+
+fn generated_name(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            "node_modules"
+                | "target"
+                | ".next"
+                | ".turbo"
+                | "coverage"
+                | ".cache"
+                | "fsmonitor--daemon"
+        )
+    )
 }
 
 /// SQLite writes and WAL/checkpoint churn only invalidate presentation state.
@@ -2890,6 +2950,80 @@ mod tests {
         );
         cancel.cancel();
         assert!(watch_fingerprint(&paths, &cancel).is_none());
+    }
+
+    #[test]
+    fn changed_paths_lists_every_added_removed_and_changed_path_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let signature = |name: &str, body: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            FileSignature::from_metadata(&std::fs::symlink_metadata(&path).unwrap())
+        };
+        let (short, long) = (signature("short", "a"), signature("long", "ab"));
+        let path = |name: &str| root.path().join(name);
+        let previous = WatchFingerprint::from([
+            (path("a"), short.clone()),
+            (path("b"), short.clone()),
+            (path("c"), short.clone()),
+            (path("e"), short.clone()),
+        ]);
+        let next = WatchFingerprint::from([
+            (path("b"), long.clone()),
+            (path("c"), short.clone()),
+            (path("d"), short.clone()),
+            (path("e"), short.clone()),
+            (path("f"), long.clone()),
+        ]);
+        assert_eq!(
+            changed_paths(&previous, &next),
+            [path("a"), path("b"), path("d"), path("f")]
+        );
+        assert_eq!(
+            changed_paths(&next, &previous),
+            [path("a"), path("b"), path("d"), path("f")]
+        );
+        assert!(changed_paths(&next, &next).is_empty());
+        assert_eq!(
+            changed_paths(&WatchFingerprint::new(), &next),
+            next.keys().cloned().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn hot_looks_report_a_change_once_and_keep_looks_across_plans() {
+        let root = tempfile::tempdir().unwrap();
+        let (head, index, added) = (
+            root.path().join("HEAD"),
+            root.path().join("index"),
+            root.path().join("ORIG"),
+        );
+        std::fs::write(&head, "a").unwrap();
+        std::fs::write(&index, "a").unwrap();
+        let mut looks = HotLooks::default();
+        let first = Arc::new(vec![head.clone(), index.clone()]);
+        assert!(looks.look(&first).is_empty(), "a first look is a baseline");
+        assert!(looks.look(&first).is_empty());
+        std::fs::write(&head, "changed").unwrap();
+        assert_eq!(looks.look(&first), std::slice::from_ref(&head));
+        assert!(looks.look(&first).is_empty(), "a change is reported once");
+
+        // A change made while the plan is replaced is still owed by the
+        // files the new plan keeps; a file new to the plan starts a baseline.
+        std::fs::write(&index, "changed").unwrap();
+        std::fs::write(&added, "a").unwrap();
+        let second = Arc::new(vec![index.clone(), added.clone()]);
+        assert_eq!(looks.look(&second), std::slice::from_ref(&index));
+        std::fs::remove_file(&added).unwrap();
+        assert_eq!(
+            looks.look(&second),
+            std::slice::from_ref(&added),
+            "a removal is a change"
+        );
+
+        // The same files in a new allocation lose nothing.
+        std::fs::write(&index, "again").unwrap();
+        assert_eq!(looks.look(&Arc::new(second.to_vec())), [index]);
     }
 
     #[test]
@@ -4164,7 +4298,7 @@ mod tests {
         let scope = TaskScope::new();
         let plan = Arc::new(Mutex::new(ScanPlan {
             roots: BTreeMap::from([(git_dir.clone(), false)]),
-            hot,
+            hot: Arc::new(hot),
             ..ScanPlan::default()
         }));
         let mut scans = Scanner::start(scope.token(), plan.clone());
