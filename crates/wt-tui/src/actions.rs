@@ -1019,11 +1019,16 @@ pub struct UiReply {
     pub stale: bool,
 }
 
-/// The section and row where the create prompt opened.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Where a new worktree's row goes: the Inbox for `n`, the section and row
+/// where the prompt opened for `N`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatePlacement {
     pub section: Option<String>,
     pub after: Option<String>,
+    /// Made with `n`: left in the Inbox to be filed later, which
+    /// `[manager] organize_new` asks the manager to do.
+    #[serde(default)]
+    pub unfiled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

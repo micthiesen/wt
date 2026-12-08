@@ -444,6 +444,7 @@ async fn a_reply_carries_every_controller_only_field() {
             placement: wt_tui::CreatePlacement {
                 section: Some("Auth".into()),
                 after: Some("one".into()),
+                unfiled: true,
             },
             accepted_at: service_stamp(99),
         }),

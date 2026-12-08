@@ -238,9 +238,12 @@ and never with a separator. A folded section's details are described under
 author, checks, and keys. The details pane scrolls with `Ctrl+J`/`Ctrl+K` and
 shows a scrollbar when it overflows.
 
-Creation uses the section where the name prompt opened, including Inbox.
-The new row appears below the selected row or stack. A folded section opens
-and receives the new row at the top. This position is stored on the controller,
+`n` and `Ctrl+N` put the new row at the top of the Inbox, wherever the cursor
+is. Move it with `l` once you know where it belongs, or have the manager file
+it ([`[manager] organize_new`](manager.md#filing-new-worktrees-opt-in)). `N`
+builds on the selected row, so its new row appears below that row or stack, in
+its section. A folded section, the Inbox included, opens and receives the new
+row at the top. This position is stored on the controller,
 including for a remote checkout. An unstarted row keeps this position across
 restarts. Its work status takes precedence once assigned. Until then the
 row keeps its place behind the row it was created after through `J`/`K`
@@ -712,9 +715,9 @@ WT still checks the published base. Missing evidence does not mean merged.
 
 | Key | Action |
 |---|---|
-| `n` / `N` | Create a worktree on the last chosen host (this machine by default) / create from the selected branch on its host |
+| `n` / `N` | Create a worktree on the last chosen host (this machine by default), filed in the Inbox / create from the selected branch on its host, below the selected row |
 | `Tab` (create prompt) | Cycle the new worktree's host |
-| `Ctrl+N` | Create on a chosen host; toasts when `[[remotes]]` is not configured. Managed hosts that owe a sign-in say so |
+| `Ctrl+N` | Create on a chosen host, filed in the Inbox; toasts when `[[remotes]]` is not configured. Managed hosts that owe a sign-in say so |
 | `o` | Open the selected worktree in the configured editor |
 | `d` | Remove the selected worktree after confirmation |
 | `c` | Open cleanup review from background results. A landed row (or one whose work ended with nothing to land) that still owes something, or whose agent is not idle or closed (or has a terminal attached), is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |

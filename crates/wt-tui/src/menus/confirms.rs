@@ -324,6 +324,7 @@ mod tests {
         let placement = Some(crate::CreatePlacement {
             section: Some("Review".into()),
             after: None,
+            unfiled: false,
         });
         for host in [None, Some("ssh:box".to_owned())] {
             let action = UiAction::OnHost {

@@ -486,6 +486,7 @@ impl Store {
             );
             entry.insert("order".to_owned(), number(order));
             entry.remove(UNIT_IDENTITY);
+            entry.remove(UNFILED);
             object_mut(state, collection).insert(slug.to_owned(), Value::Object(entry));
             Ok(((), true))
         })
@@ -529,11 +530,14 @@ impl Store {
 
     /// Record an explicit position for a new row without changing its neighbors.
     /// The anchor must still belong to the section where creation started.
+    /// `unfiled` marks a local worktree made with the board's `n`: it sits
+    /// in the Inbox until someone files it, and the mark goes when it is.
     pub fn place_new_worktree(
         &mut self,
         key: &str,
         section: Option<&str>,
         after: Option<&str>,
+        unfiled: bool,
     ) -> Result<bool, StoreError> {
         self.mutate_wt_state(|state| {
             let collection_for = |key: &str| {
@@ -574,6 +578,11 @@ impl Store {
                 "creationAfter".into(),
                 after.map_or(Value::Null, |key| json!(key)),
             );
+            if unfiled && section.is_none() && collection == "slugs" {
+                entry.insert(UNFILED.into(), Value::Bool(true));
+            } else {
+                entry.remove(UNFILED);
+            }
             object_mut(state, collection).insert(key.to_owned(), Value::Object(entry));
             let section_key = section.unwrap_or(GROUP_INBOX);
             array_mut(state, "foldedSections").retain(|name| name.as_str() != Some(section_key));
@@ -2573,6 +2582,7 @@ pub(crate) fn move_to_section(
         );
         layout.insert("order".to_owned(), number(order));
         layout.remove(UNIT_IDENTITY);
+        layout.remove(UNFILED);
         object_mut(state, collection).insert(key.clone(), Value::Object(layout));
         changed.push(key.clone());
     }
@@ -2904,6 +2914,9 @@ fn layout_mut<'a>(state: &'a mut Value, key: &str) -> Option<&'a mut Map<String,
 /// What a removed stack root's unit sorted by among units never ordered,
 /// kept on its record so that the place it held can still be found.
 const UNIT_IDENTITY: &str = "unitIdentity";
+
+/// Set on a worktree made with the board's `n` while nobody has filed it.
+const UNFILED: &str = "unfiled";
 
 /// Call before `leaving` leaves its section or is forgotten. A row created
 /// from the board and never ordered is drawn behind the row it was created

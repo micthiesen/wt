@@ -244,6 +244,22 @@ impl Model {
         }
     }
 
+    /// Where `n` puts a new row: the top of the Inbox, whatever the cursor
+    /// is on. `None` on a board that draws no sections.
+    pub(crate) fn inbox_placement(&self) -> Option<crate::CreatePlacement> {
+        self.board
+            .sections
+            .iter()
+            .any(|section| section.key == super::INBOX_SECTION)
+            .then_some(crate::CreatePlacement {
+                section: None,
+                after: None,
+                unfiled: true,
+            })
+    }
+
+    /// Where `N` puts a row built on the selected one: below it, in its
+    /// section.
     pub(crate) fn creation_placement(&self) -> Option<crate::CreatePlacement> {
         let section = self.selected_section()?;
         // Nothing is filed in a block wt derives.
@@ -272,6 +288,7 @@ impl Model {
         Some(crate::CreatePlacement {
             section: (section.key != super::INBOX_SECTION).then(|| section.key.clone()),
             after,
+            unfiled: false,
         })
     }
 

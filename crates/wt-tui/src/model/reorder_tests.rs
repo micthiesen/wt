@@ -641,6 +641,7 @@ fn a_crossing_is_shown_where_its_status_is_drawn() {
             row.creation_placement = Some(crate::CreatePlacement {
                 section: Some("Two".into()),
                 after: Some("y2".into()),
+                unfiled: false,
             });
         }
         board

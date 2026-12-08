@@ -166,6 +166,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             .map(|after| wt_tui::CreatePlacement {
                 section: (stored_keys[index] != INBOX).then(|| stored_keys[index].clone()),
                 after: after.as_str().map(str::to_owned),
+                unfiled: entry["unfiled"] == true,
             });
     }
     // Where each row is drawn: its stored section, or the Landed block.

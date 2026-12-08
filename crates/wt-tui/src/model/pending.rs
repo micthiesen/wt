@@ -162,6 +162,7 @@ impl Model {
                 *placement = Some(crate::CreatePlacement {
                     section: section.clone(),
                     after: None,
+                    unfiled: false,
                 });
             }
         });

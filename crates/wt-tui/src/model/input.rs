@@ -742,7 +742,7 @@ impl Model {
                 self.interaction_host = host.clone();
                 self.interaction = Interaction::Text(TextPrompt {
                     action: TextAction::Create {
-                        placement: self.creation_placement(),
+                        placement: self.inbox_placement(),
                     },
                     prompt: self.create_prompt(host.as_deref()),
                     editor: LineEditor::default(),
@@ -755,7 +755,7 @@ impl Model {
                     return self.refuse_menu("[[remotes]] is not configured");
                 }
                 InputResult::Action(UiAction::PrepareCreate {
-                    placement: self.creation_placement(),
+                    placement: self.inbox_placement(),
                     initial: String::new(),
                 })
             }

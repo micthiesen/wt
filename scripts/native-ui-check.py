@@ -678,10 +678,12 @@ def main():
             os.write(master, b"q")
         elif args.create:
             delay_inventory.touch()
-            os.write(master, b"n")
+            # `N` builds on the row under the cursor and stays beside it;
+            # Ctrl+U drops the base it offers. `n` files in the Inbox.
+            os.write(master, b"N" if args.create_section else b"n")
             wait_for(lambda data: b"New worktree name:" in data)
             injected_create = time.monotonic()
-            os.write(master, b"created-feedback\r")
+            os.write(master, (b"\x15" if args.create_section else b"") + b"created-feedback\r")
             wait_for(lambda data: b"created-feedback" in data, timeout=0.5)
             create_feedback_ms = (time.monotonic() - injected_create) * 1000
             if args.create_section:
@@ -718,6 +720,7 @@ def main():
             if args.create_section:
                 assert stored_slug("created-feedback").get("section") == "Creation batch"
                 assert stored_slug("created-feedback").get("creationAfter") == "bench-001"
+                assert "unfiled" not in stored_slug("created-feedback")
 
             wait_for(lambda _: install_started.exists())
             assert not install_finished.exists(), "creation waited for dependency setup"
@@ -735,6 +738,13 @@ def main():
                 os.write(master, b"bench-002 --no-install\r")
                 wait_for(lambda _: screen.contains("Created bench-002"), timeout=10)
                 assert stored_slug("bench-002").get("section") == "Other batch", "reopening an existing name moved it"
+                # `n` leaves the new row in the Inbox, marked for filing,
+                # although the cursor is in a section.
+                os.write(master, b"n")
+                wait_for(lambda _: screen.contains("New worktree name"))
+                os.write(master, b"inboxed --no-install\r")
+                wait_for(lambda _: stored_slug("inboxed").get("unfiled") is True, timeout=15)
+                assert stored_slug("inboxed").get("section") is None
             os.write(master, b"q")
         elif args.exit_signal == "quit":
             # The action has been admitted but its inventory read has not

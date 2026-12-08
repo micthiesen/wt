@@ -41,6 +41,7 @@ pub async fn accept(
                 &stored_key,
                 stored_placement.section.as_deref(),
                 stored_placement.after.as_deref(),
+                stored_placement.unfiled,
             )?)
         })
         .await?;

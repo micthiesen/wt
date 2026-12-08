@@ -1505,7 +1505,7 @@ fn the_place_a_row_keeps_is_flat_however_many_rows_left_before_it() {
         let (new, before) = (format!("g{generation}"), format!("g{}", generation - 1));
         assert!(
             store
-                .place_new_worktree(&new, Some("S"), Some(&before))
+                .place_new_worktree(&new, Some("S"), Some(&before), false)
                 .unwrap()
         );
         store.clear_slug_state(&before).unwrap();
@@ -2043,7 +2043,7 @@ fn new_worktree_position_preserves_neighbors_and_survives_restart() {
     let before = store.read_wt_state().unwrap();
     assert!(
         store
-            .place_new_worktree("@remote/box/new", Some("Batch"), Some("origin"))
+            .place_new_worktree("@remote/box/new", Some("Batch"), Some("origin"), false)
             .unwrap()
     );
     let state = store.read_wt_state().unwrap();
@@ -2072,16 +2072,16 @@ fn a_changed_creation_section_is_refused_without_writing() {
     let before = store.read_wt_state().unwrap();
     assert!(
         !store
-            .place_new_worktree("new", Some("Batch"), Some("origin"))
+            .place_new_worktree("new", Some("Batch"), Some("origin"), false)
             .unwrap()
     );
     assert!(
         !store
-            .place_new_worktree("new", Some("Removed"), None)
+            .place_new_worktree("new", Some("Removed"), None, false)
             .unwrap()
     );
     assert_eq!(store.read_wt_state().unwrap(), before);
-    assert!(store.place_new_worktree("new", None, None).unwrap());
+    assert!(store.place_new_worktree("new", None, None, false).unwrap());
     let state = store.read_wt_state().unwrap();
     assert!(state["slugs"]["new"]["section"].is_null());
     assert!(
@@ -2090,6 +2090,52 @@ fn a_changed_creation_section_is_refused_without_writing() {
             .unwrap()
             .contains_key("creationAfter")
     );
+}
+
+#[test]
+fn a_worktree_made_for_the_inbox_is_unfiled_until_it_is_moved() {
+    let temp = tempdir().unwrap();
+    let mut store =
+        Store::open(temp.path().join("state.sqlite"), identity("repo", "/repo")).unwrap();
+    store
+        .write_repository_state_json(r#"{"sectionsOrder":["Batch"],"slugs":{}}"#)
+        .unwrap();
+    let unfiled = |store: &mut Store, key: &str| {
+        let state = store.read_wt_state().unwrap();
+        let collection = if key.starts_with("@remote/") {
+            "remoteLayouts"
+        } else {
+            "slugs"
+        };
+        state[collection][key]["unfiled"] == true
+    };
+    assert!(store.place_new_worktree("new", None, None, true).unwrap());
+    assert!(unfiled(&mut store, "new"));
+    // Only a local worktree in the Inbox is marked: a section was chosen
+    // for the other, and a remote row's record is its layout alone.
+    assert!(
+        store
+            .place_new_worktree("placed", Some("Batch"), None, true)
+            .unwrap()
+    );
+    assert!(!unfiled(&mut store, "placed"));
+    assert!(
+        store
+            .place_new_worktree("@remote/box/new", None, None, true)
+            .unwrap()
+    );
+    assert!(!unfiled(&mut store, "@remote/box/new"));
+
+    // Filing it ends the mark, and returning it to the Inbox does not
+    // bring the mark back.
+    store
+        .move_worktrees_to_section(&["new".to_owned()], Some("Batch"))
+        .unwrap();
+    assert!(!unfiled(&mut store, "new"));
+    store
+        .move_worktrees_to_section(&["new".to_owned()], None)
+        .unwrap();
+    assert!(!unfiled(&mut store, "new"));
 }
 
 #[test]

@@ -723,6 +723,7 @@ async fn a_row_filed_while_being_created_never_returns_to_where_it_was_created()
     let created_at = crate::CreatePlacement {
         section: Some("Batch".into()),
         after: Some("old".into()),
+        unfiled: false,
     };
     model.begin_action(
         1,
@@ -798,6 +799,7 @@ async fn moving_a_new_row_ends_the_hold_on_its_creation_position() {
             placement: crate::CreatePlacement {
                 section: Some("Batch".into()),
                 after: Some("old".into()),
+                unfiled: false,
             },
             accepted_at: wt_runtime::Stamp::now(),
         }),
@@ -2038,15 +2040,23 @@ fn delayed_removal_reviews_survive_navigation_and_keep_each_host_and_witness() {
 }
 
 #[test]
-fn create_captures_the_cursor_section_and_projects_below_its_row() {
+fn n_puts_the_new_row_at_the_top_of_the_inbox_wherever_the_cursor_is() {
     let mut model = Model::default();
-    let mut initial = snapshot(&["one", "two"]);
-    initial.test_data_mut().sections = vec![BoardSection {
-        key: "Batch".into(),
-        title: "Batch".into(),
-        rows: vec![0, 1],
-        ..Default::default()
-    }];
+    let mut initial = snapshot(&["one", "two", "three"]);
+    initial.test_data_mut().sections = vec![
+        BoardSection {
+            key: "Batch".into(),
+            title: "Batch".into(),
+            rows: vec![0, 1],
+            ..Default::default()
+        },
+        BoardSection {
+            key: INBOX_SECTION.into(),
+            title: "Inbox".into(),
+            rows: vec![2],
+            ..Default::default()
+        },
+    ];
     initial.test_data_mut().hosts = vec![
         crate::HostChoice {
             id: None,
@@ -2081,24 +2091,32 @@ fn create_captures_the_cursor_section_and_projects_below_its_row() {
     else {
         panic!("missing creation position");
     };
-    assert_eq!(placement.section.as_deref(), Some("Batch"));
-    assert_eq!(placement.after.as_deref(), Some("one"));
+    // The cursor is on "one" in Batch; the row is left for filing later.
+    assert_eq!(
+        *placement,
+        crate::CreatePlacement {
+            section: None,
+            after: None,
+            unfiled: true,
+        }
+    );
     let placement = placement.clone();
     model.begin_action(1, &action);
-    let section = model
-        .board
-        .sections
-        .iter()
-        .find(|section| section.key == "Batch")
-        .unwrap();
-    assert_eq!(
+    let titles = |model: &Model, key: &str| {
+        let section = model
+            .board
+            .sections
+            .iter()
+            .find(|section| section.key == key)
+            .unwrap();
         section
             .rows
             .iter()
-            .map(|&index| model.board.rows[index].title.as_str())
-            .collect::<Vec<_>>(),
-        ["one", "new", "two"]
-    );
+            .map(|&index| model.board.rows[index].title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&model, INBOX_SECTION), ["new", "three"]);
+    assert_eq!(titles(&model, "Batch"), ["one", "two"]);
     let key = wt_core::remote_worktree_ledger_key("box", "new");
     bind_creation(&mut model, 1, &key);
     model.reply(UiReply {
@@ -2126,7 +2144,58 @@ fn create_captures_the_cursor_section_and_projects_below_its_row() {
 }
 
 #[test]
-fn creation_uses_inbox_and_a_folded_section_header_without_guessing_an_anchor() {
+fn building_on_a_row_keeps_its_section_and_projects_below_it() {
+    let mut model = Model::default();
+    let mut initial = snapshot(&["one", "two", "three"]);
+    initial.test_data_mut().sections = vec![
+        BoardSection {
+            key: "Batch".into(),
+            title: "Batch".into(),
+            rows: vec![0, 1],
+            ..Default::default()
+        },
+        BoardSection {
+            key: INBOX_SECTION.into(),
+            title: "Inbox".into(),
+            rows: vec![2],
+            ..Default::default()
+        },
+    ];
+    model.apply(initial);
+    model.input(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), 20);
+    model.paste(" new");
+    let InputResult::Action(action) = model.input(KeyEvent::from(KeyCode::Enter), 20) else {
+        panic!("expected creation");
+    };
+    let UiAction::Create {
+        placement: Some(placement),
+        ..
+    } = &action
+    else {
+        panic!("missing creation position");
+    };
+    assert_eq!(
+        *placement,
+        crate::CreatePlacement {
+            section: Some("Batch".into()),
+            after: Some("one".into()),
+            unfiled: false,
+        }
+    );
+    model.begin_action(1, &action);
+    let batch = model
+        .board
+        .sections
+        .iter()
+        .find(|section| section.key == "Batch")
+        .unwrap();
+    assert_eq!(batch.rows.len(), 3);
+    assert_eq!(model.board.rows[batch.rows[0]].title, "one");
+    assert_eq!(model.board.rows[batch.rows[2]].title, "two");
+}
+
+#[test]
+fn building_on_a_folded_section_header_opens_it_without_guessing_an_anchor() {
     for section_key in [INBOX_SECTION, "Batch"] {
         let mut model = Model::default();
         let mut source = snapshot(&["one"]);
@@ -2137,7 +2206,7 @@ fn creation_uses_inbox_and_a_folded_section_header_without_guessing_an_anchor() 
             folded: true,
         }];
         model.apply(source);
-        model.input(KeyEvent::from(KeyCode::Char('n')), 20);
+        model.input(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), 20);
         model.paste("new");
         let InputResult::Action(UiAction::Create {
             placement: Some(placement),
@@ -2151,6 +2220,7 @@ fn creation_uses_inbox_and_a_folded_section_header_without_guessing_an_anchor() 
             (section_key != INBOX_SECTION).then_some(section_key)
         );
         assert_eq!(placement.after, None);
+        assert!(!placement.unfiled);
         model.begin_action(
             1,
             &UiAction::Create {
@@ -2195,6 +2265,7 @@ fn resolving_an_existing_worktree_does_not_move_it_into_the_create_section() {
             placement: Some(crate::CreatePlacement {
                 section: Some("Batch".into()),
                 after: Some("origin".into()),
+                unfiled: false,
             }),
         },
     );
