@@ -193,7 +193,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut dispatches: JoinSet<(ClaimedFire, AutomationOutcome, Option<String>)> = JoinSet::new();
         let mut active_dispatches = HashMap::new();
         let mut reported = Vec::new();
-        let mut queue_report = QueueReport::default();
+        let mut queue_report = QueueReport::expecting_alone(context.config.service.enabled);
         let report_path = queue_report_path(&context.config);
         let mut externals = crate::watch_facts::Externals::default();
         // What was last written for which metadata revision: the snapshot
@@ -1461,7 +1461,16 @@ struct QueueReport {
     /// it has: the next engine measures a missed-wake gap from it. Not part
     /// of the compared body, which would rewrite the report every second.
     judged_at_ms: Option<i64>,
+    /// Whether this engine runs where a wt service should be the only one
+    /// (`[service] enabled`), so another live writer is worth a warning.
+    expect_alone: bool,
+    /// The other engine already warned about, so it is said once.
+    warned_pid: Option<u32>,
 }
+
+/// How recently another engine must have written the report to count as
+/// running: it rewrites at least once a heartbeat.
+const OTHER_ENGINE_FRESH_MS: i64 = 2 * 60_000;
 
 /// Per repository: a cache root can be shared by repositories identified by
 /// their main clone.
@@ -1524,6 +1533,22 @@ async fn raise_missed_notice(
     }
 }
 
+/// The pid of another engine the report shows running: a live process
+/// other than this one that wrote it recently. A dead or stale writer is an
+/// engine that has stopped.
+fn other_engine(report: &serde_json::Value, own: u32, now_ms: i64) -> Option<u32> {
+    let pid = report
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid != own && *pid != 0)?;
+    let updated = report.get("updated_at_ms")?.as_i64()?;
+    if now_ms.saturating_sub(updated) > OTHER_ENGINE_FRESH_MS {
+        return None;
+    }
+    wt_ops::events::pid_alive(pid).then_some(pid)
+}
+
 impl QueueReport {
     fn write(
         &mut self,
@@ -1549,9 +1574,31 @@ impl QueueReport {
         {
             return;
         }
+        let now = now_ms();
+        let other = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        if let Some(other) = &other {
+            // Engines that share the report (an old board beside the
+            // service) must not move the missed-wake anchor back.
+            let theirs = other
+                .get("judged_at_ms")
+                .and_then(serde_json::Value::as_i64);
+            self.judged_at_ms = self.judged_at_ms.max(theirs);
+            if self.expect_alone
+                && let Some(pid) = other_engine(other, std::process::id(), now)
+                && self.warned_pid != Some(pid)
+            {
+                self.warned_pid = Some(pid);
+                let text = format!(
+                    "another wt engine (pid {pid}) runs automations for this repository beside the wt service; quit boards started before wt 0.2.0"
+                );
+                tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "a second engine shares the automation queue report");
+            }
+        }
         let report = serde_json::json!({
             "pid": std::process::id(),
-            "updated_at_ms": now_ms(),
+            "updated_at_ms": now,
             "judged_at_ms": self.judged_at_ms,
             "paused": paused,
             "error": error,
@@ -1574,6 +1621,13 @@ impl QueueReport {
     fn write_final(&mut self, path: &std::path::Path, paused: bool, error: Option<&str>) {
         self.last = None;
         self.write(path, &[], paused, error);
+    }
+
+    fn expecting_alone(expect_alone: bool) -> Self {
+        Self {
+            expect_alone,
+            ..Self::default()
+        }
     }
 
     /// The last reported pause state, for passes that have no facts yet.
@@ -2658,5 +2712,49 @@ mod tests {
             Some(2_000),
             "a stopping engine leaves its last judgement"
         );
+    }
+
+    /// An old board's engine beside the service shares the report: neither
+    /// moves the missed-wake anchor back, and a live writer other than this
+    /// process is another engine.
+    #[test]
+    fn engines_sharing_the_report_keep_the_later_judgement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations-queue.json");
+        let parent = std::os::unix::process::parent_id();
+        std::fs::write(
+            &path,
+            serde_json::json!({"pid": parent, "updated_at_ms": now_ms(), "judged_at_ms": 5_000})
+                .to_string(),
+        )
+        .unwrap();
+        let mut report = QueueReport::expecting_alone(true);
+        report.judged_at_ms = Some(1_000);
+        report.write(&path, &[], false, None);
+        assert_eq!(
+            crate::late_watches::Prior::from_report(&std::fs::read_to_string(&path).unwrap())
+                .judged_ms,
+            Some(5_000)
+        );
+        assert_eq!(
+            report.warned_pid,
+            Some(parent),
+            "the live writer is warned about once"
+        );
+
+        let report_of =
+            |pid: u32, updated: i64| serde_json::json!({"pid": pid, "updated_at_ms": updated});
+        let now = now_ms();
+        assert_eq!(
+            other_engine(&report_of(parent, now), parent, now),
+            None,
+            "itself"
+        );
+        assert_eq!(
+            other_engine(&report_of(parent, now - OTHER_ENGINE_FRESH_MS - 1), 1, now),
+            None,
+            "a writer silent past two heartbeats has stopped"
+        );
+        assert_eq!(other_engine(&report_of(parent, now), 1, now), Some(parent));
     }
 }
