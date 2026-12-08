@@ -671,6 +671,9 @@ pub struct UiConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkillsConfig {
     pub startup_check: bool,
+    /// The startup check applies an update to an intact wt-installed copy
+    /// without asking.
+    pub auto_update: bool,
     pub claude_instructions: ClaudeInstructions,
 }
 /// Whether `wt skills` writes its block into `~/.claude/CLAUDE.md`.

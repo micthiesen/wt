@@ -790,6 +790,7 @@ impl Config {
             ui,
             skills: SkillsConfig {
                 startup_check: skills_raw.startup_check,
+                auto_update: skills_raw.auto_update,
                 claude_instructions: skills_raw.claude_instructions,
             },
             manager: ManagerConfig {
@@ -2030,12 +2031,14 @@ struct RawIssueTracker {
 #[serde(default)]
 struct SkillsSection {
     startup_check: bool,
+    auto_update: bool,
     claude_instructions: crate::schema::ClaudeInstructions,
 }
 impl Default for SkillsSection {
     fn default() -> Self {
         Self {
             startup_check: true,
+            auto_update: true,
             claude_instructions: Default::default(),
         }
     }

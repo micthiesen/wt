@@ -47,9 +47,12 @@ pub async fn start_prompt(context: &AppContext, harness: HarnessId) -> Result<St
     wt_skills::start_skill_invocation(harness).context("select native start-skill invocation")
 }
 
-/// Offer installed skill updates before the TUI takes control of the terminal.
-/// Startup is silent on non-interactive runs and when every managed copy is
-/// already fresh. Modified local copies always require a separate explicit yes.
+/// Bring installed skills up to date before the TUI takes control of the
+/// terminal. An intact copy wt installed updates without a question
+/// (`[skills] auto_update`), so a release does not stop a relaunching board
+/// at a prompt; a first install asks, and a modified local copy always
+/// requires a separate explicit yes. Startup is silent on non-interactive
+/// runs and when every managed copy is already fresh.
 pub async fn startup_check(context: &AppContext) -> Result<()> {
     startup_check_for(
         &context.config,
@@ -98,20 +101,34 @@ pub async fn startup_check_for(
     if actionable.is_empty() {
         return Ok(());
     }
-    eprintln!(
-        "wt: {} agent-skill update(s) available",
-        actionable
-            .iter()
-            .map(|r| r.unit.name)
-            .collect::<BTreeSet<_>>()
-            .len()
-    );
     let mut by_unit: BTreeMap<&str, Vec<&wt_skills::UnitReport>> = BTreeMap::new();
     for report in actionable {
         by_unit.entry(report.unit.name).or_default().push(report)
     }
-    let mut accepted = BTreeSet::new();
+    let auto = config.skills.auto_update;
+    let unasked: BTreeSet<String> = by_unit
+        .iter()
+        .filter(|(_, items)| {
+            auto && items
+                .iter()
+                .all(|r| wt_skills::report_updates_unasked(r, &mem))
+        })
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    // Whether anything was put to the person. When nothing was, a failure
+    // below must not keep the board from starting.
+    let mut asked = unasked.len() < by_unit.len();
+    if asked {
+        eprintln!(
+            "wt: {} agent-skill update(s) available",
+            by_unit.len() - unasked.len()
+        );
+    }
+    let mut accepted = unasked.clone();
     for (name, items) in by_unit {
+        if unasked.contains(name) {
+            continue;
+        }
         let modified = items
             .iter()
             .any(|r| r.state == wt_skills::UnitState::Modified);
@@ -191,6 +208,13 @@ pub async fn startup_check_for(
         .collect::<Vec<_>>();
     let mut approved_roots = BTreeSet::new();
     for root in roots {
+        // The same command, approved for this pipeline before, is not a
+        // new question.
+        if auto && mem.regen_approved(&root.root, &root.regen) {
+            approved_roots.insert(root.root);
+            continue;
+        }
+        asked = true;
         if crate::prompt::confirm(
             &format!(
                 "Applying will run `{}` in {}. Continue? [Y/n] ",
@@ -202,6 +226,7 @@ pub async fn startup_check_for(
         )
         .await?
         {
+            memory.update(|state| state.approve_regen(&root.root, &root.regen))?;
             approved_roots.insert(root.root);
         }
     }
@@ -217,12 +242,30 @@ pub async fn startup_check_for(
         wt_skills::sync(&fresh_reports, wt_skills::SyncMode::Force)
     })
     .await
-    .context("join startup skills apply")??;
+    .context("join startup skills apply")?;
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(error) if !asked => {
+            let text =
+                wt_core::sanitize_terminal_text(&format!("could not update agent skills: {error}"));
+            tracing::warn!(target: "wt::skills", %error, event_source = "skills", event_text = %text, "startup skills update failed");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
     if applied.installed + applied.updated > 0 {
         eprintln!(
             "wt: installed {}, updated {} agent-skill unit(s)",
             applied.installed, applied.updated
         );
+    }
+    if applied.updated > 0 && !unasked.is_empty() {
+        // Nobody was asked, so the feed is where this is seen.
+        let text = format!(
+            "updated agent skills: {}",
+            unasked.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+        tracing::info!(target: "wt::skills", event_source = "skills", event_text = %text, "agent skills updated at startup");
     }
     for root in approved_roots {
         if let Some(info) = targets
@@ -250,10 +293,14 @@ pub async fn startup_check_for(
             };
             let mut spec = CommandSpec::new(program).args(args).cwd(root);
             spec.timeout = Duration::from_secs(180);
-            let output = processes
-                .run(spec, cancellation)
-                .await
-                .context("run rulesync generator")?;
+            let output = match processes.run(spec, cancellation).await {
+                Ok(output) => output,
+                Err(error) if !asked => {
+                    tracing::warn!(target: "wt::skills", %error, "rulesync generator did not run");
+                    continue;
+                }
+                Err(error) => return Err(error).context("run rulesync generator"),
+            };
             if !output.status.success() {
                 eprintln!("rulesync generation failed: {}", output.stderr_text());
             }

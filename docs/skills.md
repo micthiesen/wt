@@ -119,7 +119,19 @@ stdin flags or leaving a blocking reader during shutdown.
 
 When the TUI starts (and before it takes over the terminal, so agents
 spawned from that session see the updates), wt compares every unit against
-what's installed and asks **y/n once per pending update**:
+what's installed.
+
+An **intact copy wt installed** (the *outdated* state below) is updated
+without a question: you said yes to that copy once, and asking again on every
+release stops a board that relaunches after an update at a prompt. The update
+appears in all activity as `updated agent skills: manager, wt`. If it cannot
+be written, the board starts anyway and the failure is logged there instead.
+`[skills] auto_update = false` asks about these too.
+
+Everything else is asked **y/n once per pending change**: a unit that is not
+installed yet (a new skill, or a newly configured harness), a copy that wt
+did not install or that was edited since, and a unit with a template blank
+nobody has filled in:
 
 ```
 wt: 2 agent-skill update(s) available
@@ -135,8 +147,12 @@ wt: 2 agent-skill update(s) available
   overwritten silently; they get the `[y/N]`-default prompt above.
 - When applying goes through a rulesync pipeline, wt confirms the exact
   regenerate command it's about to run (`bash …/scripts/rulesync.sh`, or
-  `npx rulesync generate`) once per pipeline before touching it.
-- `[skills] startup_check = false` turns the startup prompt off entirely.
+  `npx rulesync generate`) once per pipeline before touching it. A yes is
+  remembered for that pipeline and that exact command, so later unasked
+  updates run it without asking; a changed command is asked about again
+  (with `auto_update = false`, every time).
+- `[skills] startup_check = false` turns the startup check off entirely:
+  nothing is asked and nothing is updated.
 
 If a unit has template blanks (see below) you're asked once, and the answer
 is remembered forever.

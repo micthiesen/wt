@@ -926,6 +926,14 @@ fn startup_checks_default_on_when_their_sections_are_absent() {
     let config = Config::from_raw(toml_value(&text), &opts).unwrap();
     assert!(config.skills.startup_check);
     assert!(config.update.startup_check);
+    assert!(config.skills.auto_update);
+    let text = format!(
+        "{}\n[skills]\nauto_update = false\n",
+        minimal_config(root.path())
+    );
+    let config = Config::from_raw(toml_value(&text), &opts).unwrap();
+    assert!(!config.skills.auto_update);
+    assert!(config.skills.startup_check);
 }
 
 #[test]

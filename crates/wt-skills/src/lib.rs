@@ -17,7 +17,7 @@ pub use bundle::{TemplateVar, Unit, UnitKind, find_unit, unit_key, unit_source, 
 pub use memory::{MemoryError, MemoryStore, SkillsMemory};
 pub use report::{
     TargetRef, UnitReport, UnitState, build_reports, decline_key, load_reports,
-    report_is_actionable,
+    report_is_actionable, report_updates_unasked,
 };
 pub use targets::{
     AgentToolId, ClaudeInstructions, ClaudeInstructionsMode, InstructionsTarget, RulesyncInfo,

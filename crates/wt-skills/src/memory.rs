@@ -17,6 +17,32 @@ pub struct SkillsMemory {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// Where the approved regenerate commands are kept in [`SkillsMemory::extra`].
+const REGEN_APPROVED: &str = "regenApproved";
+
+impl SkillsMemory {
+    /// Whether this exact regenerate command was approved for the pipeline
+    /// at `root` before. A changed command is a new question.
+    pub fn regen_approved(&self, root: &Path, regen: &[String]) -> bool {
+        self.extra
+            .get(REGEN_APPROVED)
+            .and_then(|approved| approved.get(root.to_string_lossy().as_ref()))
+            .and_then(|command| serde_json::from_value::<Vec<String>>(command.clone()).ok())
+            .is_some_and(|command| command == regen)
+    }
+
+    pub fn approve_regen(&mut self, root: &Path, regen: &[String]) {
+        let approved = self
+            .extra
+            .entry(REGEN_APPROVED.into())
+            .or_insert_with(|| serde_json::json!({}));
+        if !approved.is_object() {
+            *approved = serde_json::json!({});
+        }
+        approved[root.to_string_lossy().as_ref()] = serde_json::json!(regen);
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum MemoryError {
     #[error("read skills memory: {0}")]
@@ -159,6 +185,22 @@ mod tests {
         let raw: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(raw["future"]["x"], 1);
         assert_eq!(raw["declined"]["skill:x"], "hash");
+    }
+
+    #[test]
+    fn an_approved_regenerate_command_is_remembered_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(dir.path().join("skills.json"));
+        let root = Path::new("/home/me/dotfiles");
+        let command = ["bash".to_owned(), "scripts/rulesync.sh".to_owned()];
+        assert!(!store.load().unwrap().regen_approved(root, &command));
+        store
+            .update(|memory| memory.approve_regen(root, &command))
+            .unwrap();
+        let memory = store.load().unwrap();
+        assert!(memory.regen_approved(root, &command));
+        assert!(!memory.regen_approved(root, &["npx".to_owned()]));
+        assert!(!memory.regen_approved(Path::new("/elsewhere"), &command));
     }
 
     #[test]

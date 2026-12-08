@@ -47,6 +47,18 @@ pub fn report_is_actionable(r: &UnitReport) -> bool {
             UnitState::Missing | UnitState::Outdated | UnitState::Modified
         )
 }
+/// Whether a pending change applies without asking again: an intact copy wt
+/// installed, which someone said yes to once, that only trails the bundled
+/// version and has nothing left to ask for. A missing copy is a first
+/// install and a modified one is the reader's own text; both are asked about.
+pub fn report_updates_unasked(r: &UnitReport, memory: &SkillsMemory) -> bool {
+    !r.declined
+        && r.state == UnitState::Outdated
+        && r.unit
+            .vars
+            .iter()
+            .all(|var| memory.answers.contains_key(var.key))
+}
 fn render(unit: &Unit, memory: &SkillsMemory) -> String {
     normalize_body(&render_template(unit.source, unit.vars, &memory.answers))
 }
@@ -304,5 +316,52 @@ mod tests {
             .unwrap();
         assert_eq!(report.state, UnitState::Outdated);
         assert!(report_is_actionable(&report));
+    }
+
+    /// Only an intact older copy updates unasked: a first install, the
+    /// reader's own text, a declined version and an unanswered blank ask.
+    #[test]
+    fn only_an_intact_older_copy_updates_unasked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skills");
+        for (name, body) in [
+            ("start", crate::stamp_content("older bundle")),
+            ("wt", crate::stamp_content("older bundle")),
+            ("restack", "personal text".to_owned()),
+        ] {
+            let path = dir.join(name).join("SKILL.md");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let targets = Targets {
+            skills: vec![SkillsTarget::Native {
+                harnesses: vec![],
+                dir,
+            }],
+            ..Default::default()
+        };
+        let unasked = |memory: &SkillsMemory, name: &str| {
+            let reports = build_reports(&targets, memory);
+            let report = reports.iter().find(|r| r.unit.name == name).unwrap();
+            report_updates_unasked(report, memory)
+        };
+        let mut memory = SkillsMemory::default();
+        assert!(unasked(&memory, "wt"));
+        assert!(!unasked(&memory, "restack"), "a modified copy");
+        assert!(!unasked(&memory, "manager"), "a first install");
+        let start = crate::find_unit("start").unwrap();
+        assert!(!start.vars.is_empty());
+        assert!(!unasked(&memory, "start"), "a blank nobody filled in");
+        for var in start.vars {
+            memory.answers.insert(var.key.into(), "notes".into());
+        }
+        assert!(unasked(&memory, "start"));
+
+        let reports = build_reports(&targets, &memory);
+        let wt = reports.iter().find(|r| r.unit.name == "wt").unwrap();
+        memory
+            .declined
+            .insert(decline_key(wt.unit, &wt.target), wt.canonical_hash.clone());
+        assert!(!unasked(&memory, "wt"), "a declined version");
     }
 }
