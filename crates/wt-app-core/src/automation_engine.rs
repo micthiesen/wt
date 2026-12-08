@@ -2600,6 +2600,10 @@ mod tests {
         context
             .actions
             .insert("brief".into(), traits(false, Manager));
+        // As the sources declare wt's own filing prompt to the manager.
+        context
+            .actions
+            .insert(wt_automations::ORGANIZE_RUN.into(), traits(false, Manager));
         let class = |run: &str| {
             let fire: AutomationFire = serde_json::from_value(serde_json::json!({
                 "rule": rule(run, 0.0), "slug": "worktree", "detail": "",
@@ -2611,6 +2615,7 @@ mod tests {
         for run in [
             "script",
             "brief",
+            wt_automations::ORGANIZE_RUN,
             "builtin:notify",
             "builtin:close-issue",
             "builtin:delete-branch",

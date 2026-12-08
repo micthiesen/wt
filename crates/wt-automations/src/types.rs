@@ -16,6 +16,9 @@ pub struct AutomationRow {
     pub removing: bool,
     pub busy: bool,
     pub created_at: Option<String>,
+    /// Made with the board's `n` and still in the Inbox: nobody has filed
+    /// it.
+    pub unfiled: bool,
     pub local_merged: Option<bool>,
     pub gone: Option<bool>,
     /// The landing is proven on `[branch] production`. False is unknown.
@@ -257,6 +260,9 @@ pub struct AutomationEvalContext {
     /// `requires`, for the actions of `status.verification_due` rules: such
     /// a rule does not bring that row's check to its session.
     pub unmet_requirements: BTreeSet<(String, String)>,
+    /// `[manager] organize_new`: the manager is asked to file each unfiled
+    /// row.
+    pub organize_new: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

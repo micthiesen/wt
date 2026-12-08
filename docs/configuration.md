@@ -1150,6 +1150,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | key | required | default | meaning |
 |---|---|---|---|
 | `wt_feedback` | no | `false` | Allows the [manager](manager.md) to send new actionable evidence to the wt owner. Does not authorize automatic papercut forwarding, progress reports or acknowledgment chains. The manager skill reads this flag at session time. |
+| `organize_new` | no | `false` | Asks the [manager](manager.md#filing-new-worktrees-opt-in) to file each worktree made with the board's `n` or `Ctrl+N`: into the section its work belongs in, or a new one. One prompt per worktree, about 10 seconds after it is created and only while it is still in the Inbox; filing it yourself first drops the prompt. Worktrees made any other way (`N`, `wt new`, a handoff) are not asked about. |
 
 ## `[update]`
 

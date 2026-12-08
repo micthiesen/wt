@@ -403,6 +403,8 @@ pub async fn prepare(
                 .is_some(),
             busy: locked,
             created_at: stored["createdAt"].as_str().map(str::to_owned),
+            unfiled: stored["unfiled"] == true
+                && stored["section"].as_str().is_none_or(str::is_empty),
             local_merged,
             gone: None,
             in_production,
@@ -469,6 +471,18 @@ pub async fn prepare(
             )
         })
         .collect::<BTreeMap<_, _>>();
+    let mut actions = actions;
+    if ctx.config.manager.organize_new {
+        // wt's own prompt to the manager: by this the engine sends it like
+        // any manager prompt, one at a time and held by no worktree.
+        actions.insert(
+            wt_automations::ORGANIZE_RUN.to_owned(),
+            ActionTraits {
+                audience: ActionAudience::Manager,
+                ..ActionTraits::default()
+            },
+        );
+    }
     let check_settle_seconds = wt_config::verification_due_settle_seconds(&ctx.config.environments);
     let unmet_requirements = unmet_requirements(
         &ctx.config.automations,
@@ -550,6 +564,7 @@ pub async fn prepare(
         watches: Vec::new(),
         check_settle_seconds,
         unmet_requirements,
+        organize_new: ctx.config.manager.organize_new,
     };
     context.local_day = OffsetDateTime::now_utc().date().to_string();
     let fires = evaluate(&ctx.config.automations, &rows, &context);
@@ -1685,6 +1700,88 @@ mod tests {
                 production: None,
             }
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// `[manager] organize_new`: the mark the board's `n` leaves on a row
+    /// is one manager prompt while the row is in the Inbox, and none once
+    /// it is filed.
+    #[tokio::test]
+    async fn an_unfiled_worktree_is_a_manager_prompt_until_it_is_filed() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .manager
+            .organize_new = true;
+        let ctx = &fixture.ctx;
+        ctx.database
+            .call(|store| {
+                for slug in ["one", "two"] {
+                    store.record_slug_created(slug, "2026-12-01T00:00:00Z")?;
+                }
+                store.place_new_worktree("one", None, None, true)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let git = Confirmed::for_test(
+            ctx.repository
+                .inventory_status(&ctx.cancellation)
+                .await
+                .unwrap(),
+        );
+        let (edits, no_evidence) = (BTreeMap::new(), BTreeMap::new());
+        let fires = async || {
+            let state = ctx
+                .database
+                .call(|store| Ok(store.read_wt_state()?))
+                .await
+                .unwrap();
+            let metadata = Confirmed::for_test(state);
+            let prepared = prepare(
+                ctx,
+                AutomationInputs {
+                    git: Some(&git),
+                    metadata: Some(&metadata),
+                    lanes_ready: true,
+                    github: None,
+                    settled: None,
+                    discoveries: None,
+                    inventory: None,
+                    activity: None,
+                    last_edit_at_ms: &edits,
+                    rules: &ctx.config.automations,
+                    lifecycle: &no_evidence,
+                },
+            )
+            .await
+            .unwrap();
+            let fires = evaluate(&ctx.config.automations, &prepared.rows, &prepared.context);
+            (fires, prepared)
+        };
+        let (fired, prepared) = fires().await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].slug, "one");
+        assert_eq!(fired[0].rule.id, wt_automations::ORGANIZE_RULE_ID);
+        // The engine sends it as a manager prompt and holds it for nothing.
+        assert_eq!(
+            prepared.context.actions[wt_automations::ORGANIZE_RUN].audience,
+            ActionAudience::Manager
+        );
+        assert_eq!(
+            prepared.requirements[&fire_identity(&fired[0])],
+            RequirementState::Ready
+        );
+
+        ctx.database
+            .call(|store| {
+                store.move_worktrees_to_section(&["one".to_owned()], Some("Batch"))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(fires().await.0.is_empty());
         fixture.close().await.unwrap();
     }
 

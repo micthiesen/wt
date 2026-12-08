@@ -1220,6 +1220,11 @@ async fn dispatch_claim(
         wt_ops::watch_actions::dispatch(&context, &fire).await
     } else if wt_automations::is_check_wake(&fire) {
         wt_ops::watch_actions::dispatch_check(&context, &fire).await
+    } else if fire.rule.run == wt_automations::ORGANIZE_RUN {
+        (
+            wt_ops::action_dispatch::organize(&context, &fire.slug).await,
+            None,
+        )
     } else if fire.rule.run.starts_with("builtin:") {
         match wt_ops::automation_builtins::execute(&context, &fire).await {
             wt_ops::automation_builtins::BuiltinExecution::Retry { reason } => {

@@ -686,6 +686,9 @@ pub enum ClaudeInstructions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ManagerConfig {
     pub wt_feedback: bool,
+    /// Ask the manager to file each worktree made with the board's `n`
+    /// while it is still in the Inbox.
+    pub organize_new: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateConfig {

@@ -824,7 +824,7 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let text = format!(
-        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[[remotes]]\nhost = 'worker'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\nwt_feedback = true\n[update]\nstartup_check = false\n",
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[[remotes]]\nhost = 'worker'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\nwt_feedback = true\norganize_new = true\n[update]\nstartup_check = false\n",
         root.path().join("main").display().to_string(),
         root.path().join("worktrees").display().to_string()
     );
@@ -867,6 +867,7 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
     assert_eq!(config.tmux.terminal_config.as_deref(), Some(""));
     assert!(!config.skills.startup_check);
     assert!(config.manager.wt_feedback);
+    assert!(config.manager.organize_new);
     assert!(!config.update.startup_check);
 }
 
@@ -1140,6 +1141,14 @@ fn checks_and_notify_are_argv_and_the_watch_trigger_is_reserved() {
         (
             "\n[[automations]]\nid = 'wt.check'\non = 'status.verification_due'\nrun = 'builtin:notify'\n",
             "automations[0].id \"wt.check\" is reserved for a rule wt runs itself",
+        ),
+        (
+            "\n[[automations]]\nid = 'wt.organize'\non = 'wt.created'\nrun = 'builtin:notify'\n",
+            "automations[0].id \"wt.organize\" is reserved for a rule wt runs itself",
+        ),
+        (
+            "\n[[automations]]\nid = 'w'\non = 'wt.created'\nrun = 'builtin:organize'\n",
+            "automations[0].run \"builtin:organize\" is neither",
         ),
     ] {
         let error = load(extra).unwrap_err().to_string();

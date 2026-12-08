@@ -450,6 +450,55 @@ pub async fn wake_manager(
     }
 }
 
+/// Ask the manager to file a worktree made with the board's `n`
+/// (`[manager] organize_new`). The record is read again here: a row filed
+/// or removed while the fire waited is not asked about.
+pub async fn organize(
+    context: &AppContext,
+    slug: &str,
+) -> wt_app_core::automation_engine::AutomationOutcome {
+    use wt_app_core::automation_engine::AutomationOutcome;
+    let entry = context
+        .database
+        .call({
+            let slug = slug.to_owned();
+            move |store| Ok(store.read_slug_state(&slug)?)
+        })
+        .await;
+    let entry = match entry {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return AutomationOutcome::NotStarted,
+        Err(error) => {
+            return AutomationOutcome::Deferred {
+                reason: format!("cannot read {slug}'s record: {error:#}"),
+                frozen: Default::default(),
+            };
+        }
+    };
+    if entry["unfiled"] != true
+        || entry["section"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    {
+        return AutomationOutcome::NotStarted;
+    }
+    let title = ["manualTitle", "title"]
+        .into_iter()
+        .find_map(|field| entry[field].as_str())
+        .filter(|title| !title.is_empty() && *title != slug);
+    wake_manager(context, &organize_prompt(slug, title)).await
+}
+
+/// The prompt that brings a new, unfiled worktree to the manager.
+pub fn organize_prompt(slug: &str, title: Option<&str>) -> String {
+    let title = title
+        .map(|title| format!(" (\"{}\")", wt_core::sanitize_terminal_text(title)))
+        .unwrap_or_default();
+    format!(
+        "[wt] {slug}{title} is a new worktree made from the board, and it is in the Inbox. File it: read `wt section ls`, then run `wt section mv {slug} \"<section>\"` with the section its work belongs in, or with a new name when none fits (name it for the work, so related worktrees can join it). If the slug and title do not say what it is for, `wt status {slug}` and its prompt.txt do. Leave it alone if it has already left the Inbox. The owner asked for this with `[manager] organize_new`: it is not a new target for you and needs no report."
+    )
+}
+
 pub fn definitions(context: &AppContext, surface: &ActionSurface) -> Vec<ActionDef> {
     wt_app_core::action_builtins::definitions(&context.config, surface)
 }
@@ -1381,6 +1430,42 @@ mod tests {
             }
             _ => panic!("a wake to a waiting manager was not deferred"),
         }
+    }
+
+    /// The filing prompt is for a row that is still unfiled when it is
+    /// sent: one filed, or gone, while the fire waited sends nothing.
+    #[tokio::test]
+    async fn a_filing_prompt_is_not_sent_for_a_row_filed_meanwhile() {
+        use wt_app_core::automation_engine::AutomationOutcome;
+        let fixture = CommandFixture::new().await.unwrap();
+        fixture
+            .ctx
+            .database
+            .call(|store| {
+                store.place_new_worktree("one", None, None, true)?;
+                store.move_worktrees_to_section(&["one".to_owned()], Some("Batch"))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for slug in ["one", "absent"] {
+            assert!(
+                matches!(
+                    organize(&fixture.ctx, slug).await,
+                    AutomationOutcome::NotStarted
+                ),
+                "{slug}"
+            );
+        }
+        fixture.close().await.unwrap();
+
+        let prompt = organize_prompt("coz-1-login", Some("Fix the login redirect"));
+        assert!(
+            prompt.starts_with("[wt] coz-1-login (\"Fix the login redirect\") is a new worktree"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("wt section mv coz-1-login \"<section>\""));
+        assert!(organize_prompt("coz-1-login", None).starts_with("[wt] coz-1-login is a new"));
     }
 
     /// A wake or an automation prompt that comes due while a restack holds

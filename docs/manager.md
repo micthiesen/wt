@@ -267,6 +267,27 @@ It does not authorize automatic papercut forwarding, progress reports, or
 acknowledgment chains. Verify that a fact is current and changes the recipient's
 next action before sending it. Off by default.
 
+## Filing new worktrees (opt-in)
+
+`[manager] organize_new = true` has wt ask the manager to file the worktrees
+you make with the board's `n` or `Ctrl+N`. Those start in the Inbox. About 10
+seconds after one is created, and only if it is still there, the manager gets
+one prompt:
+
+```
+[wt] <slug> ("<title>") is a new worktree made from the board, and it is in the Inbox. File it: read `wt section ls`, then run `wt section mv <slug> "<section>"` with the section its work belongs in, or with a new name when none fits (name it for the work, so related worktrees can join it). ...
+```
+
+The manager moves the row with `wt section mv`, into an existing section or a
+new one, and the move appears on the attention feed like any section move made
+outside the TUI. The prompt is wt's own rule, `wt.organize`
+([automations.md](automations.md#filing-new-worktrees)): each worktree is
+asked about once, the prompt is sent like any manager prompt (one at a time,
+tried again while the manager cannot be reached, held while automations are
+paused), and filing the row yourself first drops it. Worktrees made with `N`,
+`wt new` or a handoff are not asked about: whoever made them usually placed
+them. Off by default.
+
 ## Transient maintenance holds
 
 Use [`wt hold`](cli.md#wt-hold) for a bounded resource window owned by one agent.

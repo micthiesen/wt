@@ -794,6 +794,7 @@ impl Config {
             },
             manager: ManagerConfig {
                 wt_feedback: manager_raw.wt_feedback,
+                organize_new: manager_raw.organize_new,
             },
             update: UpdateConfig {
                 startup_check: update_raw.startup_check,
@@ -1559,7 +1560,7 @@ fn parse_automations(
             continue;
         }
         if RESERVED_AUTOMATION_IDS.contains(&input.id.as_str()) {
-            errors.push(format!("{tag}.id \"{}\" is reserved for a rule wt runs itself (watches and due checks): choose another id", input.id));
+            errors.push(format!("{tag}.id \"{}\" is reserved for a rule wt runs itself (watches, due checks and filing new worktrees): choose another id", input.id));
             continue;
         }
         if !ids.insert(input.id.clone()) {
@@ -1805,9 +1806,12 @@ const WATCH_TRIGGER: &str = "watch.met";
 pub const WATCH_RULE_ID: &str = "wt.watch";
 /// The rule wt itself runs to wake a session whose check came due.
 pub const CHECK_RULE_ID: &str = "wt.check";
+/// The rule wt itself runs to ask the manager to file a worktree made with
+/// the board's `n` (`[manager] organize_new`).
+pub const ORGANIZE_RULE_ID: &str = "wt.organize";
 /// Ids configuration cannot use: their fire keys and history belong to
 /// wt's own rules.
-const RESERVED_AUTOMATION_IDS: [&str; 2] = [WATCH_RULE_ID, CHECK_RULE_ID];
+const RESERVED_AUTOMATION_IDS: [&str; 3] = [WATCH_RULE_ID, CHECK_RULE_ID, ORGANIZE_RULE_ID];
 
 fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
     Some(match value {
@@ -2082,6 +2086,7 @@ impl Default for StartupCheckSection {
 #[serde(default)]
 struct ManagerSection {
     wt_feedback: bool,
+    organize_new: bool,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

@@ -10,9 +10,10 @@ use crate::types::{
 };
 
 pub const FLEET_SLUG: &str = "_fleet";
-pub use wt_config::{CHECK_RULE_ID, WATCH_RULE_ID};
+pub use wt_config::{CHECK_RULE_ID, ORGANIZE_RULE_ID, WATCH_RULE_ID};
 pub const WATCH_RUN: &str = "builtin:watch";
 pub const CHECK_RUN: &str = "builtin:check";
+pub const ORGANIZE_RUN: &str = "builtin:organize";
 /// GitHub's answer about a merge armed more recently than this may predate
 /// the arming, so it is not yet evidence that the merge was dropped. It is
 /// the age up to which the sources still call GitHub data fresh.
@@ -61,6 +62,21 @@ pub fn check_rule(settle_seconds: f64) -> AutomationDef {
         run: CHECK_RUN.into(),
         busy: wt_config::AutomationBusyPolicy::Queue,
         settle_seconds,
+        ..AutomationDef::default()
+    }
+}
+
+/// The rule that asks the manager to file a worktree made with the board's
+/// `n`. It runs only under `[manager] organize_new`, and configuration
+/// cannot declare it. The settle delay leaves a person who files the row
+/// by hand right after creating it ahead of the manager.
+pub fn organize_rule() -> AutomationDef {
+    AutomationDef {
+        id: ORGANIZE_RULE_ID.into(),
+        on: AutomationTrigger::WtCreated,
+        run: ORGANIZE_RUN.into(),
+        busy: wt_config::AutomationBusyPolicy::Queue,
+        settle_seconds: 10.0,
         ..AutomationDef::default()
     }
 }
@@ -115,7 +131,42 @@ pub fn evaluate(
     }
     fires.extend(evaluate_own_checks(rules, rows, context));
     fires.extend(evaluate_watches(rows, context));
+    fires.extend(evaluate_organize(rows, context));
     fires
+}
+
+/// One prompt to the manager per unfiled worktree, once it exists. The key
+/// carries the creation, so a later worktree under the same slug is asked
+/// about again. It needs nothing from the worktree, so a busy row does not
+/// hold it; a row that is filed, landed or being removed needs no filing.
+fn evaluate_organize(
+    rows: &[AutomationRow],
+    context: &AutomationEvalContext,
+) -> Vec<AutomationFire> {
+    if !context.organize_new {
+        return Vec::new();
+    }
+    let rule = organize_rule();
+    rows.iter()
+        .filter(|row| row.unfiled && !row.removing)
+        .filter(|row| !context.pauses.slugs.contains(&row.slug))
+        .filter(|row| {
+            row.local_merged != Some(true)
+                && row.gone != Some(true)
+                && row.pr.as_ref().is_none_or(|pr| pr.state != "MERGED")
+        })
+        .filter_map(|row| {
+            let created = row.created_at.as_ref()?;
+            let mut fire = single(
+                &rule,
+                row,
+                format!("{}:{}:{created}", rule.id, row.slug),
+                "new in the Inbox",
+            );
+            fire.quiesce_slugs.clear();
+            Some(fire)
+        })
+        .collect()
 }
 
 /// One fire per check of the row that is due: the change is in the check's
@@ -1879,6 +1930,67 @@ mod tests {
             }),
             ..AutomationRow::default()
         }
+    }
+
+    #[test]
+    fn the_manager_is_asked_to_file_an_unfiled_worktree_once_per_creation() {
+        let unfiled = AutomationRow {
+            slug: "feature-1".into(),
+            branch: "feature-1".into(),
+            created_at: Some("2026-12-01T00:00:00Z".into()),
+            unfiled: true,
+            // A manager prompt needs nothing from the worktree.
+            busy: true,
+            ..AutomationRow::default()
+        };
+        let mut context = AutomationEvalContext::default();
+        assert!(evaluate(&[], std::slice::from_ref(&unfiled), &context).is_empty());
+
+        context.organize_new = true;
+        let fires = evaluate(&[], std::slice::from_ref(&unfiled), &context);
+        assert_eq!(fires.len(), 1);
+        assert_eq!(fires[0].rule, organize_rule());
+        assert_eq!(
+            fires[0].fire_keys,
+            ["wt.organize:feature-1:2026-12-01T00:00:00Z"]
+        );
+        assert!(fires[0].quiesce_slugs.is_empty());
+
+        let none = |row: AutomationRow, context: &AutomationEvalContext| {
+            assert!(evaluate(&[], &[row], context).is_empty());
+        };
+        // Filed, or made some other way.
+        none(
+            AutomationRow {
+                unfiled: false,
+                ..unfiled.clone()
+            },
+            &context,
+        );
+        // Still being created.
+        none(
+            AutomationRow {
+                created_at: None,
+                ..unfiled.clone()
+            },
+            &context,
+        );
+        none(
+            AutomationRow {
+                removing: true,
+                ..unfiled.clone()
+            },
+            &context,
+        );
+        none(
+            AutomationRow {
+                local_merged: Some(true),
+                ..unfiled.clone()
+            },
+            &context,
+        );
+        context.pauses.slugs.insert("feature-1".into());
+        none(unfiled, &context);
     }
 
     #[test]

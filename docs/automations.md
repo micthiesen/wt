@@ -226,6 +226,28 @@ or 30 when both stages have deploy probes). Configuration cannot use the id.
   with no pull request) its session is woken: a second prompt costs less
   than a missed one.
 
+## Filing new worktrees
+
+With [`[manager] organize_new = true`](configuration.md#manager) a third
+implicit rule runs: id `wt.organize`, run `builtin:organize`. Configuration
+cannot use the id.
+
+- **When it holds.** For a worktree made with the board's `n` or `Ctrl+N`,
+  once its creation is recorded, while it is still in the Inbox, has not
+  landed and is not being removed. A worktree made any other way never
+  carries the mark, and moving a row to a section removes it for good.
+- **What it sends.** One prompt to the manager asking it to file the row with
+  `wt section mv` (the text is in [manager.md](manager.md#filing-new-worktrees-opt-in)).
+  The row's record is read again when the prompt is sent, so a row filed
+  while the fire waited sends nothing.
+- **Once per worktree.** The fire key is `wt.organize:<slug>:<createdAt>`: a
+  later worktree under the same slug is asked about again.
+- **In the pipeline** it is a manager prompt: it waits for nothing in the
+  worktree, one is sent at a time, a manager that cannot be reached defers
+  it, and the breaker does not count it. Settle is 10 seconds, so a row you
+  file right after creating it is never sent. A paused worktree holds it,
+  and so does a global pause.
+
 ## Built-in runs
 
 `run` names either an `[[actions]]` id or a built-in flow:
