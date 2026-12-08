@@ -75,13 +75,37 @@ pub struct ActionMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_fire_keys: Vec<String>,
     pub started_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "whole_milliseconds",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ended_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     pub status: ActionRunStatus,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The TypeScript version wrote some end times with a fraction of a
+/// millisecond; such a record is still a run to show.
+fn whole_milliseconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let Some(number) = Option::<serde_json::Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    number
+        .as_u64()
+        .or_else(|| {
+            number
+                .as_f64()
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .map(|ms| ms as u64)
+        })
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("not a time in milliseconds"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,4 +134,32 @@ pub struct ActionOutputLine {
 pub enum ActionStream {
     Stdout,
     Stderr,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fractional_end_time_from_the_typescript_version_still_reads() {
+        let record = |ended: &str| {
+            format!(
+                r#"{{"version":1,"slug":"a","runId":"a-1","kind":"shell","actionId":"verify",
+                "actionName":"Verify","prompt":"true","affects":[],"startedAt":1791561252564,
+                "status":"failed"{ended},"exitCode":1}}"#
+            )
+        };
+        let read = |ended: &str| serde_json::from_str::<ActionMeta>(&record(ended));
+        assert_eq!(
+            read(r#","endedAt":1791561343036.2288"#).unwrap().ended_at,
+            Some(1_791_561_343_036)
+        );
+        assert_eq!(
+            read(r#","endedAt":1791561343036"#).unwrap().ended_at,
+            Some(1_791_561_343_036)
+        );
+        assert_eq!(read("").unwrap().ended_at, None);
+        assert_eq!(read(r#","endedAt":null"#).unwrap().ended_at, None);
+        assert!(read(r#","endedAt":-1.5"#).is_err());
+    }
 }
