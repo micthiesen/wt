@@ -493,8 +493,6 @@ impl TerminalServer {
     }
 }
 
-/// Set `slot` to `reason` when it is empty, or when it holds a restart
-/// and `reason` is a stop; whether it changed.
 /// What boards hear of a service stopping for `stopping`, told `heard`:
 /// a stop is a stop unless every request to stop said a restart follows.
 fn heard(stopping: Option<GoodbyeReason>, heard: Option<GoodbyeReason>) -> Option<GoodbyeReason> {
@@ -506,6 +504,8 @@ fn heard(stopping: Option<GoodbyeReason>, heard: Option<GoodbyeReason>) -> Optio
     }
 }
 
+/// Set `slot` to `reason` when it is empty, or when it holds a restart
+/// and `reason` is a stop; whether it changed.
 fn upgrade(slot: &mut Option<GoodbyeReason>, reason: GoodbyeReason) -> bool {
     match (*slot, reason) {
         (None, _) | (Some(GoodbyeReason::Restart), GoodbyeReason::Shutdown) => {

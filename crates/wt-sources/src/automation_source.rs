@@ -1466,6 +1466,10 @@ struct QueueReport {
     expect_alone: bool,
     /// The other engine already warned about, so it is said once.
     warned_pid: Option<u32>,
+    /// Another live writer seen once, and when it had written. One write
+    /// can be the last of the service this one replaces, which lives a
+    /// moment longer; an engine that is running writes again.
+    suspect: Option<(u32, i64)>,
 }
 
 /// How recently another engine must have written the report to count as
@@ -1585,9 +1589,14 @@ impl QueueReport {
                 .get("judged_at_ms")
                 .and_then(serde_json::Value::as_i64);
             self.judged_at_ms = self.judged_at_ms.max(theirs);
+            let wrote = other
+                .get("updated_at_ms")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
             if self.expect_alone
                 && let Some(pid) = other_engine(other, std::process::id(), now)
                 && self.warned_pid != Some(pid)
+                && self.wrote_again(pid, wrote)
             {
                 self.warned_pid = Some(pid);
                 let text = format!(
@@ -1621,6 +1630,18 @@ impl QueueReport {
     fn write_final(&mut self, path: &std::path::Path, paused: bool, error: Option<&str>) {
         self.last = None;
         self.write(path, &[], paused, error);
+    }
+
+    /// Whether `pid` has now written the report a second time since this
+    /// engine first saw it there.
+    fn wrote_again(&mut self, pid: u32, wrote: i64) -> bool {
+        match self.suspect {
+            Some((seen, at)) if seen == pid => wrote > at,
+            _ => {
+                self.suspect = Some((pid, wrote));
+                false
+            }
+        }
     }
 
     fn expecting_alone(expect_alone: bool) -> Self {
@@ -2736,6 +2757,18 @@ mod tests {
                 .judged_ms,
             Some(5_000)
         );
+        assert_eq!(
+            report.warned_pid, None,
+            "one write may be the last of the service this one replaced"
+        );
+        // It writes again: an engine that is running.
+        std::fs::write(
+            &path,
+            serde_json::json!({"pid": parent, "updated_at_ms": now_ms() + 1, "judged_at_ms": 5_000})
+                .to_string(),
+        )
+        .unwrap();
+        report.write_final(&path, false, None);
         assert_eq!(
             report.warned_pid,
             Some(parent),

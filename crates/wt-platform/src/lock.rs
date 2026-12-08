@@ -77,6 +77,11 @@ impl FileLock {
         use std::os::fd::FromRawFd as _;
         use std::os::unix::fs::MetadataExt as _;
         validate_key(key)?;
+        // A lock is never handed over on a standard stream: a number that
+        // low is not a descriptor this was given, and is left alone.
+        if fd <= libc::STDERR_FILENO {
+            return Ok(None);
+        }
         let path = lock_dir.join(format!("{key}.lock"));
         // SAFETY: fstat writes into the zeroed struct it is given.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -84,10 +89,19 @@ impl FileLock {
             return Ok(None);
         }
         let _ = set_cloexec(fd, true);
-        let Ok(on_disk) = std::fs::metadata(&path) else {
-            return Ok(None);
-        };
-        if on_disk.dev() != stat.st_dev as u64 || on_disk.ino() != stat.st_ino as u64 {
+        let same = std::fs::metadata(&path).is_ok_and(|on_disk| {
+            on_disk.dev() == stat.st_dev as u64 && on_disk.ino() == stat.st_ino as u64
+        });
+        if !same {
+            // Another lock file's descriptor (the service directory moved
+            // between the two images): let go of that lock, or this process
+            // would hold it for life. The descriptor is not proven to be
+            // this function's to close, so it stays open.
+            // SAFETY: flock on an open descriptor; unlocking one that holds
+            // no lock does nothing.
+            unsafe {
+                libc::flock(fd, libc::LOCK_UN);
+            }
             return Ok(None);
         }
         // SAFETY: fd is open (fstat succeeded), names the lock file, and was
@@ -430,6 +444,19 @@ mod tests {
             .unwrap();
         assert!(
             FileLock::adopt(other.into_raw_fd(), directory.path(), "service")
+                .unwrap()
+                .is_none()
+        );
+        // The lock it declined is let go rather than held for life.
+        assert!(
+            FileLock::try_acquire(directory.path(), "other", "test")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // A standard stream is never taken for a handed-over lock.
+        assert!(
+            FileLock::adopt(libc::STDOUT_FILENO, directory.path(), "service")
                 .unwrap()
                 .is_none()
         );

@@ -560,8 +560,9 @@ pub(crate) async fn run(
 pub(crate) struct Successor {
     program: PathBuf,
     args: Vec<std::ffi::OsString>,
-    /// The service lock, open and held, inherited by the successor.
-    lock: std::os::fd::OwnedFd,
+    /// The service lock, held. Its descriptor is made inheritable only at
+    /// the exec.
+    lock: FileLock,
 }
 
 impl Successor {
@@ -575,9 +576,7 @@ impl Successor {
         Ok(Self {
             program,
             args: std::env::args_os().skip(1).collect(),
-            lock: lock
-                .into_inheritable()
-                .context("hand the service lock to the successor")?,
+            lock,
         })
     }
 
@@ -591,10 +590,18 @@ impl Successor {
         if let Some((name, value)) = super::service_env::successor_marker() {
             command.env(name, value);
         }
+        // Only now may the descriptor survive an exec. Cleared any
+        // earlier, a child a worker thread starts while the runtime winds
+        // down (git, an ssh control master that persists) would inherit the
+        // held lock and keep it after this service is gone.
+        let lock = match self.lock.into_inheritable() {
+            Ok(lock) => lock,
+            Err(error) => return error,
+        };
         // The launcher passes the descriptor and the variable on to the
         // build it execs; a failed exec exits, which releases the lock.
         use std::os::fd::AsRawFd as _;
-        command.env(LOCK_FD_ENV, self.lock.as_raw_fd().to_string());
+        command.env(LOCK_FD_ENV, lock.as_raw_fd().to_string());
         command.exec()
     }
 }
