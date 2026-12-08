@@ -702,11 +702,16 @@ fn transcript_has_prompt(
                 return false;
             }
             received_prompt(&entry).is_some_and(|found| {
-                let found = normalize_for_match(&found);
-                found.contains(&needle)
-                    || command
-                        .as_ref()
-                        .is_some_and(|command| found.contains(command))
+                [Some(found.as_str()), pasted(&found)]
+                    .into_iter()
+                    .flatten()
+                    .any(|found| {
+                        let found = normalize_for_match(found);
+                        found.contains(&needle)
+                            || command
+                                .as_ref()
+                                .is_some_and(|command| found.contains(command))
+                    })
             })
         })
 }
@@ -726,6 +731,19 @@ fn received_prompt(entry: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// What was pasted, when the record holds a paste. A message typed into the
+/// pane arrives as a bracketed paste, and Claude Code records one as
+/// `<pasted_content id="a42f">`, the text, and a closing tag, after whatever
+/// was already in the input box. The opening tag is not part of what was
+/// sent, and with it in front a message longer than the compared prefix
+/// never matched: every such send to an idle session was reported as not
+/// observed. The record is compared as it stands too, so a message that
+/// only mentions the tag still matches.
+fn pasted(body: &str) -> Option<&str> {
+    let (_, tag) = body.split_once("<pasted_content")?;
+    Some(tag.split_once('>')?.1)
 }
 
 fn user_body(entry: &Value) -> Option<String> {
@@ -879,6 +897,87 @@ mod tests {
         assert!(!transcript_has_prompt(
             &paths, &target, None, "/babysit", since
         ));
+    }
+
+    /// A terminal send is a paste, recorded inside a tag as Claude Code
+    /// 2.1.339 wrote these two records: a user turn, and a queue entry for a
+    /// busy session.
+    #[test]
+    fn a_pasted_message_is_confirmed_inside_its_tag() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
+        let target = ClaudeSessionTarget {
+            generation: 0,
+            slug: "task".into(),
+            cwd: home.path().join("repo"),
+            managed_name: Some("task".into()),
+        };
+        let since = parse_timestamp_ms("2026-12-08T01:30:00.000Z").unwrap();
+        let long = format!(
+            "This branch has merged and owes a post-merge check.\n{}",
+            "Run each step and record what you saw. ".repeat(12)
+        );
+        let queued = format!(
+            "[manager] The review has landed. {}",
+            "Address it. ".repeat(20)
+        );
+        transcript(
+            home.path(),
+            &target,
+            &[
+                serde_json::json!({"type": "user", "timestamp": "2026-12-08T01:30:04.640Z",
+                "message": {"role": "user", "content":
+                    format!("\n\n<pasted_content id=\"a42f\">\n{long}\n</pasted_content id=\"a42f\">\n")}}),
+                serde_json::json!({"type": "queue-operation", "operation": "enqueue",
+                "timestamp": "2026-12-08T01:58:48.657Z",
+                "content": format!("<pasted_content id=\"fe91\">\n{queued}\n</pasted_content id=\"fe91\">")}),
+            ],
+        );
+        assert!(long.len() > 160 && queued.len() > 160);
+        assert!(transcript_has_prompt(&paths, &target, None, &long, since));
+        assert!(transcript_has_prompt(&paths, &target, None, &queued, since));
+        assert!(!transcript_has_prompt(
+            &paths,
+            &target,
+            None,
+            "This branch has merged and owes nothing.",
+            since
+        ));
+        assert_eq!(pasted("typed, no paste"), None);
+    }
+
+    /// The paste follows what was already typed in the session's input box,
+    /// and a message that only mentions the tag is still its own text.
+    #[test]
+    fn a_paste_after_a_draft_and_a_message_naming_the_tag_are_both_confirmed() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
+        let target = ClaudeSessionTarget {
+            generation: 0,
+            slug: "task".into(),
+            cwd: home.path().join("repo"),
+            managed_name: Some("task".into()),
+        };
+        let since = parse_timestamp_ms("2026-12-08T01:30:00.000Z").unwrap();
+        let sent = format!("[manager] Rebase onto main. {}", "Then push. ".repeat(20));
+        let naming = format!(
+            "Messages now arrive inside <pasted_content id=\"x\"> tags. {}",
+            "Read them as before. ".repeat(10)
+        );
+        transcript(
+            home.path(),
+            &target,
+            &[
+                serde_json::json!({"type": "user", "timestamp": "2026-12-08T01:30:04.640Z",
+                "message": {"role": "user", "content":
+                    format!("a half-typed thought about the migration and its order\n\n<pasted_content id=\"a42f\">\n{sent}\n</pasted_content id=\"a42f\">\n")}}),
+                serde_json::json!({"type": "user", "timestamp": "2026-12-08T01:31:04.640Z",
+                "message": {"role": "user", "content": naming.clone()}}),
+            ],
+        );
+        assert!(sent.len() > 160 && naming.len() > 160);
+        assert!(transcript_has_prompt(&paths, &target, None, &sent, since));
+        assert!(transcript_has_prompt(&paths, &target, None, &naming, since));
     }
 
     #[cfg(unix)]

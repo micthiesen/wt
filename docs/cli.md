@@ -1158,7 +1158,7 @@ Claude.
 |---|---|
 | `send <target> [text...]` | deprecated alias for `wt agent send`; resolves the target's active harness and does not force Claude |
 | `ls [--json]` | list slugs with a live Claude tmux session. `--json` adds `session_id`, `pid`, `cwd`, `socket_path`, `transport`, `tmux_session`, `status` (the legacy word), `state` and `pending` (the typed state, as on [`wt fleet`](#wt-fleet)), `waiting_for`, `busy`, and `last_activity` |
-| `selftest [<slug>]` | check prompt delivery against live sessions with the same probe a send runs first, one line each: `✓` delivery works (and whether a typed draft survives), `–` wt cannot inspect the session (no socket, or a dead one; the line says how to restore it), `✗` delivery is broken, which is what a Claude Code update that moved the injector's anchors looks like. Messages to `–` and `✗` sessions still arrive by terminal typing. Exits nonzero only for `✗`, or for `–` on a session you named |
+| `selftest [<slug>]` | check prompt delivery against live sessions with the same probe a send runs first, one line each: `✓` delivery works (and whether a typed draft survives), `–` wt cannot inspect the session (no socket, which is every session on Claude Code 2.1.339 and later, or a dead one; the line says which), `✗` delivery is broken, which is what a Claude Code update that moved the injector's anchors looks like. Messages to `–` and `✗` sessions still arrive by terminal typing. Exits nonzero only for `✗`, or for `–` on a session you named |
 | `stop <slug>` | stop the target Claude session without typing into its pane (`kill` remains an alias) |
 
 ---

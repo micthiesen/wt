@@ -299,12 +299,18 @@ pub fn log_claude_delivery(slug: &str, outcome: &HarnessMessageOutcome) {
     }
     let (fallback, unconfirmed) = claude_delivery_record(outcome, inspector_disabled());
     if let Some((kind, reason)) = fallback {
-        tracing::warn!(
-            slug,
-            fallback = ?kind,
-            reason,
-            "Claude send fell back from the prompt route to the terminal"
-        );
+        // No socket is every send to Claude Code 2.1.339 and later, which
+        // cannot open one: recorded, and not a warning.
+        if kind == ClaudeInjectFailureKind::Absent {
+            tracing::info!(slug, reason, "Claude send was typed into the terminal");
+        } else {
+            tracing::warn!(
+                slug,
+                fallback = ?kind,
+                reason,
+                "Claude send fell back from the prompt route to the terminal"
+            );
+        }
     }
     if unconfirmed {
         tracing::info!(slug, "Claude delivery was not confirmed in the transcript");
@@ -714,7 +720,7 @@ fn claude_fallback_advice(
     let (level, advice) = match kind {
         ClaudeInjectFailureKind::Absent => (
             "info",
-            "this Claude session has no inspector socket, so the message was typed into its terminal; a session started from wt has one".into(),
+            "this Claude session has no inspector socket, so the message was typed into its terminal; Claude Code 2.1.339 and later cannot open one".into(),
         ),
         ClaudeInjectFailureKind::Stale => (
             "info",

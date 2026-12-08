@@ -195,6 +195,18 @@ a permissions cause or change delivery certainty: inspect delivery before any
 retry. wt preserves the original diagnostic and never repairs or changes the
 Codex state directory itself.
 
+**Claude Code 2.1.339 and later take every message by the terminal.** Their
+binaries are compiled ahead of time and ignore `BUN_INSPECT`, so a session on
+one has no inspector socket and each send uses the route under *Fallback*
+below: a bracketed paste and the submit keys. The message still starts a turn
+or queues behind the running one, and confirmation still reads the transcript.
+Two properties in the list below are lost. Claude records the text inside
+`<pasted_content>` tags and tells the model it was pasted (the record's
+`origin` and `promptSource` stay `human` and `typed`), and a half-typed
+draft in the session's input box can be disturbed. The app log records each
+such send at info level (`Claude send was typed into the terminal`). What
+follows describes sessions on versions before 2.1.339.
+
 For Claude, wt submits the message **at the target session's own prompt**, in
 its own process. Every Claude session wt starts is launched under
 Claude Code's external Bun inspector is part of the Claude harness integration;
@@ -224,7 +236,7 @@ The route to the React root is a listener's bound `this`, and wt tries two: the 
 
 The native message result carries the fallback cause with terminal delivery, so `wt agent send` can explain why it fell back. `wt doctor` also checks the cache shim directory. Two rules hold there:
 
-- **Expected fallback is informational.** `WT_INSPECT=off` intentionally disables prompt injection; the CLI says so at info level. A session with no inspector socket is told that the message was typed into its terminal and that a session started from wt has a socket. Neither case is called a failure. Advice names `wt claude selftest` only where its verdict decides something: an unreachable prompt, where a `✗` there means this Claude Code version needs a newer wt.
+- **Expected fallback is informational.** `WT_INSPECT=off` intentionally disables prompt injection; the CLI says so at info level. A session with no inspector socket is told that the message was typed into its terminal and that Claude Code 2.1.339 and later cannot open one. Neither case is called a failure. Advice names `wt claude selftest` only where its verdict decides something: an unreachable prompt, where a `✗` there means this Claude Code version needs a newer wt.
 - **A machine-level cause can affect every session.** Stale shims for `claude`, `codex`, or `opencode` in `<cacheRoot>/shims/` can interfere with managed harness launches; a stale Claude shim can also strip `BUN_INSPECT` from Claude sessions. `wt doctor` warns with the names and directory and recommends removing those stale files and starting a new wt-managed session. When a Claude send falls back because its inspector socket is absent, `wt agent send` checks the same directory and gives that machine-level advice before per-session guidance. Historical incident: a `claude` shim removed from the TypeScript implementation in `4eda658` remained on disk, and its diagnostics gave advice that could not fix the failure 374 times in one day. `wt claude selftest` checks live inspector readiness.
 - **Fallback advice does not change delivery certainty.** A terminal fallback can still succeed and report the message as sent. A stale-shim warning identifies a machine-level repair, while per-session advice explains when direct delivery can resume; neither changes the result or retries the message.
 
@@ -239,6 +251,8 @@ Entering a Claude session from the board creates the slot and attaches without w
 **Confirmation reads back as far as the send, not a fixed number of bytes.** The match is bounded in time (nothing older than the send counts), so the read has to be too. It wasn't: it reused the 64 KiB summary tail, and on a busy session the landed record scrolled out of that almost immediately. Historical measurement: one incident lost it after **124ms** because the next record was a large tool result. wt never resends on its own, so the cost lands on the sender, who is told the message isn't in the transcript and that a resend may duplicate. It duplicates. For a message that asks for an action rather than reporting one, that is a double execution.
 
 **A message queued behind a busy turn counts as received.** Claude Code writes a queued prompt's user turn only when a turn takes it, often long after the 8-second confirmation window. It records a `queue-operation` `enqueue` entry with the exact text at once, and confirmation accepts that entry, so a send to a busy session reports `delivered: confirmed in its transcript` instead of an ambiguous result that invited duplicate resends.
+
+**A pasted message is confirmed inside its tag.** A terminal send is a bracketed paste, which Claude records as `<pasted_content id="…">`, the text, and a closing tag, in the user turn and in the queue entry alike, after anything already typed in the input box. Confirmation compares what is inside. Before wt 0.2.1 the opening tag counted as part of the text, so a pasted message longer than about 130 characters never matched and a send to an idle session failed as "not observed in the session" although the session had it.
 
 **A slash command is confirmed too.** Claude records one as a user turn tagged `<command-name>/start</command-name>`, not as its text, and confirmation accepts that tag, so `wt agent start` reports a confirmed delivery. A command that leaves no record within the window reads `submitted: the session has not recorded it yet`, never a failure, because not every command writes one.
 

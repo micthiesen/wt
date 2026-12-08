@@ -288,7 +288,7 @@ fn selftest_line(outcome: &ClaudeSelftestOutcome) -> (SelftestVerdict, String) {
         ClaudeSelftestOutcome::Failed { kind, reason } => match kind {
             Kind::Absent => (
                 SelftestVerdict::Uninspectable,
-                "no inspector socket; start the session from wt (without WT_INSPECT=off) to get prompt delivery".into(),
+                "no inspector socket, so wt types messages into its terminal; Claude Code 2.1.339 and later cannot open one".into(),
             ),
             Kind::Stale => (
                 SelftestVerdict::Uninspectable,
