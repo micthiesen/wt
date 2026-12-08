@@ -145,7 +145,15 @@ fn daemon_config(config: &Config, secret: String) -> Result<EventDaemonConfig> {
         Some(wt_app_core::build_info::build_id().to_owned()),
     )
     .with_version(wt_app_core::build_info::version())
-    .with_repository(repository_identity(config)))
+    .with_repository(repository_identity(config))
+    .with_fetch_branches(
+        config
+            .branch
+            .keep_fresh
+            .iter()
+            .chain(&config.branch.production)
+            .map(|branch| wt_core::logical_base_branch(branch).to_owned()),
+    ))
 }
 
 /// How often a process that could not bind the listener's port tries

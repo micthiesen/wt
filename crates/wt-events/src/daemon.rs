@@ -392,21 +392,35 @@ pub(super) fn extract_event_branches(
                 Some(Vec::new())
             }
         }
-        "push" => {
-            let Some(refname) = payload.get("ref").and_then(Value::as_str) else {
-                return unscoped();
-            };
-            let Some(branch) = refname.strip_prefix("refs/heads/") else {
-                return unscoped();
-            };
-            if branch.is_empty() || branch == base_branch {
-                unscoped()
-            } else {
+        "push" => match pushed_branch(payload) {
+            Some(branch) if !branch.is_empty() && branch != base_branch => {
                 Some(vec![branch.to_owned()])
             }
-        }
+            _ => unscoped(),
+        },
         _ => Some(Vec::new()),
     }
+}
+
+/// The branch a `push` delivery moved, when it names one.
+fn pushed_branch(payload: &Value) -> Option<&str> {
+    payload
+        .get("ref")
+        .and_then(Value::as_str)?
+        .strip_prefix("refs/heads/")
+}
+
+/// The branch of `fetch_branches` this delivery pushed to, if it is such a
+/// push.
+pub(super) fn followed_push<'a>(
+    event: &str,
+    payload: &'a Value,
+    fetch_branches: &[String],
+) -> Option<&'a str> {
+    (event == "push")
+        .then(|| pushed_branch(payload))
+        .flatten()
+        .filter(|branch| fetch_branches.iter().any(|followed| followed == branch))
 }
 
 /// Whether an event can move origin's refs, so the refresh it schedules
@@ -810,6 +824,18 @@ async fn scheduler(
                     }
                 };
                 let matched = known.as_ref().and_then(|known| known.first().cloned());
+                // No pull request of the board changes with this push, so
+                // there is nothing to read from GitHub: only the ref moved.
+                if !relevant
+                    && let Some(branch) = followed_push(&event.name, &event.payload, &config.fetch_branches)
+                {
+                    origin_trigger.get_or_insert_with(|| (event.name.clone(), Some(branch.to_owned())));
+                    if origin_fetch.is_none()
+                        && let Some((trigger, branch)) = origin_trigger.take()
+                    {
+                        origin_fetch = Some(spawn_origin_fetch(source.clone(), cancel.clone(), origin_done_tx.clone(), trigger, branch));
+                    }
+                }
                 if relevant {
                     match known {
                         Some(known) if scoped_event(&event.name) => named_branches.extend(known),
@@ -1441,6 +1467,22 @@ mod tests {
             extract_event_branches("issue_comment", &json!({"issue":{}}), "main"),
             Some(vec![])
         );
+        let followed = ["production".to_owned()];
+        assert_eq!(
+            followed_push("push", &json!({"ref":"refs/heads/production"}), &followed),
+            Some("production")
+        );
+        for (event, payload) in [
+            ("push", json!({"ref":"refs/heads/feature-a"})),
+            ("push", json!({"ref":"refs/tags/production"})),
+            ("create", json!({"ref":"refs/heads/production"})),
+        ] {
+            assert_eq!(
+                followed_push(event, &payload, &followed),
+                None,
+                "{event} {payload}"
+            );
+        }
         assert_eq!(
             extract_event_branches(
                 "issue_comment",
@@ -2362,6 +2404,34 @@ mod tests {
         wait_for_fetches(&source, 3).await;
         wait_for_origin_fetches(&source, 2).await;
         assert_eq!(source.origin_fetches.load(Ordering::SeqCst), 2);
+        cancel.cancel();
+        daemon.shutdown().await;
+    }
+
+    /// A push to a branch the board follows only by its ref (production, a
+    /// kept-fresh base) fetches origin at once and reads nothing from
+    /// GitHub; a push to a branch nobody follows still does neither.
+    #[tokio::test]
+    async fn a_push_to_a_followed_branch_fetches_origin_without_reading_github() {
+        let dir = TempDir::new().unwrap();
+        let source = Arc::new(MockSource::default());
+        let cancel = CancellationToken::new();
+        let config = test_config(&dir).with_fetch_branches(["production".to_owned()]);
+        let daemon = start(config, source.clone(), cancel.clone()).await.unwrap();
+        wait_for_fetches(&source, 1).await;
+        wait_for_origin_fetches(&source, 1).await;
+
+        let stranger = br#"{"ref":"refs/heads/someone-elses"}"#;
+        assert_eq!(signed(daemon.local_addr(), "push", stranger).await, 200);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(source.origin_fetches.load(Ordering::SeqCst), 1);
+
+        let promotion = br#"{"ref":"refs/heads/production"}"#;
+        assert_eq!(signed(daemon.local_addr(), "push", promotion).await, 200);
+        wait_for_origin_fetches(&source, 2).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(source.origin_fetches.load(Ordering::SeqCst), 2);
+        assert_eq!(source.fetches.load(Ordering::SeqCst), 1, "no GitHub read");
         cancel.cancel();
         daemon.shutdown().await;
     }

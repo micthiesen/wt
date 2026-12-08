@@ -21,6 +21,11 @@ pub struct EventDaemonConfig {
     pub secret: String,
     pub events_dir: PathBuf,
     pub base_branch: String,
+    /// Branches the board follows only by their ref on origin (kept-fresh
+    /// bases, the production branch): a push to one fetches origin and
+    /// reads nothing from GitHub. Without this a promotion showed only at
+    /// the next backstop fetch, minutes later.
+    pub fetch_branches: Vec<String>,
     pub writer_sha: Option<String>,
     pub writer_version: Option<String>,
     /// Repository identity written into every snapshot, so a reader for
@@ -54,6 +59,11 @@ impl EventDaemonConfig {
         self
     }
 
+    pub fn with_fetch_branches(mut self, branches: impl IntoIterator<Item = String>) -> Self {
+        self.fetch_branches = branches.into_iter().collect();
+        self
+    }
+
     pub fn new(
         host: impl Into<String>,
         port: u16,
@@ -68,6 +78,7 @@ impl EventDaemonConfig {
             secret: secret.into(),
             events_dir,
             base_branch: base_branch.into(),
+            fetch_branches: Vec::new(),
             writer_sha,
             writer_version: None,
             repository: None,
