@@ -28,13 +28,28 @@ You do not normally start it. A board that finds no service running for its
 repository starts one (`wt service run`, detached, in its own session, from
 the main clone, with the board's environment and configuration) and connects
 once it answers, typically within a second. Two boards starting together
-end with one service. A login unit can start it instead
+end with one service, and a board or `wt service start` that finds one
+still starting, or restarting in place, waits for it (up to a minute)
+instead of calling it hung. A board that waits more than 300 ms prints
+`wt: starting the wt service` once. A login unit can start it instead
 ([below](#start-at-login)).
+
+A spawned service takes the board's environment minus what describes one
+terminal or session: `TERM*`, `TMUX*` (but not `TMUX_TMPDIR`, which says
+where wt's tmux server lives), `SSH_TTY`, `SSH_CONNECTION`, `SSH_CLIENT`,
+`PWD`, `OLDPWD`, `SHLVL`, `_`, `COLUMNS`, `LINES`, `WT_AGENT` and the
+launcher's build variables. `SSH_AUTH_SOCK` is kept, so Git over SSH works
+as it does in the shell. A wt that an agent session kept on an older build
+of an install starts the installed build, through the install's stable
+launcher, never its own: running `wt` or `wt doctor` from such a session
+never moves the service back.
 
 It stops when:
 
 - `wt service stop` asks it to. It refuses new requests, lets accepted work
-  finish and deliver its replies, and exits. Boards then show `the wt service
+  finish and deliver its replies, answers a request it had queued but not
+  started with `Not started: wt is shutting down`, and exits. A stop sent
+  while it restarts in place waits for the new process and stops that. Boards then show `the wt service
   was stopped (wt service start)` and do not start it again on their own;
   `wt service start` or a newly started board does.
 - `keep_running = false` and no board has been attached for 30 seconds with
@@ -60,10 +75,10 @@ have it start without a board.
 
 | Command | What it does |
 |---|---|
-| `wt service status [--json]` | Whether it runs: pid, version and build (and whether that is this build), uptime, `keep_running`, manager, where its environment came from, the login unit, attached boards, requests in flight, whether it is stopping, whether its configuration matches this shell's, and the socket and log paths. When the socket does not answer it reads `state.json` and probes the lock, and says so. |
-| `wt service start` | Start it unless it runs, and return once it answers. A service on its way out is waited for first. With a login unit its manager starts it. |
+| `wt service status [--json]` | Whether it runs: pid, version and build (and whether that is right for this caller), uptime, `keep_running`, manager, where its environment came from, the login unit, attached boards, requests in flight, whether it is starting, restarting or stopping, whether its configuration matches this shell's, and the socket and log paths. When the socket does not answer it reads `state.json` and probes the lock, and says so. |
+| `wt service start` | Start it unless it runs, and return once it answers. A service on its way out is waited for first; one starting or restarting is waited for until it answers, so several starts at once all succeed. With a login unit its manager starts it. |
 | `wt service stop` | Stop it as above, waiting up to a minute for accepted work to drain. With a login unit the manager stops it, and it stays stopped until the next login, `wt service start` or a board that starts. |
-| `wt service restart` | Stop it, then start it from this shell, so the new service takes **this shell's environment** (use it after changing `PATH` or credentials in your shell profile). Boards reconnect. With a login unit the manager restarts it, and it reads the login shell's environment again. |
+| `wt service restart` | Stop it, then start it from this shell, so the new service takes **this shell's environment** (use it after changing `PATH` or credentials in your shell profile). Boards say it is restarting and reconnect. With a login unit the manager restarts it, and it reads the login shell's environment again. |
 | `wt service logs [-n N]` | The last lines of `service.log`, the service's own output. The engine's log is the app log, as before. |
 | `wt service install [--force]` | Start the service at login and after a crash ([below](#start-at-login)). |
 | `wt service uninstall` | Remove the login unit and stop the service; boards spawn it again as before. |
@@ -122,6 +137,20 @@ the selected row, as soon as no menu, prompt or session holds the terminal;
 meanwhile it shows `wt was updated; this board restarts on the new build`.
 A development build never relaunches. See [updates.md](updates.md).
 
+A board from before the service (0.1.x) neither relaunches nor gives up the
+engine it runs in-process: quit it after updating, or both engines run the
+automations. The service raises one attention warning naming that board's
+pid when it sees another live engine write the automation queue report, and
+of the two engines' records of when watches were last judged, the later one
+is kept.
+
+`wt rollback` moves services the same way when the build it activates has
+the service. When that build predates the service, it removes every login
+unit that runs this install's launcher and stops every service running from
+this install, saying so for each; quit open boards and start wt again, and
+they run the engine in-process as before
+([updates.md](updates.md)).
+
 ## Configuration changes
 
 The service loads the configuration once, when it starts. A board that
@@ -143,6 +172,11 @@ The board keeps showing its last data, with a red notice in the status line:
 | `the wt service runs another build; restart wt` | another build serves now; this board stays disconnected rather than fight over it |
 | `wt was updated; this board restarts on the new build` | see [Updates](#updates) |
 
+A board too large to send in one frame (the local socket allows 64 MiB)
+is not sent: boards keep their last data and show the board source failed
+with `the wt service cannot send its board: ...` naming the size, until a
+smaller board fits.
+
 Reconnecting retries from 100 ms, doubling to 2 seconds. While disconnected,
 a new action fails at once with the notice. An action that was in flight when
 the connection dropped is answered as uncertain (`...; whether it finished is
@@ -154,14 +188,19 @@ interrupted: it is yours, and returning from it shows no error.
 Under `~/.local/state/wt/service/<digest of the repository identity>/`
 (mode 0700):
 
-- `service.lock`: held by the service for its whole life. One engine per
-  repository: a second service exits at once.
+- `service.lock`: held by the service for its whole life, and across a
+  restart in place: the descriptor crosses the exec, so the lock is never
+  free while it restarts. One engine per repository: a second service exits
+  at once.
 - `terminal.sock`: the socket (mode 0600; under `/tmp/wt-<uid>/` when the
   path is too long for a socket address). Both ends accept only this user.
 - `state.json`: pid, build, version, start time, configuration fingerprint,
-  `keep_running`, manager and environment, removed on exit.
-- `service.log`: the spawned service's own output, rotated to
-  `service.log.1` past 1 MiB at the next start. Tracing goes to the app log
+  `keep_running`, manager, environment and phase (`starting`, `serving`,
+  `restarting`), removed on exit and kept across a restart in place.
+- `service.log`: the service's own output, rotated to `service.log.1`
+  past 1 MiB when a board or `wt service start` spawns it. A login unit's
+  manager appends to it and never rotates it; it grows by a few lines per
+  start. Tracing goes to the app log
   (`~/.cache/wt/logs/app/` by default).
 
 ## Troubleshooting

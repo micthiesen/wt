@@ -558,8 +558,14 @@ A board that is a client of the wt service judges stamps on the service's
 clock: the service's hello carries its clock epoch, which the board's
 `ControllerClock` adopts (again at each reconnect), and the service holds
 for settlement when it relays an accepted or uncertain reply, so settlement
-behaves across the socket as it does in process. Changes accepted on an
-earlier service's clock expire by their deadline.
+behaves across the socket as it does in process. When the board adopts a
+new service clock, changes accepted on the previous controller's clock are
+rebased to the start of the new one (`Pending::rebase_accepted`,
+`Stamp::clock_start`), so the new service's first fetch of their rows
+settles them. That is sound because the service lock admits one service at
+a time: every read the new service starts begins after every write the old
+one accepted. Restored data and other processes' stamps still never settle
+anything, and deadlines are unchanged.
 An expiry while confirmed data still disagrees shows one notice.
 
 - The TUI model begins a `UiMutation` for every write at keypress. Each
@@ -1126,8 +1132,8 @@ written is answered uncertain (a menu read fails), and later requests fail
 with the notice the board shows. The connection (`Link`) is separate from
 what the board is owed (`Session`), so a reconnect hands the same handles a
 new link and sets the endpoint's `ControllerClock` to the new service's
-epoch; optimistic changes accepted on the old epoch expire by their own
-deadline. A handoff in progress when the link drops is ended quietly
+epoch; optimistic changes accepted on the old epoch are rebased onto it
+(above), so the new service's first fetch settles them. A handoff in progress when the link drops is ended quietly
 (`HandoffStep::End` without an error, then a no-change answer): the session
 is the person's, and returning from it shows no error. A board that quits
 writes what it queued (requests, events such as a creation it bound) before
@@ -1167,12 +1173,21 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
   away from another build.
 - Restart in place: a `Restart` (configuration skew, `wt service
   reconcile`, `wt events restart`) drains like a stop, says
-  `Goodbye { Restart }`, releases the socket and lock, and `main` execs the
-  successor once the runtime has shut down: the stable launcher when the
-  service runs from an install, else its own executable, with the same
-  arguments and environment. The pid stays; boards reconnect through the
-  restart backoff, whose 10 s start is the safety net if the exec fails.
-  `wt service restart` from a shell stays stop and start.
+  `Goodbye { Restart }`, records the `restarting` phase in `state.json`,
+  releases the socket, and `main` execs the successor once the runtime has
+  shut down: the stable launcher when the service runs from an install,
+  else its own executable, with the same arguments and environment. The
+  service lock crosses the exec (its descriptor is left open and named in
+  `WT_SERVICE_LOCK_FD`; the successor adopts it after checking it is the
+  lock file), so the lock is never free during a restart; a failed exec
+  exits, which releases it. The successor records `starting` until it
+  serves. A stop, status or start that finds the lock held in either phase
+  waits for the service to answer (up to 60 s) instead of calling it hung or
+  signalling it. The pid stays; boards reconnect through the restart
+  backoff, whose start after 20 s with no answer is the safety net if the
+  exec fails. `wt service restart` from a shell stays stop and start, but
+  stops with `Control::Replace`, so boards hear `Goodbye { Restart }`
+  and say "restarting" rather than "stopped".
 - Relaunch (`wt_tui::BoardOptions::relaunch`): a reconnecting board on an
   install that finds the installed build serving and is not it gets
   `Next::Relaunch`; the terminal loop relaunches at its top once
@@ -1187,7 +1202,12 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
 - Stop (signal, `Control`, idle, lost footing): `TerminalServer::begin_stop`
   refuses new requests and boards with the reason, `drain_engine` drains the
   controller while boards still receive replies, then every connection gets
-  `Goodbye` with the reason and the process exits 0.
+  its queued replies and then `Goodbye` with the reason, and the process
+  exits 0. A request the drain drops before it starts is answered
+  `Not started: wt is shutting down` (a background one silently).
+  Board frames may be up to 64 MiB (`terminal_protocol::MAX_FRAME_BYTES`;
+  remote streams keep 8 MiB); a board that still does not fit is sent
+  `BoardFailed`, and boards keep their last data under that error.
 - Reconnect (`service_lifecycle::Reconnect`): backoff from 100 ms doubling to
   2 s; after a crash the board starts the service again (at most once per
   10 s), after `Goodbye { Restart }` only once nothing answered for 20 s

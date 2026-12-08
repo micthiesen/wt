@@ -39,7 +39,7 @@ shape and is not the worker protocol.
 
 The table's PR column is display-only. It comes from the events listener's snapshot while that is fresh (under 90 seconds old, in this build's snapshot schema, for this repository, and covering every live branch) or while GitHub's budget is holding the daemon's next read back, in which case a line on stderr says `GitHub reads are paced, using data N min old` or `GitHub budget low, using data N min old` ([github-events.md](github-events.md#graphql-budget)); next from a GitHub read some wt process saved within the last 90 seconds that covers every live branch (the board's last read, or the read that waits and display commands share); otherwise from one batched GitHub query. The command saves that read for the next one only when it is at least as wide as the stored read and as what waits asked about in the last five minutes, and only when the `wait-github` lock is free. The board's saved read is used only when it records when it was observed. After the worktrees are listed, the status scan and the PR read run side by side. `wt ls`, `wt fleet` and `wt doctor` read the checkouts' Git status eight at a time. `--json` reads no PR data.
 
-**Git status from a running host.** While a TUI or `wt _host` for this repository is running, `wt ls` and `wt fleet` take each checkout's status from the host's last read of it instead of reading it again, and read directly only the checkouts the host cannot vouch for. Freshness: HEAD, the index, the branch and upstream refs and `packed-refs` are as of the command's own look at them, and an uncommitted edit is shown once the host's scanner or its rolling reread has found it, which is within about two seconds at a checkout's top level and within 90 seconds below it (the host rereads a row nothing asked about about once a minute, and a row read longer ago than 90 s is read directly); `--fresh` reads every checkout now. A row is read directly when the host's writer lock is free (no host, or it exited; a reused pid cannot hold it), its scanner has not walked within twice its own interval plus a second (at most 10 s), the record's schema differs, the host has no read of the row from since it started, the host runs another build, a time in the host's records is ahead of this command's clock, the checkout is missing or prunable, the read is older than 90 s, the scanner noticed a change to the row at or after the read began, the row's HEAD differs from the listing's, or any of those files differs from how it was when the read began. Each live `--json` row says which it was: `"facts": {"source": "host" | "direct", "age_ms": n}`, where `age_ms` is how long before the row was written out the status read began. These facts are display-only: `wt rm`, `wt clean`, landings, `wt next` and every other command read Git themselves. A remote host's `--all` rows come from `wt ls --json` on that host, which takes its own host's reads the same way (`--fresh` is passed on). Files: `<cache root>/host-facts/<repository id>/` (`live.json`, `writer.lock`, one file per checkout under `rows/`; rows of checkouts that left the listing are deleted).
+**Git status from a running host.** While wt's engine (the wt service, or a board running it in-process) or `wt _host` for this repository is running, `wt ls` and `wt fleet` take each checkout's status from the host's last read of it instead of reading it again, and read directly only the checkouts the host cannot vouch for. Freshness: HEAD, the index, the branch and upstream refs and `packed-refs` are as of the command's own look at them, and an uncommitted edit is shown once the host's scanner or its rolling reread has found it, which is within about two seconds at a checkout's top level and within 90 seconds below it (the host rereads a row nothing asked about about once a minute, and a row read longer ago than 90 s is read directly); `--fresh` reads every checkout now. A row is read directly when the host's writer lock is free (no host, or it exited; a reused pid cannot hold it), its scanner has not walked within twice its own interval plus a second (at most 10 s), the record's schema differs, the host has no read of the row from since it started, the host runs another build, a time in the host's records is ahead of this command's clock, the checkout is missing or prunable, the read is older than 90 s, the scanner noticed a change to the row at or after the read began, the row's HEAD differs from the listing's, or any of those files differs from how it was when the read began. Each live `--json` row says which it was: `"facts": {"source": "host" | "direct", "age_ms": n}`, where `age_ms` is how long before the row was written out the status read began. These facts are display-only: `wt rm`, `wt clean`, landings, `wt next` and every other command read Git themselves. A remote host's `--all` rows come from `wt ls --json` on that host, which takes its own host's reads the same way (`--fresh` is passed on). Files: `<cache root>/host-facts/<repository id>/` (`live.json`, `writer.lock`, one file per checkout under `rows/`; rows of checkouts that left the listing are deleted).
 
 `--all --json` adds confirmed inventory from every configured remote, tagging
 rows with `host`. If any host is unavailable or returns invalid inventory, the
@@ -793,24 +793,39 @@ repository says so on the attention feed, naming `wt service stop`.
   uptime, `keep_running`, manager, environment (`login shell`,
   `minimal (capture failed: <why>)` or `inherited from whoever started
   it`), the installed login unit, attached boards, requests in flight,
+  whether it is starting, restarting in place or stopping (`starting`,
+  `restarting` and `stopping` in `--json`),
   whether its configuration fingerprint matches this invocation's, and the
-  socket and log paths. It asks the service over its socket; when nothing
+  socket and log paths. Its build line says what is true for this caller:
+  `this build`; the installed build when this wt is an older build an agent
+  session kept, which is then correct; or what `wt service restart` would
+  move it to. It asks the service over its socket; when nothing
   answers it reads `state.json` and probes the lock, and says which
   (`source` is `socket` or `state file` in `--json`).
 - `wt service start`: start it in the background unless it runs, and
   return once it answers. With a login unit installed its manager starts
   it (`launchctl kickstart`, or `bootstrap` when it was stopped;
-  `systemctl --user start`). A service that is stopping is waited for first.
-  A lock holder that does not answer (a hung service, or a board running
-  in-process) is named, and nothing is started.
+  `systemctl --user start`). A service that is stopping is waited for first,
+  and one restarting in place is waited for until its successor answers.
+  When another start already holds the lock and the holder records that it
+  is starting (or restarting), it waits for it to answer, up to a minute,
+  and prints `wt service running`: several starts at once all succeed with
+  one service. A lock holder that does not answer and is not coming up (a
+  hung service, or a board running in-process) is named, and nothing is
+  started.
 - `wt service stop`: ask it to stop, then wait (up to a minute) for its lock
   to be released. It refuses new requests, lets accepted work finish and
   deliver its replies, and says goodbye. Boards then show `the wt service
   was stopped (wt service start)` and come back when it is started again;
   no board starts it on its own. A stop that arrives while a restart is
   draining wins: the service drains and exits instead of running again,
-  and a later restart request is answered with that stop. A service that holds the lock but does not
-  answer is sent SIGTERM, but only once its pid is proven: the lock is held
+  and a later restart request is answered with that stop. A stop that
+  finds the service restarting in place or starting waits for it to answer
+  and asks it then, so a stop sent right after a restart ends with no
+  service rather than reporting it not running. A request still queued and
+  not started when the drain ends is answered `Not started: wt is shutting
+  down`. A service that holds the lock but does not
+  answer (and is not coming up) is sent SIGTERM, but only once its pid is proven: the lock is held
   and that process began no later than the start time it recorded. With a
   login unit installed the manager stops it (`launchctl bootout`, then
   waiting until launchd no longer lists the job, which it does until the
@@ -818,7 +833,8 @@ repository says so on the attention feed, naming `wt service stop`.
   login, `wt service start`, or a board that starts.
 - `wt service restart`: stop it the same way and start it again from this
   shell, so the new service takes this shell's environment; attached boards
-  reconnect to the new one. With a login unit installed the manager
+  are told it is restarting (`Control::Replace`, which an older service
+  that does not know it takes as a stop) and reconnect to the new one. With a login unit installed the manager
   restarts it (`launchctl bootout`, a wait until the drained job is gone,
   then `bootstrap`;
   `systemctl --user restart`) and the new process reads the login shell's
@@ -835,26 +851,38 @@ repository says so on the attention feed, naming `wt service stop`.
   until SIGTERM, Ctrl+C or `wt service stop`. A login unit passes
   `--manager`.
 - `wt service reconcile` (hidden): what a newly installed build runs after
-  an install; restarts in place each service of this install on another
-  build and retires the legacy GitHub events launch agent (see
-  [updates.md](updates.md)). `wt events reconcile` is the same command, for
+  an install; asks every service of this install on another build to
+  restart in place, then waits for all of them together (up to a minute each), and
+  retires the legacy GitHub events launch agent (see
+  [updates.md](updates.md)). `wt rollback` runs it too when the build it
+  activates has the service. `wt events reconcile` is the same command, for
   builds before the service.
 
 The `wt service` commands reach a service of any build over a control
-connection: a `Control` hello followed by one request (`Status`, `Restart`
-or `Shutdown`), decoded tolerantly, so a newer build can stop or restart an
+connection: a `Control` hello followed by one request (`Status`, `Restart`,
+`Replace` or `Shutdown`), decoded tolerantly, so a newer build can stop or restart an
 older service and the reverse. Boards still need the exact build.
 
 A board starting the service spawns `wt service run` from its own
-executable in a new session, through a short-lived intermediate process
+executable (or, when it is an older build of an install that an agent
+session kept, from the install's stable launcher, so the service runs the
+installed build and is never moved back) in a new session, through a short-lived intermediate process
 so the service is never the board's child (a board that re-execs itself
 would otherwise leave it an unreaped zombie once it exits), with the main
 clone as its working directory,
 its stdio appended to `service.log` (rotated to `service.log.1` past 1 MiB
-at the next start), and the board's environment with the configuration
-selectors pinned as wt pins them for tmux sessions, so the service loads the
-configuration the board resolved. The board waits up to 10 seconds for it to
-answer. If it cannot be spawned, or exits as it starts, or never answers and
+when a board or `wt service start` spawns it; a login unit's manager appends
+to it and never rotates it), and the board's environment, without what
+describes one terminal or session (`TERM*`, `TMUX*` except
+`TMUX_TMPDIR`, `SSH_TTY`, `SSH_CONNECTION`, `SSH_CLIENT`, `PWD`,
+`OLDPWD`, `SHLVL`, `_`, `COLUMNS`, `LINES`, `WT_AGENT` and the
+launcher's build variables; `SSH_AUTH_SOCK` and `TMUX_TMPDIR` stay) and
+with the configuration selectors pinned as wt pins them for tmux sessions,
+so the service loads the configuration the board resolved. The board waits
+up to 10 seconds for it to answer, printing `wt: starting the wt service`
+once if that takes more than 300 ms; a service another board or command is
+already starting (its `state.json` says `starting` or `restarting`) is
+waited for up to a minute rather than called hung. If it cannot be spawned, or exits as it starts, or never answers and
 nothing holds its lock, the board stops the process it spawned, takes the
 service lock for its own lifetime and runs in-process, saying so once (on
 stderr and the attention feed); while it runs, no service starts beside its
@@ -899,10 +927,13 @@ fixture or state directory never leaves an engine running).
 
 One service per repository: it holds a lock in
 `~/.local/state/wt/service/<digest of repo_id>/` (mode 0700) for its whole
-life, binds `terminal.sock` there (mode 0600; under `/tmp/wt-<uid>/` when
-that path would not fit a socket address), and writes `state.json` (pid,
-build, version, start time, configuration fingerprint, `keep_running`,
-manager, environment), removed on exit. Boards and the `wt service`
+life, including across a restart in place (the lock's descriptor crosses
+the exec), binds `terminal.sock` there (mode 0600; under `/tmp/wt-<uid>/`
+when that path would not fit a socket address), and writes `state.json`
+(pid, build, version, start time, configuration fingerprint,
+`keep_running`, manager, environment, and its phase: `starting`,
+`serving` or `restarting`), removed on exit and kept across a restart in
+place. Boards and the `wt service`
 commands trust the socket only when its directory is private to this user
 and the peer runs as this user.
 
@@ -999,7 +1030,7 @@ agent as before the service.
 | sub | what it does |
 |---|---|
 | `install` | retire the legacy macOS launch agent, generate the HMAC secret when none is configured, and say where the listener runs |
-| `start` | make sure the wt service (which hosts the listener) runs; exits 1 when the service is disabled |
+| `start` | make sure the wt service (which hosts the listener) runs |
 | `stop` | explain that the listener stops with the service (`wt service stop`); exits 1 |
 | `restart` | restart the wt service in place, and with it the listener |
 | `status` | who hosts the listener (the service with its pid, another pid, or why nothing does), bind address, pid, delivery count, last fetch/error, snapshot age, a `budget` line from readings wt already has (the listener's snapshot, the board's last read and the read waits share): the newest reading of each window still open, with its age, as `4613 of 5000 left (resets in 22m), read 40s ago`. The `account` GitHub reports for the token is always printed, from `github-account.json` in the cache root while the recorded readings belong to that login. Only when no recorded window is still open, and `[github.events]` is configured, GitHub is asked for the `budget now` of every window it has open, or `unavailable: <why>` (at no GraphQL cost; see [github-events.md](github-events.md#graphql-budget)). `listener build stale` when the hosting process runs a build other than the installed one |

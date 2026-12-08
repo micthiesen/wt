@@ -351,6 +351,8 @@ when several changes are pending. Full explanations, such as
 `? arming merge (unconfirmed)`, stay in the details title. Unknown action
 outcomes and expired updates also enter the attention feed. Board-wide changes,
 such as switching the primary harness, show progress in the bottom status line.
+A board that loses the wt service keeps its last data under a red notice
+there ([service.md](service.md#when-the-board-loses-the-service)).
 Uncertain board-wide outcomes stay in Attention, without replacing the top bar.
 A failed request
 rolls back at once with an error toast. A failure or notice from an earlier

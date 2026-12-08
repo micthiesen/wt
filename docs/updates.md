@@ -18,10 +18,14 @@ release for testing, including `rust-test-*` tags. Those test tags are never
 selected by normal stable or preview discovery. `wt update log` prints local
 update history. The old `--head` source-update option is rejected.
 
-An update takes effect for new processes only, except the wt service, which
-restarts in place onto the new build (below), and boards on an install, which
-then relaunch themselves. So does every agent session wt started before the
-update: wt puts the running version's own `bin` directory
+An update takes effect for new processes only, with two exceptions: the wt
+service restarts in place onto the new build (below), and a board on an
+install relaunches onto it. A board from before the service (0.1.x) does
+neither: quit it after updating to 0.2.0 or later, or its in-process engine
+keeps running beside the service and both run the automations (the service
+raises one attention warning naming its pid when it sees that engine write
+the automation queue report). Agent sessions wt started before the update
+keep their build: wt puts the running version's own `bin` directory
 (`~/.local/share/wt/versions/<version>/bin`) first on each session's `PATH`, so
 the session's agents and the commands they run keep using the wt build that
 started them. A long-lived session, such as the manager, keeps calling that
@@ -38,7 +42,16 @@ notice print it: a session started by v0.1.69 or older stays quiet.
 launcher link. `scripts/install.sh` is the bootstrap installer for machines
 without an existing wt executable. `wt rollback [<release-or-sha>]` activates a
 previously installed version; it does not replay user arguments or infer
-success from an ordinary command exit code.
+success from an ordinary command exit code. Afterwards it moves what runs on
+to the build it activated. When that build has the wt service, it runs that
+build's `wt service reconcile`, as after an install (below). When it
+predates the service (it refuses `wt service --help` as an unknown
+command), it removes every login unit that runs this install's launcher
+(unloading it first) and stops every service running from this install,
+printing a line for each, since that build could neither run nor restart
+them; quit open boards and start wt again, and they run the engine
+in-process as before. When it cannot tell (the probe timed out or failed
+otherwise), it changes nothing and says to run those commands yourself.
 
 ## Installation and boot state
 
@@ -94,7 +107,11 @@ events launch agent when the repository's service is enabled, and moves it
 onto the new build when the service is disabled
 ([github-events.md](github-events.md#moving-off-the-launch-agent)).
 Builds before the service call `wt events reconcile` after an install, which
-does the same. A failure or timeout only warns and suggests `wt service
+does the same, but only on macOS and only while the legacy
+`com.wt.events.plist` launch agent is installed. Once a newer build has
+retired that agent, `wt update` run from a session pinned to a pre-service
+build moves no services: run `wt service restart` in each repository, or
+update from a newer wt. A failure or timeout only warns and suggests `wt service
 restart`; the update stays installed.
 
 A board on an install whose service now runs the installed build (or that
@@ -110,8 +127,8 @@ The startup offer checks at most once per day. `[update] startup_check = false`
 or `WT_UPDATE=off` disables it. A declined build remains suppressed until a
 newer build appears; explicitly running `wt update` is the reapply path.
 
-While the TUI is open it also checks quietly, a minute after launch and then
-every six hours, and shows a dim `↑ v0.1.40 available` at the right of the
+wt's engine (the wt service, or a board running it in-process) also checks
+quietly, a minute after it starts and then every six hours, and boards show a dim `↑ v0.1.40 available` at the right of the
 title bar when a newer release exists, or `↑ restart for v0.1.40` when it is
 already installed but this process still runs the older build. This check only
 reads install state: it does not stamp the daily check, download anything, or

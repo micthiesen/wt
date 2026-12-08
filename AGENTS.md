@@ -144,7 +144,9 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   `//branch/<name>`, with its own merge-queue entry) and the rows showing it
   are then claimed newer than the last read of every branch. A
   resolved request, an older fetch, a restored value or another process's
-  stamp never settles it. Every
+  stamp never settles it; a change the previous wt service accepted is
+  rebased to the start of its successor's clock, which the service lock
+  orders after it. Every
   new `UiAction` declares its effect in `UiAction::effect`; toggles resolve
   against the board the user saw, and GitHub writes carry a `PrPin`.
 - Menus are presentation of the board. `UiAction::menu` is the single,
@@ -187,15 +189,22 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
 - The board/service boundary carries data only: every frame type
   round-trips, proven on a populated board (`terminal_protocol_tests`).
   Board connections require the exact build; control connections
-  (`CONTROL_PROTOCOL`: Status, Restart, Shutdown) stay readable across
-  builds. A lost reply is never permission to send again: requests in flight
+  (`CONTROL_PROTOCOL`: Status, Restart, Replace, Shutdown) and the hellos
+  and refusals exchanged before the build is known stay readable across
+  builds (frozen in `terminal_protocol_tests`). A lost reply is never permission to send again: requests in flight
   at a dropped connection resolve as Uncertain. Nothing on the input path
   waits on the socket. A client-mode board opens no state database and
   starts no source, engine or controller.
-- One engine per repository: the service lock, which an in-process fallback
-  board also holds. Restart is in place (same pid, exec of the successor);
-  only a starting board or the CLI may ask for one, never a reconnecting
-  board. The terminal runs session clients and only the terminal ends them.
+- With the service enabled, one engine per repository: the service lock,
+  which an in-process fallback board also holds and a restart in place hands
+  across its exec. Restarts the engine asks for (skew, reconcile, `wt events
+  restart`) are in place (same pid, exec of the successor); `wt service
+  restart` is stop then start. Only a starting board or the CLI may ask for
+  a restart, never a reconnecting board. A login unit and a restart in place
+  run the install's stable launcher, never a `versions/` path, so updates
+  land. The config fingerprint is the whole `Config` minus `[service]
+  enabled`: a field that varies with the caller's environment or directory
+  restarts the service on every board start. The terminal runs session clients and only the terminal ends them.
   With the service enabled the engine retires an owned legacy
   `com.wt.events` agent before binding (a foreign one is left alone); with
   it disabled the agent stays, reconcile moves it onto the installed build,

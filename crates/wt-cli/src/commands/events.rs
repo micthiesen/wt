@@ -449,12 +449,6 @@ pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
             if context.config.github.events.is_none() {
                 anyhow::bail!("[github.events] is not configured");
             }
-            if !context.config.service.enabled {
-                println!(
-                    "boards run the engine in-process ([service] enabled = false), so the listener runs inside an open wt board; set [service] enabled = true to keep it running without one"
-                );
-                return Ok(1);
-            }
             crate::commands::service::ensure_running(&options(context), &context.config).await
         }
         Some(EventsCommand::Stop) => {
