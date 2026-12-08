@@ -606,9 +606,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     }
                 }
                 // `watches` is the snapshot from before this pass's stamps:
-                // what came due while nothing judged watches is still unmet
-                // here. Listed only if it fires on this pass: the same
-                // owner and pause rules that deliver it.
+                // what came due while nothing judged watches is unmet here,
+                // or was stamped since by a pass that could not judge yet.
+                // Listed only if it fires on this pass: the same owner and
+                // pause rules that deliver it.
                 if let Some(gap) = gap {
                     let fires_now = |watch: &wt_core::watch::Watch| {
                         !facts.globally_paused

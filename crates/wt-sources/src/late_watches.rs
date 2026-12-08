@@ -162,9 +162,13 @@ pub struct Missed {
     pub due_at_ms: i64,
 }
 
-/// Timed watches not yet met whose time fell after `since_ms` and more than
-/// `grace_ms` before `now_ms`: the ones a running engine would have
-/// delivered on time. A watch met before the gap is excluded by being met.
+/// Timed watches whose time fell after `since_ms` and more than `grace_ms`
+/// before `now_ms`, and that were not met before the gap: the ones a
+/// running engine would have delivered on time. One met since the gap began
+/// counts, because a pass that cannot judge yet (an engine still reading
+/// its facts at start) stamps a time that has passed all the same, and the
+/// first judging pass would otherwise find nothing left to report. What is
+/// listed still owes its actions: a delivered watch is gone from the list.
 /// `fires_now` says whether a watch delivers on this pass: one a pause
 /// holds, or whose worktree is gone, does not fire late now.
 pub fn missed(
@@ -176,7 +180,7 @@ pub fn missed(
 ) -> Vec<Missed> {
     let mut missed = watches
         .iter()
-        .filter(|watch| !watch.is_met())
+        .filter(|watch| watch.met_at_ms.is_none_or(|met| met > since_ms))
         .filter_map(|watch| {
             let due = crate::watch_facts::due_at_ms(watch)?;
             (due > since_ms && now_ms.saturating_sub(due) > grace_ms && fires_now(watch)).then(
@@ -329,12 +333,23 @@ mod tests {
         let mut next = EvaluationGap::new(stopped_at(restart + 50_000), MISSED_GAP_MS);
         next.begin(restart + 70_000);
         assert_eq!(next.judged(restart + 70_000), None);
-        // A watch delivered before the gap is met, and a watch due within
-        // the grace of now is not late.
-        let mut met = timed("dddddd", "done", "12:30", true);
-        met.met_at_ms = Some(NOON + 30 * MINUTE);
+        // A watch met before the gap was judged in time, and a watch due
+        // within the grace of now is not late.
+        let mut met = timed("dddddd", "done", "11:30", true);
+        met.met_at_ms = Some(NOON - 30 * MINUTE);
         let fresh = timed("eeeeee", "fresh", "14:59", true);
         assert_eq!(missed(&[met, fresh], since, restart, 2 * MINUTE, all), []);
+        // The starting engine stamped this one a moment ago, on a pass
+        // before it could judge: it fires late now like the others.
+        let mut stamped = timed("ffffff", "stamped", "13:15", true);
+        stamped.met_at_ms = Some(restart - 1000);
+        assert_eq!(
+            missed(&[stamped], since, restart, 2 * MINUTE, all)
+                .iter()
+                .map(|m| m.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["stamped"]
+        );
     }
 
     /// The machine slept with the engine running: its own passes stop and
