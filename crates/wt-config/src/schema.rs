@@ -101,6 +101,9 @@ pub struct ReviewBotConfig {
     pub summary_marker: Vec<String>,
     pub pending_marker: Option<String>,
     pub rerun_command: Option<String>,
+    /// The bot's check is a required check that fails while one of its
+    /// findings is open.
+    pub gate: bool,
 }
 
 impl Default for ReviewBotConfig {
@@ -113,6 +116,7 @@ impl Default for ReviewBotConfig {
             summary_marker: Vec::new(),
             pending_marker: None,
             rerun_command: None,
+            gate: false,
         }
     }
 }

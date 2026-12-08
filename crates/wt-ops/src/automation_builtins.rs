@@ -949,6 +949,7 @@ mod tests {
                 review_bot_mode: wt_config::ReviewBotMode::Threads,
                 review_bot_summary_markers: vec![],
                 review_bot_pending_marker: None,
+                review_bot_gate: false,
                 ignored_review_repositories: vec![],
                 repo_has_ci: false,
             },

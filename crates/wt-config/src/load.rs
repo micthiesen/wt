@@ -443,6 +443,7 @@ impl Config {
             summary_marker,
             pending_marker: review_bot_raw.pending_marker,
             rerun_command: review_bot_raw.rerun_command,
+            gate: review_bot_raw.gate,
         };
         if review_bot.unresolved_via == ReviewBotMode::Checklist {
             if !field_present(&raw, "review_bot", "login") {
@@ -471,6 +472,13 @@ impl Config {
                     "review_bot.summary_marker is required when unresolved_via = \"checklist\""
                         .into(),
                 );
+            }
+        }
+        if review_bot.gate {
+            if review_bot.unresolved_via == ReviewBotMode::Checklist {
+                errors.push("review_bot.gate needs unresolved_via = \"threads\"".into());
+            } else if review_bot.check_contexts.is_empty() {
+                errors.push("review_bot.gate needs the gating check in check_contexts".into());
             }
         }
         if review_bot.login.ends_with("[bot]") {
@@ -2004,6 +2012,7 @@ struct RawReviewBot {
     summary_marker: Option<toml::Value>,
     pending_marker: Option<String>,
     rerun_command: Option<String>,
+    gate: bool,
 }
 impl Default for RawReviewBot {
     fn default() -> Self {
@@ -2015,6 +2024,7 @@ impl Default for RawReviewBot {
             summary_marker: None,
             pending_marker: None,
             rerun_command: None,
+            gate: false,
         }
     }
 }

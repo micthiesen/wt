@@ -76,6 +76,7 @@ pub struct GithubOptions {
     pub review_bot_mode: ReviewBotMode,
     pub review_bot_summary_markers: Vec<String>,
     pub review_bot_pending_marker: Option<String>,
+    pub review_bot_gate: bool,
     pub ignored_review_repositories: Vec<String>,
     pub repo_has_ci: bool,
 }
@@ -92,6 +93,7 @@ impl GithubOptions {
             review_bot_mode: config.review_bot.unresolved_via,
             review_bot_summary_markers: config.review_bot.summary_marker.clone(),
             review_bot_pending_marker: config.review_bot.pending_marker.clone(),
+            review_bot_gate: config.review_bot.gate,
             ignored_review_repositories: config.github.ignored_review_repositories.clone(),
             repo_has_ci,
         }
@@ -2763,7 +2765,7 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let (mut checks, failed_checks) = rollup_checks(
+    let (mut checks, mut failed_checks) = rollup_checks(
         &contexts,
         &options.ignored_checks,
         &options.review_bot_contexts,
@@ -2819,7 +2821,15 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
                 )
         })
         .count() as u32;
-    let review_bot = Some(review_bot_status(pr, state, &contexts, options));
+    let review_bot = review_bot_status(pr, state, &contexts, options);
+    // A gate bot's failed check that no open finding explains is the check
+    // itself failing: the bot could not finish, or its last finding was
+    // resolved and nothing ran it again. It counts with the other checks.
+    if let Some(name) = unexplained_gate_failure(pr, state, &contexts, options, &review_bot) {
+        checks = PrChecks::Fail;
+        failed_checks.push(name.to_owned());
+    }
+    let review_bot = Some(review_bot);
     Some(PullRequest {
         id: str_at(pr, "/id").map(str::to_owned),
         number: pr.get("number")?.as_u64()?,
@@ -3048,10 +3058,20 @@ fn bot_context_state(contexts: &[Value], options: &GithubOptions) -> Option<bool
 enum HeadReview {
     Pending,
     Reviewed,
+    /// Ended as a failed check. A gate bot ends this way while one of its
+    /// findings is open; for any other bot it is no review.
+    Failed,
     NotReviewed,
 }
 fn bot_head_review(contexts: &[Value], options: &GithubOptions) -> Option<HeadReview> {
-    let mut newest: Option<(&str, HeadReview)> = None;
+    bot_head_check(contexts, options).map(|(review, _)| review)
+}
+/// The bot's newest check context on the head commit, with its name.
+fn bot_head_check<'a>(
+    contexts: &'a [Value],
+    options: &GithubOptions,
+) -> Option<(HeadReview, &'a str)> {
+    let mut newest: Option<(&str, HeadReview, &str)> = None;
     for check in contexts {
         let Some(name) = str_at(check, "/name").or_else(|| str_at(check, "/context")) else {
             continue;
@@ -3068,6 +3088,8 @@ fn bot_head_review(contexts: &[Value], options: &GithubOptions) -> Option<HeadRe
                 HeadReview::Pending
             } else if str_at(check, "/conclusion") == Some("SUCCESS") {
                 HeadReview::Reviewed
+            } else if crate::checks::check_failed(check) {
+                HeadReview::Failed
             } else {
                 HeadReview::NotReviewed
             };
@@ -3076,6 +3098,7 @@ fn bot_head_review(contexts: &[Value], options: &GithubOptions) -> Option<HeadRe
             let review = match str_at(check, "/state") {
                 Some("PENDING" | "EXPECTED") => HeadReview::Pending,
                 Some("SUCCESS") => HeadReview::Reviewed,
+                _ if crate::checks::check_failed(check) => HeadReview::Failed,
                 _ => HeadReview::NotReviewed,
             };
             (str_at(check, "/createdAt"), review)
@@ -3083,11 +3106,27 @@ fn bot_head_review(contexts: &[Value], options: &GithubOptions) -> Option<HeadRe
         // A run not started yet is the newest; otherwise the later start wins,
         // and a tie goes to the later context in GitHub's list.
         let at = at.unwrap_or("\u{10FFFF}");
-        if newest.is_none_or(|(seen, _)| at >= seen) {
-            newest = Some((at, review));
+        if newest.is_none_or(|(seen, _, _)| at >= seen) {
+            newest = Some((at, review, name));
         }
     }
-    newest.map(|(_, review)| review)
+    newest.map(|(_, review, name)| (review, name))
+}
+fn unexplained_gate_failure<'a>(
+    pr: &Value,
+    state: &str,
+    contexts: &'a [Value],
+    options: &GithubOptions,
+    bot: &ReviewBotStatus,
+) -> Option<&'a str> {
+    // Threads left unread may hold the finding that explains the failure.
+    if !options.review_bot_gate || state != "OPEN" || bot.unresolved > 0 || has_more_threads(pr) {
+        return None;
+    }
+    match bot_head_check(contexts, options) {
+        Some((HeadReview::Failed, name)) => Some(name),
+        _ => None,
+    }
 }
 fn has_marker(body: &str, marker: &str) -> bool {
     body.lines()
@@ -3202,12 +3241,15 @@ fn review_bot_status(
         })
         .count() as u32;
     let head = bot_head_review(contexts, options);
+    // A gate bot fails its check while a finding is open, so with open
+    // threads that failure is its review of this head.
+    let gate_failed = options.review_bot_gate && head == Some(HeadReview::Failed);
     if unresolved > 0 {
         // Open threads are findings on some earlier head until the bot's
         // review of this one succeeds. A bot that reports no check context
         // gives no head to compare, so its threads stand as they are.
-        let stale =
-            (!options.review_bot_contexts.is_empty()).then_some(head != Some(HeadReview::Reviewed));
+        let stale = (!options.review_bot_contexts.is_empty())
+            .then_some(head != Some(HeadReview::Reviewed) && !gate_failed);
         return ReviewBotStatus {
             state: "unresolved".into(),
             unresolved,
@@ -3228,13 +3270,19 @@ fn review_bot_status(
             unresolved: 0,
             stale: None,
         },
+        // The same for a gate's failure: its finding may be among them.
+        Some(HeadReview::Failed) if gate_failed && has_more_threads(pr) => ReviewBotStatus {
+            state: "pending".into(),
+            unresolved: 0,
+            stale: None,
+        },
         Some(HeadReview::Reviewed) => ReviewBotStatus {
             state: "clean".into(),
             unresolved: 0,
             stale: None,
         },
         // Skipped, rate limited, failed or cancelled: no review of this head.
-        Some(HeadReview::NotReviewed) | None => none(),
+        Some(HeadReview::Failed | HeadReview::NotReviewed) | None => none(),
     }
 }
 
@@ -3271,6 +3319,7 @@ mod transport_tests {
             review_bot_mode: ReviewBotMode::Threads,
             review_bot_summary_markers: vec![],
             review_bot_pending_marker: None,
+            review_bot_gate: false,
             ignored_review_repositories: vec![],
             repo_has_ci: true,
         }
@@ -4019,6 +4068,102 @@ mod transport_tests {
             review_bot_status(&pr, "OPEN", &[], &no_contexts).stale,
             None
         );
+    }
+
+    fn gate_options() -> GithubOptions {
+        GithubOptions {
+            review_bot_name: "Gate".into(),
+            review_bot_login: "gatebot".into(),
+            review_bot_contexts: vec!["Gate".into()],
+            review_bot_gate: true,
+            ..options()
+        }
+    }
+
+    fn gate_pr(conclusion: &str, threads: Value, more: bool) -> Value {
+        serde_json::json!({
+            "number": 7, "url": "https://example.test/pr/7", "headRefName": "feature/a", "state": "OPEN",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                {"__typename": "CheckRun", "name": "CI", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"__typename": "CheckRun", "name": "Gate", "status": "COMPLETED", "conclusion": conclusion}
+            ]}}}}]},
+            "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": more}}
+        })
+    }
+
+    fn gate_thread(resolved: bool) -> Value {
+        serde_json::json!({"isResolved": resolved, "comments": {"nodes": [{"author": {"login": "gatebot"}}]}})
+    }
+
+    /// A gate bot's check fails while a finding is open. With an open thread
+    /// that failure is the review of this head, and the thread explains it:
+    /// the finding is the bot track's, not a failed check as well.
+    #[test]
+    fn a_gate_bots_failure_with_an_open_finding_is_its_review_of_this_head() {
+        let pr = gate_pr("FAILURE", serde_json::json!([gate_thread(false)]), false);
+        let parsed = parse_pr(&pr, &gate_options()).unwrap();
+        let bot = parsed.review_bot.unwrap();
+        assert_eq!(
+            (bot.state.as_str(), bot.unresolved, bot.stale),
+            ("unresolved", 1, Some(false))
+        );
+        assert_eq!(parsed.checks, PrChecks::Pass);
+        assert!(parsed.failed_checks.is_empty());
+
+        // Any other bot's failed check is no review: the thread is an older head's.
+        let advisory = GithubOptions {
+            review_bot_gate: false,
+            ..gate_options()
+        };
+        let parsed = parse_pr(&pr, &advisory).unwrap();
+        assert_eq!(parsed.review_bot.unwrap().stale, Some(true));
+        assert_eq!(parsed.checks, PrChecks::Pass);
+    }
+
+    /// With no open finding the gate's failure is the check's own: the bot
+    /// could not finish, or the last finding was resolved and nothing ran it
+    /// again. Nothing else would report it, so it is a failed check.
+    #[test]
+    fn a_gate_bots_failure_no_finding_explains_is_a_failed_check() {
+        let resolved = serde_json::json!([gate_thread(true)]);
+        let parsed = parse_pr(
+            &gate_pr("FAILURE", resolved.clone(), false),
+            &gate_options(),
+        )
+        .unwrap();
+        assert_eq!(parsed.review_bot.unwrap().state, "none");
+        assert_eq!(parsed.checks, PrChecks::Fail);
+        assert_eq!(parsed.failed_checks, ["Gate"]);
+
+        // Threads left unread may hold the finding.
+        let parsed =
+            parse_pr(&gate_pr("FAILURE", resolved.clone(), true), &gate_options()).unwrap();
+        assert_eq!(parsed.review_bot.unwrap().state, "pending");
+        assert_eq!(parsed.checks, PrChecks::Pass);
+
+        // A superseded or skipped run is not a failure, and a pass is clean.
+        let parsed = parse_pr(
+            &gate_pr("NEUTRAL", resolved.clone(), false),
+            &gate_options(),
+        )
+        .unwrap();
+        assert_eq!(parsed.review_bot.unwrap().state, "none");
+        assert_eq!(parsed.checks, PrChecks::Pass);
+        let parsed = parse_pr(
+            &gate_pr("SUCCESS", resolved.clone(), false),
+            &gate_options(),
+        )
+        .unwrap();
+        assert_eq!(parsed.review_bot.unwrap().state, "clean");
+
+        // An advisory bot's failure never reaches the checks.
+        let advisory = GithubOptions {
+            review_bot_gate: false,
+            ..gate_options()
+        };
+        let parsed = parse_pr(&gate_pr("FAILURE", resolved, false), &advisory).unwrap();
+        assert_eq!(parsed.checks, PrChecks::Pass);
+        assert!(parsed.failed_checks.is_empty());
     }
 
     #[test]

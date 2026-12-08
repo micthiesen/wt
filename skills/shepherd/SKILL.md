@@ -155,7 +155,7 @@ is not "no protection".
 - **A new head discards what the PR earned**: a head-tied review, a passed
   expensive gate, a green metered run. Hence rebase only for stacks. A review
   check reading `skipping` usually means the head still holds its review.
-- **Red review check shapes**; only the last wants action:
+- **Red review check shapes**; only the last two want action:
 
   | shape | meaning |
   |---|---|
@@ -163,6 +163,7 @@ is not "no protection".
   | `failed`, 0 steps, ~2 s | billing or quota refusal |
   | `fail` while the job still runs | interim state of a running review |
   | `fail` after minutes and many steps | died mid-review: read the log (`gh run view --job <id> --log`) |
+  | the bot's own required check `fail`, none of its threads open | no finding explains it: the bot could not finish, or its last finding was resolved without a push. Have the review re-run |
 
   If it died of a rate limit, re-trigger that job (`gh run rerun --job <databaseId>`)
   rather than asking for a push, which spends a review and a new head.

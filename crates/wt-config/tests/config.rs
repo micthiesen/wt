@@ -404,6 +404,21 @@ fn strings_and_arrays_home_expand_and_defaults_replace_explicit_empty() {
     assert_eq!(config.review_bot.unresolved_via, ReviewBotMode::Checklist);
     assert_eq!(config.review_bot.login, "reviewer");
     assert_eq!(config.review_bot.summary_marker, ["one", "two"]);
+    assert!(!config.review_bot.gate);
+
+    // A gate is a check that fails on open threads: it needs thread mode
+    // and the check's name.
+    let base = text.split("[review_bot]").next().unwrap().to_owned();
+    let gate = |section: &str| {
+        Config::from_raw(toml_value(&format!("{base}[review_bot]\n{section}")), &opts)
+    };
+    let config = gate("login = 'gatebot'\ncheck_contexts = ['Gate']\ngate = true\n").unwrap();
+    assert!(config.review_bot.gate);
+    assert!(
+        gate("unresolved_via = 'checklist'\nlogin = 'r'\nsummary_marker = 'one'\ngate = true\n")
+            .is_err()
+    );
+    assert!(gate("login = 'gatebot'\ncheck_contexts = []\ngate = true\n").is_err());
 }
 
 #[test]

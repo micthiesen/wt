@@ -114,7 +114,9 @@ Each finding takes four separate actions; none implies another:
    counts boxes, not threads.
 
 Keep going after the first pass: the review that counts covers the head you
-pushed last, and every round of fixes creates a new one.
+pushed last, and every round of fixes creates a new one. Where the bot's check
+is required to merge, it stays failed after you resolve its last finding
+without a push: re-run the review then (*Red review check*).
 
 Make the rounds converge. A bot that reviews each push looks again at the
 lines you changed, and may spend a shared review allowance, so a push breeds
@@ -149,8 +151,9 @@ push an empty commit) to re-trigger anything.
 | `failed`, 0 steps, ~2 s | billing or quota refusal |
 | `fail` while still running | interim state |
 | `fail` after minutes of real steps | crashed: read the log, then re-trigger the run |
+| the bot's own check `fail`, bot `none`, none of its threads open | the check is required to merge and no finding explains it: the bot could not finish, or its last finding was resolved without a push. Re-run the review |
 
-None of these is a finding. Only the last needs action, and it is a
+None of these is a finding. Only the last two need action, and each is a
 re-trigger, not a push.
 
 ## One-shot review

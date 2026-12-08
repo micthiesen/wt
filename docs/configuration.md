@@ -1014,7 +1014,7 @@ enabled = true
 |---|---|---|---|
 | `reviewers` | no | `false` | Human-reviewer workflow. Set `true` when the repository uses human code review: shows the human-review badge and PR metadata, enables the `v` reviewer picker, and fires `review.changes_requested` automations. The separate `[review_bot]` track is unaffected. |
 | `ignored_review_repositories` | no | `[]` | Exact GitHub `"owner/repository"` names to omit from the pinned review-request section. Matching is case-insensitive and applies to every open PR in the named repositories. |
-| `ignored_checks` | no | `[]` | Glob patterns (case-insensitive, `*` wildcard only) matched against check names; matching contexts are dropped from the PR checks rollup so non-CI checks don't flip the badge. The configured `[review_bot]`'s `check_contexts` are always excluded automatically — no need to repeat them here. |
+| `ignored_checks` | no | `[]` | Glob patterns (case-insensitive, `*` wildcard only) matched against check names; matching contexts are dropped from the PR checks rollup so non-CI checks don't flip the badge. The configured `[review_bot]`'s `check_contexts` are always excluded automatically — no need to repeat them here. The one exception is a [`gate`](#review_bot--the-bot-review-track) bot's failed check that none of its open findings explains. |
 
 ## `[review_bot]` — the bot-review track
 
@@ -1023,6 +1023,7 @@ The badge/row/automation track for an automated PR reviewer. Omit the whole sect
 Two "unresolved" models, selected by `unresolved_via`:
 
 - `"threads"` (default, CodeRabbit-shaped): unresolved = review threads opened by `login` that aren't resolved. The newest of the bot's `check_contexts` on the head decides the rest: running is *pending*, a success with no open thread is *clean*, and any other ending (CodeRabbit's skipped, rate-limited `neutral`, failed or cancelled) is *none*, since no review happened. Open threads are an older head's findings (*stale*, and the `reviewed` wait condition does not hold) until the bot's review of the current head succeeds.
+  **When the bot's check gates the merge** (`gate = true`). Some bots report one required check that fails while a finding is open and passes once the head is reviewed with none left. For such a bot, a failed check with an open thread is its review of the current head: the track reads *unresolved* and not stale, `reviewed` holds, and the failure stays out of the checks badge because the threads already report it. A failed check with no open thread is the check's own failure (the bot could not finish, its budget ran out, or the last finding was resolved and nothing ran the check again): the track reads *none*, and the check counts as failed in the checks rollup under its own name, so `pr.checks.failed` fires for it. While threads are left unread that failure reads *pending* instead, since the finding may be among them. Running, passed, skipped and neutral runs of the gate never reach the rollup.
 - `"checklist"`: the bot posts a summary comment carrying a `- [ ]` task list; unresolved = unticked boxes (ticking a box in the GitHub UI is how items are accepted/dismissed). Use this when the bot posts via `github-actions[bot]` — that login is shared by every workflow, so the comment shape (`summary_marker`) is the discriminator. A bot may keep **several** live checklists at once, which is why `summary_marker` takes a list: latest-wins applies within each marker, and the counts sum across them.
 
 ```toml
@@ -1038,7 +1039,17 @@ pending_marker = "🤖 ⏳ Codex review started"
 rerun_command  = "/codex-review"
 ```
 
-Note what is deliberately absent from `check_contexts`: the workflow's `Codex review complete` job, because it is a **required** check in the base branch's ruleset. Listing it would exclude a real merge gate from the checks badge, which is the opposite of the exclusion's purpose — the rule is "an advisory run must not flip the CI badge", not "anything the bot owns is invisible".
+```toml
+# Example: a reviewer app whose one check is required to merge
+[review_bot]
+name           = "Gate"
+login          = "gate-reviewer"
+check_contexts = ["Gate"]
+gate           = true
+rerun_command  = "/gate review"
+```
+
+Note what is deliberately absent from the first example's `check_contexts`: the workflow's `Codex review complete` job, because it is a **required** check in the base branch's ruleset. Listing it would exclude a real merge gate from the checks badge, which is the opposite of the exclusion's purpose — the rule is "an advisory run must not flip the CI badge", not "anything the bot owns is invisible".
 
 | key | required | default | meaning |
 |---|---|---|---|
@@ -1048,6 +1059,8 @@ Note what is deliberately absent from `check_contexts`: the workflow's `Codex re
 | `unresolved_via` | no | `"threads"` | `"threads"` or `"checklist"` (see above). |
 | `summary_marker` | checklist: **yes** | — | String, **or a list of strings**, identifying the bot's summary comment(s). Matched at the start of any of the comment's **first three lines** (see below). Each marker tracks its own latest comment and the unticked counts sum, so a bot posting a full pass and a rolling delta log under different headings has both counted. A comment matching more than one marker is filed under the longest. |
 | `pending_marker` | no | *(unset)* | Same matching, for the bot's "review started" ack comment. An ack newer than the latest summary shows as *pending* — needed for comment-triggered re-runs, whose check runs never attach to the PR head. |
+| `rerun_command` | no | *(unset)* | PR comment body that re-triggers a review. When set, a built-in "Re-run *name* review" action appears in the `!` picker (it posts the comment via `gh`). |
+| `gate` | no | `false` | Threads mode only, and needs `check_contexts`: the bot's check is a required check that fails while one of its findings is open. Its failure with an open thread is a review of the current head; its failure with none is a failed check (see above). |
 
 **Marker matching.** Both markers match at the start of any of the comment's first three lines, not strictly at the start of the body. The reason is that the conventional way to make a comment machine-identifiable is an HTML comment on its own first line, with the visible heading below it:
 
@@ -1057,7 +1070,6 @@ Note what is deliberately absent from `check_contexts`: the workflow's `Codex re
 ```
 
 Under a strict prefix test, `summary_marker = "### 🤖 Codex review"` matches nothing there and the badge sits blank with no error to chase — two repos running variants of one reviewer workflow differed on exactly this. The three-line window is deliberate rather than a substring search: a human (or the bot) quoting the heading further down a long comment must not promote that comment to "the summary". Either line works as the marker; prefer the HTML comment when the workflow emits one, since it's the half that exists to be matched.
-| `rerun_command` | no | *(unset)* | PR comment body that re-triggers a review. When set, a built-in "Re-run *name* review" action appears in the `!` picker (it posts the comment via `gh`). |
 
 **Staleness.** A review can lag the branch head, and wt marks that state **stale**: the details row shows `(old head)` and a *clean* badge renders in the warning colour rather than green.
 

@@ -225,6 +225,22 @@ pub(crate) fn wildcard_eq(pattern: &str, value: &str) -> bool {
     p.ends_with('*') || rest.is_empty()
 }
 
+/// Whether a check context ended as a failure, not as a pass, a skip or a
+/// neutral end.
+pub(crate) fn check_failed(check: &Value) -> bool {
+    if check.get("__typename").and_then(Value::as_str) == Some("CheckRun") {
+        check
+            .get("conclusion")
+            .and_then(Value::as_str)
+            .is_some_and(|s| CHECK_FAIL_CONCLUSIONS.contains(&s))
+    } else {
+        matches!(
+            check.get("state").and_then(Value::as_str),
+            Some("FAILURE" | "ERROR")
+        )
+    }
+}
+
 pub fn rollup_checks(
     raw: &[Value],
     ignored_patterns: &[String],
@@ -261,17 +277,7 @@ pub fn rollup_checks(
                 Some("PENDING" | "EXPECTED")
             )
         };
-        let is_failed = if typename == "CheckRun" {
-            check
-                .get("conclusion")
-                .and_then(Value::as_str)
-                .is_some_and(|s| CHECK_FAIL_CONCLUSIONS.contains(&s))
-        } else {
-            matches!(
-                check.get("state").and_then(Value::as_str),
-                Some("FAILURE" | "ERROR")
-            )
-        };
+        let is_failed = check_failed(check);
         let skipped = typename == "CheckRun"
             && !is_pending
             && check
