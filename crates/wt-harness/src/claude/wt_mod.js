@@ -1,0 +1,119 @@
+// wt's Claude Code mod. wt starts each Claude session with this directory
+// as a --plugin-dir and WT_CLAUDE_INBOX naming the session's inbox. The mod
+// submits each message wt leaves there as the person's own words, so it
+// arrives as an ordinary prompt: no paste tag, no framing, the draft in the
+// input box untouched, queued behind a running turn. Protocol, all under
+// the inbox: wt writes new/<id>.json; the mod claims it by renaming it to
+// cur/<id>.json, then writes cur/<id>.result. A rename is atomic, so wt can
+// withdraw an unclaimed message by renaming it away, and exactly one side
+// gets it. ready is rewritten every few seconds so wt can tell the mod is
+// running in the live process. See docs/manager.md.
+
+const PROTOCOL = 1
+const POLL_MS = 250
+const HEARTBEAT_MS = 5000
+// Refusals that mean nothing was queued: after a Stop (Esc) Claude Code
+// refuses work a mod starts until the person types, and drops what a mod
+// had queued.
+const STOPPED = [
+  'the session was stopped and nobody has sent input since',
+  'was removed from the queue before it ran',
+]
+
+let inbox = null
+let draining = false
+let lastBeat = 0
+
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    if (inbox === null) {
+      const dir = await $.env.get('WT_CLAUDE_INBOX')
+      if (dir) {
+        inbox = dir
+        $.clock.every(POLL_MS, () => tick($))
+      }
+    }
+    // A failed write must not keep the session's other handlers from
+    // running; the next tick writes it.
+    if (inbox) await beat($).catch(() => {})
+    return next(e)
+  })
+}
+
+async function beat($) {
+  lastBeat = await $.clock.now()
+  await $.fs.write(inbox + '/ready', JSON.stringify({ protocol: PROTOCOL, at: lastBeat }))
+}
+
+async function tick($) {
+  if (draining) return
+  draining = true
+  try {
+    if ((await $.clock.now()) - lastBeat >= HEARTBEAT_MS) await beat($)
+    const entries = await $.fs.list(inbox + '/new')
+    const names = entries
+      .filter((entry) => entry.kind === 'file' && entry.name.endsWith('.json'))
+      .map((entry) => entry.name)
+      .sort()
+    for (const name of names) await claim($, name)
+  } catch {
+    // The next tick tries again; wt withdraws what stays unclaimed.
+  } finally {
+    draining = false
+  }
+}
+
+async function claim($, name) {
+  const id = name.slice(0, -'.json'.length)
+  const taken = inbox + '/cur/' + name
+  try {
+    await $.fs.rename(inbox + '/new/' + name, taken)
+  } catch {
+    return // wt withdrew it first
+  }
+  let message
+  try {
+    message = JSON.parse(await $.fs.read(taken))
+  } catch (err) {
+    await answer($, id, { refused: 'unreadable message: ' + reason(err) })
+    return
+  }
+  // Not awaited: a prompt's submit resolves only when its turn starts.
+  void deliver($, id, message)
+}
+
+async function deliver($, id, message) {
+  let result
+  try {
+    if (typeof message.command === 'string') {
+      const commands = await $.command.list()
+      if (!commands.some((command) => command.name === message.command)) {
+        result = { refused: 'this session has no /' + message.command + ' command' }
+      } else {
+        await $.command.run({ command: message.command, args: message.args ?? '' })
+        result = { submitted: true }
+      }
+    } else {
+      const sent = await $.prompt.submit({ text: message.text, asUser: true })
+      result = sent && typeof sent.drop === 'string' ? { dropped: sent.drop } : { submitted: true }
+    }
+  } catch (err) {
+    const why = reason(err)
+    result = STOPPED.some((text) => why.includes(text)) ? { dropped: why } : { error: why }
+  }
+  await answer($, id, result)
+}
+
+async function answer($, id, result) {
+  const done = inbox + '/cur/' + id + '.result'
+  try {
+    await $.fs.write(done + '.tmp', JSON.stringify(result))
+    await $.fs.rename(done + '.tmp', done)
+  } catch {
+    // wt confirms against the transcript when no result arrives.
+  }
+}
+
+function reason(err) {
+  return String((err && err.message) || err)
+}

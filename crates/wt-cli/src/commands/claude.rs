@@ -28,7 +28,8 @@ pub enum ClaudeCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Check the private Inspector injection transport for live sessions.
+    /// Check how wt delivers messages to live Claude sessions: its mod, then
+    /// the private Inspector transport.
     Selftest { slug: Option<String> },
     /// Stop the primary Claude session for a target.
     #[command(alias = "kill")]
@@ -232,7 +233,14 @@ async fn selftest(
     let total = entries.len();
     let (mut broken, mut uninspectable) = (0, 0);
     for (_, tmux_name) in entries {
-        let (verdict, line) = selftest_line(&app.claude_selftest(tmux_name, context).await);
+        let liveness = wt_harness::inbox_liveness_now(&context.config.paths.cache_root, tmux_name);
+        let (verdict, line) = match mod_line(&liveness) {
+            Ok(line) => (SelftestVerdict::Reachable, line),
+            Err(why) => {
+                let (verdict, line) = selftest_line(&app.claude_selftest(tmux_name, context).await);
+                (verdict, format!("{why}; {line}"))
+            }
+        };
         match verdict {
             SelftestVerdict::Reachable => println!("✓ {tmux_name}: {line}"),
             SelftestVerdict::Uninspectable => {
@@ -255,6 +263,17 @@ async fn selftest(
     Ok(i32::from(
         broken > 0 || (wanted.is_some() && uninspectable > 0),
     ))
+}
+
+/// The mod's line when it takes this session's messages, else why not.
+fn mod_line(liveness: &wt_harness::InboxLiveness) -> Result<String, String> {
+    match liveness {
+        wt_harness::InboxLiveness::Live => Ok(
+            "wt's mod delivers messages as typed prompts; slash commands run and a typed draft is kept".into(),
+        ),
+        wt_harness::InboxLiveness::Disabled(reason)
+        | wt_harness::InboxLiveness::NotLoaded(reason) => Err(reason.clone()),
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -373,5 +392,15 @@ mod tests {
         });
         assert_eq!(verdict, SelftestVerdict::Reachable);
         assert!(line.contains("draft is lost"));
+    }
+
+    #[test]
+    fn a_session_whose_mod_checked_in_needs_no_inspector() {
+        use wt_harness::InboxLiveness;
+        assert!(mod_line(&InboxLiveness::Live).unwrap().contains("wt's mod"));
+        assert_eq!(
+            mod_line(&InboxLiveness::NotLoaded("never checked in".into())),
+            Err("never checked in".into())
+        );
     }
 }

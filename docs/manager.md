@@ -195,17 +195,65 @@ a permissions cause or change delivery certainty: inspect delivery before any
 retry. wt preserves the original diagnostic and never repairs or changes the
 Codex state directory itself.
 
-**Claude Code 2.1.339 and later take every message by the terminal.** Their
-binaries are compiled ahead of time and ignore `BUN_INSPECT`, so a session on
-one has no inspector socket and each send uses the route under *Fallback*
-below: a bracketed paste and the submit keys. The message still starts a turn
-or queues behind the running one, and confirmation still reads the transcript.
-Two properties in the list below are lost. Claude records the text inside
-`<pasted_content>` tags and tells the model it was pasted (the record's
-`origin` and `promptSource` stay `human` and `typed`), and a half-typed
-draft in the session's input box can be disturbed. The app log records each
-such send at info level (`Claude send was typed into the terminal`). What
-follows describes sessions on versions before 2.1.339.
+**wt's Claude Code mod is the first route.** Every Claude session wt starts
+loads a small Claude Code mod named `wt`, embedded in the wt binary and written
+to `<cacheRoot>/claude-mod/<content hash>/`, through `--plugin-dir` (which adds
+to any `CLAUDE_CODE_PLUGIN_DIRS` the person set). The session is also given
+`WT_CLAUDE_INBOX=<cacheRoot>/inbox/<tmux name>`. The mod submits each message
+wt leaves there with Claude Code's own mod API, as the person's words, so it
+keeps every property in the list below: an ordinary user turn with no paste
+tag, slash commands run (wt asks the mod to run a command only when the
+session lists it), the draft in the input box untouched, and a busy session
+queues it. This is the route that works on Claude Code 2.1.339 and later,
+whose binaries ignore `BUN_INSPECT` and so have no inspector socket.
+
+The inbox protocol rests on atomic renames, so a message has exactly one
+sender:
+
+- wt writes `tmp/<id>.json` and renames it into `new/`. The mod looks every
+  250 ms, claims a message by renaming it to `cur/`, and writes
+  `cur/<id>.result` (`submitted`, `dropped`, `refused` or `error`).
+- wt uses the mod only when its `ready` file was written after the live
+  process started and within the last 20 seconds (the mod rewrites it every 5).
+- A message not claimed within 3 seconds is withdrawn by renaming it out of
+  `new/`. Only when that rename succeeds does the next route send it.
+- A claimed message is the mod's. A `dropped` result (after Esc Claude Code
+  refuses work a mod starts until the person types) or a `refused` one means
+  nothing was queued, and the next route sends it. With an `error` or no
+  result, wt confirms against the transcript and otherwise reports the send as
+  possibly submitted; it never sends it again.
+- A message queued behind a running turn is reported delivered as soon as the
+  transcript records it as queued. If the person then stops that turn with
+  Esc, Claude Code drops what a mod queued, and wt does not send it again.
+- Text starting with `/` that does not name one of the session's commands is
+  not given to the mod, whose API cannot submit it as text.
+
+The route order is: the mod when its inbox is live, the inspector when its
+socket exists, then the terminal. A session started outside wt, before this
+version, or where the mod could not load has no live inbox; that is expected,
+and `wt agent send` says so at info level. Managed settings with
+`disableSideloadFlags` make Claude Code exit when given `--plugin-dir`, so wt
+leaves the mod out for such a machine and records why in the inbox's
+`disabled` file; `wt doctor` and `wt claude selftest` report it. Other
+managed blocks on mods, and Claude Code versions without them, only mean no
+`ready` file, and sends fall back. `WT_INSPECT=off` skips the mod and the
+inspector alike.
+
+Through the terminal, Claude records a paste longer than 800 characters or 3
+lines inside `<pasted_content>` tags and tells the model it was pasted, and a
+half-typed draft can be disturbed. wt does not use Ctrl+S to stash the draft
+first: `capture-pane` cannot tell a draft from placeholder or suggestion
+text, the stash has one slot that would overwrite the person's own, and
+Ctrl+S on an empty box restores that stash into it. The app log records each
+terminal send at info level (`Claude send was typed into the terminal`).
+
+The inbox directory is `0700`, re-asserted on every send, for the reason the
+inspector socket's is (see *Security* below): whatever can write there speaks
+as the person. Inboxes of sessions that no longer exist are removed when wt
+reaps inspector sockets.
+
+The inspector route that follows serves sessions on versions before 2.1.339
+that did not load the mod.
 
 For Claude, wt submits the message **at the target session's own prompt**, in
 its own process. Every Claude session wt starts is launched under
@@ -232,11 +280,11 @@ The mechanism is ported from [unseamless-coop](https://github.com/micthiesen/uns
 
 The route to the React root is a listener's bound `this`, and wt tries two: the terminal-resize listener (the Ink instance, whose `container` is the fiber root) and the stdin reader. Claude Code 2.1.330 moved the stdin reader out of the app component into a plain class with no fiber, which made every send to a new session fall back to typing until the resize route was added. The readiness probe picks whichever route reaches the prompt, and the submit uses that same route.
 
-**Fallback.** If the session has no socket (started outside wt, or before this feature), the socket is stale (the session restarted), or the prompt isn't reachable, wt falls back to typing into the pane — bracketed paste plus the submit keys. `WT_INSPECT=off` forces the fallback for A/B-ing a suspected regression. When `wt agent send` reports a successful terminal fallback, it also prints advice classified by the cause; stale shims receive a warning, while expected fallbacks remain informational.
+**Fallback.** If the mod did not take the message and the session has no socket (started outside wt, or before this feature), the socket is stale (the session restarted), or the prompt isn't reachable, wt falls back to typing into the pane — bracketed paste plus the submit keys. `WT_INSPECT=off` forces the fallback for A/B-ing a suspected regression. When `wt agent send` reports a successful terminal fallback, it also prints advice classified by the cause; stale shims receive a warning, while expected fallbacks remain informational.
 
 The native message result carries the fallback cause with terminal delivery, so `wt agent send` can explain why it fell back. `wt doctor` also checks the cache shim directory. Two rules hold there:
 
-- **Expected fallback is informational.** `WT_INSPECT=off` intentionally disables prompt injection; the CLI says so at info level. A session with no inspector socket is told that the message was typed into its terminal and that Claude Code 2.1.339 and later cannot open one. Neither case is called a failure. Advice names `wt claude selftest` only where its verdict decides something: an unreachable prompt, where a `✗` there means this Claude Code version needs a newer wt.
+- **Expected fallback is informational.** `WT_INSPECT=off` intentionally disables the mod and prompt injection; the CLI says so at info level. A send that did not use wt's mod prints one line saying why (the session never loaded it, managed settings left it out, Esc stopped the session, a `/` text that names no command); after it, a missing inspector socket adds nothing, since Claude Code 2.1.339 and later cannot open one. None of these is called a failure. A mod that is loaded and did not take the message within 3 seconds is a warning, in the CLI and the app log. Advice names `wt claude selftest` only where its verdict decides something: an unreachable prompt, where a `✗` there means this Claude Code version needs a newer wt.
 - **A machine-level cause can affect every session.** Stale shims for `claude`, `codex`, or `opencode` in `<cacheRoot>/shims/` can interfere with managed harness launches; a stale Claude shim can also strip `BUN_INSPECT` from Claude sessions. `wt doctor` warns with the names and directory and recommends removing those stale files and starting a new wt-managed session. When a Claude send falls back because its inspector socket is absent, `wt agent send` checks the same directory and gives that machine-level advice before per-session guidance. Historical incident: a `claude` shim removed from the TypeScript implementation in `4eda658` remained on disk, and its diagnostics gave advice that could not fix the failure 374 times in one day. `wt claude selftest` checks live inspector readiness.
 - **Fallback advice does not change delivery certainty.** A terminal fallback can still succeed and report the message as sent. A stale-shim warning identifies a machine-level repair, while per-session advice explains when direct delivery can resume; neither changes the result or retries the message.
 
@@ -252,7 +300,7 @@ Entering a Claude session from the board creates the slot and attaches without w
 
 **A message queued behind a busy turn counts as received.** Claude Code writes a queued prompt's user turn only when a turn takes it, often long after the 8-second confirmation window. It records a `queue-operation` `enqueue` entry with the exact text at once, and confirmation accepts that entry, so a send to a busy session reports `delivered: confirmed in its transcript` instead of an ambiguous result that invited duplicate resends.
 
-**A pasted message is confirmed inside its tag.** A terminal send is a bracketed paste, which Claude records as `<pasted_content id="…">`, the text, and a closing tag, in the user turn and in the queue entry alike, after anything already typed in the input box. Confirmation compares what is inside. Before wt 0.2.1 the opening tag counted as part of the text, so a pasted message longer than about 130 characters never matched and a send to an idle session failed as "not observed in the session" although the session had it.
+**A pasted message is confirmed inside its tag.** A terminal send is a bracketed paste, and Claude records one longer than 800 characters or 3 lines as `<pasted_content id="…">`, the text, and a closing tag, in the user turn and in the queue entry alike, after anything already typed in the input box. Confirmation compares what is inside. Before wt 0.2.1 the opening tag counted as part of the text, so a pasted message longer than about 130 characters never matched and a send to an idle session failed as "not observed in the session" although the session had it.
 
 **A slash command is confirmed too.** Claude records one as a user turn tagged `<command-name>/start</command-name>`, not as its text, and confirmation accepts that tag, so `wt agent start` reports a confirmed delivery. A command that leaves no record within the window reads `submitted: the session has not recorded it yet`, never a failure, because not every command writes one.
 

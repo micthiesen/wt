@@ -13,6 +13,7 @@ use super::{
     ClaudeSessionManagerError, ClaudeSessionTarget, RegistryStatus,
     identity::session_jsonl_path,
     lifecycle::{SessionLock, canonical},
+    plugin::{InboxLiveness, InboxMessage, InboxResult},
     transcript::parse_timestamp_ms,
 };
 
@@ -32,11 +33,57 @@ const SUBMIT_GAP: Duration = Duration::from_millis(250);
 const CONFIRM_POLL: Duration = Duration::from_millis(250);
 const CONFIRM_MAX: Duration = Duration::from_secs(8);
 const CONFIRM_TAIL_BYTES: u64 = 16 * 1024 * 1024;
+/// How long wt's mod has to take a message before wt takes it back. The
+/// mod looks every 250 ms; this covers a session busy enough to delay it.
+const MOD_CLAIM_MAX: Duration = Duration::from_secs(3);
+const MOD_POLL: Duration = Duration::from_millis(50);
+
+enum ModAttempt {
+    Sent {
+        delivered: Option<bool>,
+    },
+    /// Nothing reached the session by the mod; the next route may send it.
+    Skipped(ClaudeModSkip),
+    /// Provably not sent, and no route should try now (cancelled).
+    Unsent(String),
+    /// The mod may have submitted it: never send it again.
+    Ambiguous(String),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaudeMessageTransport {
+    /// wt's Claude Code mod submitted it from the session's inbox.
+    Mod,
     Inspector,
     Terminal,
+}
+
+/// Why a send did not go through wt's Claude Code mod. In every case
+/// nothing reached the session by that route, so the next route took it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeModSkipKind {
+    /// `WT_INSPECT=off` forces the terminal route.
+    Disabled,
+    /// The session has no running mod: started before wt shipped it, by an
+    /// older Claude Code, or with mods blocked by managed settings.
+    NotLoaded,
+    /// The launch left the mod out; the reason says why.
+    LeftOut,
+    /// Text that begins with `/` but is not a command: Claude Code's mod
+    /// API refuses to submit it as a prompt.
+    SlashText,
+    /// The mod did not take the message in time, and wt took it back.
+    Unclaimed,
+    /// Claude Code refused it after a Stop (Esc) until someone types.
+    Dropped,
+    /// The mod declined it (no such command in that session).
+    Refused,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaudeModSkip {
+    pub kind: ClaudeModSkipKind,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +96,8 @@ pub enum ClaudeMessageOutcome {
         fallback: Option<ClaudeInjectFailureKind>,
         /// Why the prompt route was not used, when `fallback` is set.
         fallback_reason: Option<String>,
+        /// Why wt's mod did not deliver it, when another route did.
+        mod_skip: Option<ClaudeModSkip>,
     },
     Failed {
         reason: String,
@@ -86,9 +135,9 @@ impl ClaudeMessenger {
         self
     }
 
-    /// Serialize, cold-start if needed, prefer Inspector submission, and use
-    /// guarded literal terminal paste only before the Inspector submit may
-    /// have reached Claude.
+    /// Serialize, cold-start if needed, prefer wt's mod, then Inspector
+    /// submission, and use guarded literal terminal paste only when neither
+    /// may have reached Claude.
     pub async fn send(
         &self,
         target: &ClaudeSessionTarget,
@@ -150,99 +199,102 @@ impl ClaudeMessenger {
 
         let mut snapshot = Some(session.clone());
         let mut require_ready = session.status == RegistryStatus::Waiting;
-        let inspector_enabled =
-            !std::env::var("WT_INSPECT").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
-        if inspector_enabled {
-            loop {
-                snapshot = match self
-                    .wait_until_unblocked(
-                        target,
-                        tmux_name.as_str(),
-                        snapshot,
-                        require_ready,
-                        turn_ends,
-                        cancel,
-                    )
+        let forced_terminal =
+            std::env::var("WT_INSPECT").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        if forced_terminal {
+            if let Err(reason) = self
+                .wait_until_unblocked(
+                    target,
+                    &tmux_name,
+                    snapshot,
+                    require_ready,
+                    turn_ends,
+                    cancel,
+                )
+                .await?
+            {
+                return Ok(ClaudeMessageOutcome::Failed {
+                    reason,
+                    maybe_submitted: false,
+                });
+            }
+            return Ok(
+                match self
+                    .terminal_send(target, &tmux_name, &text, cold_started, cancel)
                     .await?
                 {
-                    Ok(snapshot) => snapshot,
-                    Err(reason) => {
-                        return Ok(ClaudeMessageOutcome::Failed {
-                            reason,
-                            maybe_submitted: false,
-                        });
-                    }
-                };
-                let since_ms = now_ms();
-                let outcome = self
-                    .injector
-                    .deliver(
+                    TerminalOutcome::Sent { delivered, resent } => ClaudeMessageOutcome::Sent {
+                        transport: ClaudeMessageTransport::Terminal,
+                        cold_started,
+                        delivered,
+                        resent,
+                        fallback: Some(ClaudeInjectFailureKind::Failed),
+                        fallback_reason: Some("WT_INSPECT=off disables prompt delivery".into()),
+                        mod_skip: Some(ClaudeModSkip {
+                            kind: ClaudeModSkipKind::Disabled,
+                            reason: "WT_INSPECT=off forces the terminal route".into(),
+                        }),
+                    },
+                    TerminalOutcome::Failed {
+                        reason,
+                        maybe_submitted,
+                    } => ClaudeMessageOutcome::Failed {
+                        reason,
+                        maybe_submitted,
+                    },
+                },
+            );
+        }
+        let mut mod_skip = None;
+        loop {
+            snapshot = match self
+                .wait_until_unblocked(
+                    target,
+                    tmux_name.as_str(),
+                    snapshot,
+                    require_ready,
+                    turn_ends,
+                    cancel,
+                )
+                .await?
+            {
+                Ok(snapshot) => snapshot,
+                Err(reason) => {
+                    return Ok(ClaudeMessageOutcome::Failed {
+                        reason,
+                        maybe_submitted: false,
+                    });
+                }
+            };
+            let idle_at_submit = snapshot
+                .as_ref()
+                .is_some_and(|s| s.status == RegistryStatus::Idle);
+            // The mod first. Once a dialog has been waited out it is not
+            // tried again: a skip says why, and nothing it skipped was sent.
+            if mod_skip.is_none() {
+                match self
+                    .mod_send(
+                        target,
                         &tmux_name,
                         &text,
-                        if cold_started {
-                            Duration::from_secs(20)
-                        } else {
-                            Duration::from_secs(4)
-                        },
+                        snapshot.as_ref(),
+                        idle_at_submit,
                         cancel,
-                        || match self.sessions.find(target) {
-                            Ok(Some(session)) if session.status == RegistryStatus::Waiting => {
-                                Some(format!(
-                                    "{} is waiting on a human{}",
-                                    tmux_name,
-                                    session
-                                        .waiting_for
-                                        .map(|x| format!(" ({x})"))
-                                        .unwrap_or_default()
-                                ))
-                            }
-                            Err(error) => Some(format!(
-                                "cannot establish safe Claude session readiness: {error}"
-                            )),
-                            _ => None,
-                        },
                     )
-                    .await;
-                if let ClaudeInjectOutcome::Failed {
-                    kind: ClaudeInjectFailureKind::Blocked,
-                    ..
-                } = &outcome
+                    .await
                 {
-                    snapshot = self.sessions.find(target)?;
-                    require_ready = true;
-                    continue;
-                }
-                let idle_at_submit = snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.status == RegistryStatus::Idle);
-                match outcome {
-                    ClaudeInjectOutcome::Submitted { .. } => {
-                        let delivered = self
-                            .confirm(target, &text, since_ms, idle_at_submit, cancel)
-                            .await;
+                    ModAttempt::Sent { delivered } => {
                         return Ok(ClaudeMessageOutcome::Sent {
-                            transport: ClaudeMessageTransport::Inspector,
+                            transport: ClaudeMessageTransport::Mod,
                             cold_started,
                             delivered,
                             resent: false,
                             fallback: None,
                             fallback_reason: None,
+                            mod_skip: None,
                         });
                     }
-                    ClaudeInjectOutcome::Failed {
-                        kind: ClaudeInjectFailureKind::SubmittedUnknown,
-                        reason,
-                    } => {
-                        if self.confirm(target, &text, since_ms, true, cancel).await == Some(true) {
-                            return Ok(ClaudeMessageOutcome::Sent {
-                                transport: ClaudeMessageTransport::Inspector,
-                                cold_started,
-                                delivered: Some(true),
-                                resent: false,
-                                fallback: None,
-                                fallback_reason: None,
-                            });
-                        }
+                    ModAttempt::Ambiguous(reason) => {
                         return Ok(ClaudeMessageOutcome::Failed {
                             reason: format!(
                                 "{reason}; message was not confirmed in the transcript. Resend only if it is still missing because a duplicate is possible."
@@ -250,71 +302,311 @@ impl ClaudeMessenger {
                             maybe_submitted: true,
                         });
                     }
-                    ClaudeInjectOutcome::Failed { kind, reason } => {
-                        let delivered = self
-                            .terminal_send(target, &tmux_name, &text, cold_started, cancel)
-                            .await?;
-                        return Ok(match delivered {
-                            TerminalOutcome::Sent { delivered, resent } => {
-                                ClaudeMessageOutcome::Sent {
-                                    transport: ClaudeMessageTransport::Terminal,
-                                    cold_started,
-                                    delivered,
-                                    resent,
-                                    fallback: Some(kind),
-                                    fallback_reason: Some(reason),
-                                }
-                            }
-                            TerminalOutcome::Failed {
-                                reason: terminal_reason,
-                                maybe_submitted,
-                            } => ClaudeMessageOutcome::Failed {
-                                reason: format!(
-                                    "Inspector unavailable ({reason}); terminal fallback failed: {terminal_reason}"
-                                ),
-                                maybe_submitted,
-                            },
+                    ModAttempt::Unsent(reason) => {
+                        return Ok(ClaudeMessageOutcome::Failed {
+                            reason,
+                            maybe_submitted: false,
                         });
+                    }
+                    ModAttempt::Skipped(skip) => {
+                        tracing::debug!(session = %tmux_name, kind = ?skip.kind, reason = %skip.reason, "Claude send skips wt's mod");
+                        mod_skip = Some(skip);
                     }
                 }
             }
+            let since_ms = now_ms();
+            let outcome = self
+                .injector
+                .deliver(
+                    &tmux_name,
+                    &text,
+                    if cold_started {
+                        Duration::from_secs(20)
+                    } else {
+                        Duration::from_secs(4)
+                    },
+                    cancel,
+                    || match self.sessions.find(target) {
+                        Ok(Some(session)) if session.status == RegistryStatus::Waiting => {
+                            Some(format!(
+                                "{} is waiting on a human{}",
+                                tmux_name,
+                                session
+                                    .waiting_for
+                                    .map(|x| format!(" ({x})"))
+                                    .unwrap_or_default()
+                            ))
+                        }
+                        Err(error) => Some(format!(
+                            "cannot establish safe Claude session readiness: {error}"
+                        )),
+                        _ => None,
+                    },
+                )
+                .await;
+            if let ClaudeInjectOutcome::Failed {
+                kind: ClaudeInjectFailureKind::Blocked,
+                ..
+            } = &outcome
+            {
+                snapshot = self.sessions.find(target)?;
+                require_ready = true;
+                continue;
+            }
+            match outcome {
+                ClaudeInjectOutcome::Submitted { .. } => {
+                    let delivered = self
+                        .confirm(target, &text, since_ms, idle_at_submit, cancel)
+                        .await;
+                    return Ok(ClaudeMessageOutcome::Sent {
+                        transport: ClaudeMessageTransport::Inspector,
+                        cold_started,
+                        delivered,
+                        resent: false,
+                        fallback: None,
+                        fallback_reason: None,
+                        mod_skip,
+                    });
+                }
+                ClaudeInjectOutcome::Failed {
+                    kind: ClaudeInjectFailureKind::SubmittedUnknown,
+                    reason,
+                } => {
+                    if self.confirm(target, &text, since_ms, true, cancel).await == Some(true) {
+                        return Ok(ClaudeMessageOutcome::Sent {
+                            transport: ClaudeMessageTransport::Inspector,
+                            cold_started,
+                            delivered: Some(true),
+                            resent: false,
+                            fallback: None,
+                            fallback_reason: None,
+                            mod_skip,
+                        });
+                    }
+                    return Ok(ClaudeMessageOutcome::Failed {
+                        reason: format!(
+                            "{reason}; message was not confirmed in the transcript. Resend only if it is still missing because a duplicate is possible."
+                        ),
+                        maybe_submitted: true,
+                    });
+                }
+                ClaudeInjectOutcome::Failed { kind, reason } => {
+                    let delivered = self
+                        .terminal_send(target, &tmux_name, &text, cold_started, cancel)
+                        .await?;
+                    return Ok(match delivered {
+                        TerminalOutcome::Sent { delivered, resent } => ClaudeMessageOutcome::Sent {
+                            transport: ClaudeMessageTransport::Terminal,
+                            cold_started,
+                            delivered,
+                            resent,
+                            fallback: Some(kind),
+                            fallback_reason: Some(reason),
+                            mod_skip,
+                        },
+                        TerminalOutcome::Failed {
+                            reason: terminal_reason,
+                            maybe_submitted,
+                        } => ClaudeMessageOutcome::Failed {
+                            reason: match &mod_skip {
+                                Some(skip) => format!(
+                                    "wt's mod did not take it ({}); Inspector unavailable ({reason}); terminal fallback failed: {terminal_reason}",
+                                    skip.reason
+                                ),
+                                None => format!(
+                                    "Inspector unavailable ({reason}); terminal fallback failed: {terminal_reason}"
+                                ),
+                            },
+                            maybe_submitted,
+                        },
+                    });
+                }
+            }
         }
-        if let Err(reason) = self
-            .wait_until_unblocked(
-                target,
-                &tmux_name,
-                snapshot,
-                require_ready,
-                turn_ends,
-                cancel,
-            )
-            .await?
-        {
-            return Ok(ClaudeMessageOutcome::Failed {
-                reason,
-                maybe_submitted: false,
-            });
+    }
+
+    /// Hand the message to wt's Claude Code mod through the session's inbox
+    /// (see `plugin`). A message the mod has not claimed within
+    /// `MOD_CLAIM_MAX` is withdrawn, and only a successful withdrawal lets
+    /// another route send it. Once claimed, it is the mod's: no other route
+    /// sends it, and without a result it is confirmed against the
+    /// transcript, as an unacknowledged Inspector submit is.
+    async fn mod_send(
+        &self,
+        target: &ClaudeSessionTarget,
+        name: &str,
+        text: &str,
+        session: Option<&super::ClaudeSessionInfo>,
+        idle: bool,
+        cancel: &CancellationToken,
+    ) -> ModAttempt {
+        let skip = |kind, reason: String| ModAttempt::Skipped(ClaudeModSkip { kind, reason });
+        let message = match text.strip_prefix('/') {
+            Some(_) if is_harness_command(text) => {
+                let (command, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+                InboxMessage::Command {
+                    name: command.trim_start_matches('/').to_owned(),
+                    args: args.trim().to_owned(),
+                }
+            }
+            Some(_) => {
+                return skip(
+                    ClaudeModSkipKind::SlashText,
+                    "Claude Code's mod API does not submit text that begins with / unless it names a command".into(),
+                );
+            }
+            None => InboxMessage::Prompt(text.to_owned()),
+        };
+        let Some(session) = session else {
+            return skip(
+                ClaudeModSkipKind::NotLoaded,
+                "the session is not registered with Claude Code".into(),
+            );
+        };
+        let dir = super::plugin::inbox_dir(&self.sessions.paths().cache_dir, name);
+        if let Err(error) = super::plugin::prepare_inbox(&dir) {
+            return skip(
+                ClaudeModSkipKind::NotLoaded,
+                format!("the session's inbox could not be prepared ({error})"),
+            );
         }
-        match self
-            .terminal_send(target, &tmux_name, &text, cold_started, cancel)
-            .await?
-        {
-            TerminalOutcome::Sent { delivered, resent } => Ok(ClaudeMessageOutcome::Sent {
-                transport: ClaudeMessageTransport::Terminal,
-                cold_started,
-                delivered,
-                resent,
-                fallback: Some(ClaudeInjectFailureKind::Failed),
-                fallback_reason: Some("WT_INSPECT=off disables prompt delivery".into()),
-            }),
-            TerminalOutcome::Failed {
-                reason,
-                maybe_submitted,
-            } => Ok(ClaudeMessageOutcome::Failed {
-                reason,
-                maybe_submitted,
-            }),
+        match super::plugin::inbox_liveness(&dir, session.started_at, now_ms()) {
+            InboxLiveness::Live => {}
+            InboxLiveness::Disabled(reason) => return skip(ClaudeModSkipKind::LeftOut, reason),
+            InboxLiveness::NotLoaded(reason) => return skip(ClaudeModSkipKind::NotLoaded, reason),
         }
+        let since_ms = now_ms();
+        let posted = match super::plugin::post(&dir, &message) {
+            Ok(posted) => posted,
+            Err(error) => {
+                return skip(
+                    ClaudeModSkipKind::NotLoaded,
+                    format!("the message could not be written to the session's inbox ({error})"),
+                );
+            }
+        };
+        let claim_by = tokio::time::Instant::now() + MOD_CLAIM_MAX;
+        while !posted.claimed() && tokio::time::Instant::now() < claim_by {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return match posted.withdraw() {
+                        Ok(true) => ModAttempt::Unsent("cancelled before wt's mod took the message".into()),
+                        _ => ModAttempt::Ambiguous("cancelled after wt's mod may have taken the message".into()),
+                    };
+                }
+                _ = tokio::time::sleep(MOD_POLL) => {}
+            }
+        }
+        if !posted.claimed() {
+            match posted.withdraw() {
+                Ok(true) => {
+                    return skip(
+                        ClaudeModSkipKind::Unclaimed,
+                        format!(
+                            "wt's mod did not take the message within {}s, so wt took it back",
+                            MOD_CLAIM_MAX.as_secs()
+                        ),
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    return ModAttempt::Ambiguous(format!(
+                        "wt could not take back a message wt's mod had not yet taken ({error}), so the mod may still submit it"
+                    ));
+                }
+            }
+        }
+        let attempt = self
+            .mod_outcome(target, &posted, text, since_ms, idle, cancel)
+            .await;
+        posted.finish();
+        attempt
+    }
+
+    /// Wait for the mod's result on a claimed message, or for the
+    /// transcript to show it arrived. A busy session records the prompt as
+    /// queued at once, but the mod's submit resolves only when its turn
+    /// starts, so the transcript usually answers first.
+    async fn mod_outcome(
+        &self,
+        target: &ClaudeSessionTarget,
+        posted: &super::plugin::Posted,
+        text: &str,
+        since_ms: i64,
+        idle: bool,
+        cancel: &CancellationToken,
+    ) -> ModAttempt {
+        let deadline = tokio::time::Instant::now() + CONFIRM_MAX;
+        loop {
+            match posted.result() {
+                Some(InboxResult::Submitted) => {
+                    return ModAttempt::Sent {
+                        delivered: self.confirm(target, text, since_ms, idle, cancel).await,
+                    };
+                }
+                Some(InboxResult::Dropped(reason)) => {
+                    return ModAttempt::Skipped(ClaudeModSkip {
+                        kind: ClaudeModSkipKind::Dropped,
+                        reason: format!("Claude Code did not take it from wt's mod: {reason}"),
+                    });
+                }
+                Some(InboxResult::Refused(reason)) => {
+                    return ModAttempt::Skipped(ClaudeModSkip {
+                        kind: ClaudeModSkipKind::Refused,
+                        reason: format!("wt's mod did not submit it: {reason}"),
+                    });
+                }
+                Some(InboxResult::Error(reason)) => {
+                    return if self.confirm(target, text, since_ms, true, cancel).await == Some(true)
+                    {
+                        ModAttempt::Sent {
+                            delivered: Some(true),
+                        }
+                    } else {
+                        ModAttempt::Ambiguous(format!("wt's mod reported an error ({reason})"))
+                    };
+                }
+                None => {}
+            }
+            if self.recorded(target, text, since_ms).await {
+                return ModAttempt::Sent {
+                    delivered: Some(true),
+                };
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return ModAttempt::Ambiguous(
+                    "wt's mod took the message but reported no result".into(),
+                );
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return ModAttempt::Ambiguous("cancelled after wt's mod took the message".into());
+                }
+                _ = tokio::time::sleep(CONFIRM_POLL) => {}
+            }
+        }
+    }
+
+    /// One transcript check, off the async workers.
+    async fn recorded(&self, target: &ClaudeSessionTarget, text: &str, since_ms: i64) -> bool {
+        let live_id = self
+            .sessions
+            .find(target)
+            .ok()
+            .flatten()
+            .map(|session| session.session_id);
+        let (paths, target, text) = (
+            self.sessions.paths().clone(),
+            target.clone(),
+            text.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || {
+            transcript_has_prompt(&paths, &target, live_id.as_deref(), &text, since_ms)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Queue for the slot's send lock. The holder may be delivering (its cold
@@ -734,7 +1026,8 @@ fn received_prompt(entry: &Value) -> Option<String> {
 }
 
 /// What was pasted, when the record holds a paste. A message typed into the
-/// pane arrives as a bracketed paste, and Claude Code records one as
+/// pane arrives as a bracketed paste, and Claude Code records one longer
+/// than 800 characters or 3 lines as
 /// `<pasted_content id="a42f">`, the text, and a closing tag, after whatever
 /// was already in the input box. The opening tag is not part of what was
 /// sent, and with it in front a message longer than the compared prefix
@@ -1288,6 +1581,195 @@ exec /bin/sleep 30
             matches!(&delivering, ClaudeMessageOutcome::Failed { reason, maybe_submitted: false }
                 if reason.contains("still being delivered") && !reason.contains("human")),
             "{delivering:?}"
+        );
+    }
+
+    /// A messenger for a registered, idle session in a private home whose
+    /// inbox is `inbox`, with wt's mod shown as loaded.
+    fn mod_fixture(
+        tmp: &Path,
+    ) -> (
+        ClaudeMessenger,
+        ClaudeSessionTarget,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let home = tmp.join("home");
+        let cwd = tmp.join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let paths = super::super::ClaudePaths::new(&home, tmp.join("cache"));
+        let sessions = ClaudeSessionManager::new(
+            super::super::ClaudeHarness::new(paths.clone()),
+            isolated_tmux(tmp),
+        );
+        let messenger = ClaudeMessenger::new(sessions, ClaudeInjector::new(&paths.cache_dir));
+        let target = ClaudeSessionTarget {
+            generation: 0,
+            slug: "repo".into(),
+            cwd,
+            managed_name: Some("review".into()),
+        };
+        register(&home, &target, "idle");
+        let inbox = super::super::plugin::inbox_dir(&paths.cache_dir, "repo~review");
+        super::super::plugin::prepare_inbox(&inbox).unwrap();
+        std::fs::write(inbox.join("ready"), r#"{"protocol":1}"#).unwrap();
+        (messenger, target, home, inbox)
+    }
+
+    /// Plays wt's mod: claims each message, then answers with `result` and,
+    /// when `record`, writes the prompt into the transcript as Claude Code
+    /// would.
+    fn fake_mod(
+        inbox: std::path::PathBuf,
+        home: std::path::PathBuf,
+        target: ClaudeSessionTarget,
+        result: Option<&'static str>,
+        record: bool,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                let mut taken = Vec::new();
+                for entry in std::fs::read_dir(inbox.join("new")).unwrap().flatten() {
+                    let name = entry.file_name().into_string().unwrap();
+                    let cur = inbox.join("cur").join(&name);
+                    if std::fs::rename(entry.path(), &cur).is_err() {
+                        continue;
+                    }
+                    let body: Value =
+                        serde_json::from_str(&std::fs::read_to_string(&cur).unwrap()).unwrap();
+                    let text = body["text"].as_str().unwrap_or_default().to_owned();
+                    if record {
+                        let cwd = target.cwd.canonicalize().unwrap();
+                        let canonical = ClaudeSessionTarget {
+                            cwd,
+                            ..target.clone()
+                        };
+                        transcript(
+                            &home,
+                            &canonical,
+                            &[serde_json::json!({"type": "user",
+                                "timestamp": time::OffsetDateTime::now_utc()
+                                    .format(&time::format_description::well_known::Rfc3339).unwrap(),
+                                "message": {"role": "user", "content": text}})],
+                        );
+                    }
+                    if let Some(result) = result {
+                        let id = name.trim_end_matches(".json");
+                        std::fs::write(inbox.join("cur").join(format!("{id}.result")), result)
+                            .unwrap();
+                    }
+                    taken.push(text);
+                }
+                if !taken.is_empty() {
+                    return taken;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Vec::new()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_message_the_mod_submits_is_sent_by_the_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let mod_side = fake_mod(
+            inbox.clone(),
+            home,
+            target.clone(),
+            Some(r#"{"submitted":true}"#),
+            true,
+        );
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send_with_sender(&target, "hello", None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
+        assert!(
+            matches!(
+                &outcome,
+                ClaudeMessageOutcome::Sent {
+                    transport: ClaudeMessageTransport::Mod,
+                    delivered: Some(true),
+                    mod_skip: None,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        // Nothing of the send is left behind for the mod to take again.
+        assert_eq!(std::fs::read_dir(inbox.join("new")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(inbox.join("cur")).unwrap().count(), 0);
+    }
+
+    /// A message the mod never takes is taken back, so whatever route sends
+    /// it next is the only one that can.
+    #[tokio::test]
+    async fn an_unclaimed_message_is_withdrawn_before_another_route_sends_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, _home, inbox) = mod_fixture(tmp.path());
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send_with_sender(&target, "hello", None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_dir(inbox.join("new")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(inbox.join("cur")).unwrap().count(), 0);
+        // No terminal exists here, so the fallback fails, and says the mod
+        // did not take the message first.
+        assert!(
+            matches!(&outcome, ClaudeMessageOutcome::Failed { reason, .. }
+                if reason.contains("took it back")),
+            "{outcome:?}"
+        );
+    }
+
+    /// Once the mod has taken a message, no other route sends it: with no
+    /// result and nothing in the transcript the send is reported as possibly
+    /// submitted.
+    #[tokio::test]
+    async fn a_claimed_message_with_no_result_is_never_sent_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let mod_side = fake_mod(inbox, home, target.clone(), None, false);
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send_with_sender(&target, "hello", None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
+        assert!(
+            matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: true }
+                if reason.contains("no result")),
+            "{outcome:?}"
+        );
+    }
+
+    /// A drop (Esc stopped the session) means nothing was queued, so the
+    /// next route may send it.
+    #[tokio::test]
+    async fn a_dropped_message_moves_on_to_the_next_route() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let mod_side = fake_mod(
+            inbox,
+            home,
+            target.clone(),
+            Some(r#"{"dropped":"the session was stopped and nobody has sent input since"}"#),
+            false,
+        );
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send_with_sender(&target, "hello", None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
+        assert!(
+            matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: false }
+                if reason.contains("was stopped")),
+            "{outcome:?}"
         );
     }
 }

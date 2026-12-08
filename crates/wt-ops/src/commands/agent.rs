@@ -7,7 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use wt_harness::{ClaudeInjectFailureKind, ClaudeMessageOutcome, HarnessMessageOutcome};
+use wt_harness::{
+    ClaudeInjectFailureKind, ClaudeMessageOutcome, ClaudeModSkip, ClaudeModSkipKind,
+    HarnessMessageOutcome,
+};
 
 use wt_app_core::{
     context::AppContext,
@@ -297,10 +300,24 @@ pub fn log_claude_delivery(slug: &str, outcome: &HarnessMessageOutcome) {
         tracing::warn!(slug, maybe_submitted, reason, "Claude delivery failed");
         return;
     }
+    if let ClaudeMessageOutcome::Sent {
+        mod_skip: Some(skip),
+        ..
+    } = outcome
+    {
+        // A mod that is loaded and does not take a message is a fault; a
+        // session without the mod, or a stopped one, is expected.
+        if skip.kind == ClaudeModSkipKind::Unclaimed {
+            tracing::warn!(slug, reason = %skip.reason, "Claude send was not taken by wt's mod");
+        } else {
+            tracing::info!(slug, kind = ?skip.kind, reason = %skip.reason, "Claude send did not use wt's mod");
+        }
+    }
     let (fallback, unconfirmed) = claude_delivery_record(outcome, inspector_disabled());
     if let Some((kind, reason)) = fallback {
-        // No socket is every send to Claude Code 2.1.339 and later, which
-        // cannot open one: recorded, and not a warning.
+        // No socket is every send to Claude Code 2.1.339 and later that
+        // the mod did not take, since they cannot open one: recorded, and
+        // not a warning.
         if kind == ClaudeInjectFailureKind::Absent {
             tracing::info!(slug, reason, "Claude send was typed into the terminal");
         } else {
@@ -558,6 +575,7 @@ fn print_delivery(
             resent,
             fallback,
             fallback_reason: _,
+            mod_skip,
         }) => {
             println!(
                 "{}",
@@ -569,8 +587,9 @@ fn print_delivery(
                     resent
                 )
             );
-            if let Some((level, advice)) = claude_fallback_advice(
+            for (level, advice) in claude_fallback_advice(
                 &context.config.paths.cache_root,
+                mod_skip.as_ref(),
                 fallback,
                 inspector_disabled(),
             ) {
@@ -667,6 +686,7 @@ fn claude_sent_line(
     resent: bool,
 ) -> String {
     let transport = match transport {
+        wt_harness::ClaudeMessageTransport::Mod => "wt's mod",
         wt_harness::ClaudeMessageTransport::Inspector => "its prompt",
         wt_harness::ClaudeMessageTransport::Terminal => "its terminal",
     };
@@ -692,18 +712,60 @@ fn claude_sent_line(
     format!("sent to {slug} through {transport}{notes}; {receipt}")
 }
 
+/// Why a send took a later route, first wt's mod and then the inspector.
 fn claude_fallback_advice(
     cache_root: &std::path::Path,
+    mod_skip: Option<&ClaudeModSkip>,
     fallback: Option<ClaudeInjectFailureKind>,
     inspector_disabled: bool,
+) -> Vec<(&'static str, String)> {
+    if inspector_disabled {
+        return vec![(
+            "info",
+            "wt's mod and Claude prompt injection were intentionally disabled by WT_INSPECT=off; terminal delivery was expected".into(),
+        )];
+    }
+    let mut advice = Vec::new();
+    if let Some(skip) = mod_skip {
+        advice.push(claude_mod_advice(skip));
+    }
+    advice.extend(claude_inspector_advice(
+        cache_root,
+        fallback,
+        mod_skip.is_some(),
+    ));
+    advice
+}
+
+fn claude_mod_advice(skip: &ClaudeModSkip) -> (&'static str, String) {
+    let reason = &skip.reason;
+    match skip.kind {
+        ClaudeModSkipKind::Unclaimed => (
+            "warning",
+            format!("{reason}; restart the session from wt if this repeats"),
+        ),
+        ClaudeModSkipKind::NotLoaded => (
+            "info",
+            format!(
+                "{reason}. Sessions this wt starts load it; `wt claude selftest` shows which have it"
+            ),
+        ),
+        ClaudeModSkipKind::Disabled
+        | ClaudeModSkipKind::LeftOut
+        | ClaudeModSkipKind::SlashText
+        | ClaudeModSkipKind::Dropped
+        | ClaudeModSkipKind::Refused => ("info", reason.clone()),
+    }
+}
+
+/// `after_mod`: the mod's line already said why it was not used, so an
+/// absent socket, expected on Claude Code 2.1.339 and later, needs no more.
+fn claude_inspector_advice(
+    cache_root: &std::path::Path,
+    fallback: Option<ClaudeInjectFailureKind>,
+    after_mod: bool,
 ) -> Option<(&'static str, String)> {
     let kind = fallback?;
-    if inspector_disabled {
-        return Some((
-            "info",
-            "Claude prompt injection was intentionally disabled by WT_INSPECT=off; terminal delivery was expected".into(),
-        ));
-    }
     if kind == ClaudeInjectFailureKind::Absent {
         let stale = wt_harness::stale_harness_shims(cache_root);
         if !stale.is_empty() {
@@ -716,6 +778,9 @@ fn claude_fallback_advice(
                 ),
             ));
         }
+    }
+    if kind == ClaudeInjectFailureKind::Absent && after_mod {
+        return None;
     }
     let (level, advice) = match kind {
         ClaudeInjectFailureKind::Absent => (
@@ -799,10 +864,14 @@ mod tests {
 
     #[test]
     fn a_sent_line_states_the_receipt_in_words() {
-        use wt_harness::ClaudeMessageTransport::{Inspector, Terminal};
+        use wt_harness::ClaudeMessageTransport::{Inspector, Mod, Terminal};
         assert_eq!(
             claude_sent_line("task", Inspector, false, Some(true), false),
             "sent to task through its prompt; delivered: confirmed in its transcript"
+        );
+        assert_eq!(
+            claude_sent_line("task", Mod, false, Some(true), false),
+            "sent to task through wt's mod; delivered: confirmed in its transcript"
         );
         let unconfirmed = claude_sent_line("task", Terminal, true, None, true);
         assert!(
@@ -825,6 +894,7 @@ mod tests {
                 resent: false,
                 fallback,
                 fallback_reason: fallback.map(|_| "prompt element not found".to_owned()),
+                mod_skip: None,
             }
         };
         let fell_back = sent(
@@ -859,26 +929,76 @@ mod tests {
     #[test]
     fn fallback_advice_distinguishes_intentional_disable_and_stale_shims() {
         let cache = tempfile::tempdir().unwrap();
-        let disabled =
-            claude_fallback_advice(cache.path(), Some(ClaudeInjectFailureKind::Failed), true)
-                .unwrap();
-        assert_eq!(disabled.0, "info");
-        assert!(disabled.1.contains("WT_INSPECT=off"));
+        let disabled = claude_fallback_advice(
+            cache.path(),
+            None,
+            Some(ClaudeInjectFailureKind::Failed),
+            true,
+        );
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].0, "info");
+        assert!(disabled[0].1.contains("WT_INSPECT=off"));
 
         let shim_dir = cache.path().join("shims");
         std::fs::create_dir_all(&shim_dir).unwrap();
         std::fs::write(shim_dir.join("claude"), "stale").unwrap();
-        let advice =
-            claude_fallback_advice(cache.path(), Some(ClaudeInjectFailureKind::Absent), false)
-                .unwrap();
-        assert_eq!(advice.0, "warning");
-        assert!(advice.1.contains(&shim_dir.display().to_string()));
+        let advice = claude_fallback_advice(
+            cache.path(),
+            None,
+            Some(ClaudeInjectFailureKind::Absent),
+            false,
+        );
+        assert_eq!(advice[0].0, "warning");
+        assert!(advice[0].1.contains(&shim_dir.display().to_string()));
 
-        let intentional =
-            claude_fallback_advice(cache.path(), Some(ClaudeInjectFailureKind::Absent), true)
-                .unwrap();
-        assert_eq!(intentional.0, "info");
-        assert!(intentional.1.contains("intentionally disabled"));
+        let intentional = claude_fallback_advice(
+            cache.path(),
+            None,
+            Some(ClaudeInjectFailureKind::Absent),
+            true,
+        );
+        assert_eq!(intentional[0].0, "info");
+        assert!(intentional[0].1.contains("intentionally disabled"));
+    }
+
+    /// A session without the mod is expected and says so once; a loaded
+    /// mod that does not take a message is a warning.
+    #[test]
+    fn fallback_advice_says_why_wts_mod_was_not_used() {
+        let cache = tempfile::tempdir().unwrap();
+        let skip = |kind| ClaudeModSkip {
+            kind,
+            reason: "wt's Claude Code mod has never checked in for this session".into(),
+        };
+        let absent = claude_fallback_advice(
+            cache.path(),
+            Some(&skip(ClaudeModSkipKind::NotLoaded)),
+            Some(ClaudeInjectFailureKind::Absent),
+            false,
+        );
+        assert_eq!(absent.len(), 1, "{absent:?}");
+        assert_eq!(absent[0].0, "info");
+        assert!(absent[0].1.contains("never checked in"));
+        assert!(absent[0].1.contains("wt claude selftest"));
+
+        let unclaimed = claude_fallback_advice(
+            cache.path(),
+            Some(&skip(ClaudeModSkipKind::Unclaimed)),
+            Some(ClaudeInjectFailureKind::Absent),
+            false,
+        );
+        assert_eq!(unclaimed.len(), 1);
+        assert_eq!(unclaimed[0].0, "warning");
+
+        // A stale inspector is still reported after the mod's line.
+        let stale = claude_fallback_advice(
+            cache.path(),
+            Some(&skip(ClaudeModSkipKind::Dropped)),
+            Some(ClaudeInjectFailureKind::Stale),
+            false,
+        );
+        assert_eq!(stale.len(), 2);
+        assert!(stale[1].1.contains("inspector socket is dead"));
     }
 
     #[cfg(unix)]

@@ -611,6 +611,13 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
             messaging.message
         );
     }
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
+    if let Some(reason) = wt_harness::sideload_blocked(&ctx.home, config_dir.as_deref()) {
+        println!(
+            "{} Claude messaging: {reason}, which makes Claude Code refuse --plugin-dir, so wt starts Claude sessions without its mod and messages fall back to the inspector or the terminal",
+            display_status(CheckStatus::Info)
+        );
+    }
     if let Some(expected) = expected_wt_path(ctx) {
         match find_path_wt() {
             Some((candidate, resolved))

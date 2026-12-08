@@ -857,8 +857,9 @@ impl ClaudeSessionManager {
         ))
     }
 
-    /// Remove only stale Inspector sockets. A failed tmux inventory is an
-    /// error, never evidence that sockets or sessions are absent.
+    /// Remove only stale Inspector sockets and the inboxes of sessions that
+    /// are gone. A failed tmux inventory is an error, never evidence that
+    /// sockets or sessions are absent.
     pub async fn reap_inspector_sockets(
         &self,
         cancel: &CancellationToken,
@@ -867,12 +868,13 @@ impl ClaudeSessionManager {
         let live: std::collections::HashSet<_> = sessions.into_iter().map(|s| s.name).collect();
         let dir = self.paths.cache_dir.join("insp");
         let mut removed = Vec::new();
+        // No socket directory is no sockets; the inboxes below are still due.
         let entries = match fs::read_dir(&dir) {
-            Ok(x) => x,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(removed),
+            Ok(x) => Some(x),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        for entry in entries.flatten() {
+        for entry in entries.into_iter().flatten().flatten() {
             let path = entry.path();
             let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
@@ -885,6 +887,23 @@ impl ClaudeSessionManager {
                 continue;
             };
             if !live.contains(name) && fs::remove_file(&path).is_ok() {
+                removed.push(path);
+            }
+        }
+        // A slot's inbox goes with its tmux session; the mod in a live one
+        // is still reading it.
+        for entry in fs::read_dir(self.paths.cache_dir.join("inbox"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if live.contains(name) {
+                super::plugin::sweep_inbox(&path, INBOX_LEFTOVER_AGE);
+            } else if fs::remove_dir_all(&path).is_ok() {
                 removed.push(path);
             }
         }
@@ -1205,6 +1224,8 @@ impl ClaudeSessionManager {
             .to_str()
             .filter(|s| url_path_safe(s))
             .map(|s| format!("ws+unix://{s}"));
+        let inbox = super::plugin::inbox_dir(&self.paths.cache_dir, tmux_name);
+        let mod_dir = self.prepare_mod(&inbox);
         let stderr_path = self
             .paths
             .cache_dir
@@ -1266,6 +1287,13 @@ impl ClaudeSessionManager {
                 .iter()
                 .map(|(name, value)| format!("{name}={value}")),
         );
+        if mod_dir.is_some() {
+            command.push(format!(
+                "{}={}",
+                super::plugin::INBOX_ENV,
+                inbox.to_string_lossy()
+            ));
+        }
         if let Some(url) = inspector_url {
             command.push(format!("BUN_INSPECT={url}"));
             // Claude's Bash children would inherit the variable, and a child
@@ -1294,6 +1322,14 @@ impl ClaudeSessionManager {
         }
         command.push(spawn.program.to_string_lossy().into_owned());
         command.extend(spawn.args);
+        // `--plugin-dir` adds to the plugins the person loads through
+        // `CLAUDE_CODE_PLUGIN_DIRS`; it does not replace them.
+        if let Some(dir) = &mod_dir {
+            command.extend([
+                "--plugin-dir".to_owned(),
+                dir.to_string_lossy().into_owned(),
+            ]);
+        }
         // wt's hook recorder, on every launch and resume: the settings file
         // is wt's own, and `--settings` adds it above the user's and the
         // project's settings without touching either.
@@ -1317,6 +1353,37 @@ impl ClaudeSessionManager {
             width: Some(200),
             height: Some(50),
         })
+    }
+
+    /// wt's Claude Code mod for a launch, with the slot's inbox ready for
+    /// it. `None` starts Claude without the mod: when the inbox cannot be
+    /// made, the mod cannot be written, or managed settings would make
+    /// Claude Code exit on `--plugin-dir`. Sends to that session then take
+    /// the next route, and the inbox records why for their diagnostics.
+    fn prepare_mod(&self, inbox: &Path) -> Option<PathBuf> {
+        if let Err(error) = super::plugin::prepare_inbox(inbox) {
+            tracing::warn!(inbox = %inbox.display(), %error, "Claude inbox could not be prepared; starting without wt's mod");
+            return None;
+        }
+        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let skipped = match super::plugin::sideload_blocked(&self.paths.home, config_dir.as_deref())
+        {
+            Some(reason) => format!(
+                "wt started this session without its Claude Code mod because {reason}, which makes Claude Code refuse --plugin-dir"
+            ),
+            None => match super::plugin::ensure_mod(&self.paths.cache_dir) {
+                Ok(dir) => {
+                    let _ = super::plugin::record_launch(inbox, None);
+                    return Some(dir);
+                }
+                Err(error) => {
+                    format!("wt could not write its Claude Code mod ({error})")
+                }
+            },
+        };
+        tracing::info!(inbox = %inbox.display(), reason = %skipped, "Claude session starts without wt's mod");
+        let _ = super::plugin::record_launch(inbox, Some(&skipped));
+        None
     }
 
     /// The hook settings file for this manager's sessions, when there is a
@@ -1431,6 +1498,8 @@ fn operation(operation: &'static str, detail: impl Into<String>) -> ClaudeSessio
 /// How long a relaunch waits for the previous owner of a slot's Inspector
 /// socket to exit.
 const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
+/// How long a finished send's files may stay in a live slot's inbox.
+const INBOX_LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
 
@@ -3448,5 +3517,74 @@ exec /bin/sleep 30
         let _ = tmux.kill_server(&cancel).await;
         assert!(!stale.exists(), "the stale handoff survived a cold start");
         assert!(fresh.exists());
+    }
+
+    /// Every session wt starts loads wt's mod and is told its inbox, unless
+    /// managed settings would make Claude Code exit on `--plugin-dir`: then
+    /// it starts without both and the inbox says why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_loads_wts_mod_unless_managed_settings_forbid_it() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = crash_fixture(tmp.path());
+        let bin = tmp.path().join("bin").join("claude");
+        let fake = fs::read_to_string(&bin).unwrap().replacen(
+            "echo \"$*\" >> \"$HOME/claude-args\"",
+            "echo \"$*\" >> \"$HOME/claude-args\"\necho \"${WT_CLAUDE_INBOX-none}\" >> \"$HOME/claude-inbox\"",
+            1,
+        );
+        executable(&bin, &fake);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let machine_blocks = super::super::plugin::sideload_blocked(&paths.home, None).is_some();
+        let target = |name: &str| ClaudeSessionTarget {
+            generation: 0,
+            slug: "repo".into(),
+            cwd: cwd.clone(),
+            managed_name: Some(name.into()),
+        };
+        let inboxes = || {
+            fs::read_to_string(paths.home.join("claude-inbox"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        manager.ensure_slot(&target("one"), &cancel).await.unwrap();
+        until("the first launch", async || !launches(&paths).is_empty()).await;
+        let inbox = super::super::plugin::inbox_dir(&paths.cache_dir, "repo~one");
+        if !machine_blocks {
+            let args = &launches(&paths)[0];
+            let mod_dir = super::super::plugin::ensure_mod(&paths.cache_dir).unwrap();
+            assert!(
+                args.contains(&format!("--plugin-dir {}", mod_dir.display())),
+                "{args}"
+            );
+            assert!(mod_dir.join("hooks/register.js").is_file());
+            assert_eq!(inboxes(), vec![inbox.display().to_string()]);
+            assert!(!inbox.join("disabled").exists());
+        }
+
+        fs::create_dir_all(paths.home.join(".claude")).unwrap();
+        fs::write(
+            paths.home.join(".claude/remote-settings.json"),
+            r#"{"disableSideloadFlags": true}"#,
+        )
+        .unwrap();
+        manager.ensure_slot(&target("two"), &cancel).await.unwrap();
+        until("the second launch", async || launches(&paths).len() == 2).await;
+        assert!(
+            !launches(&paths)[1].contains("--plugin-dir"),
+            "{:?}",
+            launches(&paths)
+        );
+        assert_eq!(inboxes().last().map(String::as_str), Some("none"));
+        let why = fs::read_to_string(
+            super::super::plugin::inbox_dir(&paths.cache_dir, "repo~two").join("disabled"),
+        )
+        .unwrap();
+        assert!(why.contains("disableSideloadFlags"), "{why}");
+        let _ = tmux.kill_server(&cancel).await;
     }
 }

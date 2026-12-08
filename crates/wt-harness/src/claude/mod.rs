@@ -7,6 +7,7 @@ mod inspector;
 mod lifecycle;
 mod messaging;
 mod names;
+mod plugin;
 mod registry;
 mod sessions;
 pub mod state;
@@ -30,10 +31,15 @@ pub use lifecycle::{
     ClaudeLaunchArgs, ClaudeSessionInfo, ClaudeSessionManager, ClaudeSessionManagerError,
     ClaudeSessionTarget,
 };
-pub use messaging::{ClaudeMessageOutcome, ClaudeMessageTransport, ClaudeMessenger};
+pub use messaging::{
+    ClaudeMessageOutcome, ClaudeMessageTransport, ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind,
+};
 pub use names::{
     ClaudeSessionPickerEntry, add_claude_name, build_claude_session_entries, list_claude_names,
     next_auto_name, reap_claude_names, remove_claude_name, validate_session_name,
+};
+pub use plugin::{
+    InboxLiveness, inbox_dir as claude_inbox_dir, inbox_liveness_now, sideload_blocked,
 };
 pub use registry::{RegistrySession, RegistryStatus};
 pub use sessions::{ClaudeHarness, ClaudeHarnessError, ClaudePaths};
