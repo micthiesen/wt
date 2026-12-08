@@ -494,10 +494,24 @@ pub(super) async fn prepare_selected(
         return Err(error).context("start selected harness session");
     }
     let after = app.session_inventory(context).await?;
-    let started = after
-        .iter()
-        .find(|session| session.name == tmux_name)
-        .context("harness start completed without a tmux session")?;
+    let Some(started) = after.iter().find(|session| session.name == tmux_name) else {
+        // A harness that exits at once (not installed, failing at launch)
+        // can be dead again before this listing, which omits a session whose
+        // only pane is dead. Remain-on-exit keeps that pane with its exit
+        // screen and retry key: open it, as a first start of the slot does.
+        if app
+            .tmux
+            .session_exists(&tmux_name, &context.cancellation)
+            .await?
+        {
+            return Ok(Attached {
+                prepared: app.attach_command(&tmux_name, &agent.cwd),
+                slot: None,
+                live: after,
+            });
+        }
+        bail!("harness start completed without a tmux session");
+    };
     if selection.mode == SessionMode::Resume
         && selection.harness != HarnessId::Claude
         && started.harness_session_id.as_deref() != wanted_id
