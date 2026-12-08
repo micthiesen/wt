@@ -192,6 +192,11 @@ evidence; label theories, and verify a destructive remedy before proposing it.
   `wt section ls`, then `wt section mv <slug> <section>`: the section its work
   belongs in, else a new one named for the work. Leave a row that has already
   left the Inbox. No report, no message to the worker.
+- **A session that should run without permission prompts:** only the person
+  can switch one to full permissions, at the board (`;` then `p` on its row,
+  `P` on `M` for yours). wt has no command for it on purpose. Ask the human
+  once, naming the slug; don't get the same effect another way (harness
+  settings, launch flags).
 - **Merged and still owing** (`wt owed --all`; in JSON, `owed_phase` of
   `due` or `waiting` and the `owes` array, on live and removed rows;
   `due/<state>` or `waiting/<state>` in `wt fleet`): the worktree is kept alive
