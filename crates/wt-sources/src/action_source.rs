@@ -423,6 +423,141 @@ struct Palettes {
     checkouts: SourceHandle<CheckoutFacts>,
 }
 
+/// Whether the watcher itself reports a run appearing in the runs directory.
+/// Not where notify polls (macOS, `wt_app_core::watcher`): a polled
+/// directory is walked one level each second, and walkdir opens every entry
+/// that is a directory to do it, so a month of saved runs is thousands of
+/// opens a second for nothing. There the directory's own mark is read
+/// instead ([`runs_mark`]), as it is wherever the watch is refused.
+const ROOT_BY_EVENTS: bool = !cfg!(target_os = "macos");
+
+/// How long a run directory with no record is taken for a run about to
+/// start. A start waits for its worktree's running worker between making
+/// the directory and writing the record, which can be as long as an action
+/// runs; a directory older than this is a start that died.
+const UNRECORDED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The directories the watcher covers: the directory of each run the pane
+/// holds, of each run that has no record yet and, with `ROOT_BY_EVENTS`, the
+/// runs directory. A recursive watch says the same at a price that grows
+/// with history: polled, it stats every file of every saved run each second.
+fn watched_dirs(
+    root: &Path,
+    history: Option<&ActionHistory>,
+    unrecorded: &BTreeSet<PathBuf>,
+) -> BTreeSet<PathBuf> {
+    ROOT_BY_EVENTS
+        .then(|| root.to_path_buf())
+        .into_iter()
+        .chain(
+            history
+                .into_iter()
+                .flat_map(|history| history.runs.iter().map(|run| run.run_dir.clone())),
+        )
+        .chain(unrecorded.iter().cloned())
+        .collect()
+}
+
+/// What changes when a run appears in or leaves the runs directory: its
+/// modification time and its link count, which on APFS counts its entries.
+/// Both, because two runs created within one timestamp leave the time alone.
+async fn runs_mark(root: &Path) -> Option<(SystemTime, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = tokio::fs::metadata(root).await.ok()?;
+    Some((metadata.modified().ok()?, metadata.nlink()))
+}
+
+/// The run directories with no record yet, after the names of those that
+/// have one. A start makes its directory, waits for its worktree's worker
+/// and only then writes `meta.json`. The directory appearing is all the
+/// runs directory ever says of that run, and a read at that moment skips
+/// it, so the watcher follows the directory until the record lands.
+/// `recorded` is the names already seen with a record, which are not
+/// looked at again: a run that stays keeps its record.
+fn unrecorded_runs(
+    root: &Path,
+    recorded: BTreeSet<std::ffi::OsString>,
+    now: SystemTime,
+) -> (BTreeSet<std::ffi::OsString>, BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (recorded, BTreeSet::new());
+    };
+    let mut known = BTreeSet::new();
+    let mut waiting = BTreeSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let dir = entry.path();
+        if recorded.contains(&name) || dir.join("meta.json").exists() {
+            known.insert(name);
+        } else if entry.metadata().is_ok_and(|metadata| {
+            metadata.is_dir()
+                && metadata.modified().is_ok_and(|made| {
+                    now.duration_since(made)
+                        .map_or(true, |age| age < UNRECORDED_AGE)
+                })
+        }) {
+            waiting.insert(dir);
+        }
+    }
+    (known, waiting)
+}
+
+/// What a change at a path asks to be read again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touched {
+    /// A run's record or its end: the runs.
+    Record,
+    /// A run's output: the logs.
+    Log,
+    /// An entry of the runs directory itself, a run appearing or leaving:
+    /// the runs, and which of them have no record yet.
+    Entry,
+}
+
+fn touched(root: &Path, path: &Path) -> Option<Touched> {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("meta.json" | "done.json") => Some(Touched::Record),
+        Some("stream.log" | "stderr.log") => Some(Touched::Log),
+        _ => (path.parent() == Some(root)).then_some(Touched::Entry),
+    }
+}
+
+/// The watcher with the directories it follows. It moves to a blocking
+/// thread to change them: registering a directory reads it.
+struct RunWatches {
+    watcher: wt_app_core::watcher::WtWatcher,
+    dirs: BTreeSet<PathBuf>,
+}
+
+impl RunWatches {
+    /// Follow `desired` and nothing else. True when a directory was added:
+    /// what changed in it before this is not reported, so its reader reads
+    /// again. A directory the backend refuses (inotify out of watches, or
+    /// the run pruned) is not recorded, so the next change tries it again
+    /// and the caller reads what it cannot follow.
+    fn follow(mut self, desired: BTreeSet<PathBuf>) -> (Self, bool) {
+        for gone in self.dirs.difference(&desired) {
+            let _ = self.watcher.unwatch(gone);
+        }
+        let mut added = false;
+        let mut dirs = BTreeSet::new();
+        for dir in desired {
+            if self.dirs.contains(&dir) {
+                dirs.insert(dir);
+            } else if self
+                .watcher
+                .watch(&dir, RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                added = true;
+                dirs.insert(dir);
+            }
+        }
+        self.dirs = dirs;
+        (self, added)
+    }
+}
+
 fn watch(
     scope: &TaskScope,
     directory: PathBuf,
@@ -433,59 +568,160 @@ fn watch(
     scope.spawn(async move {
         let run_callback = runs.clone();
         let log_callback = logs.clone();
-        let watcher = tokio::task::spawn_blocking(move || {
+        let entries = Arc::new(tokio::sync::Notify::new());
+        let entry_callback = entries.clone();
+        let root = directory.clone();
+        let watches = tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&directory)?;
-            let mut watcher = wt_app_core::watcher::new(
+            let watcher = wt_app_core::watcher::new(
                 move |event: notify::Result<notify::Event>| match event {
                     Ok(event) if !matches!(event.kind, notify::EventKind::Access(_)) => {
                         for path in event.paths {
-                            match path.file_name().and_then(|name| name.to_str()) {
-                                Some("meta.json" | "done.json") => {
+                            match touched(&directory, &path) {
+                                Some(Touched::Record) => {
                                     run_callback.refresh();
                                 }
-                                Some("stream.log" | "stderr.log") => {
+                                Some(Touched::Log) => {
                                     log_callback.refresh();
                                 }
-                                _ => {}
+                                Some(Touched::Entry) => entry_callback.notify_one(),
+                                None => {}
                             }
                         }
                     }
                     Err(error) => {
                         tracing::warn!(%error, "action notifications failed");
-                        run_callback.refresh();
                         log_callback.refresh();
+                        entry_callback.notify_one();
                     }
                     _ => {}
                 },
             )?;
-            watcher.watch(&directory, RecursiveMode::Recursive)?;
-            Ok::<_, anyhow::Error>(watcher)
+            Ok::<_, anyhow::Error>(RunWatches {
+                watcher,
+                dirs: BTreeSet::new(),
+            })
         })
         .await;
-        if !matches!(watcher, Ok(Ok(_))) {
-            tracing::warn!(?watcher, "action history uses refresh backstop");
-        }
-        runs.refresh();
+        let mut watches = match watches {
+            Ok(Ok(watches)) => Some(watches),
+            failed => {
+                tracing::warn!(failed = ?failed.map(|inner| inner.map(|_| ())), "action history uses refresh backstop");
+                None
+            }
+        };
         logs.refresh();
         let mut run_updates = runs.subscribe();
-        run_updates.mark_changed();
+        // The first pass reads the runs directory as a change to it does.
+        entries.notify_one();
         let period = Duration::from_secs(1);
         let mut active_tick =
             tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         active_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut active = has_active_runs(&run_updates.borrow());
+        let mut root_tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        root_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut root_mark = runs_mark(&root).await;
+        let mut recorded = BTreeSet::new();
+        let mut unrecorded = BTreeSet::new();
+        let mut desired = BTreeSet::new();
+        let mut root_refused = false;
         loop {
-            tokio::select! {
+            let root_followed = watches
+                .as_ref()
+                .is_some_and(|watches| watches.dirs.contains(&root));
+            // A run nothing reports on is read each second while it can change.
+            let unfollowed = watches
+                .as_ref()
+                .is_none_or(|watches| watches.dirs != desired);
+            let entries_changed = tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = active_tick.tick(), if active => { logs.refresh(); }
+                _ = active_tick.tick(), if active || (unfollowed && !unrecorded.is_empty()) => {
+                    logs.refresh();
+                    if unfollowed {
+                        runs.refresh();
+                    }
+                    continue;
+                }
+                _ = root_tick.tick(), if !root_followed => {
+                    let mark = runs_mark(&root).await;
+                    if mark == root_mark {
+                        continue;
+                    }
+                    root_mark = mark;
+                    true
+                }
+                _ = entries.notified() => true,
                 changed = run_updates.changed() => {
                     if changed.is_err() { break; }
-                    active = has_active_runs(&run_updates.borrow_and_update());
                     logs.refresh();
+                    false
+                }
+            };
+            if entries_changed {
+                let (dir, known) = (root.clone(), std::mem::take(&mut recorded));
+                match tokio::task::spawn_blocking(move || {
+                    unrecorded_runs(&dir, known, SystemTime::now())
+                })
+                .await
+                {
+                    Ok((known, waiting)) => {
+                        recorded = known;
+                        unrecorded = waiting;
+                    }
+                    Err(error) => tracing::warn!(%error, "action runs directory was not read"),
+                }
+                // After the scan: a run it found with its record is then in
+                // a read that started later, and one it found without is
+                // followed. Read first, a record landing between the two
+                // would be in neither.
+                runs.refresh();
+            }
+            desired = {
+                let snapshot = run_updates.borrow();
+                active = has_active_runs(&snapshot);
+                let history = snapshot.data().map(Arc::as_ref);
+                if let Some(history) = history {
+                    // By name: a record holds its directory's resolved path.
+                    unrecorded.retain(|dir| {
+                        !history
+                            .runs
+                            .iter()
+                            .any(|run| run.run_dir.file_name() == dir.file_name())
+                    });
+                }
+                watched_dirs(&root, history, &unrecorded)
+            };
+            if watches
+                .as_ref()
+                .is_some_and(|watches| watches.dirs != desired)
+                && let Some(current) = watches.take()
+            {
+                let wanted = desired.clone();
+                match tokio::task::spawn_blocking(move || current.follow(wanted)).await {
+                    Ok((followed, added)) => {
+                        if ROOT_BY_EVENTS
+                            && !followed.dirs.contains(&root)
+                            && !std::mem::replace(&mut root_refused, true)
+                        {
+                            tracing::warn!(
+                                root = %root.display(),
+                                "the action runs directory cannot be watched; it is read each second instead"
+                            );
+                        }
+                        watches = Some(followed);
+                        if added {
+                            runs.refresh();
+                            logs.refresh();
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "action history uses refresh backstop");
+                    }
                 }
             }
         }
-        wt_app_core::watcher_cleanup::drop_watcher(watcher).await;
+        wt_app_core::watcher_cleanup::drop_watcher(watches).await;
     });
 }
 
@@ -1907,6 +2143,302 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    /// A record rewritten in a run the pane holds and a run appearing are
+    /// both reported, and a saved run the pane does not hold costs nothing:
+    /// its files are not watched.
+    #[test]
+    fn the_watcher_follows_the_runs_shown_and_the_runs_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (shown, saved) = (root.join("shown"), root.join("saved"));
+        for dir in [&shown, &saved] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("meta.json"), "{}").unwrap();
+            std::fs::write(dir.join("stream.log"), "one\n").unwrap();
+        }
+        let mut shown_run = run("shown", "running", 110);
+        shown_run.run_dir = shown.clone();
+        let history = ActionHistory {
+            runs: vec![shown_run],
+        };
+        // The runs directory is in the watcher's set only where a watch of
+        // it is cheap; the watcher itself is tried with it on every backend.
+        let followed = BTreeSet::from([root.clone(), shown.clone()]);
+        let by_events = |dirs: BTreeSet<PathBuf>| {
+            dirs.into_iter()
+                .filter(|dir| ROOT_BY_EVENTS || *dir != root)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            watched_dirs(&root, Some(&history), &BTreeSet::new()),
+            by_events(followed.clone())
+        );
+        assert_eq!(
+            watched_dirs(&root, None, &BTreeSet::new()),
+            by_events(BTreeSet::from([root.clone()]))
+        );
+
+        let (send, receive) = std::sync::mpsc::channel::<PathBuf>();
+        let watcher = wt_app_core::watcher::new(move |event: notify::Result<notify::Event>| {
+            for path in event.map(|event| event.paths).unwrap_or_default() {
+                let _ = send.send(path);
+            }
+        })
+        .unwrap();
+        let watches = RunWatches {
+            watcher,
+            dirs: BTreeSet::new(),
+        };
+        let (watches, added) = watches.follow(followed.clone());
+        assert!(added);
+        assert_eq!(watches.dirs, followed);
+
+        // The saved run's log grows first: a watcher that covered it would
+        // report it no later than what follows.
+        std::fs::write(saved.join("stream.log"), "one\ntwo\n").unwrap();
+        std::fs::write(shown.join("meta.tmp-1"), "{\"status\":\"succeeded\"}").unwrap();
+        std::fs::rename(shown.join("meta.tmp-1"), shown.join("meta.json")).unwrap();
+        let appeared = root.join("appeared");
+        std::fs::create_dir(&appeared).unwrap();
+
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let reported = |seen: &[PathBuf], want: &Path| seen.iter().any(|path| path == want);
+        while !(reported(&seen, &shown.join("meta.json")) && reported(&seen, &appeared)) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            seen.push(
+                receive
+                    .recv_timeout(left)
+                    .unwrap_or_else(|_| panic!("the changes are reported; saw {seen:?}")),
+            );
+        }
+        assert_eq!(
+            touched(&root, &shown.join("meta.json")),
+            Some(Touched::Record)
+        );
+        assert_eq!(touched(&root, &appeared), Some(Touched::Entry));
+        assert_eq!(
+            touched(&root, &shown.join("stream.log")),
+            Some(Touched::Log)
+        );
+        assert_eq!(touched(&root, &shown.join("job.json")), None);
+        assert!(
+            !seen
+                .iter()
+                .any(|path| path.starts_with(&saved) && path != &saved),
+            "a saved run's files are not watched: {seen:?}"
+        );
+
+        // A run that left the pane is let go.
+        let (watches, added) = watches.follow(BTreeSet::from([root.clone()]));
+        assert!(!added);
+        assert_eq!(watches.dirs, BTreeSet::from([root.clone()]));
+        std::fs::write(shown.join("done.json"), "{}").unwrap();
+        std::fs::create_dir(root.join("later")).unwrap();
+        let mut after = Vec::new();
+        while !reported(&after, &root.join("later")) {
+            after.push(
+                receive
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the runs directory is still followed"),
+            );
+        }
+        assert!(!reported(&after, &shown.join("done.json")), "{after:?}");
+    }
+
+    /// A start makes its directory before it writes its record, and the
+    /// runs directory says nothing more about that run afterwards. The
+    /// directory is followed from when it appears, so the record landing in
+    /// it is reported; a start that died long ago is not followed.
+    #[test]
+    fn a_run_directory_without_its_record_is_followed_until_it_lands() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (recorded, starting) = (root.join("recorded"), root.join("starting"));
+        for dir in [&recorded, &starting] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(recorded.join("meta.json"), "{}").unwrap();
+        std::fs::write(root.join("stray.txt"), "").unwrap();
+        let name = |name: &str| std::ffi::OsString::from(name);
+        let now = SystemTime::now();
+
+        let (known, waiting) = unrecorded_runs(&root, BTreeSet::new(), now);
+        assert_eq!(known, BTreeSet::from([name("recorded")]));
+        assert_eq!(waiting, BTreeSet::from([starting.clone()]));
+        assert!(watched_dirs(&root, None, &waiting).contains(&starting));
+        // A start that never wrote its record is given up on.
+        let later = now + UNRECORDED_AGE + Duration::from_secs(1);
+        assert_eq!(
+            unrecorded_runs(&root, known.clone(), later).1,
+            BTreeSet::new()
+        );
+        assert_eq!(
+            unrecorded_runs(&root.join("absent"), known.clone(), now),
+            (known.clone(), BTreeSet::new())
+        );
+
+        let (send, receive) = std::sync::mpsc::channel::<PathBuf>();
+        let watcher = wt_app_core::watcher::new(move |event: notify::Result<notify::Event>| {
+            for path in event.map(|event| event.paths).unwrap_or_default() {
+                let _ = send.send(path);
+            }
+        })
+        .unwrap();
+        let watches = RunWatches {
+            watcher,
+            dirs: BTreeSet::new(),
+        };
+        let (_watches, added) = watches.follow(waiting);
+        assert!(added);
+        std::fs::write(starting.join("job.json"), "{}").unwrap();
+        std::fs::write(starting.join("meta.tmp-1"), "{}").unwrap();
+        std::fs::rename(starting.join("meta.tmp-1"), starting.join("meta.json")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let path = receive
+                .recv_timeout(left)
+                .expect("the record landing is reported");
+            if touched(&root, &path) == Some(Touched::Record) {
+                assert_eq!(path, starting.join("meta.json"));
+                break;
+            }
+        }
+
+        // With its record the run is known, and a known run is not read again.
+        std::fs::remove_file(recorded.join("meta.json")).unwrap();
+        let (known, waiting) = unrecorded_runs(&root, known, now);
+        assert_eq!(known, BTreeSet::from([name("recorded"), name("starting")]));
+        assert_eq!(waiting, BTreeSet::new());
+    }
+
+    /// The loop end to end, on a runs directory another process writes: a
+    /// run whose directory appears a while before its record is shown when
+    /// the record lands, and its end is shown too.
+    #[tokio::test]
+    async fn a_run_started_elsewhere_is_shown_when_its_record_lands_and_when_it_ends() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("actions");
+        std::fs::create_dir(&root).unwrap();
+        let scope = TaskScope::new();
+        let listed = root.clone();
+        // Lists what the action service lists: directories with a record.
+        let runs = start_source(
+            &scope,
+            SourceSpec {
+                name: "action-runs",
+                domain: Domain::Actions,
+                persistence: Persistence::Never("test"),
+                policy: RefreshPolicy {
+                    debounce: Duration::from_millis(10),
+                    minimum_interval: Duration::from_millis(10),
+                },
+            },
+            move |_| {
+                let root = listed.clone();
+                async move {
+                    let mut runs = Vec::new();
+                    for entry in std::fs::read_dir(&root)?.flatten() {
+                        let Ok(status) = std::fs::read_to_string(entry.path().join("meta.json"))
+                        else {
+                            continue;
+                        };
+                        let mut listed = run(&entry.file_name().to_string_lossy(), &status, 110);
+                        listed.run_dir = entry.path();
+                        runs.push(listed);
+                    }
+                    Ok::<_, anyhow::Error>(ActionHistory { runs })
+                }
+            },
+        );
+        watch(
+            &scope,
+            root.clone(),
+            runs.view(),
+            SourceHandle::constant(SourceSnapshot::default()),
+        );
+        let mut updates = runs.view().subscribe();
+        let status_of = |history: &ActionHistory| {
+            history
+                .runs
+                .iter()
+                .find(|run| run.meta.run_id == "late")
+                .map(|run| run.meta.status)
+        };
+        async fn shown(
+            updates: &mut tokio::sync::watch::Receiver<SourceSnapshot<ActionHistory>>,
+            want: impl Fn(&ActionHistory) -> bool,
+            what: &str,
+        ) {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if updates
+                        .borrow_and_update()
+                        .data()
+                        .is_some_and(|history| want(history))
+                    {
+                        return;
+                    }
+                    updates.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{what}"));
+        }
+        shown(&mut updates, |_| true, "the first read").await;
+
+        let late = root.join("late");
+        let record = |status: &str| {
+            std::fs::write(late.join("meta.tmp-1"), status).unwrap();
+            std::fs::rename(late.join("meta.tmp-1"), late.join("meta.json")).unwrap();
+        };
+        std::fs::create_dir(&late).unwrap();
+        // Long enough for the directory's appearance to be read and found
+        // to hold no run yet.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        record("running");
+        shown(
+            &mut updates,
+            |history| status_of(history) == Some(ActionRunStatus::Running),
+            "a record that lands after its directory is shown",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        record("succeeded");
+        shown(
+            &mut updates,
+            |history| status_of(history) == Some(ActionRunStatus::Succeeded),
+            "the run's end is shown",
+        )
+        .await;
+        scope.shutdown(Duration::from_secs(5)).await.unwrap();
+    }
+
+    /// A run appearing or leaving changes the runs directory's mark, also
+    /// when both happen faster than its timestamp can tell apart. Only
+    /// macOS reads the mark, and the link count is its file system's.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_runs_directory_mark_changes_with_its_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert_eq!(runs_mark(&root.join("absent")).await, None);
+        let mut marks = vec![runs_mark(root).await.unwrap()];
+        for name in ["one", "two", "three"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            marks.push(runs_mark(root).await.unwrap());
+        }
+        std::fs::remove_dir(root.join("two")).unwrap();
+        marks.push(runs_mark(root).await.unwrap());
+        for pair in marks.windows(2) {
+            assert_ne!(pair[0], pair[1], "{marks:?}");
+        }
+        // A file written into a run leaves it alone.
+        std::fs::write(root.join("one").join("meta.json"), "{}").unwrap();
+        assert_eq!(runs_mark(root).await.unwrap(), *marks.last().unwrap());
     }
 
     #[tokio::test(start_paused = true)]

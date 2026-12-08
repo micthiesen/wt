@@ -259,6 +259,18 @@ checkout root (upstream #644, fixed in 9 rc4). A native regression verifies
 generated descendants stay unwatched after root changes. Move to stable
 notify 9 when published; the Git revision is no longer a dependency.
 
+Action logs are no longer watched recursively (2026-12-08, wt 0.2.1). The
+macOS poller walked every saved run each second: on Cozee's month of history
+(1,414 runs, 8,521 entries) that was 8% of one core in the wt service, the
+largest single item in a `sample`. notify's shallow watch does not help for
+the runs directory itself, because walkdir opens every child directory before
+it applies its depth limit. The watcher now follows only the runs the pane
+holds and the run directories whose record is not written yet, and macOS
+reads the runs directory's mtime and link count once a second to notice a
+new run. Sealed fixture with 1,400 saved runs, idle
+service, release builds: 6.5 s CPU per minute before, 3.4 s after; a run's
+end still reaches the feed 0.7 to 0.8 s after it is written.
+
 Kqueue uses one descriptor per watched entry. Checkout roots are nonrecursive;
 recursive watches cover Git refs/worktree metadata, action logs and dev state.
 Current Cozee counts: 83 refs entries, 44 worktree metadata entries, 97 total
