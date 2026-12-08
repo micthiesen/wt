@@ -300,7 +300,11 @@ def main():
         hook.write_text(
             "from pathlib import Path\nimport time\n"
             f"started = Path({str(removal_started)!r}); release = Path({str(removal_release)!r})\n"
-            "started.write_text(Path.cwd().name)\n"
+            # Renamed into place: the check reads the name as soon as the
+            # file exists, and a plain write shows it empty for a moment.
+            "pending = started.with_name(started.name + '.pending')\n"
+            "pending.write_text(Path.cwd().name)\n"
+            "pending.replace(started)\n"
             "deadline = time.monotonic() + 45\n"
             "while not release.exists():\n"
             "    if time.monotonic() > deadline: raise SystemExit('owned removal fixture timed out')\n"
