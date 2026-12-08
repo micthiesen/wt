@@ -20,6 +20,17 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# A wt session pins its own configuration in the environment (WT_CONFIG,
+# WT_REPO_CONFIG, WT_AGENT, the install root). Checks that inherited it ran the
+# candidate with the developer's settings: `wt open` hid their terminal.
+KEPT_WT_VARIABLES = frozenset({"WT_BUILD_ID", "WT_LOG"})
+
+
+def check_environment(ambient) -> dict[str, str]:
+    """The caller's environment without its wt session."""
+    return {name: value for name, value in ambient.items()
+            if not name.startswith("WT_") or name in KEPT_WT_VARIABLES}
+
 
 @dataclass(frozen=True)
 class Check:
@@ -221,7 +232,7 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("WT_NATIVE_JOBS", "1")),
                         help="checks to run at once (default 1, or WT_NATIVE_JOBS)")
     args = parser.parse_args()
-    environment = dict(os.environ)
+    environment = check_environment(os.environ)
     if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", environment.get("WT_BUILD_ID", "")):
         parser.error("WT_BUILD_ID must be the full Git SHA used to build the candidate")
     if args.build:

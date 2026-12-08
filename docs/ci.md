@@ -118,7 +118,10 @@ release binary about 27% larger, from per-crate copies of generic code.
 
 `scripts/native-check.py` runs the native suite. CI sets `WT_NATIVE_JOBS` to
 one check per runner core. Each check owns its own temporary home, sockets and
-tmux server, so checks can share a machine. Checks marked exclusive run after
+tmux server, so checks can share a machine. The runner drops every `WT_*`
+variable of its caller except `WT_BUILD_ID` and `WT_LOG`: a wt session pins
+its configuration there, and a check that inherited it would run the candidate
+with the developer's settings. Checks marked exclusive run after
 the shared ones, one at a time: the Linux workload check, which measures CPU and
 memory limits, and the terminal UI and session checks, which assert
 responsiveness deadlines (some as short as 0.5 seconds) that parallel load made

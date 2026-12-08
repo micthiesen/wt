@@ -206,6 +206,13 @@ class NativeCheckTests(unittest.TestCase):
         self.assertFalse(Path(tmux_tmp).exists())
         self.assertEqual(env, {"WT_BUILD_ID": "a" * 40, "WT_GITHUB": "off"})
 
+    def test_checks_do_not_inherit_the_callers_wt_session(self):
+        ambient = {"PATH": "/bin", "HOME": "/home/me", "WT_BUILD_ID": "a" * 40, "WT_LOG": "debug",
+                   "WT_CONFIG": "/home/me/.config/wt/config.toml", "WT_REPO_CONFIG": "/home/me/app/.wt.toml",
+                   "WT_AGENT": "wt", "WT_INSTALL_ROOT": "/home/me/.local/share/wt"}
+        self.assertEqual(runner.check_environment(ambient),
+                         {"PATH": "/bin", "HOME": "/home/me", "WT_BUILD_ID": "a" * 40, "WT_LOG": "debug"})
+
     def test_probe_requires_exact_candidate_identity(self):
         expected = "a" * 40
         for output, status, valid in [
