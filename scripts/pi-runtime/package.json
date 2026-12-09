@@ -1,0 +1,8 @@
+{
+  "name": "wt-pi-runtime",
+  "private": true,
+  "description": "The Pi runtime CI tests wt against, locked with its whole dependency tree.",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.2.0"
+  }
+}

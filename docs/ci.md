@@ -142,6 +142,15 @@ a `service run` process carrying its tag, so a leak is caught by the check
 that caused it rather than by the service's own idle exit. The runner prints
 each check's elapsed time.
 
+## The Pi runtime
+
+The native Pi check installs `@earendil-works/pi-coding-agent` with `npm ci`
+from `scripts/pi-runtime/`, whose lockfile pins every transitive package. A
+plain `npm install` of the one pinned version resolved a dependency published
+seconds before the job and failed a release build on its missing tarball. To
+move the runtime, change the version in `package.json` there and run
+`npm install --package-lock-only --ignore-scripts` in that directory.
+
 ## Concurrency
 
 `release.yml` cancels a superseded run on the same branch

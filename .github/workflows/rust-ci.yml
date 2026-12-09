@@ -169,7 +169,11 @@ jobs:
         run: python3 scripts/native-check.py --binary target/debug/wt --output "${{ runner.temp }}"
       - name: Install pinned Pi integration runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/wt-pi-runtime" --no-audit --no-fund --ignore-scripts @earendil-works/pi-coding-agent@1.2.0
+          # The lockfile pins the whole tree: a plain install resolved a
+          # dependency published seconds earlier and failed on its tarball.
+          mkdir -p "$RUNNER_TEMP/wt-pi-runtime"
+          cp scripts/pi-runtime/package.json scripts/pi-runtime/package-lock.json "$RUNNER_TEMP/wt-pi-runtime/"
+          npm ci --prefix "$RUNNER_TEMP/wt-pi-runtime" --no-audit --no-fund --ignore-scripts
           echo "$RUNNER_TEMP/wt-pi-runtime/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify native Pi sessions against a loopback provider
         run: python3 scripts/native-pi-check.py --binary target/debug/wt --output "${{ runner.temp }}/wt-native-pi"
