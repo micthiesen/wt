@@ -584,6 +584,44 @@ mod tests {
         );
     }
 
+    /// The shape of a fleet upgraded from a build without numbers: slug
+    /// records outlive their worktrees, and the worktrees that build removed
+    /// left removal records with no number. Removed history shows those
+    /// rows beside the live ones, but only the listed live worktrees are
+    /// numbered, once.
+    #[test]
+    fn an_upgraded_fleet_numbers_its_live_worktrees_and_not_its_history() {
+        let (_temp, mut store) = store_with(json!({
+            "live-a": {"createdAt": "2027-01-01T00:00:00Z"},
+            "live-b": {"createdAt": "2027-01-02T00:00:00Z"},
+            "gone": {"createdAt": "2027-01-03T00:00:00Z"},
+        }));
+        store
+            .record_removed_worktrees(&[removal("gone", NOW_ISO)], NOW)
+            .unwrap();
+        // A listing read just before `gone` was removed still names it.
+        let numbers = store
+            .worktree_numbers(&live(&["live-a", "live-b", "gone"]), NOW + 1)
+            .unwrap();
+        let expected: BTreeMap<String, u16> = [("live-a".to_owned(), 1), ("live-b".to_owned(), 2)]
+            .into_iter()
+            .collect();
+        assert_eq!(numbers, expected);
+        let state = store.read_wt_state().unwrap();
+        assert_eq!(last_worktree_number(&state, "gone"), None);
+        assert_eq!(
+            store
+                .worktree_numbers(&live(&["live-a", "live-b"]), NOW + 2)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            store.read_wt_state().unwrap(),
+            state,
+            "a second backfill writes nothing"
+        );
+    }
+
     #[test]
     fn a_slug_reused_or_removed_by_an_older_build_gives_its_number_back() {
         let (_temp, mut store) = store_with(json!({
