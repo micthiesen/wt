@@ -1085,6 +1085,8 @@ The order matters because (2) lags (1) by minutes: the workflow attaches its che
 
 Badge states: pending (running / re-run acked), unresolved (with count), clean, none — unresolved wins over a concurrent re-run, since old findings still need addressing. Checkbox counting skips fenced code blocks, so a suggestion block quoting checkbox syntax doesn't inflate the count. One sizing note: the summary comment is found within the PR's most recent 30 comments — on an extremely chatty PR whose last 30 comments postdate the bot's summary, the badge reads as if the bot never ran.
 
+**Draft checks.** A draft whose checks all finished by skipping (workflows that do not run on drafts) shows its checks as passed: nothing more starts until it is marked ready, when the usual rule applies and skipped-only checks wait for the real runs.
+
 **Drafts.** In `threads` mode the badge hides on draft PRs: clean is inferred from the bot's check context completing, and CodeRabbit's "review skipped — draft detected" run completes exactly like a real review, so a skipped draft would read green. `checklist` mode has no such hazard (clean requires a summary comment the bot actually posted, so a skip yields `none`), and those bots typically review drafts, so the badge shows there.
 
 The badge keeps the carrot glyph for CodeRabbit and switches to a checklist glyph for any other login (deliberately not a robot — that's the Claude harness session glyph).

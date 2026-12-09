@@ -18,7 +18,7 @@ use wt_platform::process::{CommandSpec, ProcessOutput, ProcessRunner};
 use crate::{
     checks::{
         CHUNK_SIZE, checks_still_pending, chunk_branches, is_rate_limit, missing_workflow_scope,
-        not_yet_enqueueable, output_failure, rollup_checks, wildcard_eq,
+        not_yet_enqueueable, output_failure, rollup_pr_checks, wildcard_eq,
     },
     mutations::{AsyncMergeEndpoint, AsyncMergeOutcome},
     transport::{self, ApiReply, Call, Endpoint, HttpFailure, TokenKey, TokenRead},
@@ -2765,10 +2765,11 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let (mut checks, mut failed_checks) = rollup_checks(
+    let (mut checks, mut failed_checks) = rollup_pr_checks(
         &contexts,
         &options.ignored_checks,
         &options.review_bot_contexts,
+        pr.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
     );
     let state = str_at(pr, "/state").unwrap_or("OPEN");
     if options.repo_has_ci && state == "OPEN" && checks == PrChecks::None {
@@ -2950,13 +2951,14 @@ fn parse_review_request(v: &Value, options: &GithubOptions) -> Option<ReviewRequ
     {
         return None;
     }
-    let checks = rollup_checks(
+    let checks = rollup_pr_checks(
         v.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]),
         &options.ignored_checks,
         &options.review_bot_contexts,
+        v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
     )
     .0;
     Some(ReviewRequestPr {

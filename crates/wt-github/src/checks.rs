@@ -246,8 +246,37 @@ pub fn rollup_checks(
     ignored_patterns: &[String],
     bot_contexts: &[String],
 ) -> (PrChecks, Vec<String>) {
+    let (state, failed, _) = rollup(raw, ignored_patterns, bot_contexts);
+    (state, failed)
+}
+
+/// The rollup of a pull request that may be a draft. A draft whose counted
+/// checks all finished by skipping has had its whole run: workflows that skip
+/// drafts start nothing more until it is marked ready, so it reads as passed
+/// instead of waiting forever.
+pub(crate) fn rollup_pr_checks(
+    raw: &[Value],
+    ignored_patterns: &[String],
+    bot_contexts: &[String],
+    draft: bool,
+) -> (PrChecks, Vec<String>) {
+    let (state, failed, only_skipped) = rollup(raw, ignored_patterns, bot_contexts);
+    if draft && only_skipped {
+        (PrChecks::Pass, failed)
+    } else {
+        (state, failed)
+    }
+}
+
+/// The state, the failed checks, and whether at least one check counted and
+/// every counted one finished by skipping.
+fn rollup(
+    raw: &[Value],
+    ignored_patterns: &[String],
+    bot_contexts: &[String],
+) -> (PrChecks, Vec<String>, bool) {
     if raw.is_empty() {
-        return (PrChecks::None, Vec::new());
+        return (PrChecks::None, Vec::new(), false);
     }
     let mut pending = false;
     let mut failed = Vec::new();
@@ -299,7 +328,7 @@ pub fn rollup_checks(
     } else {
         PrChecks::Pass
     };
-    (state, failed)
+    (state, failed, counted > 0 && !ran)
 }
 
 pub fn checks_still_pending(error: &str) -> bool {
@@ -426,6 +455,23 @@ mod tests {
         assert_eq!(
             rollup_checks(&draft, &[], &[]),
             (PrChecks::None, Vec::new())
+        );
+        // While it is still a draft nothing more will start: that is its pass.
+        assert_eq!(
+            rollup_pr_checks(&draft, &[], &[], true),
+            (PrChecks::Pass, Vec::new())
+        );
+        assert_eq!(
+            rollup_pr_checks(&draft, &[], &[], false),
+            (PrChecks::None, Vec::new())
+        );
+        // A draft with no check at all, or one still running, has not had its run.
+        assert_eq!(rollup_pr_checks(&[], &[], &[], true).0, PrChecks::None);
+        let mut running = draft.clone();
+        running.push(json!({"__typename":"CheckRun","name":"Tests","status":"IN_PROGRESS","startedAt":"2026-01-01T00:01:00Z"}));
+        assert_eq!(
+            rollup_pr_checks(&running, &[], &[], true).0,
+            PrChecks::Pending
         );
         let mut ran = draft.clone();
         ran.push(json!({"__typename":"CheckRun","name":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:01:00Z"}));
