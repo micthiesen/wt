@@ -1317,6 +1317,12 @@ impl ClaudeSessionManager {
         {
             command.extend(["-u".to_owned(), (*var).to_owned()]);
         }
+        // A session started without the mod has no inbox. One inherited from
+        // the tmux server (started inside another wt session) is that
+        // session's, not this one's.
+        if mod_dir.is_none() {
+            command.extend(["-u".to_owned(), super::plugin::INBOX_ENV.to_owned()]);
+        }
         // Only the selected launch drops credentials Claude ranks above the
         // token; every other session keeps its environment as it was.
         if handoff.is_some() {
