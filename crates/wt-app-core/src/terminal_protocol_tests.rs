@@ -88,6 +88,56 @@ async fn every_client_frame_round_trips() {
             action: UiAction::ReadPullRequest { key: "one".into() },
             channel: Channel::Background,
         },
+        ClientFrame::Request {
+            id: 8,
+            generation: 3,
+            action: UiAction::Reorder {
+                key: Some("child".into()),
+                section: "One".into(),
+                down: true,
+                step: wt_tui::ReorderStep::Cross {
+                    unit: "child".into(),
+                    rows: vec!["child".into(), "grandchild".into()],
+                    units: vec!["first".into(), "child".into()],
+                    to: "Two".into(),
+                    to_units: vec!["root".into(), "other".into()],
+                    meeting: Box::new(wt_tui::StackMeeting {
+                        rows: vec!["root".into(), "root-child".into()],
+                        onto: Some("root".into()),
+                    }),
+                },
+            },
+            channel: Channel::User,
+        },
+        ClientFrame::Request {
+            id: 9,
+            generation: 3,
+            action: UiAction::Reorder {
+                key: Some("one".into()),
+                section: "One".into(),
+                down: false,
+                step: wt_tui::ReorderStep::Pass {
+                    unit: "one".into(),
+                    past: "two".into(),
+                    units: vec!["two".into(), "one".into()],
+                },
+            },
+            channel: Channel::User,
+        },
+        ClientFrame::Request {
+            id: 10,
+            generation: 3,
+            action: UiAction::Reorder {
+                key: None,
+                section: "One".into(),
+                down: true,
+                step: wt_tui::ReorderStep::Section {
+                    past: "Two".into(),
+                    sections: vec!["One".into(), "Two".into()],
+                },
+            },
+            channel: Channel::User,
+        },
         ClientFrame::Cancel { id: 7 },
         ClientFrame::Event(UiEvent {
             operation_id: 9,

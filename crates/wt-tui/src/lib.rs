@@ -57,9 +57,9 @@ pub use model::{
     WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 pub use mutations::{
-    AUTO_MERGE_ACTION_ID, Effect, GithubChange, LayoutChange, LifecycleChange, MutationKind,
-    ReorderStep, RowChange, SETTLING_DOMAINS, STATUS_SORT_PINS, UiMutation, plan_reorder,
-    reorder_refusal, unit_at_creation_position, unit_rank,
+    AUTO_MERGE_ACTION_ID, Burst, Effect, GithubChange, LayoutChange, LifecycleChange, MutationKind,
+    ReorderStep, RowChange, SETTLING_DOMAINS, STATUS_SORT_PINS, StackMeeting, UiMutation,
+    plan_reorder, reorder_refusal, stack_meeting, unit_at_creation_position, unit_rank,
 };
 pub use terminal::{BoardOptions, Relaunch, SessionRunner, run, run_with_palette_probe};
 
@@ -81,6 +81,16 @@ pub mod testing {
     /// endpoint's.
     pub fn set_clock(model: &mut crate::Model, clock: crate::ControllerClock) {
         model.controller_clock = clock;
+    }
+
+    /// Begin `mutation` as request `id` in `pending`, as the model does.
+    pub fn begin_mutation(
+        pending: &mut wt_runtime::Pending<crate::Board, crate::UiMutation>,
+        id: u64,
+        mutation: crate::UiMutation,
+        now: tokio::time::Instant,
+    ) {
+        crate::mutations::begin(pending, id, mutation, now);
     }
 
     /// Whether request `id`'s change is still shown as pending.

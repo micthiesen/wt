@@ -168,6 +168,7 @@ async fn every_mutation_kind_meets_the_contract() {
         (
             row(LayoutChange::MoveSection {
                 section: Some("batch".into()),
+                burst: Burst::default(),
             }),
             board(),
             with(|b| {
@@ -189,6 +190,7 @@ async fn every_mutation_kind_meets_the_contract() {
                 unit: "a".into(),
                 past: "b".into(),
                 down: true,
+                burst: Burst::default(),
             }),
             with(|b| {
                 b.rows.push(BoardRow {
@@ -211,6 +213,7 @@ async fn every_mutation_kind_meets_the_contract() {
                 rows: vec!["a".into()],
                 to: "Batch".into(),
                 top: true,
+                burst: Burst::default(),
             }),
             board(),
             with(|b| {
@@ -223,6 +226,7 @@ async fn every_mutation_kind_meets_the_contract() {
                 section: INBOX_SECTION.into(),
                 past: "Batch".into(),
                 down: true,
+                burst: Burst::default(),
             }),
             board(),
             with(|b| b.sections.swap(0, 1)),
@@ -590,6 +594,7 @@ fn every_declared_domain_can_settle() {
                 units: vec!["a".into()],
                 to: "Batch".into(),
                 to_units: Vec::new(),
+                meeting: Default::default(),
             },
         },
         UiAction::Reorder {

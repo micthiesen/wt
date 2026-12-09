@@ -37,6 +37,7 @@ wt-tui.workspace = true
 wt-tmux.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 wt-app-core = { workspace = true, features = ["testing"] }
 wt-runtime = { workspace = true, features = ["testing"] }
 wt-tui = { workspace = true, features = ["testing"] }

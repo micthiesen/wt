@@ -1075,7 +1075,14 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
     // "c" was never ordered and is drawn first, so the top is before it.
     assert_eq!(
         store
-            .move_shown_unit(&unit, "root", section("S", here), section("T", there), true)
+            .move_shown_unit(
+                &unit,
+                "root",
+                section("S", here),
+                section("T", there),
+                true,
+                crate::Join::default()
+            )
             .unwrap(),
         Ok(unit.clone())
     );
@@ -1090,7 +1097,14 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
     let (back, rest) = (&units(&["root", "c", "d"]), &units(&[remote]));
     assert_eq!(
         store
-            .move_shown_unit(&unit, "root", section("T", back), section("S", rest), false)
+            .move_shown_unit(
+                &unit,
+                "root",
+                section("T", back),
+                section("S", rest),
+                false,
+                crate::Join::default()
+            )
             .unwrap(),
         Ok(unit.clone())
     );
@@ -1114,7 +1128,8 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
                 "root",
                 section("T", none),
                 section("Empty", none),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap(),
         Err(LayoutChanged::Filed("root".into()))
@@ -1126,7 +1141,8 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
                 "root",
                 section("S", leaving),
                 section("Gone", none),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap(),
         Err(LayoutChanged::Section("Gone".into()))
@@ -1138,7 +1154,8 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
                 "root",
                 section("S", here),
                 section("Empty", none),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap(),
         Err(LayoutChanged::Order("root".into(), remote.into()))
@@ -1154,7 +1171,8 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
                 "root",
                 section("S", leaving),
                 section("T", there),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap(),
         Err(LayoutChanged::Order("c".into(), "d".into()))
@@ -1171,7 +1189,8 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
                 "root",
                 section("S", leaving),
                 section("Empty", none),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap()
             .is_ok()
@@ -1180,7 +1199,14 @@ fn a_unit_crosses_to_the_edge_of_the_section_shown_or_is_refused() {
     let (leaving, inbox) = (&units(&["d", "c"]), as_shown(None, none));
     assert!(
         store
-            .move_shown_unit(&last, "d", section("T", leaving), inbox, false)
+            .move_shown_unit(
+                &last,
+                "d",
+                section("T", leaving),
+                inbox,
+                false,
+                crate::Join::default()
+            )
             .unwrap()
             .is_ok()
     );
@@ -1293,7 +1319,8 @@ fn a_unit_at_its_creation_position_keeps_no_order_and_follows_what_is_drawn_befo
                 "x",
                 as_shown(Some("S"), &drawn),
                 as_shown(Some("T"), &there),
-                false
+                false,
+                crate::Join::default(),
             )
             .unwrap()
             .is_ok()
@@ -1367,7 +1394,8 @@ fn a_press_leaves_the_statuses_it_did_not_move_within_in_their_stored_order() {
                 "a",
                 as_shown(Some("S"), &leaving),
                 as_shown(Some("T"), &entering),
-                true
+                true,
+                crate::Join::default(),
             )
             .unwrap()
             .is_ok()

@@ -25,6 +25,7 @@ wt-runtime.workspace = true
 wt-core.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true
 wt-runtime = { workspace = true, features = ["testing"] }
 

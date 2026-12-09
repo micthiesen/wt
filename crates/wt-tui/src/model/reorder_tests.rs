@@ -174,22 +174,21 @@ fn a_burst_of_presses_moves_the_row_at_each_press_and_never_bounces() {
     model.apply(read(stored.clone()));
     assert_eq!(drawn(&model, "One"), ["b", "c", "d", "a"]);
 
-    // The host is slow and its answers arrive out of order. A read that
-    // started before an answer cannot settle that press, even though it
-    // already shows it.
-    let early = read(board(&[("One", &["b", "a", "c", "d"]), ("Two", &["e"])]));
+    // The host is slow and its answers arrive out of order. The burst is
+    // one claim, accepted with its last press; a read that started before
+    // that cannot settle it, even one that already shows it.
+    let early = read(board(&[("One", &["b", "c", "d", "a"]), ("Two", &["e"])]));
     accepted(&mut model, 3);
     accepted(&mut model, 1);
     model.apply(early);
-    assert_eq!(model.pending.len(), 3);
+    assert_eq!(model.pending.len(), 1);
     assert_eq!(drawn(&model, "One"), ["b", "c", "d", "a"]);
-    // The host has stored the first press and this read shows it: that
-    // press settles, the two after it still show.
+    // A read that shows only the first press does not settle it either.
     model.apply(read(board(&[
         ("One", &["b", "a", "c", "d"]),
         ("Two", &["e"]),
     ])));
-    assert_eq!(model.pending.len(), 2);
+    assert_eq!(model.pending.len(), 1);
     assert_eq!(drawn(&model, "One"), ["b", "c", "d", "a"]);
     accepted(&mut model, 2);
     model.apply(read(board(&[
@@ -251,12 +250,12 @@ fn moving_a_row_back_replaces_the_press_it_undoes() {
     assert!(model.pending.is_empty());
     assert_nothing_went_wrong(&model);
 
-    // A different pair is its own claim and settles on its own.
+    // Presses on other rows join the burst: one claim carries them all.
     press(&mut model, 'J', 3);
     model.select(model.row_position("a").unwrap());
     press(&mut model, 'J', 4);
     assert_eq!(drawn(&model, "One"), ["c", "a", "b"]);
-    assert_eq!(model.pending.len(), 2);
+    assert_eq!(model.pending.len(), 1);
 }
 
 #[test]
@@ -278,6 +277,7 @@ fn a_press_at_the_edge_enters_the_next_section_and_keeps_going() {
                 units: vec!["a".into(), "b".into()],
                 to: "Empty".into(),
                 to_units: Vec::new(),
+                meeting: Default::default(),
             },
         }
     );
@@ -304,7 +304,7 @@ fn a_press_at_the_edge_enters_the_next_section_and_keeps_going() {
     assert_eq!(drawn(&model, "One"), ["a"]);
     assert_eq!(selected(&model), "b");
     // One claim says where the row is filed, however often it crossed.
-    assert_eq!(model.pending.len(), 2);
+    assert_eq!(model.pending.len(), 1);
 
     // Back up: to the top of Two, then out of it to the bottom of Empty.
     press(&mut model, 'K', 4);
@@ -668,4 +668,114 @@ fn a_crossing_is_shown_where_its_status_is_drawn() {
     model.select(model.row_position("b2").unwrap());
     press(&mut model, 'K', 1);
     assert_eq!(drawn(&model, "Two"), ["x1", "y2", "w9", "b2", "z3"]);
+}
+
+/// Move `key` with the section picker, as request `id`.
+fn file_in(model: &mut Model, key: &str, section: &str, id: u64) {
+    model.begin_action(
+        id,
+        &UiAction::MoveSection {
+            key: key.into(),
+            section: Some(section.into()),
+            seen: None,
+        },
+    );
+}
+
+fn refuse(model: &mut Model, id: u64) {
+    model.reply(UiReply {
+        operation_id: Some(id),
+        ..UiReply::stale("Changed since you looked: a and b have changed places")
+    });
+}
+
+#[test]
+fn a_row_filed_from_the_menu_after_it_crossed_is_shown_where_it_was_filed() {
+    let mut model = Model::default();
+    model.apply(read(board(&[
+        ("One", &["a", "b"]),
+        ("Two", &["c"]),
+        ("Three", &["d"]),
+    ])));
+    model.select(model.row_position("b").unwrap());
+    press(&mut model, 'J', 1);
+    assert_eq!(drawn(&model, "Two"), ["b", "c"]);
+    file_in(&mut model, "b", "Three", 2);
+    assert_eq!(drawn(&model, "Three"), ["d", "b"]);
+    accepted(&mut model, 1);
+    accepted(&mut model, 2);
+    model.apply(read(board(&[
+        ("One", &["a"]),
+        ("Two", &["c"]),
+        ("Three", &["d", "b"]),
+    ])));
+    assert!(model.pending.is_empty());
+    assert_eq!(drawn(&model, "Three"), ["d", "b"]);
+    assert_eq!(drawn(&model, "Two"), ["c"]);
+}
+
+#[test]
+fn a_row_that_crosses_after_it_was_filed_from_the_menu_is_shown_where_it_crossed() {
+    let mut model = Model::default();
+    model.apply(read(board(&[("One", &["a"]), ("Two", &["c"])])));
+    file_in(&mut model, "a", "Two", 1);
+    assert_eq!(drawn(&model, "Two"), ["c", "a"]);
+    model.select(model.row_position("a").unwrap());
+    press(&mut model, 'K', 2);
+    assert_eq!(drawn(&model, "Two"), ["a", "c"]);
+    press(&mut model, 'K', 3);
+    assert_eq!(drawn(&model, "One"), ["a"]);
+    for id in 1..=3 {
+        accepted(&mut model, id);
+    }
+    model.apply(read(board(&[("One", &["a"]), ("Two", &["c"])])));
+    assert!(model.pending.is_empty());
+    assert_eq!(drawn(&model, "One"), ["a"]);
+    assert_eq!(drawn(&model, "Two"), ["c"]);
+}
+
+#[test]
+fn a_refused_last_press_keeps_the_presses_before_it_shown() {
+    let stored = board(&[("One", &["a", "b", "c"])]);
+    let mut model = Model::default();
+    model.apply(read(stored));
+    model.select(model.row_position("a").unwrap());
+    press(&mut model, 'J', 1);
+    press(&mut model, 'J', 2);
+    assert_eq!(drawn(&model, "One"), ["b", "c", "a"]);
+    accepted(&mut model, 1);
+    refuse(&mut model, 2);
+    // The first press is stored: no read since shows it, and it stays
+    // shown rather than jumping back until one does.
+    assert_eq!(drawn(&model, "One"), ["b", "a", "c"]);
+    assert_eq!(model.pending.len(), 1);
+    assert_eq!(selected(&model), "a");
+    model.apply(read(board(&[("One", &["b", "a", "c"])])));
+    assert!(model.pending.is_empty());
+    assert_eq!(drawn(&model, "One"), ["b", "a", "c"]);
+}
+
+#[test]
+fn a_refused_earlier_press_keeps_the_cursor_on_the_row_it_moved() {
+    let stored = board(&[("One", &["a", "b", "c", "d"])]);
+    let mut model = Model::default();
+    model.apply(read(stored));
+    model.select(model.row_position("a").unwrap());
+    press(&mut model, 'J', 1);
+    press(&mut model, 'J', 2);
+    assert_eq!(drawn(&model, "One"), ["b", "c", "a", "d"]);
+    refuse(&mut model, 1);
+    assert_eq!(selected(&model), "a");
+}
+
+#[test]
+fn a_refused_earlier_crossing_keeps_the_cursor_on_the_row_it_moved() {
+    let mut model = Model::default();
+    model.apply(read(board(&[("One", &["a", "b"]), ("Two", &["c", "d"])])));
+    model.select(model.row_position("b").unwrap());
+    press(&mut model, 'J', 1);
+    press(&mut model, 'J', 2);
+    assert_eq!(drawn(&model, "Two"), ["c", "b", "d"]);
+    refuse(&mut model, 1);
+    assert_eq!(selected(&model), "b");
 }

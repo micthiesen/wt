@@ -16,9 +16,10 @@ use crate::{Board, BoardRow, BoardSection, UiReply, model::INBOX_SECTION};
 
 pub use effect::Effect;
 pub use github::GithubChange;
+pub(crate) use layout::PressReply;
 pub use layout::{
-    LayoutChange, ReorderStep, STATUS_SORT_PINS, plan_reorder, reorder_refusal,
-    unit_at_creation_position, unit_rank,
+    Burst, LayoutChange, ReorderStep, STATUS_SORT_PINS, StackMeeting, plan_reorder,
+    reorder_refusal, stack_meeting, unit_at_creation_position, unit_rank,
 };
 pub use lifecycle::LifecycleChange;
 pub use row::RowChange;
@@ -101,15 +102,9 @@ trait Family {
         None
     }
     /// Whether the field alone identifies the change, whichever row it
-    /// marks: a claim about two rows that a later one about the same two
-    /// replaces.
+    /// marks: a claim that a later one with the same field replaces.
     fn pairwise(&self) -> bool {
         false
-    }
-    /// The row that identifies the change when that is not the row it
-    /// marks: the cursor can be on any row of a stack that moves as one.
-    fn key_row(&self) -> Option<&str> {
-        None
     }
     /// The rows the change writes besides its target; their reads confirm
     /// it too.
@@ -130,7 +125,158 @@ impl MutationKind {
     }
 }
 
+/// Begin `mutation` as request `id`. A move of a burst (J, K, or the
+/// section picker) takes over the pending claim of its burst.
+pub(crate) fn begin(
+    pending: &mut wt_runtime::Pending<Board, UiMutation>,
+    id: u64,
+    mut mutation: UiMutation,
+    now: tokio::time::Instant,
+) {
+    let burst = pending
+        .mutations()
+        .find(|earlier| earlier.key() == mutation.key());
+    mutation.absorb_presses(id, burst);
+    pending.begin(id, mutation, now);
+}
+
+/// Stop showing request `id`, whose write failed or changed nothing. When
+/// it is the last move of a burst, the move before it becomes the claim
+/// again, in the state the host's answer to it left it.
+pub(crate) fn withdraw(
+    pending: &mut wt_runtime::Pending<Board, UiMutation>,
+    id: u64,
+    now: tokio::time::Instant,
+) {
+    let Some(UiMutation {
+        kind: MutationKind::Layout(mut change),
+        ..
+    }) = pending.remove(id)
+    else {
+        return;
+    };
+    let Some(mut earlier) = change
+        .burst_mut()
+        .map(|burst| std::mem::take(&mut burst.earlier))
+    else {
+        return;
+    };
+    let Some(layout::Press { target, mut change }) = earlier.pop() else {
+        return;
+    };
+    let Some(burst) = change.burst_mut() else {
+        return;
+    };
+    burst.earlier = earlier;
+    let (op, reply) = (burst.press, burst.reply);
+    let mut claim = UiMutation {
+        target,
+        kind: MutationKind::Layout(change),
+    };
+    claim.whole_layout_for_section_passes();
+    pending.begin(op, claim, now);
+    match reply {
+        layout::PressReply::InFlight => {}
+        layout::PressReply::Accepted(at) => {
+            pending.accept(op, at, now);
+        }
+        layout::PressReply::Uncertain => {
+            pending.uncertain(op, now);
+        }
+    }
+}
+
 impl UiMutation {
+    /// Name a move of a burst by the request `id` that sends it, and carry
+    /// the moves of `burst`, the pending claim it replaces, in front of it.
+    fn absorb_presses(&mut self, id: u64, burst: Option<&UiMutation>) {
+        let MutationKind::Layout(change) = &mut self.kind else {
+            return;
+        };
+        let Some(own) = change.burst_mut() else {
+            return;
+        };
+        own.press = id;
+        let Some((target, MutationKind::Layout(before))) =
+            burst.map(|burst| (&burst.target, &burst.kind))
+        else {
+            return;
+        };
+        let mut before = before.clone();
+        let Some(theirs) = before.burst_mut() else {
+            return;
+        };
+        let mut earlier = std::mem::take(&mut theirs.earlier);
+        earlier.push(layout::Press {
+            target: target.clone(),
+            change: before,
+        });
+        own.earlier = earlier;
+        self.whole_layout_for_section_passes();
+    }
+
+    /// A section press is confirmed by a read of the whole layout, so a
+    /// burst holding one is too.
+    fn whole_layout_for_section_passes(&mut self) {
+        let MutationKind::Layout(change) = &self.kind else {
+            return;
+        };
+        let section_pass =
+            |change: &LayoutChange| matches!(change, LayoutChange::SectionPass { .. });
+        if section_pass(change)
+            || change
+                .earlier()
+                .iter()
+                .any(|press| section_pass(&press.change))
+        {
+            self.target.key = None;
+        }
+    }
+
+    /// Record the host's answer to this claim's own move, which a later move
+    /// of its burst may carry.
+    pub(crate) fn record_reply(&mut self, reply: layout::PressReply) {
+        if let MutationKind::Layout(change) = &mut self.kind
+            && let Some(burst) = change.burst_mut()
+        {
+            burst.reply = reply;
+        }
+    }
+
+    /// The earlier move `id` this claim carries.
+    pub(crate) fn carried_press(&mut self, id: u64) -> Option<&mut layout::Press> {
+        let MutationKind::Layout(change) = &mut self.kind else {
+            return None;
+        };
+        change
+            .burst_mut()?
+            .earlier
+            .iter_mut()
+            .find(|press| press.change.burst().is_some_and(|burst| burst.press == id))
+    }
+
+    /// Stop showing the earlier move `id` of this claim's burst.
+    pub(crate) fn drop_press(&mut self, id: u64) {
+        if let MutationKind::Layout(change) = &mut self.kind
+            && let Some(burst) = change.burst_mut()
+        {
+            burst
+                .earlier
+                .retain(|press| press.change.burst().is_none_or(|burst| burst.press != id));
+        }
+    }
+
+    /// Whether this claim carries the earlier move `id`.
+    pub(crate) fn carries_press(&self, id: u64) -> bool {
+        let MutationKind::Layout(change) = &self.kind else {
+            return false;
+        };
+        change
+            .earlier()
+            .iter()
+            .any(|press| press.change.burst().is_some_and(|burst| burst.press == id))
+    }
+
     /// Give each creation its own operation identity, separate from inventory.
     pub(crate) fn assign_creation(&mut self, id: u64) -> bool {
         let MutationKind::Lifecycle(LifecycleChange::Create { request_id, .. }) = &mut self.kind
@@ -178,12 +324,6 @@ impl Mutation<Board> for UiMutation {
         };
         if self.kind.family().is_some_and(Family::pairwise) {
             return format!("#{field}");
-        }
-        if let Some(row) = self.kind.family().and_then(Family::key_row) {
-            return format!(
-                "{}/{row}#{field}",
-                self.target.host.as_deref().unwrap_or("")
-            );
         }
         format!("{target}#{field}")
     }

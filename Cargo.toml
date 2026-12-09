@@ -25,6 +25,9 @@ libc = "0.2"
 # Keep notify's FSEvents implementation available for its platform type, but use
 # wt's metadata-only PollWatcher on macOS to avoid kqueue recursive link-event races.
 notify = "=9.0.0-rc.5"
+# Test-only. Default features add process forking and timeouts, which these
+# tests do not use.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }

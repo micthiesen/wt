@@ -632,13 +632,27 @@ An expiry while confirmed data still disagrees shows one notice.
   `Cross` into the next section drawn, or `Section` for a header), and a
   press that moves nothing is a local notice with no host request. The step
   is projected at once as a `Pass`, `Cross` or `SectionPass` layout change. A
-  `Pass` is keyed by its unordered pair of units and a `Cross` by its unit,
-  so a later press on the same pair or unit replaces the earlier claim. The
+  burst of presses, and of rows filed from the section picker meanwhile, is
+  one claim: each move takes over the pending one and carries its moves ahead
+  of its own, with the host's answer to each, since the store applied them and
+  resolved it on top of them, and drawing a later move without them would
+  put rows back where they were. A read that started after the last move was
+  accepted and shows that move settles the burst; an earlier move need not be
+  visible in it, because a later one can undo it. An earlier move whose write
+  fails or changes nothing leaves the burst; when the last one does, the move
+  before it becomes the claim again, accepted or not as its answer said, so a
+  refused press does not drop the stored ones before it. The
   controller validates the step (every key is a row it lists, the pair is
   adjacent, `Cross.rows` are one stack, no derived section is involved) and
   passes the store each listed unit's band (its status)
   and whether it is drawn at its creation position; the store counts a unit
-  as anchored only while it also has no stored order. The store compares the
+  as anchored only while it also has no stored order. A `Cross` step also
+  names the rows of the destination the entering stack meets there as the
+  person saw them (units stacked on it, and the unit it is stacked on,
+  `stack_meeting`); the controller checks only that its own stacks still
+  relate them so, refusing a stale step, and passes them on, so the store restates the
+  creation positions there as they will be drawn: units that join it, and
+  units created behind a row of it, move with it; the rest close up. The store compares the
   pressed band's drawn order with the stored one inside the same transaction
   and answers `LayoutChanged`, a stale reply, on a difference; nothing is
   written. When a press renumbers a section, only the pressed band keeps the

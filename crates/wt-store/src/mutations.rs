@@ -850,7 +850,8 @@ impl Store {
     /// written, when either section is not laid out as shown, when a row is
     /// no longer filed in `from`, or when `to` is a named section that is
     /// gone. The unit is drawn first or last among the units of `to` that
-    /// share its band.
+    /// share its band. `join` names the units of `to` the rows are stacked
+    /// with.
     pub fn move_shown_unit(
         &mut self,
         rows: &[String],
@@ -858,6 +859,7 @@ impl Store {
         from: ShownSection<'_>,
         to: ShownSection<'_>,
         at_top: bool,
+        join: Join<'_>,
     ) -> Result<Result<Vec<String>, LayoutChanged>, StoreError> {
         self.mutate_wt_state(|state| {
             if let Some(row) = rows
@@ -941,7 +943,26 @@ impl Store {
             // And one there may follow the place of a row that is gone,
             // found by the orders just rewritten: each names the unit it is
             // drawn behind, which the unit entering at the edge leaves so.
-            restate_anchors(state, &entering.iter().collect::<Vec<_>>());
+            // A unit stacked on the moving rows leaves its place to join
+            // them, and so does one at its creation position created after
+            // a row of theirs, which is drawn behind them and keeps its
+            // anchor. The unit they are stacked on stays. The rest close up.
+            let mut block: Vec<&str> = rows.iter().chain(join.rows).map(String::as_str).collect();
+            let mut remaining: Vec<&ShownUnit> = Vec::new();
+            for drawn in &entering {
+                let stays = join.onto == Some(drawn.key.as_str());
+                let follows = drawn.anchored
+                    && state[layout_collection(&drawn.key)][&drawn.key]
+                        .get("creationAfter")
+                        .and_then(Value::as_str)
+                        .is_some_and(|after| block.contains(&after));
+                if !stays && (follows || join.rows.contains(&drawn.key)) {
+                    block.push(&drawn.key);
+                } else {
+                    remaining.push(drawn);
+                }
+            }
+            restate_anchors(state, &remaining);
             Ok((Ok(moved), true))
         })
     }
@@ -2747,6 +2768,19 @@ fn as_stored(state: &Value, drawn: &[ShownUnit]) -> Vec<ShownUnit> {
             ..drawn.clone()
         })
         .collect()
+}
+
+/// How the rows of a unit crossing into a section meet the rows of their
+/// stack drawn there.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Join<'a> {
+    /// The rows drawn there that are drawn in one unit with the moving rows
+    /// once they arrive: units stacked on them, which leave their place to
+    /// join them, and the unit they are stacked on.
+    pub rows: &'a [String],
+    /// The unit drawn there that the moving unit is stacked on: the moving
+    /// rows join it where it is drawn.
+    pub onto: Option<&'a str>,
 }
 
 /// A section as its caller was shown it.

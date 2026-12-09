@@ -11,8 +11,11 @@ use crate::{Board, BoardSection};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutChange {
+    /// Filed from the section picker. It belongs to the burst of J and K
+    /// presses: both say which section the row is in.
     MoveSection {
         section: Option<String>,
+        burst: Burst,
     },
     FoldSection {
         section: String,
@@ -34,6 +37,7 @@ pub enum LayoutChange {
         unit: String,
         past: String,
         down: bool,
+        burst: Burst,
     },
     /// J or K at a section's edge: `rows`, the rows of `unit`, are drawn
     /// in `to`, entering at its top when `top`.
@@ -42,6 +46,7 @@ pub enum LayoutChange {
         rows: Vec<String>,
         to: String,
         top: bool,
+        burst: Burst,
     },
     /// J or K on a section header: `section` is drawn on the far side of
     /// `past`.
@@ -49,7 +54,35 @@ pub enum LayoutChange {
         section: String,
         past: String,
         down: bool,
+        burst: Burst,
     },
+}
+
+/// What a move of a burst carries besides itself: the request that sent
+/// it, the host's answer so far, and the moves of the burst still pending
+/// when it was made, which it took over (see [`super::begin`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Burst {
+    pub(crate) press: u64,
+    pub(crate) reply: PressReply,
+    pub(crate) earlier: Vec<Press>,
+}
+
+/// An earlier move of a burst, as it was claimed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Press {
+    pub(crate) target: Target,
+    pub(crate) change: LayoutChange,
+}
+
+/// The host's answer to one move of a burst. A move whose later one is
+/// refused is shown again on its own, in the state its answer left it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum PressReply {
+    #[default]
+    InFlight,
+    Accepted(wt_runtime::Stamp),
+    Uncertain,
 }
 
 impl LayoutChange {
@@ -61,77 +94,93 @@ impl LayoutChange {
                 unit: unit.clone(),
                 past: past.clone(),
                 down,
+                burst: Burst::default(),
             },
             ReorderStep::Cross { unit, rows, to, .. } => Self::Cross {
                 unit: unit.clone(),
                 rows: rows.clone(),
                 to: to.clone(),
                 top: down,
+                burst: Burst::default(),
             },
             ReorderStep::Section { past, .. } => Self::SectionPass {
                 section: section.to_owned(),
                 past: past.clone(),
                 down,
+                burst: Burst::default(),
             },
         }
     }
-}
 
-/// The two names of a pair in one order, whichever of them moved.
-fn pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    if a <= b { (a, b) } else { (b, a) }
+    pub(crate) fn burst(&self) -> Option<&Burst> {
+        match self {
+            Self::MoveSection { burst, .. }
+            | Self::Pass { burst, .. }
+            | Self::Cross { burst, .. }
+            | Self::SectionPass { burst, .. } => Some(burst),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn burst_mut(&mut self) -> Option<&mut Burst> {
+        match self {
+            Self::MoveSection { burst, .. }
+            | Self::Pass { burst, .. }
+            | Self::Cross { burst, .. }
+            | Self::SectionPass { burst, .. } => Some(burst),
+            _ => None,
+        }
+    }
+
+    /// The earlier moves of its burst, oldest first.
+    pub(crate) fn earlier(&self) -> &[Press] {
+        self.burst().map_or(&[], |burst| burst.earlier.as_slice())
+    }
 }
 
 impl Family for LayoutChange {
     fn field(&self) -> String {
         match self {
             Self::Creation { .. } => "creation-position".into(),
-            Self::MoveSection { .. } => "section".into(),
+
             Self::FoldSection { section, .. } => format!("fold:{section}"),
             Self::RenameSection { old, .. } => format!("rename:{old}"),
             Self::AttentionSeen { .. } => "attention".into(),
-            Self::Pass {
-                section,
-                unit,
-                past,
-                ..
-            } => {
-                let (a, b) = pair(unit, past);
-                format!("order:{section:?}:{a:?}:{b:?}")
-            }
-            // Where the unit is filed, the field a move from the section menu
-            // writes: a later crossing replaces an earlier one.
-            Self::Cross { .. } => "section".into(),
-            Self::SectionPass { section, past, .. } => {
-                let (a, b) = pair(section, past);
-                format!("sections:{a:?}:{b:?}")
-            }
+            // One claim for a whole burst: a press carries the ones before
+            // it, which the store applied first and it was resolved on top
+            // of. Kept apart, an earlier press would be drawn over the read
+            // of a later one that moved the same rows again.
+            Self::MoveSection { .. }
+            | Self::Pass { .. }
+            | Self::Cross { .. }
+            | Self::SectionPass { .. } => "reorder".into(),
         }
     }
 
     fn pairwise(&self) -> bool {
-        matches!(self, Self::Pass { .. })
-    }
-
-    fn key_row(&self) -> Option<&str> {
-        match self {
-            Self::Cross { unit, .. } => Some(unit),
-            _ => None,
-        }
+        self.burst().is_some()
     }
 
     fn rows(&self) -> Vec<String> {
+        let mut named: Vec<String> = self
+            .earlier()
+            .iter()
+            .flat_map(|press| press.target.key.iter().cloned().chain(press.change.rows()))
+            .collect();
         match self {
-            Self::Pass { unit, past, .. } => vec![unit.clone(), past.clone()],
-            Self::Cross { rows, .. } => rows.clone(),
-            _ => Vec::new(),
+            Self::Pass { unit, past, .. } => named.extend([unit.clone(), past.clone()]),
+            Self::Cross { rows, .. } => named.extend(rows.iter().cloned()),
+            _ => {}
         }
+        let mut seen = std::collections::HashSet::new();
+        named.retain(|row| seen.insert(row.clone()));
+        named
     }
 
     fn label(&self) -> String {
         match self {
             Self::Creation { .. } => "placing new worktree".into(),
-            Self::MoveSection { section } => {
+            Self::MoveSection { section, .. } => {
                 format!("moving to {}", section.as_deref().unwrap_or(INBOX_TITLE))
             }
             Self::FoldSection { .. } => "folding".into(),
@@ -151,13 +200,16 @@ impl Family for LayoutChange {
     }
 
     fn apply(&self, target: &Target, board: &mut Board) {
+        for press in self.earlier() {
+            press.change.apply(&press.target, board);
+        }
         match self {
             Self::Creation { placement } => {
                 if let Some(index) = target_index(board, target) {
                     place_creation(board, index, placement);
                 }
             }
-            Self::MoveSection { section } => {
+            Self::MoveSection { section, .. } => {
                 if let Some(index) = target_index(board, target) {
                     match section {
                         None => place(board, index, INBOX_SECTION, INBOX_TITLE),
@@ -192,6 +244,7 @@ impl Family for LayoutChange {
                 unit,
                 past,
                 down,
+                ..
             } => {
                 let Some(index) = section_at(board, section) else {
                     return;
@@ -317,6 +370,7 @@ impl Family for LayoutChange {
                 section,
                 past,
                 down,
+                ..
             } => {
                 let (Some(moving), Some(fixed)) =
                     (section_at(board, section), section_at(board, past))
@@ -342,7 +396,7 @@ impl Family for LayoutChange {
             // move. Comparing positions would hold a moved row here until
             // the deadline.
             Self::Creation { .. } => true,
-            Self::MoveSection { section } => row.is_none_or(|_| {
+            Self::MoveSection { section, .. } => row.is_none_or(|_| {
                 target_index(board, target)
                     .and_then(|index| row_section(board, index))
                     .is_some_and(|found| {
@@ -363,13 +417,19 @@ impl Family for LayoutChange {
                 .is_none_or(|s| s.folded == *folded),
             Self::RenameSection { new, .. } => find_section(board, new).is_some(),
             Self::AttentionSeen { at_ms } => board.attention_seen_ms >= *at_ms,
-            // A unit or a section that is no longer drawn here has nothing
-            // left to show.
+            // A burst is shown when its last press is. The host stores a
+            // burst's presses in order, each checked against the order the
+            // one before left, so a read that started after the last was
+            // accepted holds the earlier ones too; those need not be visible
+            // in it, since a later press can undo an earlier one. A unit or
+            // a section that is no longer drawn here has nothing left to
+            // show.
             Self::Pass {
                 section,
                 unit,
                 past,
                 down,
+                ..
             } => section_at(board, section).is_none_or(|index| {
                 let drawn = &board.sections[index];
                 let units = section_units(board, drawn);
@@ -390,6 +450,7 @@ impl Family for LayoutChange {
                 section,
                 past,
                 down,
+                ..
             } => match (section_at(board, section), section_at(board, past)) {
                 (Some(moving), Some(fixed)) => (moving > fixed) == *down,
                 _ => true,
@@ -412,13 +473,15 @@ pub enum ReorderStep {
     },
     /// Leave the section at its edge for `to`, the next section drawn.
     /// `rows` are the unit's rows; `units` are the units drawn in the
-    /// section it leaves and `to_units` those drawn in `to`.
+    /// section it leaves and `to_units` those drawn in `to`. `meeting` is
+    /// how its stack meets the rows drawn in `to`.
     Cross {
         unit: String,
         rows: Vec<String>,
         units: Vec<String>,
         to: String,
         to_units: Vec<String>,
+        meeting: Box<StackMeeting>,
     },
     /// Move the section itself past `past`. `sections` are the sections
     /// that can move, in the order drawn.
@@ -665,17 +728,70 @@ pub fn plan_reorder(
         });
     }
     let to = next.ok_or_else(|| format!("already at {edge}"))?;
+    let rows: Vec<String> = unit
+        .rows
+        .iter()
+        .map(|&row| board.rows[row].key.clone())
+        .collect();
+    let meeting = Box::new(stack_meeting(board, &unit.key, &rows, &to.key));
     Ok(ReorderStep::Cross {
         unit: unit.key.clone(),
-        rows: unit
-            .rows
-            .iter()
-            .map(|&row| board.rows[row].key.clone())
-            .collect(),
+        rows,
         units: keys(&units),
         to: to.key.clone(),
         to_units: keys(&section_units(board, to)),
+        meeting,
     })
+}
+
+/// How a crossing unit's stack meets the rows drawn in the section it
+/// enters, as the person saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackMeeting {
+    /// The rows drawn there that are drawn in one unit with it once it
+    /// arrives: units stacked on its rows, which leave their place to join
+    /// it, and the unit it is stacked on.
+    pub rows: Vec<String>,
+    /// The unit drawn there that it is stacked on, which it joins where
+    /// that unit is drawn.
+    pub onto: Option<String>,
+}
+
+/// How the stack of `unit`, whose rows are `rows`, meets the rows drawn
+/// in section `to` when it enters it.
+pub fn stack_meeting(board: &Board, unit: &str, rows: &[String], to: &str) -> StackMeeting {
+    let index = |key: &str| board.rows.iter().position(|row| row.key == key);
+    let parent = |key: &str| index(key).and_then(|at| board.rows[at].stack_parent.clone());
+    let Some(drawn) = board.sections.iter().find(|section| section.key == to) else {
+        return StackMeeting::default();
+    };
+    let drawn_there = |key: &str| index(key).is_some_and(|at| drawn.rows.contains(&at));
+    // The top row of the unit a row drawn there belongs to. Bounded by the
+    // rows listed, so a malformed cycle of parents ends.
+    let top = |key: &str| {
+        let mut at = key.to_owned();
+        for _ in 0..board.rows.len() {
+            match parent(&at).filter(|above| drawn_there(above)) {
+                Some(above) => at = above,
+                None => break,
+            }
+        }
+        at
+    };
+    let onto = parent(unit)
+        .filter(|above| drawn_there(above))
+        .map(|above| top(&above));
+    let meets = drawn
+        .rows
+        .iter()
+        .map(|&at| board.rows[at].key.clone())
+        .filter(|key| {
+            let top = top(key);
+            onto.as_deref() == Some(top.as_str())
+                || parent(&top).is_some_and(|above| rows.contains(&above))
+        })
+        .collect();
+    StackMeeting { rows: meets, onto }
 }
 
 /// Why status sort refuses to exchange two neighbours.

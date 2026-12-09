@@ -272,25 +272,122 @@ pub async fn reorder(
     board: Option<&wt_tui::Board>,
 ) -> Result<UiReply> {
     let board = board.context("worktree metadata is still loading")?;
-    let from = filed_section(board, &section)?;
+    let write = plan_reorder_write(key.as_deref(), &section, down, step, board)?;
+    // Recorded before the write, so a read racing its commit already knows
+    // the move as this process's own.
+    let crossing = match &write {
+        ReorderWrite::Cross {
+            rows, destination, ..
+        } => {
+            ctx.section_writes
+                .record(rows.iter().cloned(), destination.as_deref());
+            Some((rows.clone(), destination.clone()))
+        }
+        _ => None,
+    };
+    let written = ctx
+        .database
+        .call(move |store| Ok(write.write(store)?))
+        .await?;
+    let written = match written {
+        Ok(written) => written,
+        Err(changed) => {
+            // Nothing was written: a later move of these rows to that
+            // section by someone else is news again.
+            if let Some((rows, destination)) = crossing {
+                for row in &rows {
+                    ctx.section_writes.consume(row, destination.as_deref());
+                }
+            }
+            return Err(layout_changed(board, changed));
+        }
+    };
+    match written {
+        ReorderWritten::Section(false) => {
+            Err(wt_app_core::host_errors::notice("section did not move"))
+        }
+        ReorderWritten::Section(true) => Ok(UiReply {
+            message: format!("moved section {}", if down { "down" } else { "up" }),
+            ..Default::default()
+        }),
+        // A swap within the section shows itself; no toast, as in TS.
+        ReorderWritten::Pass => Ok(UiReply::default()),
+        ReorderWritten::Cross { moved, to } => {
+            tracing::info!(slugs = ?moved, section = %to, "moved a unit across a section edge");
+            Ok(UiReply {
+                message: format!("moved to {}", to),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+/// One J or K press checked against this host's board, as the store writes
+/// it.
+#[derive(Clone, Debug)]
+pub enum ReorderWrite {
+    Section {
+        section: String,
+        past: String,
+        down: bool,
+        sections: Vec<String>,
+    },
+    Pass {
+        from: Option<String>,
+        drawn: Vec<wt_store::ShownUnit>,
+        unit: String,
+        past: String,
+    },
+    Cross {
+        from: Option<String>,
+        destination: Option<String>,
+        rows: Vec<String>,
+        unit: String,
+        drawn: Vec<wt_store::ShownUnit>,
+        to_drawn: Vec<wt_store::ShownUnit>,
+        /// Rows of the destination drawn with the moving rows once they
+        /// arrive.
+        meets: Vec<String>,
+        /// The unit of the destination the moving unit is stacked on.
+        onto: Option<String>,
+        down: bool,
+    },
+}
+
+/// What a stored press changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReorderWritten {
+    /// Whether the section moved.
+    Section(bool),
+    Pass,
+    /// The rows moved, and the name of the section they entered.
+    Cross {
+        moved: Vec<String>,
+        to: String,
+    },
+}
+
+/// Check a press against this host's board and say what to write.
+pub fn plan_reorder_write(
+    key: Option<&str>,
+    section: &str,
+    down: bool,
+    step: wt_tui::ReorderStep,
+    board: &wt_tui::Board,
+) -> Result<ReorderWrite> {
+    let from = filed_section(board, section)?;
     match step {
         wt_tui::ReorderStep::Section { past, sections } => {
             if key.is_some() {
                 bail!("a section move names no row");
             }
             filed_section(board, &past)?;
-            check_neighbors(&sections, &section, &past, down)?;
-            let moved = ctx
-                .database
-                .call(move |store| Ok(store.move_group_past(&section, &past, !down, &sections)?))
-                .await?
-                .map_err(|changed| layout_changed(board, changed))?;
-            if !moved {
-                return Err(wt_app_core::host_errors::notice("section did not move"));
-            }
-            Ok(UiReply {
-                message: format!("moved section {}", if down { "down" } else { "up" }),
-                ..Default::default()
+            check_neighbors(&sections, section, &past, down)?;
+            Ok(ReorderWrite::Section {
+                section: section.to_owned(),
+                past,
+                down,
+                sections,
             })
         }
         wt_tui::ReorderStep::Pass { unit, past, units } => {
@@ -299,19 +396,12 @@ pub async fn reorder(
             if wt_tui::unit_rank(board, &unit) != wt_tui::unit_rank(board, &past) {
                 return Err(wt_app_core::host_errors::notice(wt_tui::STATUS_SORT_PINS));
             }
-            let drawn = shown_units(board, &units);
-            ctx.database
-                .call(move |store| {
-                    let shown = wt_store::ShownSection {
-                        name: from.as_deref(),
-                        drawn: &drawn,
-                    };
-                    Ok(store.swap_shown_units(shown, &unit, &past)?)
-                })
-                .await?
-                .map_err(|changed| layout_changed(board, changed))?;
-            // A swap within the section shows itself; no toast, as in TS.
-            Ok(UiReply::default())
+            Ok(ReorderWrite::Pass {
+                from,
+                drawn: shown_units(board, &units),
+                unit,
+                past,
+            })
         }
         wt_tui::ReorderStep::Cross {
             unit,
@@ -319,7 +409,9 @@ pub async fn reorder(
             units,
             to,
             to_units,
+            meeting,
         } => {
+            let wt_tui::StackMeeting { rows: meets, onto } = *meeting;
             let destination = filed_section(board, &to)?;
             if destination == from || !rows.contains(&unit) || !units.contains(&unit) {
                 bail!("the move does not match the list it was resolved against");
@@ -327,45 +419,89 @@ pub async fn reorder(
             check_listed(board, &units)?;
             check_listed(board, &to_units)?;
             check_unit_rows(board, &unit, &rows)?;
-            let drawn = shown_units(board, &units);
-            let to_drawn = shown_units(board, &to_units);
-            let message = format!("moved to {}", destination.as_deref().unwrap_or("Inbox"));
-            // Recorded before the write, so a read racing its commit already
-            // knows the move as this process's own.
-            ctx.section_writes
-                .record(rows.iter().cloned(), destination.as_deref());
-            let (recorded, target) = (rows.clone(), destination.clone());
-            let moved = ctx
-                .database
-                .call(move |store| {
-                    let leaving = wt_store::ShownSection {
-                        name: from.as_deref(),
-                        drawn: &drawn,
-                    };
-                    let entering = wt_store::ShownSection {
-                        name: destination.as_deref(),
-                        drawn: &to_drawn,
-                    };
-                    Ok(store.move_shown_unit(&rows, &unit, leaving, entering, down)?)
-                })
-                .await?;
-            let moved = match moved {
-                Ok(moved) => moved,
-                Err(changed) => {
-                    // Nothing was written: a later move of these rows to
-                    // that section by someone else is news again.
-                    for row in &recorded {
-                        ctx.section_writes.consume(row, target.as_deref());
-                    }
-                    return Err(layout_changed(board, changed));
-                }
-            };
-            tracing::info!(slugs = ?moved, section = %to, "moved a unit across a section edge");
-            Ok(UiReply {
-                message,
-                ..Default::default()
+            check_meeting(board, &unit, &rows, &meets, onto.as_deref(), &to, &to_units)?;
+            Ok(ReorderWrite::Cross {
+                from,
+                destination,
+                rows,
+                unit,
+                drawn: shown_units(board, &units),
+                to_drawn: shown_units(board, &to_units),
+                meets,
+                onto,
+                down,
             })
         }
+    }
+}
+
+impl ReorderWrite {
+    /// Write the press. The layout it lists is compared with the stored one
+    /// inside the write; a mismatch writes nothing.
+    pub fn write(
+        &self,
+        store: &mut wt_store::Store,
+    ) -> Result<Result<ReorderWritten, wt_store::LayoutChanged>, wt_store::StoreError> {
+        Ok(match self {
+            Self::Section {
+                section,
+                past,
+                down,
+                sections,
+            } => store
+                .move_group_past(section, past, !down, sections)?
+                .map(ReorderWritten::Section),
+            Self::Pass {
+                from,
+                drawn,
+                unit,
+                past,
+            } => {
+                let shown = wt_store::ShownSection {
+                    name: from.as_deref(),
+                    drawn,
+                };
+                store
+                    .swap_shown_units(shown, unit, past)?
+                    .map(|()| ReorderWritten::Pass)
+            }
+            Self::Cross {
+                from,
+                destination,
+                rows,
+                unit,
+                drawn,
+                to_drawn,
+                meets,
+                onto,
+                down,
+            } => {
+                let leaving = wt_store::ShownSection {
+                    name: from.as_deref(),
+                    drawn,
+                };
+                let entering = wt_store::ShownSection {
+                    name: destination.as_deref(),
+                    drawn: to_drawn,
+                };
+                store
+                    .move_shown_unit(
+                        rows,
+                        unit,
+                        leaving,
+                        entering,
+                        *down,
+                        wt_store::Join {
+                            rows: meets,
+                            onto: onto.as_deref(),
+                        },
+                    )?
+                    .map(|moved| ReorderWritten::Cross {
+                        moved,
+                        to: destination.clone().unwrap_or_else(|| "Inbox".to_owned()),
+                    })
+            }
+        })
     }
 }
 
@@ -386,6 +522,85 @@ fn shown_units(board: &wt_tui::Board, units: &[String]) -> Vec<wt_store::ShownUn
 
 /// The rows a press moves together must be one stack as this host knows it:
 /// each is the unit's own row or stacked, however deep, on it.
+/// What a crossing's step says about how its stack meets the rows drawn
+/// in the section it enters (`wt_tui::stack_meeting` on the board the
+/// person saw) still holds of the stacks here: `onto` is a unit drawn
+/// there that `unit` is stacked on, and every row of `meets` is stacked
+/// on a moving row or belongs to `onto`'s stack. Where the rows are drawn
+/// is the step's to say; the store compares that with the stored layout.
+fn check_meeting(
+    board: &wt_tui::Board,
+    unit: &str,
+    rows: &[String],
+    meets: &[String],
+    onto: Option<&str>,
+    to: &str,
+    to_units: &[String],
+) -> Result<()> {
+    let parent = |key: &str| {
+        board
+            .rows
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(|row| row.stack_parent.as_deref())
+    };
+    // Bounded by the rows listed, so a malformed cycle of parents ends.
+    let below = |key: &str, ancestor: &dyn Fn(&str) -> bool| {
+        let mut at = parent(key);
+        for _ in 0..board.rows.len() {
+            match at {
+                Some(above) if ancestor(above) => return true,
+                Some(above) => at = parent(above),
+                None => return false,
+            }
+        }
+        false
+    };
+    let stale = |what: String| Err(wt_app_core::host_errors::stale(what));
+    if let Some(onto) = onto
+        && (!to_units.iter().any(|listed| listed == onto) || !below(unit, &|above| above == onto))
+    {
+        return stale(format!("{unit} is no longer stacked on {onto}"));
+    }
+    for row in meets {
+        let joins = below(row, &|above| rows.iter().any(|moving| moving == above));
+        let joined = onto.is_some_and(|onto| row == onto || below(row, &|above| above == onto));
+        if !joins && !joined {
+            return stale(format!("{row} is no longer stacked with {unit}"));
+        }
+    }
+    // And no row drawn there that this board stacks with it is left out,
+    // which the store would restate as staying where it was. Only a row of
+    // a unit the step lists there counts: this board can be behind a burst
+    // on where a row is drawn, never ahead of the person.
+    let Some(drawn) = board.sections.iter().find(|section| section.key == to) else {
+        return Ok(());
+    };
+    let key_at = |at: usize| board.rows[at].key.as_str();
+    let drawn_there = |key: &str| drawn.rows.iter().any(|&at| key_at(at) == key);
+    for &at in &drawn.rows {
+        let row = key_at(at);
+        if meets.iter().any(|met| met == row) {
+            continue;
+        }
+        let mut top = row;
+        for _ in 0..board.rows.len() {
+            match parent(top).filter(|above| drawn_there(above)) {
+                Some(above) => top = above,
+                None => break,
+            }
+        }
+        if !to_units.iter().any(|listed| listed == top) {
+            continue;
+        }
+        let joins = parent(top).is_some_and(|above| rows.iter().any(|moving| moving == above));
+        if joins || onto == Some(top) {
+            return stale(format!("{row} is now stacked with {unit}"));
+        }
+    }
+    Ok(())
+}
+
 fn check_unit_rows(board: &wt_tui::Board, unit: &str, rows: &[String]) -> Result<()> {
     let parent = |key: &str| {
         board
@@ -788,6 +1003,7 @@ mod tests {
                         units: vec!["one".into()],
                         to: "Batch".into(),
                         to_units: vec!["two".into()],
+                        meeting: Default::default(),
                     },
                     Some(&board),
                 )
@@ -806,6 +1022,7 @@ mod tests {
                         units: vec!["two".into()],
                         to: done.clone(),
                         to_units: vec!["one".into()],
+                        meeting: Default::default(),
                     },
                     Some(&board),
                 )
@@ -1265,6 +1482,100 @@ mod tests {
             .any(|cause| cause.is::<wt_app_core::host_errors::Stale>())
     }
 
+    /// A crossing names how its stack meets the rows of the section it
+    /// enters, as the person saw it; this board only checks those are still
+    /// its stacks, and refuses the step as stale when they are not.
+    #[test]
+    fn a_crossing_whose_stack_no_longer_meets_the_rows_it_names_is_stale() {
+        let row = |key: &str, parent: Option<&str>| wt_tui::BoardRow {
+            key: key.into(),
+            stack_parent: parent.map(Into::into),
+            ..wt_tui::BoardRow::default()
+        };
+        let board = wt_tui::Board {
+            rows: vec![
+                row("root", None),
+                row("mid", Some("root")),
+                row("leaf", Some("mid")),
+                row("other", None),
+            ],
+            ..wt_tui::Board::default()
+        };
+        let check = |unit: &str, meets: &[&str], onto: Option<&str>, to_units: &[&str]| {
+            let owned =
+                |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+            check_meeting(
+                &board,
+                unit,
+                &[unit.to_owned()],
+                &owned(meets),
+                onto,
+                "Two",
+                &owned(to_units),
+            )
+        };
+        check("mid", &["root", "leaf"], Some("root"), &["root", "other"]).unwrap();
+        check("root", &["mid", "leaf"], None, &["mid", "other"]).unwrap();
+        for error in [
+            check("mid", &["other"], None, &["other"]),
+            check("mid", &[], Some("other"), &["other"]),
+            check("leaf", &[], Some("root"), &["other"]),
+        ] {
+            assert!(is_stale(&error.unwrap_err()));
+        }
+    }
+
+    /// A row drawn where the unit enters that is stacked on it here, though
+    /// the person's board did not show it so, would be restated as staying
+    /// while it is drawn with the arriving stack. A row this board draws
+    /// there that the person did not list there is only this board being
+    /// behind a burst, and is no reason to refuse.
+    #[test]
+    fn a_crossing_that_leaves_out_a_row_stacked_on_it_here_is_stale() {
+        let row = |key: &str, parent: Option<&str>| wt_tui::BoardRow {
+            key: key.into(),
+            stack_parent: parent.map(Into::into),
+            ..wt_tui::BoardRow::default()
+        };
+        let section = |key: &str, rows: Vec<usize>| wt_tui::BoardSection {
+            key: key.into(),
+            title: key.into(),
+            rows,
+            ..wt_tui::BoardSection::default()
+        };
+        let board = wt_tui::Board {
+            rows: vec![
+                row("moving", None),
+                row("joined", Some("moving")),
+                row("behind", Some("moving")),
+                row("other", None),
+            ],
+            sections: vec![section("One", vec![0]), section("Two", vec![1, 2, 3])],
+            ..wt_tui::Board::default()
+        };
+        let cross = |to_units: &[&str]| {
+            plan_reorder_write(
+                Some("moving"),
+                "One",
+                true,
+                wt_tui::ReorderStep::Cross {
+                    unit: "moving".into(),
+                    rows: vec!["moving".into()],
+                    units: vec!["moving".into()],
+                    to: "Two".into(),
+                    to_units: to_units.iter().map(|key| (*key).to_owned()).collect(),
+                    meeting: Box::default(),
+                },
+                &board,
+            )
+        };
+        let Err(error) = cross(&["joined", "other"]) else {
+            panic!("a crossing that leaves out a row stacked on it is refused");
+        };
+        assert!(is_stale(&error), "{error:#}");
+        cross(&["other"]).unwrap();
+    }
+
     /// The regression this guards: the host chose the neighbour from its own
     /// board, which still showed the order from before its last write, and
     /// swapped the same pair back.
@@ -1540,6 +1851,7 @@ mod tests {
             units: vec!["two".into()],
             to: "Third".into(),
             to_units: to_units.iter().map(|unit| (*unit).to_owned()).collect(),
+            meeting: Default::default(),
         };
         let cross = |step| {
             reorder(

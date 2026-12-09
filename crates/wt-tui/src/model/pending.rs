@@ -205,8 +205,7 @@ impl Model {
         };
         if let crate::Effect::Mutation(mutation) = action.effect(&self.board) {
             let id = self.next_op_id();
-            self.pending
-                .begin(id, mutation, tokio::time::Instant::now());
+            crate::mutations::begin(&mut self.pending, id, mutation, tokio::time::Instant::now());
         }
     }
 
@@ -412,7 +411,7 @@ impl Model {
             self.pending_selection = mutation.target.key.clone();
         }
         let now = tokio::time::Instant::now();
-        self.pending.begin(id, mutation, now);
+        crate::mutations::begin(&mut self.pending, id, mutation, now);
         self.reproject(now);
     }
 
@@ -467,10 +466,60 @@ impl Model {
         selected_create
     }
 
+    /// A move a later one of its burst took over has no entry of its own:
+    /// its answer is kept with it, and a failed or empty write stops showing
+    /// it.
+    fn reply_carried_press(&mut self, reply: &UiReply) -> bool {
+        let Some(id) = reply.operation_id else {
+            return false;
+        };
+        let Some(op) = self.pending.mutations().find_map(|mutation| {
+            mutation
+                .carries_press(id)
+                .then(|| match &mutation.kind {
+                    crate::MutationKind::Layout(change) => change.burst().map(|burst| burst.press),
+                    _ => None,
+                })
+                .flatten()
+        }) else {
+            return false;
+        };
+        let dropped = reply.failed
+            || reply.modal.is_some()
+            || matches!(
+                reply.outcome,
+                Some(crate::ReplyOutcome::NoChange | crate::ReplyOutcome::Deferred)
+            );
+        let controller = &self.controller_clock;
+        self.pending.refine(op, |burst| {
+            if dropped {
+                burst.drop_press(id);
+                return;
+            }
+            let Some(press) = burst.carried_press(id) else {
+                return;
+            };
+            let state = match reply.outcome {
+                Some(crate::ReplyOutcome::Accepted(at)) => {
+                    // As for a claim of its own: see `finish_pending`.
+                    if controller.owns(&at) {
+                        press.target.host = None;
+                    }
+                    crate::mutations::PressReply::Accepted(at)
+                }
+                _ => crate::mutations::PressReply::Uncertain,
+            };
+            if let Some(own) = press.change.burst_mut() {
+                own.reply = state;
+            }
+        });
+        dropped
+    }
+
     /// Classify the host's answer for a pending change.
     fn finish_pending(&mut self, reply: &UiReply) -> bool {
         let Some(id) = reply.operation_id.filter(|id| self.pending.contains(*id)) else {
-            return false;
+            return self.reply_carried_press(reply);
         };
         let now = tokio::time::Instant::now();
         if matches!(
@@ -487,7 +536,7 @@ impl Model {
             )
         });
         if reply.failed || reply.modal.is_some() {
-            self.pending.remove(id);
+            crate::mutations::withdraw(&mut self.pending, id, now);
         } else {
             match reply.outcome {
                 Some(crate::ReplyOutcome::Accepted(at)) => {
@@ -511,6 +560,7 @@ impl Model {
                                 mutation.target.host = None;
                             }
                             mutation.on_accepted(reply);
+                            mutation.record_reply(crate::mutations::PressReply::Accepted(at));
                         });
                         if let Some((key, section)) = held {
                             self.hold_creation_move(&key, &section);
@@ -518,11 +568,14 @@ impl Model {
                     }
                 }
                 Some(crate::ReplyOutcome::NoChange | crate::ReplyOutcome::Deferred) => {
-                    self.pending.remove(id);
+                    crate::mutations::withdraw(&mut self.pending, id, now);
                 }
                 // An unclassified reply is treated as uncertain so a missing
                 // classification shows up instead of silently reverting.
                 Some(crate::ReplyOutcome::Uncertain) | None => {
+                    self.pending.refine(id, |mutation| {
+                        mutation.record_reply(crate::mutations::PressReply::Uncertain);
+                    });
                     self.pending.uncertain(id, now);
                 }
             }

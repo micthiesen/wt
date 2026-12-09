@@ -265,6 +265,7 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
             key,
             LayoutChange::MoveSection {
                 section: section.clone(),
+                burst: Default::default(),
             },
         ),
         UiAction::Reorder {
