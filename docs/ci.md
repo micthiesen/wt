@@ -102,6 +102,8 @@ library code reads them at runtime from `wt::build_info`. Never read
 `CARGO_PKG_VERSION`, `WT_BUILD_ID` or `WT_TARGET` with `env!` in a library
 crate: it would make that crate, and everything above it, rebuild for every
 release or commit, and `CARGO_PKG_VERSION` would read `0.0.0` there.
+`cargo xtask deps-check`, part of the gate, fails on such a read and names the
+line.
 
 ## Crate layering
 

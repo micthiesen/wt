@@ -136,11 +136,66 @@ pub fn check(root: &Path) -> Result<()> {
             }
         }
     }
+    errors.extend(identity_reads(&root.join("crates"))?);
     if !errors.is_empty() {
         bail!("dependency policy violations:\n- {}", errors.join("\n- "));
     }
-    println!("deps-check: workspace inheritance and foundation/runtime direction ok");
+    println!(
+        "deps-check: workspace inheritance, foundation/runtime direction and build identity ok"
+    );
     Ok(())
+}
+
+/// What only the `wt-app` shim may read at compile time: a library crate
+/// that does rebuilds, with everything above it, for every release or commit
+/// (docs/ci.md, "Release cache").
+const IDENTITY: &[&str] = &["CARGO_PKG_VERSION", "WT_BUILD_ID", "WT_TARGET"];
+
+/// Compile-time reads of the build identity outside `wt-app`, one line each.
+fn identity_reads(crates: &Path) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    let mut pending = vec![crates.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
+        {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            if path.is_dir() {
+                let shim = dir == crates && matches!(name, Some("wt-app" | "xtask"));
+                if !shim && name != Some("target") {
+                    pending.push(path);
+                }
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                found.extend(identity_reads_in(&source).into_iter().map(|(line, name)| {
+                    format!(
+                        "{}:{line} reads {name} at compile time; read it from wt::build_info",
+                        path.display()
+                    )
+                }));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The `env!` and `option_env!` reads of an identity variable in one file.
+fn identity_reads_in(source: &str) -> Vec<(usize, &'static str)> {
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .flat_map(|(index, line)| {
+            let compact: String = line.split_whitespace().collect();
+            IDENTITY.iter().filter_map(move |name| {
+                let read = format!("env!(\"{name}\"");
+                compact.contains(&read).then_some((index + 1, *name))
+            })
+        })
+        .collect()
 }
 
 fn check_workspace_inheritance(
@@ -205,6 +260,21 @@ fn check_workspace_inheritance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_reading_the_build_identity_at_compile_time_is_named() {
+        let source = concat!(
+            "let dir = env!(\"CARGO_MANIFEST_DIR\");\n",
+            "// env!(\"WT_BUILD_ID\") is only talked about here\n",
+            "let version = env!( \"CARGO_PKG_VERSION\" );\n",
+            "let build = option_env!(\"WT_BUILD_ID\").unwrap_or(\"dev\");\n",
+            "let target = std::env::var(\"WT_TARGET\");\n",
+        );
+        assert_eq!(
+            identity_reads_in(source),
+            [(3, "CARGO_PKG_VERSION"), (4, "WT_BUILD_ID")]
+        );
+    }
 
     #[test]
     fn workspace_dependencies_must_be_inherited_in_target_tables_too() -> Result<()> {

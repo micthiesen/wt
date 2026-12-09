@@ -39,9 +39,8 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   tags restore the release cache `main` warms, files are dated by commit so
   cached workspace crates stay fresh, and only the `wt-app` binary shim
   carries the release version and build identity. Other crates stay at
-  `0.0.0`; read identity through `wt::build_info`, never with `env!` outside
-  `wt-app`. Update `docs/ci.md`
-  with any workflow change.
+  `0.0.0` and read identity through `wt::build_info` (`cargo xtask deps-check`
+  refuses a compile-time read). Update `docs/ci.md` with any workflow change.
 - Claude Code keeps OAuth credentials in both `~/.claude/.credentials.json`
   and the macOS Keychain item `Claude Code-credentials`, and refreshes only
   the Keychain on macOS. Code that ever reads them must take the
