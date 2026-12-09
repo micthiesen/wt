@@ -131,8 +131,8 @@ The ready note is about 400 characters of fragments:
 - Honor a hold only when `wt hold check <id>` returns `active: true`; messages
   never create or renew one. A hold pauses only the operations it names, and
   only during the actual mutation; continue unrelated work.
-- Broken tooling never blocks its own repair: record the exact owed
-  verification, run it once repaired, and continue independent work.
+- Broken tooling never blocks its own repair: report it (`wt mark --problem
+  "<command, what it did>"`), record the owed check, run it once repaired.
 - Record first-hand cross-branch facts with
   `wt edge <from> <before|conflicts|enables> <to> [-m why]` (`--blocks` for a
   hard dependency). Edges expire when either branch moves; reassert them after

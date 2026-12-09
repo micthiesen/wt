@@ -23,6 +23,7 @@ each one (`docs/configuration.md`); a setup with no repository `.wt.toml` uses
 | `$ROOT/logs/app/wt-native.YYYY-MM-DD.log` | App log: JSON lines, UTC, rotated daily at UTC midnight, 7 files kept |
 | `$ROOT/logs/actions/<run-id>/` | One action run: `meta.json`, `stream.log`, `stderr.log`, `done.json` |
 | `$ROOT/logs/<slug>-<time>.log` | Worktree removal logs |
+| `$ROOT/logs/problems.jsonl` | Problems agents reported with `wt mark --problem`, one JSON object per line (`at_ms`, `text`, `by`, `slug`, `cwd`, `version`); `wt doctor` lists the last week |
 | `$ROOT/query/*.json`, `$ROOT/remote-query/` | Last snapshot of each board source (`git`, `github`, ...); display-only cache |
 | `$ROOT/events/` | Events daemon: `state.json`, `github.json`, `daemon.out.log`, `daemon.err.log` |
 | `$ROOT/locks/*.lock` | Lock files: one per slug operation, numbered slot files (`__process-heavy-<n>`, `__fleet-scan-<n>`, `__dependency-install-<n>`, `__quarantine-delete-<n>`), and for action runs `action-<hash>`, `action-worker-<hash>` (one worktree's running worker) and `action-state-00` to `3f`. Files are never deleted, so a file is not a held lock. `action-run-<run id>` and `action-state-<run id>` are leftovers of older builds |

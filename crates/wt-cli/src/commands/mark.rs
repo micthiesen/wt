@@ -11,7 +11,10 @@ use wt_config::HistoryConfig;
 use wt_core::WorktreeEventKind;
 use wt_ops::commands::resolve::{Inventory, worktree_at_cwd};
 
-use super::watch::{agent, owner_in};
+use super::{
+    problems,
+    watch::{agent, owner_in},
+};
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct MarkArgs {
@@ -28,6 +31,11 @@ pub struct MarkArgs {
     /// the Claude Code hook is installed.
     #[arg(long, value_name = "NAME", conflicts_with = "claude_hook")]
     pub stamp: Option<String>,
+    /// Report a problem with the tools or the environment instead of noting
+    /// the work: a command that fails for no reason, a missing credential, a
+    /// tool that hangs. Kept for `wt doctor`, and it needs no worktree.
+    #[arg(long, conflicts_with_all = ["claude_hook", "stamp"])]
+    pub problem: bool,
     /// The worktree to mark (default: the current one, then WT_AGENT).
     #[arg(long, value_name = "SLUG", conflicts_with = "claude_hook")]
     pub slug: Option<String>,
@@ -125,6 +133,9 @@ pub async fn run(ctx: &AppContext, args: &MarkArgs) -> Result<i32> {
     if let Some(name) = &args.stamp {
         return stamp(ctx, name, args.slug.as_deref(), agent.as_deref()).await;
     }
+    if args.problem {
+        return report_problem(ctx, args, agent).await;
+    }
     let text = wt_core::event_text(&wt_core::sanitize_terminal_text(&args.text.join(" ")));
     if text.is_empty() {
         eprintln!("a mark needs some text");
@@ -146,6 +157,57 @@ pub async fn run(ctx: &AppContext, args: &MarkArgs) -> Result<i32> {
         .call(move |store| Ok(store.append_worktree_event(&owner, at_ms, &event)?))
         .await?;
     println!("✓ marked {slug}: {text}");
+    Ok(0)
+}
+
+/// `wt mark --problem`: keep the report, and note it on the reporter's
+/// worktree when it has one.
+async fn report_problem(ctx: &AppContext, args: &MarkArgs, agent: Option<String>) -> Result<i32> {
+    let text = problems::problem_text(&args.text.join(" "));
+    if text.is_empty() {
+        eprintln!("a problem report needs some text");
+        return Ok(2);
+    }
+    // Only a worktree somebody named has to exist: a report from the main
+    // clone or the manager is still a report.
+    let slug = match target(ctx, args.slug.as_deref(), agent.as_deref()).await {
+        Ok((slug, _)) => Some(slug),
+        Err(message) if args.slug.is_some() => {
+            eprintln!("{message}");
+            return Ok(1);
+        }
+        Err(_) => None,
+    };
+    let at_ms = wt_app_core::feeds::epoch_ms();
+    let path = problems::record_path(&ctx.config.paths.log_dir);
+    let problem = problems::Problem {
+        at_ms,
+        text: text.clone(),
+        by: agent.clone(),
+        slug: slug.clone(),
+        cwd: ctx.cwd.display().to_string(),
+        version: wt_app_core::build_info::version().to_owned(),
+    };
+    if let Err(error) = problems::append(&path, &problem) {
+        eprintln!(
+            "could not record the problem in {}: {error}",
+            path.display()
+        );
+        return Ok(1);
+    }
+    if let Some(owner) = slug.clone() {
+        let event = WorktreeEventKind::Mark {
+            text: wt_core::event_text(&format!("problem: {text}")),
+            by: agent,
+        };
+        ctx.database
+            .call(move |store| Ok(store.append_worktree_event(&owner, at_ms, &event)?))
+            .await?;
+    }
+    match slug {
+        Some(slug) => println!("✓ problem reported from {slug}: {text}"),
+        None => println!("✓ problem reported: {text}"),
+    }
     Ok(0)
 }
 
@@ -564,6 +626,46 @@ mod tests {
             "a mark belongs to a worktree and the main clone is not one: pass --slug <slug>"
         );
         assert_eq!(run(&main, &mark("in main", None)).await.unwrap(), 1);
+
+        // A problem report needs no worktree, and is noted on one it has.
+        let problem = |text: &str, slug: Option<&str>| MarkArgs {
+            problem: true,
+            ..mark(text, slug)
+        };
+        let reported = |ctx: &AppContext| {
+            problems::recent(
+                &problems::record_path(&ctx.config.paths.log_dir),
+                wt_app_core::feeds::epoch_ms(),
+            )
+        };
+        assert_eq!(
+            run(&main, &problem("gh auth status\nexits 1 here", None))
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(run(ctx, &problem("pnpm hangs", None)).await.unwrap(), 0);
+        assert_eq!(run(ctx, &problem(" ", None)).await.unwrap(), 2);
+        assert_eq!(
+            run(ctx, &problem("lost", Some("nowhere"))).await.unwrap(),
+            1
+        );
+        let kept = reported(ctx);
+        assert_eq!(
+            kept.iter()
+                .map(|problem| (problem.text.as_str(), problem.slug.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("gh auth status exits 1 here", None),
+                ("pnpm hangs", Some("one"))
+            ]
+        );
+        let notes = events(ctx, "one").await;
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().any(|event| matches!(
+            event,
+            WorktreeEventKind::Mark { text, .. } if text == "problem: pnpm hangs"
+        )));
         // An agent outside its checkout still marks its own worktree.
         assert_eq!(target(&main, None, Some("two")).await.unwrap().0, "two");
         assert!(target(&main, None, Some("manager")).await.is_err());

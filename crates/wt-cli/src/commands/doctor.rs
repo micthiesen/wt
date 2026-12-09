@@ -594,6 +594,12 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
     for warning in &ctx.config.warnings {
         println!("warning config: {warning}");
     }
+    for line in super::problems::doctor_lines(
+        &super::problems::record_path(&ctx.config.paths.log_dir),
+        wt_app_core::feeds::epoch_ms(),
+    ) {
+        println!("{line}");
+    }
     let options = wt_config::LoadOptions::new(&ctx.cwd, &ctx.home, std::env::vars().collect());
     println!(
         "{}",

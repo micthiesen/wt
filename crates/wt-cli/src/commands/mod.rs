@@ -24,6 +24,7 @@ pub mod next;
 pub mod open;
 pub mod orphans;
 pub mod owed;
+pub mod problems;
 pub mod remote;
 pub mod restack;
 pub mod rollback;
