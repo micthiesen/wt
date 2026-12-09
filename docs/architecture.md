@@ -185,7 +185,12 @@ worktree was removed has no row and is not on the board.
 The activity source backfills a bounded tail from the seven rolling native
 JSON logs and manager reports. Attention transitions are written to that same
 log with their event timestamp, so both feeds can recover them after restart
-without a second durable event database. A one-second metadata backstop checks
+without a second durable event database. A feed line's kind is a
+`wt_core::feed::FeedEvent`: producers record one through
+`wt_app_core::feeds::record`, which derives the log text from it, logs it as
+`event_data`, and picks the channel from `FeedEvent::wants_attention`. A line
+logged without `event_data` (older logs, plain notices) is read back through
+`FeedEvent::classify`, and attention keeps only lines whose event wants it. A one-second metadata backstop checks
 only the latest seven log files and manager reports, refreshing the activity
 source only when a file changes. Active Codex rollouts have a separate 500 ms
 metadata backstop over their exact retained paths. Both keep file I/O off the

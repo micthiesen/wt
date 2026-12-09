@@ -24,7 +24,7 @@ pub(super) fn restore_removed(board: &Board, key: &str) -> LocalMenu {
         return LocalMenu::Notice("removed history entry is no longer available".into());
     };
     LocalMenu::modal(UiModal::Confirm {
-        title: format!("Restore {}?", row.slug),
+        title: format!("Restore {}?", row.name()),
         lines: vec![
             format!("Create a worktree for {}", row.branch),
             "The current local/origin branch is used when it still exists; otherwise it is recreated from the configured base.".into(),

@@ -1,7 +1,7 @@
 //! The worktree list (left pane). Rows are grouped under labeled rules with a
 //! blank line between groups. Each row reads left to right: stack rail, the
-//! status marker, the title (with an issue number prefix and, for a split
-//! stack, where its parent went), then the right-aligned badge cluster.
+//! status marker, the worktree's number, the title (with, for a split stack,
+//! where its parent went), then the right-aligned badge cluster.
 
 use ratatui::{
     Frame,
@@ -33,6 +33,11 @@ const LANDED_TITLE_MIN_CELLS: usize = 8;
 const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
 const MAX_GUTTER: usize = 3;
+/// The number column: three digits and a space.
+const NUMBER_CELLS: usize = 4;
+/// Narrowest pane that draws the number column; below it the title keeps
+/// the room, and the details pane still names the number.
+pub(super) const NUMBER_MIN_WIDTH: usize = 36;
 
 /// What a folded header says about its hidden rows: their own markers,
 /// counted, plus the two alarms that live in a row's badge cluster.
@@ -220,6 +225,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         model,
         width,
         gutter,
+        numbers: width >= NUMBER_MIN_WIDTH && board.rows.iter().any(|row| row.number.is_some()),
         cleanup: model.cleanup_preview(),
     };
     if board.sections.is_empty() {
@@ -274,6 +280,9 @@ struct RowContext<'a> {
     model: &'a Model,
     width: usize,
     gutter: usize,
+    /// Whether rows draw the number column; a row with no number leaves it
+    /// blank so the titles stay aligned.
+    numbers: bool,
     cleanup: Option<CleanupPreview<'a>>,
 }
 
@@ -392,11 +401,12 @@ impl RowContext<'_> {
         let cluster_width = badges::cluster_width(&cluster) + pending_width;
         let remote = row.host.is_some();
         let remote_cells = if remote { 2 } else { 0 };
-        // One cell of padding on each side, the rail gutter, and the
-        // three-cell marker slot.
+        let number_cells = if self.numbers { NUMBER_CELLS } else { 0 };
+        // One cell of padding on each side, the rail gutter, the three-cell
+        // marker slot and the number column.
         let budget = self
             .width
-            .saturating_sub(2 + self.gutter + 3 + remote_cells + cluster_width);
+            .saturating_sub(2 + self.gutter + 3 + number_cells + remote_cells + cluster_width);
         let waits = landed
             .then(|| waits_for(row, &self.model.board))
             .flatten()
@@ -426,6 +436,15 @@ impl RowContext<'_> {
             format!("{}  ", marker.glyph),
             style(marker.color),
         ));
+        if self.numbers {
+            spans.push(Span::styled(
+                row.number.map_or_else(
+                    || " ".repeat(NUMBER_CELLS),
+                    |number| format!("{number:>3} "),
+                ),
+                style(theme::FG_DIM),
+            ));
+        }
         if remote {
             spans.push(Span::styled(
                 format!("{} ", badges::REMOTE_HOST.glyph),
@@ -998,6 +1017,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         let text = |line: &ListLine| {
@@ -1056,6 +1076,7 @@ mod tests {
             model: &filed,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         let mut lines = Vec::new();
@@ -1069,6 +1090,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         // A derived group without rows (the Inbox) is not drawn.
@@ -1089,6 +1111,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         let mut row = BoardRow {
@@ -1128,6 +1151,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         let marker = |row: &BoardRow| context.row(row, None).line.spans[1].clone();
@@ -1207,6 +1231,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: Some(preview),
         };
         let title = |row: usize| {
@@ -1232,6 +1257,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
+            numbers: false,
             cleanup: None,
         };
         assert_eq!(
@@ -1348,6 +1374,7 @@ mod tests {
                     model: &model,
                     width,
                     gutter: 0,
+                    numbers: false,
                     cleanup: None,
                 };
                 let rendered = context.row(&row, Some(0));
@@ -1498,6 +1525,57 @@ mod tests {
 
     fn plain(line: &ListLine) -> String {
         line.line.to_string().trim_end().to_owned()
+    }
+
+    /// The number column sits between the marker and the title at one
+    /// width on every row, blank for a row with no number; a pane too
+    /// narrow for it drops the whole column rather than cut titles for it.
+    #[test]
+    fn rows_draw_their_numbers_in_one_column_a_narrow_pane_drops() {
+        let row = |key: &str, number: Option<u16>| BoardRow {
+            key: key.into(),
+            slug: key.into(),
+            title: format!("Title {key}"),
+            number,
+            ..BoardRow::default()
+        };
+        let board = crate::Board {
+            rows: vec![
+                row("one", Some(7)),
+                row("two", Some(204)),
+                row("three", None),
+            ],
+            ..Default::default()
+        };
+        let title_at = |text: &str| text.find("Title").unwrap();
+        for width in [NUMBER_MIN_WIDTH, 60] {
+            let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
+            assert!(texts[0].contains("  7 Title one"), "{width}: {}", texts[0]);
+            assert!(texts[1].contains("204 Title two"), "{width}: {}", texts[1]);
+            assert!(
+                texts[2].contains("    Title three"),
+                "{width}: {}",
+                texts[2]
+            );
+            assert!(
+                texts
+                    .iter()
+                    .all(|text| title_at(text) == title_at(&texts[0]))
+            );
+        }
+        let wide = title_at(&plain(&drawn(&board, 60)[0]));
+        for width in [20, NUMBER_MIN_WIDTH - 1] {
+            let lines = drawn(&board, width);
+            for line in &lines {
+                let text = plain(line);
+                assert!(
+                    !text.contains("204") && !text.contains(" 7 "),
+                    "{width}: {text}"
+                );
+                assert_eq!(title_at(&text), wide - NUMBER_CELLS, "{width}: {text}");
+                assert!(line.line.width() <= width, "{width}: {text}");
+            }
+        }
     }
 
     /// What a landed row waits for outranks its title: a long title is cut

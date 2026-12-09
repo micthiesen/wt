@@ -846,7 +846,7 @@ impl Model {
                         action: TextAction::IssueOverride {
                             key: row.key.clone(),
                         },
-                        prompt: format!("{} issue: ", row.slug),
+                        prompt: format!("{} issue: ", row.name()),
                         editor: LineEditor::new(row.issue_id.as_deref().unwrap_or_default()),
                         allow_empty: true,
                     });
@@ -1139,7 +1139,7 @@ impl Model {
                         "{}\n{}",
                         section.title,
                         rows.iter()
-                            .map(|row| format!("- {}: {}", row.slug, row.title))
+                            .map(|row| format!("- {}: {}", row.name(), row.title))
                             .collect::<Vec<_>>()
                             .join("\n")
                     ),

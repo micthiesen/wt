@@ -178,7 +178,7 @@ Each command that changes the list (`wt status` with a gate or check flag,
 sees the result instead of assuming it:
 
     This worktree owes:
-      due      confirm the logs (due since 11:36) · wt done 93co6q -m "<evidence>"
+      due      confirm the logs (due since 11:36 AM) · wt done 93co6q -m "<evidence>"
       waiting  check: 1. check prod 2. check logs (in production)
 
 The ready note therefore carries no phased `OPS` lines: `wt status` refuses
@@ -214,7 +214,8 @@ The board has no block per stage: each row in Landed carries a label saying
 what it waits for next. A row being removed stays in the block, labelled
 `removing` in place of what it waited for, and the header stops counting it
 ([tui.md](tui.md)); the removal record stores `landed` so the row keeps its
-place after its checkout is gone.
+place after its checkout is gone. Work that ended with nothing to land sets
+it too (the job's `ended` option), though its removal waives nothing.
 
 The headings below exist only in `wt owed --all`, which groups every
 worktree's items under them. One function, `wt_core::OwedBlock`, gives both

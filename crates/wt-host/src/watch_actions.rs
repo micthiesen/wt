@@ -39,7 +39,11 @@ pub async fn set_notify(
                 })
                 .await?;
             match cancelled {
-                Some(watch) => format!("{slug}: no longer waiting for {}", watch.summary()),
+                Some(watch) => format!(
+                    "{}: no longer waiting for {}",
+                    wt_ops::commands::resolve::worktree_label(ctx, &slug).await,
+                    watch.summary()
+                ),
                 None => return Err(stale("that notification is no longer pending")),
             }
         }
@@ -78,7 +82,11 @@ async fn add(ctx: &AppContext, slug: String, state: &str, seen: Option<String>) 
         .call(move |store| Ok(store.add_watch_seen(new, clock.now_ms, seen.as_deref())?))
         .await?;
     match added {
-        Ok(watch) => Ok(format!("{slug}: wt tells you {}", watch.when_summary())),
+        Ok(watch) => Ok(format!(
+            "{}: wt tells you {}",
+            wt_ops::commands::resolve::worktree_label(ctx, &slug).await,
+            watch.when_summary()
+        )),
         Err(WatchRefusal::OwnerChanged) => Err(stale(
             "the worktree was removed or created again since the menu opened",
         )),
@@ -131,7 +139,7 @@ mod tests {
         let reply = set_notify(ctx, &key, add_state("merged"), seen.clone())
             .await
             .unwrap();
-        assert_eq!(reply.message, "one: wt tells you when merged");
+        assert_eq!(reply.message, "WT-1 one: wt tells you when merged");
         let [watch] = watches(ctx).await.try_into().unwrap();
         assert_eq!(watch.by, "human");
         assert!(watch.then.notify_only());
@@ -154,7 +162,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(reply.message, "one: no longer waiting for merged");
+        assert_eq!(reply.message, "WT-1 one: no longer waiting for merged");
         assert!(watches(ctx).await.is_empty());
         // It is gone now: a second cancel has nothing to act on.
         let error = set_notify(ctx, &key, NotifyChange::Cancel { id: watch.id }, seen)

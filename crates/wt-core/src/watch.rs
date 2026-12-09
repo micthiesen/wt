@@ -352,22 +352,22 @@ impl WatchCondition {
         }
     }
 
-    /// The condition in words, with a time relative to today: `17:00`,
-    /// `09:00 tomorrow`, `Nov 26 17:00`, `#3806 in production`, `PR checks
+    /// The condition in words, with a time relative to today: `05:00 PM`,
+    /// `09:00 AM tomorrow`, `Nov 26 05:00 PM`, `#3806 in production`, `PR checks
     /// green for 1h`.
     pub fn describe(&self, clock: LocalClock) -> String {
         self.describe_in(Local::reading(clock, false))
     }
 
     /// [`Self::describe`] with a time's UTC beside it, for a line printed
-    /// to a reader now: `17:00 (00:00 UTC)`. Never for kept text, which
+    /// to a reader now: `05:00 PM (12:00 AM UTC)`. Never for kept text, which
     /// [`is_time_phrase`] must read back.
     pub fn describe_with_utc(&self, clock: LocalClock) -> String {
         self.describe_in(Local::reading(clock, true))
     }
 
     /// The condition in as few words as name it, for a narrow column:
-    /// `production`, `production +7d`, `#3889 merged`, `Fri 18:12`.
+    /// `production`, `production +7d`, `#3889 merged`, `Fri 06:12 PM`.
     pub fn label(&self, clock: LocalClock) -> String {
         let stage_of = |stage: VerifyStage| stage.as_str();
         let label = match &self.cond {
@@ -680,18 +680,18 @@ impl Watch {
     }
 
     /// Whether the watch waits for one instant and nothing else, which
-    /// reads "at 17:00" where anything else reads "when merged".
+    /// reads "at 05:00 PM" where anything else reads "when merged".
     pub fn timed(&self) -> bool {
         matches!(self.when.as_slice(), [only] if matches!(only.cond, Condition::At { .. }))
     }
 
-    /// [`Self::summary`] led by its connective: `at 17:00`, `when merged`.
+    /// [`Self::summary`] led by its connective: `at 05:00 PM`, `when merged`.
     pub fn when_summary(&self) -> String {
         self.connected(self.summary())
     }
 
-    /// [`Self::summary_with_utc`] led by its connective: `at 17:00 (00:00
-    /// UTC)`.
+    /// [`Self::summary_with_utc`] led by its connective: `at 05:00 PM (12:00
+    /// AM UTC)`.
     pub fn when_summary_with_utc(&self) -> String {
         self.connected(self.summary_with_utc())
     }
@@ -843,7 +843,7 @@ fn absolute_ms(text: &str) -> Option<i64> {
     digits(text.strip_prefix("at:")?)
 }
 
-const TIME_FORMS: &str = "a time is a clock time (17:00, 5pm, 5:30pm), a time from now (3h, 90m, 2d), \"tomorrow 09:00\" as one quoted argument, or a date and time (2030-01-15T09:00); add Z, UTC or an offset (17:00Z, \"tomorrow 09:00 UTC\", 2030-01-15T09:00-07:00) for a time not in your own zone";
+const TIME_FORMS: &str = "a time is a clock time (17:00, 5pm, 5:30pm, \"05:30 PM\"), a time from now (3h, 90m, 2d), \"tomorrow 09:00\" as one quoted argument, or a date and time (2030-01-15T09:00); add Z, UTC or an offset (17:00Z, \"tomorrow 09:00 UTC\", 2030-01-15T09:00-07:00) for a time not in your own zone";
 
 /// Whether text that is no condition was probably meant as a time, so its
 /// refusal should say how a time is written.
@@ -860,7 +860,7 @@ fn looks_like_time(text: &str) -> bool {
         || lower.contains("o'clock")
 }
 
-/// `17:00`, `5pm` or `5:30pm` as milliseconds into the day. `None` when the
+/// `17:00`, `5pm`, `5:30pm` or `05:30 PM` as milliseconds into the day. `None` when the
 /// text is not a clock time at all.
 fn clock_of_day(text: &str) -> Result<Option<i64>, String> {
     let lower = text.to_ascii_lowercase();
@@ -1249,12 +1249,18 @@ impl Local {
         ms + i64::from(self.utc_offset_minutes) * MINUTE_MS
     }
 
-    /// `YYYY-MM-DD HH:MM`, with seconds only when there are some.
+    /// `YYYY-MM-DD HH:MM`, with seconds only when there are some. 24-hour:
+    /// this is the argument [`parse`] reads back, not words for a reader.
     fn stamp(self, at_ms: i64) -> String {
         let local = self.local(at_ms);
         let (year, month, day) = civil_from_days(local.div_euclid(DAY_MS));
+        let of_day = local.rem_euclid(DAY_MS);
         let seconds = local.rem_euclid(MINUTE_MS) / SECOND_MS;
-        let date = format!("{year:04}-{month:02}-{day:02} {}", self.clock(at_ms));
+        let date = format!(
+            "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+            of_day / HOUR_MS,
+            of_day % HOUR_MS / MINUTE_MS
+        );
         if seconds == 0 {
             date
         } else {
@@ -1264,16 +1270,12 @@ impl Local {
 
     fn clock(self, at_ms: i64) -> String {
         let of_day = self.local(at_ms).rem_euclid(DAY_MS);
-        format!(
-            "{:02}:{:02}",
-            of_day / HOUR_MS,
-            of_day % HOUR_MS / MINUTE_MS
-        )
+        crate::clock_time(of_day / HOUR_MS, of_day % HOUR_MS / MINUTE_MS)
     }
 
-    /// `17:00` on the reference day, `09:00 tomorrow`, else `Nov 26 17:00`,
-    /// with the year when it is another one, then `(00:00 UTC)` when asked
-    /// for and local time is not UTC. Never seconds: this is read, not typed
+    /// `05:00 PM` on the reference day, `09:00 AM tomorrow`, else `Nov 26
+    /// 05:00 PM`, with the year when it is another one, then `(12:00 AM
+    /// UTC)` when asked for and local time is not UTC. Never seconds: this is read, not typed
     /// back.
     fn describe(self, at_ms: i64) -> String {
         let local = self.describe_local(at_ms);
@@ -1312,8 +1314,8 @@ fn clipped(text: &str, max: usize) -> String {
     }
 }
 
-/// An instant in the fewest words that place it for a reader now: `22:32`
-/// today, `Fri 18:12` within six days either way, else `Dec 2 09:24`.
+/// An instant in the fewest words that place it for a reader now: `10:32 PM`
+/// today, `Fri 06:12 PM` within six days either way, else `Dec 2 09:24 AM`.
 pub fn terse_instant(at_ms: i64, clock: LocalClock) -> String {
     let local = Local::reading(clock, false);
     let day = |ms| local.local(ms).div_euclid(DAY_MS);
@@ -1354,20 +1356,20 @@ pub fn countdown(ms: i64) -> String {
     }
 }
 
-/// An instant in words for a reader now: `17:00`, `09:00 tomorrow`,
-/// `Nov 26 17:00`.
+/// An instant in words for a reader now: `05:00 PM`, `09:00 AM tomorrow`,
+/// `Nov 26 05:00 PM`.
 pub fn describe_instant(at_ms: i64, clock: LocalClock) -> String {
     Local::reading(clock, false).describe(at_ms)
 }
 
-/// [`describe_instant`] with its UTC beside it: `09:00 tomorrow (16:00
-/// UTC)`.
+/// [`describe_instant`] with its UTC beside it: `09:00 AM tomorrow (04:00
+/// PM UTC)`.
 pub fn describe_instant_with_utc(at_ms: i64, clock: LocalClock) -> String {
     Local::reading(clock, true).describe(at_ms)
 }
 
 /// Conditions in words for a reader now, led by their connective:
-/// `at 17:00` for one instant, `when merged and #3806 in production` for
+/// `at 05:00 PM` for one instant, `when merged and #3806 in production` for
 /// anything else.
 pub fn when_described(when: &[WatchCondition], clock: LocalClock) -> String {
     let words = when
@@ -1383,12 +1385,16 @@ pub fn when_described(when: &[WatchCondition], clock: LocalClock) -> String {
 }
 
 /// Whether kept text names one instant as [`Watch::summary`] writes it:
-/// `17:00`, `09:00 tomorrow`, `Nov 26 17:00`, `Jan 2 09:00, 2027`, and
-/// `tomorrow 09:00` as earlier builds wrote it. History keeps a watch's
+/// `05:00 PM`, `09:00 AM tomorrow`, `Nov 26 05:00 PM`, `Jan 2 09:00 AM, 2027`,
+/// and the 24-hour `17:00` and `tomorrow 09:00` earlier builds wrote. History keeps a watch's
 /// words, not its conditions, and still reads "at" for a time.
 pub fn is_time_phrase(text: &str) -> bool {
     let clock = |text: &str| {
-        let bytes = text.as_bytes();
+        let hours = text
+            .strip_suffix(" AM")
+            .or_else(|| text.strip_suffix(" PM"))
+            .unwrap_or(text);
+        let bytes = hours.as_bytes();
         bytes.len() == 5
             && bytes[2] == b':'
             && [0, 1, 3, 4].iter().all(|at| bytes[*at].is_ascii_digit())
@@ -1412,7 +1418,7 @@ pub fn is_time_phrase(text: &str) -> bool {
 }
 
 /// Kept words for what a watch waits for, led by their connective:
-/// `at 17:00` for a time, `when merged` for anything else.
+/// `at 05:00 PM` for a time, `when merged` for anything else.
 pub fn when_phrase(what: &str) -> String {
     if is_time_phrase(what) {
         format!("at {what}")

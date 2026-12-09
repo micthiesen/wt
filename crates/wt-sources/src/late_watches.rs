@@ -324,7 +324,7 @@ mod tests {
         };
         assert_eq!(
             notice(&found, found_gap, clock),
-            "2 timed watches came due while nothing was evaluating watches (no wt service or board was running, or the machine was asleep) and fire late now: notification for payments, due 13:30 (12:30 UTC), 2h 30m late; wake-up for fix-login, due 14:00 (13:00 UTC), 2h late."
+            "2 timed watches came due while nothing was evaluating watches (no wt service or board was running, or the machine was asleep) and fire late now: notification for payments, due 01:30 PM (12:30 PM UTC), 2h 30m late; wake-up for fix-login, due 02:00 PM (01:00 PM UTC), 2h late."
         );
         // The same engine's next pass is no gap.
         gap.begin(restart + 1000);
@@ -395,7 +395,7 @@ mod tests {
                     utc_offset_minutes: 0
                 }
             )
-            .ends_with("and fires late now: wake-up for nightly, due 17:00, 3h late.")
+            .ends_with("and fires late now: wake-up for nightly, due 05:00 PM, 3h late.")
         );
         // A clock set back is no gap and does not move the mark back.
         gap.begin(woke - 60 * MINUTE);
@@ -544,7 +544,7 @@ mod tests {
             },
         );
         assert!(
-            text.ends_with("and fire late now: gate clear for blocked, due 12:20, 2h 40m late; notification for payments, due 12:30, 2h 30m late; wake-up for fix-login, due 13:00, 2h late."),
+            text.ends_with("and fire late now: gate clear for blocked, due 12:20 PM, 2h 40m late; notification for payments, due 12:30 PM, 2h 30m late; wake-up for fix-login, due 01:00 PM, 2h late."),
             "{text}"
         );
         assert_eq!(missed(&watches, NOON, restart, 2 * MINUTE, |_| false), []);

@@ -378,9 +378,9 @@ pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
     }
     let blocked = scope.slot_blocked(surface);
     let slug = match (surface, scope.row) {
-        (ActionSurface::Slot { target }, _) => slot_name(*target),
-        (ActionSurface::Row { .. }, Some(row)) => row.slug.as_str(),
-        _ => "manager",
+        (ActionSurface::Slot { target }, _) => slot_name(*target).to_owned(),
+        (ActionSurface::Row { .. }, Some(row)) => row.name(),
+        _ => "manager".to_owned(),
     };
     if blocked.is_none()
         && let Some(run) = scope.active_run(surface)

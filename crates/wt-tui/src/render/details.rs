@@ -162,10 +162,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
 
 fn pane_title(model: &Model) -> String {
     if let Some(row) = model.selected_row() {
-        return if row.slug.is_empty() {
-            "details".into()
-        } else {
-            row.slug.clone()
+        return match (row.slug.is_empty(), row.number) {
+            (true, _) => "details".into(),
+            (false, Some(number)) => {
+                format!("{} {}", wt_core::worktree_number_label(number), row.slug)
+            }
+            (false, None) => row.slug.clone(),
         };
     }
     if let Some(review) = model.selected_review() {
@@ -2518,7 +2520,14 @@ fn member_line(
     let gap = if right_cells > 0 { MEMBER_GAP } else { 0 };
     // The title takes everything the status columns, flush right as in the
     // list, leave.
-    let room = width.saturating_sub(MARKER_CELLS + gap + right_cells);
+    // The row's number, as the list's number column draws it.
+    let number = row
+        .number
+        .filter(|_| width >= super::list::NUMBER_MIN_WIDTH)
+        .map(|number| format!("{number:>3} "));
+    let room = width.saturating_sub(
+        MARKER_CELLS + gap + right_cells + number.as_ref().map_or(0, |number| number.width()),
+    );
     let label = truncate_end(label, room);
     let pad = room.saturating_sub(label.width()) + gap;
     let title = if super::list::being_removed(row) {
@@ -2526,11 +2535,14 @@ fn member_line(
     } else {
         theme::fg(theme::FG)
     };
-    let mut spans = vec![
-        Span::styled(format!("{}  ", marker.glyph), theme::fg(marker.color)),
-        Span::styled(label, title),
-        Span::raw(" ".repeat(pad)),
-    ];
+    let mut spans = vec![Span::styled(
+        format!("{}  ", marker.glyph),
+        theme::fg(marker.color),
+    )];
+    if let Some(number) = number {
+        spans.push(Span::styled(number, theme::fg(theme::FG_DIM)));
+    }
+    spans.extend([Span::styled(label, title), Span::raw(" ".repeat(pad))]);
     spans.extend(right);
     fit_line(spans, width)
 }
@@ -3456,6 +3468,13 @@ mod tests {
         let lines = screen(row(), 70, 40);
         assert!(lines[0].contains("eng-12-fix"), "{}", lines[0]);
         assert!(!find(&lines, "Fix the flaky login test").contains("(agent)"));
+        // A numbered worktree's border names its number beside the slug.
+        let numbered = BoardRow {
+            number: Some(204),
+            ..row()
+        };
+        let lines = screen(numbered, 70, 40);
+        assert!(lines[0].contains("WT-204 eng-12-fix"), "{}", lines[0]);
     }
 
     #[test]

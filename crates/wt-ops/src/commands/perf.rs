@@ -354,15 +354,24 @@ pub fn short_command(command: &str) -> String {
     }
 }
 
-/// Local wall-clock time of the sample, `2026-10-10 14:03:22`. Uses libc
-/// timezone lookup, so call it only from a CLI or source task.
-fn sampled_at_label(sampled_at_ms: u128) -> String {
+/// Local date and clock of the sample, `2026-10-10` and `02:03:22 PM`.
+/// Uses libc timezone lookup, so call it only from a CLI or source task.
+fn sampled_at_local(sampled_at_ms: u128) -> Option<(String, String)> {
     let millis = u64::try_from(sampled_at_ms).unwrap_or(u64::MAX);
-    if let Some((year, month, day, hour, minute, second)) =
-        wt_app_core::display_time::local_time_components(millis)
-    {
-        return format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
+    let (year, month, day, hour, minute, second) =
+        wt_app_core::display_time::local_time_components(millis)?;
+    Some((
+        format!("{year:04}-{month:02}-{day:02}"),
+        wt_core::clock_time_seconds(hour, minute, second),
+    ))
+}
+
+/// Local wall-clock time of the sample, `2026-10-10 02:03:22 PM`.
+fn sampled_at_label(sampled_at_ms: u128) -> String {
+    if let Some((date, clock)) = sampled_at_local(sampled_at_ms) {
+        return format!("{date} {clock}");
     }
+    let millis = u64::try_from(sampled_at_ms).unwrap_or(u64::MAX);
     time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
         .ok()
         .and_then(|time| {
@@ -553,9 +562,11 @@ pub fn view(snapshot: &Snapshot) -> PerfView {
         command: short_command(&row.command),
         session: row.session.clone(),
     };
-    let label = sampled_at_label(snapshot.sampled_at_ms);
     PerfView {
-        sampled_at: label.rsplit(' ').next().unwrap_or(&label).to_owned(),
+        sampled_at: sampled_at_local(snapshot.sampled_at_ms).map_or_else(
+            || sampled_at_label(snapshot.sampled_at_ms),
+            |(_, clock)| clock,
+        ),
         verdict: snapshot.verdict.clone(),
         verdict_tone: verdict(snapshot.system_cpu, snapshot.wt_cpu, snapshot.cores).0,
         cores: u32::try_from(snapshot.cores).unwrap_or(u32::MAX),
@@ -1275,6 +1286,6 @@ mod tests {
             ["wt itself", "agents"]
         );
         assert_eq!(view.top_downstream[0].command, "wt");
-        assert_eq!(view.sampled_at.len(), 8, "{}", view.sampled_at);
+        assert_eq!(view.sampled_at.len(), 11, "{}", view.sampled_at);
     }
 }

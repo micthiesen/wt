@@ -1516,7 +1516,7 @@ fn prior_report(config: &wt_config::Config) -> crate::late_watches::Prior {
 /// claim picks one.
 async fn raise_missed_notice(
     context: AppContext,
-    missed: Vec<crate::late_watches::Missed>,
+    mut missed: Vec<crate::late_watches::Missed>,
     gap: crate::late_watches::Gap,
     now: i64,
 ) {
@@ -1532,6 +1532,10 @@ async fn raise_missed_notice(
             // beats a gap nobody hears about.
             tracing::warn!(error = %format!("{error:#}"), "cannot claim the missed wake-ups notice");
         }
+    }
+    // Named as everywhere else a person reads a worktree: `WT-12 slug`.
+    for missed in &mut missed {
+        missed.slug = wt_ops::commands::resolve::last_worktree_label(&context, &missed.slug).await;
     }
     let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
     let text = crate::late_watches::notice(&missed, gap, clock);

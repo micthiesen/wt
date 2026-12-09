@@ -109,7 +109,7 @@ def main() -> None:
         run(str(binary), "status", "verification", "ready", "--risk", "low",
             "--verify-in-staging", "Confirm fixture environment after deployment")
         output = run(str(binary), "clean", "--yes", "--foreground")
-        assert "removed landed" in output, output
+        assert "removed WT-1 landed" in output, output
         assert not (worktrees / "landed").exists(), output
         for slug in ["dirty", "verification", "empty", "unlanded"]:
             assert (worktrees / slug).is_dir(), (slug, output)

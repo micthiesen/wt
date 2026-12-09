@@ -1509,6 +1509,7 @@ async fn start_cleanup_with_evidence(
                     // Work that ended with nothing to land is removed
                     // without a landed removal's waivers, as its plan was.
                     landed: plan.landed,
+                    ended: plan.ended,
                     expected_revision: Some(plan.revision),
                     removed_snapshot: Some(plan.removed_snapshot),
                     require_idle_agents: true,
@@ -2034,6 +2035,17 @@ mod tests {
             started.to_string().contains("background worker"),
             "{started}"
         );
+        // The job keeps it drawn in Landed while it runs, and waives nothing.
+        let jobs = crate::commands::_destroy::job_dir(ctx);
+        let job = std::fs::read_dir(&jobs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        let job: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(job).unwrap()).unwrap();
+        assert_eq!(job["options"]["ended"], true, "{job}");
+        assert_eq!(job["options"]["landed"], false, "{job}");
         let plan = plan().await;
         assert!(plan.ended);
         service(ctx)

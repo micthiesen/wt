@@ -143,7 +143,7 @@ def main():
         # F12 recorded Codex as the row's harness: the palette targets its
         # live slot, and Enter attaches it.
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: b"Sessions\xc2\xb7WT-1bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
         os.write(terminal, b"\r")
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
         picker_marker = root / "picker-input-received"
@@ -155,7 +155,7 @@ def main():
         assert detached.returncode == 0, detached.stderr
         wait_for(lambda data: b"Returnedfromsession" in printed(data))
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: b"Sessions\xc2\xb7WT-1bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
         os.write(terminal, b"k")  # Kill only the palette's witnessed live slot.
         wait_for(lambda _: tmux("has-session", "-t", "=bench-000-codex").returncode != 0)
         assert session_id("picker-unrelated") == unrelated_id
@@ -168,7 +168,7 @@ def main():
         assert created.returncode == 0, created.stderr
         named_id = session_id(named)
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data)
+        wait_for(lambda data: b"Sessions\xc2\xb7WT-1bench-000\xc2\xb7Codex\xc2\xb7" in printed(data)
                  and b"othersessions" in printed(data) and b"existing" in printed(data))
         escaped = time.monotonic()
         os.write(terminal, b"\x1b")
@@ -195,7 +195,7 @@ def main():
         assert selected.returncode == 0, selected.stderr
         graceful_session = session_id("bench-000-codex")
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: b"Sessions\xc2\xb7WT-1bench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
         close_started = time.monotonic()
         os.write(terminal, b"d")
         # The picker opens from the board, whose tmux inventory may still name

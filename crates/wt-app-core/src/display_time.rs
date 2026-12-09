@@ -188,7 +188,7 @@ fn local_day(timestamp_ms: u64) -> Option<i64> {
 }
 
 /// Day and clock labels for a worktree's history: `today`, `yesterday` or a
-/// date such as `Mon 23 Nov`, and `14:32`; and the terse label a narrow
+/// date such as `Mon 23 Nov`, and `02:32 PM`; and the terse label a narrow
 /// column takes, as `wt_core::watch::terse_instant` words it.
 fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::LocalStamp> {
     timestamps
@@ -198,7 +198,7 @@ fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::Loc
             let month = time::Month::try_from(month).ok()?;
             let date = time::Date::from_calendar_date(year, month, day).ok()?;
             let ago = today - i64::from(date.to_julian_day());
-            let clock = format!("{hour:02}:{minute:02}");
+            let clock = wt_core::clock_time(hour, minute);
             let terse = match ago {
                 0 => clock.clone(),
                 -6..=6 => format!("{} {clock}", &date.weekday().to_string()[..3]),
@@ -226,7 +226,10 @@ fn local_time_labels(timestamps: Vec<u64>) -> BTreeMap<u64, String> {
         .into_iter()
         .filter_map(|timestamp_ms| {
             let (_, _, _, hour, minute, second) = local_time_components(timestamp_ms)?;
-            Some((timestamp_ms, format!("{hour:02}:{minute:02}:{second:02}")))
+            Some((
+                timestamp_ms,
+                wt_core::clock_time_seconds(hour, minute, second),
+            ))
         })
         .collect()
 }
@@ -314,7 +317,7 @@ mod tests {
         let today = local_day(noon).unwrap();
         let stamps = history_stamps(vec![noon, noon - DAY_MS, noon - 9 * DAY_MS], today);
         assert_eq!(stamps[&noon].day, "today");
-        assert_eq!(stamps[&noon].clock, "12:00");
+        assert_eq!(stamps[&noon].clock, "12:00 PM");
         assert_eq!(stamps[&(noon - DAY_MS)].day, "yesterday");
         let earlier = stamps[&(noon - 9 * DAY_MS)]
             .day
@@ -339,14 +342,17 @@ mod tests {
         );
         // The terse label: the clock today, the weekday within six days,
         // the date beyond.
-        assert_eq!(stamps[&noon].terse, "12:00");
+        assert_eq!(stamps[&noon].terse, "12:00 PM");
         let near = &stamps[&(noon - DAY_MS)].terse;
-        assert!(near.len() == 9 && near.ends_with(" 12:00"), "{near}");
+        assert!(near.len() == 12 && near.ends_with(" 12:00 PM"), "{near}");
         let far = stamps[&(noon - 9 * DAY_MS)]
             .terse
             .split(' ')
             .collect::<Vec<_>>();
-        assert_eq!((far[0], far[1], far[2]), (earlier[2], earlier[1], "12:00"));
+        assert_eq!(
+            (far[0], far[1], far[2], far[3]),
+            (earlier[2], earlier[1], "12:00", "PM")
+        );
     }
 
     #[test]
@@ -458,7 +464,7 @@ mod tests {
             .unwrap();
         let times = updates.borrow().data().unwrap().history_times.clone();
         assert!(!times.contains_key(&1_700_000_000_000));
-        assert!(times.values().all(|stamp| stamp.clock.len() == 5));
+        assert!(times.values().all(|stamp| stamp.clock.len() == 8));
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 
@@ -527,7 +533,7 @@ mod tests {
             "labels keep the board's provenance"
         );
         assert_eq!(labels.len(), 3);
-        assert!(labels.values().all(|label| label.len() == 8));
+        assert!(labels.values().all(|label| label.len() == 11));
 
         output.refresh();
         assert_eq!(

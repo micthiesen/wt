@@ -27,6 +27,7 @@ pub struct DoctorArgs {
 #[derive(Serialize)]
 struct Report {
     slug: String,
+    number: Option<u16>,
     path: String,
     status: CheckStatus,
     checks: Vec<Check>,
@@ -70,7 +71,8 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         return Ok(2);
     }
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let selected = select_rows(records, args, &ctx.cwd)?;
+    let numbers = wt_ops::commands::resolve::worktree_numbers(ctx, &records).await?;
+    let selected = select_rows(records, &numbers, args, &ctx.cwd)?;
     let branches = selected
         .iter()
         .filter(|record| !record.target.branch.is_empty())
@@ -146,6 +148,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         }
         reports.push(Report {
             slug: row.target.slug().to_owned(),
+            number: numbers.get(row.target.slug()).copied(),
             path: row.target.path.clone(),
             status: worst(&checks),
             checks,
@@ -156,7 +159,11 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
     } else {
         let mut pnpm_rows = 0;
         for report in &reports {
-            println!("{}  {}", report.slug, display_status(report.status));
+            println!(
+                "{}  {}",
+                wt_ops::commands::resolve::numbered_label(report.number, &report.slug),
+                display_status(report.status)
+            );
             for check in &report.checks {
                 // The same sentence for every row: said once, below.
                 if check.name == PNPM_TREE {
@@ -819,6 +826,7 @@ fn check(name: &str, status: CheckStatus, message: String) -> Check {
 /// linked worktree. The main clone is never a diagnosis subject.
 fn select_rows(
     records: Vec<wt_vcs::WorktreeRecord>,
+    numbers: &wt_ops::commands::resolve::WorktreeNumbers,
     args: &DoctorArgs,
     cwd: &Path,
 ) -> Result<Vec<wt_vcs::WorktreeRecord>> {
@@ -827,7 +835,7 @@ fn select_rows(
     }
     if let Some(target) = &args.target {
         return Ok(vec![wt_ops::commands::resolve::resolve_from_inventory(
-            &records, target, true,
+            &records, numbers, target, true,
         )?]);
     }
     if let Some(row) = worktree_at_cwd(&records, cwd).filter(|row| !row.is_main) {
@@ -1021,14 +1029,26 @@ mod tests {
             .await
             .unwrap();
         let main = fixture.ctx.config.paths.main_clone.clone();
-        let selected = select_rows(records.clone(), &DoctorArgs::default(), &main).unwrap();
+        let selected = select_rows(
+            records.clone(),
+            &Default::default(),
+            &DoctorArgs::default(),
+            &main,
+        )
+        .unwrap();
         let mut slugs = selected
             .iter()
             .map(|row| row.target.slug().to_owned())
             .collect::<Vec<_>>();
         slugs.sort();
         assert_eq!(slugs, ["one", "two"]);
-        let selected = select_rows(records, &DoctorArgs::default(), &fixture.ctx.cwd).unwrap();
+        let selected = select_rows(
+            records,
+            &Default::default(),
+            &DoctorArgs::default(),
+            &fixture.ctx.cwd,
+        )
+        .unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].target.slug(), "one");
         fixture.close().await.unwrap();

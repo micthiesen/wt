@@ -117,6 +117,8 @@ pub struct CodexHarness {
     paths: CodexPaths,
     runner: ProcessRunner,
     tmux: TmuxClient,
+    /// Each launch's `WT_ID`.
+    ids: crate::WorktreeIds,
 }
 
 impl CodexHarness {
@@ -125,7 +127,14 @@ impl CodexHarness {
             paths,
             runner,
             tmux,
+            ids: crate::WorktreeIds::default(),
         }
+    }
+
+    /// Export each launched session's worktree number as `WT_ID`.
+    pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
+        self.ids = ids;
+        self
     }
 
     pub fn paths(&self) -> &CodexPaths {
@@ -387,6 +396,7 @@ impl CodexHarness {
                         &self.paths.cache_dir,
                         &self.tmux,
                         &request.slug,
+                        self.ids.label(&request.slug).as_deref(),
                         std::iter::once(command.program.to_string_lossy().into_owned())
                             .chain(command.args),
                     ),

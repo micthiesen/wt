@@ -579,7 +579,7 @@ def main():
             f"a title-only edit rescanned Git worktrees: {rescans[:4]} ({selected_rereads} rereads of the selected row)"
         if args.sections:
             os.write(master, b"l")
-            wait_for(lambda data: b"Move bench-001 to section" in data)
+            wait_for(lambda data: b"Move WT-2 bench-001 to section" in data)
             os.write(master, b"nRelease\r")
             wait_for(lambda _: stored_slug("bench-001").get("section") == "Release")
             drain_for(0.2)
@@ -662,9 +662,12 @@ def main():
             # teardown to finish.
             removal_menu_started = time.monotonic()
             os.write(master, b"gjd")
+            # The fixture is numbered by slug: bench-001 is WT-2, bench-002 WT-3.
+            second_name = rb"wt-(?:2(bench-001)|3(bench-002))\(bench/(?:\1|\2)\)"
             second_menu = wait_for(lambda data: b"removeworktree?" in compact_terminal(data)
-                                   and re.search(rb"(bench-00[12])\(bench/\1\)", compact_terminal(data)), timeout=3)
-            second_retained = re.search(rb"(bench-00[12])\(bench/\1\)", compact_terminal(second_menu)).group(1).decode()
+                                   and re.search(second_name, compact_terminal(data)), timeout=3)
+            matched = re.search(second_name, compact_terminal(second_menu))
+            second_retained = (matched.group(1) or matched.group(2)).decode()
             removal_menu_ms = (time.monotonic() - removal_menu_started) * 1000
             (root / "second-removal-confirm.ansi").write_bytes(second_menu)
             assert not removal_release.exists()
@@ -719,7 +722,7 @@ def main():
             os.write(master, b"k")
             drain_for(0.1)
             delay_inventory.unlink()
-            wait_for(lambda _: screen.contains("Created created-feedback"), timeout=15)
+            wait_for(lambda _: screen.contains("Created WT-4 created-feedback"), timeout=15)
             assert (root / "worktrees/created-feedback").exists()
             if args.create_section:
                 assert stored_slug("created-feedback").get("section") == "Creation batch"
@@ -740,7 +743,8 @@ def main():
                 os.write(master, b"n")
                 wait_for(lambda _: screen.contains("New worktree name"))
                 os.write(master, b"bench-002 --no-install\r")
-                wait_for(lambda _: screen.contains("Created bench-002"), timeout=10)
+                # An existing name gets a fresh slug (bench-002-task-…), numbered next.
+                wait_for(lambda _: screen.contains("Created WT-5 bench-002-task-"), timeout=10)
                 assert stored_slug("bench-002").get("section") == "Other batch", "reopening an existing name moved it"
                 # `n` leaves the new row in the Inbox, marked for filing,
                 # although the cursor is in a section.

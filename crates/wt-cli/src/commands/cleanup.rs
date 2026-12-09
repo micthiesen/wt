@@ -82,14 +82,21 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
             owed_phrases(&owed::derive(&state, slug, *landing, clock.now_ms), clock)
         });
         let pr = pr_number(&plan.removed_snapshot.extra);
+        let label = wt_ops::commands::resolve::numbered_label(
+            wt_store::stored_worktree_number(&state, slug),
+            slug,
+        );
         match keeping(slug, kept, &plan.hazards, base, pr, &owed) {
-            Kept::Listed(line) => println!("{line}"),
+            Kept::Listed(line) => println!(
+                "{}",
+                line.replacen(&format!("Keeping {slug}:"), &format!("Keeping {label}:"), 1)
+            ),
             Kept::Unlisted => {}
             Kept::No => {
                 // The removal checks this again under its lock; read here so
                 // a busy agent's worktree is not offered.
                 if let Err(why) = wt_ops::host_cleanup::hold_idle_agents(ctx, slug).await {
-                    println!("Keeping {slug}: {why}");
+                    println!("Keeping {label}: {why}");
                     continue;
                 }
                 let merged = (kept.pr_state == Some("MERGED")).then_some(pr).flatten();
@@ -108,9 +115,13 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
     }
     println!("Cleanup candidates:");
     for (plan, safe) in &candidates {
+        let slug = plan.row.target.slug();
         println!(
             "  {}  {safe}  {}",
-            plan.row.target.slug(),
+            wt_ops::commands::resolve::numbered_label(
+                wt_store::stored_worktree_number(&state, slug),
+                slug
+            ),
             plan.row.target.branch
         );
     }
@@ -141,6 +152,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                         force: false,
                         delete_branch: true,
                         landed: plan.landed,
+                        ended: plan.ended,
                         expected_revision: Some(plan.revision),
                         removed_snapshot: Some(plan.removed_snapshot),
                         require_idle_agents: true,
@@ -164,6 +176,8 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         let service = lifecycle_ops::service(ctx)?;
         for plan in candidates {
             let dev_port = wt_ops::host_cleanup::stored_dev_port(ctx, plan.row.target.slug()).await;
+            let label =
+                wt_ops::commands::resolve::worktree_label(ctx, plan.row.target.slug()).await;
             let result = service
                 .remove_with_revision(
                     &plan.row.target,
@@ -180,7 +194,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
                 .await;
             match result {
                 Ok(result) => {
-                    println!("✓ removed {}", plan.row.target.slug());
+                    println!("✓ removed {label}");
                     if result.removed {
                         for warning in wt_ops::host_cleanup::after_remove(
                             ctx,

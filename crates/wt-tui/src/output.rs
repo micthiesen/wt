@@ -1,7 +1,13 @@
 //! Prepared output only. Cursor and viewport updates never ask a source to read.
+use std::sync::Arc;
+
 use crate::{
-    Interaction, Model, PickerAction, PickerOption, glyphs, model::PickerPrompt,
-    render::text::truncate_end, theme,
+    Interaction, Model, PickerAction, PickerOption,
+    feed_lines::{self, FeedEntry, FeedLayout},
+    glyphs,
+    model::PickerPrompt,
+    render::text::truncate_end,
+    theme,
 };
 use ratatui::{
     style::Style,
@@ -142,16 +148,30 @@ impl Model {
         let (title, mut lines, identity, count) = match &target {
             OutputTarget::Attention => {
                 let seen_ms = self.board.attention_seen_ms;
-                let events = &self.board.attention;
-                let columns = FeedColumns::new(
+                let board = Arc::clone(&self.board);
+                let events = &board.attention;
+                let rows = feed_lines::rows_by_label(&board);
+                let selected = self.selected_row().cloned();
+                let shown = feed_lines::fold_repeats(events, |event| {
+                    (event.source.as_str(), event.text.as_str())
+                });
+                let layout = FeedLayout::new(
                     width,
-                    events.iter().map(|event| event.source.as_str()),
-                    events.first().map(|event| self.display_time(event.at_ms)),
+                    shown.iter().map(|(index, _)| {
+                        let line = &events[*index];
+                        let source = line.source.as_str();
+                        (rows.get(source).copied(), line.number, source)
+                    }),
+                    events
+                        .first()
+                        .map(|event| self.display_time(event.at_ms))
+                        .as_deref(),
                 );
                 let mut lines = Vec::new();
                 let mut marked = false;
                 let mut fresh = 0;
-                for event in events {
+                for (index, repeats) in shown {
+                    let event = &events[index];
                     let seen = seen_ms > 0 && event.at_ms <= seen_ms;
                     if seen_ms > 0 && !marked && !seen {
                         lines.extend(self.seen_rule(seen_ms, width, !lines.is_empty()));
@@ -159,17 +179,19 @@ impl Model {
                     }
                     fresh += usize::from(!seen);
                     let start = lines.len();
-                    let text = if seen {
-                        theme::dim()
-                    } else {
-                        theme::fg(theme::FG)
-                    };
-                    lines.extend(columns.event(
-                        &self.display_time(event.at_ms),
-                        &event.source,
-                        &event.text,
-                        text,
-                        seen,
+                    lines.extend(layout.lines(
+                        &FeedEntry {
+                            time: self.display_time(event.at_ms),
+                            label: &event.source,
+                            number: event.number,
+                            row: rows.get(event.source.as_str()).copied(),
+                            event: &event.event,
+                            repeats,
+                            seen,
+                            selected: selected.as_ref().is_some_and(|row| {
+                                feed_lines::is_about(row, &event.source, &event.event)
+                            }),
+                        },
                         true,
                     ));
                     entries.push((start, lines.len()));
@@ -191,23 +213,43 @@ impl Model {
                 (title, lines, "attention".into(), 0)
             }
             OutputTarget::Activity => {
-                let events = &self.board.activity;
-                let columns = FeedColumns::new(
+                let board = Arc::clone(&self.board);
+                let events = &board.activity;
+                let rows = feed_lines::rows_by_label(&board);
+                let selected = self.selected_row().cloned();
+                let layout = FeedLayout::new(
                     width,
-                    events.iter().map(|event| event.source.as_str()),
-                    events.first().map(|event| self.display_time(event.at_ms)),
+                    events.iter().map(|event| {
+                        (
+                            rows.get(event.source.as_str()).copied(),
+                            event.number,
+                            event.source.as_str(),
+                        )
+                    }),
+                    events
+                        .first()
+                        .map(|event| self.display_time(event.at_ms))
+                        .as_deref(),
                 );
                 // One row per event: the firehose is for scanning, and the
                 // full text stays in the log file.
                 let mut lines = events
                     .iter()
-                    .flat_map(|event| {
-                        columns.event(
-                            &self.display_time(event.at_ms),
-                            &event.source,
-                            &event.text,
-                            level_style(&event.level),
-                            false,
+                    .flat_map(|line| {
+                        let event = line.feed_event();
+                        layout.lines(
+                            &FeedEntry {
+                                time: self.display_time(line.at_ms),
+                                label: &line.source,
+                                number: line.number,
+                                row: rows.get(line.source.as_str()).copied(),
+                                event: &event,
+                                repeats: 1,
+                                seen: false,
+                                selected: selected.as_ref().is_some_and(|row| {
+                                    feed_lines::is_about(row, &line.source, &event)
+                                }),
+                            },
                             false,
                         )
                     })
@@ -231,13 +273,13 @@ impl Model {
                             .get(key)
                             .map(Vec::as_slice)
                             .unwrap_or_default(),
-                        key.as_str(),
+                        key.clone(),
                         key.clone(),
                     ),
                     _ => (
                         row.map(|row| row.sessions.as_slice()).unwrap_or_default(),
                         row.map(|row| row.logs.as_slice()).unwrap_or_default(),
-                        row.map(|row| row.slug.as_str()).unwrap_or("no worktree"),
+                        row.map_or_else(|| "no worktree".to_owned(), |row| row.name()),
                         row.map(|row| row.key.clone()).unwrap_or_default(),
                     ),
                 };
@@ -353,10 +395,13 @@ impl Model {
                 .find(|(start, end)| *start < top && top < *end)
         {
             let mut head = lines[*start].clone();
+            // The selected worktree's rows end in fill; the text before it
+            // takes the ellipsis.
             if let Some(last) = head
                 .spans
-                .last_mut()
-                .filter(|span| span.content.width() > 0)
+                .iter_mut()
+                .rev()
+                .find(|span| !span.content.trim().is_empty())
             {
                 // Ellipsize within the row's own width: the rest of the
                 // entry's text is cut, not continued below.
@@ -423,110 +468,9 @@ fn utc_time_of_day(at_ms: u64) -> String {
     )
 }
 
-/// Feed rows: a dim time column, a right-aligned source column sized to
-/// the widest source (at most 16 cells, shrinking first on narrow panes),
-/// then the message. Wrapped messages continue under a two-cell hanging
-/// indent that spans the pane, so a long note is not squeezed into the
-/// message column.
-struct FeedColumns {
-    width: usize,
-    time: usize,
-    source: usize,
-}
-
-const SOURCE_MAX: usize = 16;
-const CONTINUATION: usize = 2;
-
-impl FeedColumns {
-    fn new<'a>(
-        width: usize,
-        sources: impl Iterator<Item = &'a str>,
-        sample_time: Option<String>,
-    ) -> Self {
-        let width = width.max(1);
-        let time = sample_time
-            .map_or(8, |time| time.width())
-            .min(width.saturating_sub(1));
-        let widest = sources.map(UnicodeWidthStr::width).max().unwrap_or(0);
-        // The message keeps at least 13 cells; a source column too narrow
-        // to read is dropped rather than shown as an ellipsis.
-        let room = width.saturating_sub(time + 1 + 13);
-        let source = if room < 4 {
-            0
-        } else {
-            widest.min(SOURCE_MAX).min(room)
-        };
-        Self {
-            width,
-            time,
-            source,
-        }
-    }
-
-    fn prefix(&self) -> usize {
-        self.time + 1 + if self.source > 0 { self.source + 1 } else { 0 }
-    }
-
-    fn event(
-        &self,
-        time: &str,
-        source: &str,
-        text: &str,
-        style: Style,
-        seen: bool,
-        wrap: bool,
-    ) -> Vec<Line<'static>> {
-        let first = self.width.saturating_sub(self.prefix()).max(1);
-        let mut head = vec![Span::styled(
-            format!("{} ", truncate_end(time, self.time)),
-            theme::dim(),
-        )];
-        if self.source > 0 {
-            let source_text = truncate_end(source, self.source);
-            let pad = self.source.saturating_sub(source_text.width());
-            // Bracketed sources are cross-cutting system events; slug
-            // sources keep the brighter accent.
-            let color = if seen || source.starts_with('[') {
-                theme::FG_DIM
-            } else {
-                theme::ACCENT_ALT
-            };
-            head.push(Span::styled(
-                format!("{}{source_text} ", " ".repeat(pad)),
-                theme::fg(color),
-            ));
-        }
-        if !wrap {
-            head.push(Span::styled(truncate_end(text, first), style));
-            return vec![Line::from(head)];
-        }
-        let rest = self.width.saturating_sub(CONTINUATION).max(1);
-        let mut parts = wrap_hanging(text, first, rest).into_iter();
-        head.push(Span::styled(parts.next().unwrap_or_default(), style));
-        let mut lines = vec![Line::from(head)];
-        lines.extend(parts.map(|part| {
-            Line::from(vec![
-                Span::raw(" ".repeat(CONTINUATION.min(self.width - 1))),
-                Span::styled(part, style),
-            ])
-        }));
-        lines
-    }
-}
-
-fn level_style(level: &str) -> Style {
-    match level.to_ascii_uppercase().as_str() {
-        "ERROR" | "ERR" | "FATAL" => theme::fg(theme::ERR),
-        "WARN" | "WARNING" => theme::fg(theme::WARN),
-        "OK" | "SUCCESS" => theme::fg(theme::OK),
-        "DEBUG" | "TRACE" | "DIM" => theme::dim(),
-        _ => theme::fg(theme::FG),
-    }
-}
-
 /// Word-wrap with a different width for the first line; words longer than
 /// a line are hard-split.
-fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
+pub(crate) fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut used = 0;
     let limit = |lines: &Vec<String>| if lines.len() == 1 { first } else { rest };
@@ -656,11 +600,18 @@ mod tests {
         let lines = model.output_view(5, 50).1;
         assert_eq!(lines.len(), 2, "the firehose truncates to one row each");
         assert!(text(&lines[0]).ends_with('…'));
-        assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_DIM));
-        assert_eq!(lines[0].spans[3].style.fg, Some(theme::ERR));
-        assert_eq!(text(&lines[1]), "00:00:02Z feature-one slow");
-        assert_eq!(lines[1].spans[2].style.fg, Some(theme::ACCENT_ALT));
-        assert_eq!(lines[1].spans[3].style.fg, Some(theme::WARN));
+        // The level picks the glyph and its colour; the text keeps it.
+        assert_eq!(
+            lines[0].spans[2].content,
+            format!("{}  ", glyphs::CHECK_FAIL)
+        );
+        assert_eq!(lines[0].spans[2].style.fg, Some(theme::ERR));
+        assert_eq!(
+            text(&lines[1]),
+            format!("00:00:02Z {}  feature-one  slow", glyphs::NOTICE_WARN)
+        );
+        assert_eq!(lines[1].spans[2].style.fg, Some(theme::WARN));
+        assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(theme::WARN));
     }
     use std::sync::Arc;
     #[test]
@@ -668,11 +619,7 @@ mod tests {
         let mut model = Model {
             board: Arc::new(crate::Board {
                 attention: (0..20)
-                    .map(|n| crate::AttentionLine {
-                        at_ms: n,
-                        source: "test".into(),
-                        text: n.to_string(),
-                    })
+                    .map(|n| crate::AttentionLine::from_text(n, "test", "INFO", n.to_string()))
                     .collect(),
                 ..Default::default()
             }),
@@ -683,11 +630,7 @@ mod tests {
         assert!(format!("{:?}", model.output_view(4, 40).1[0]).contains("13"));
         Arc::make_mut(&mut model.board)
             .attention
-            .push(crate::AttentionLine {
-                at_ms: 20,
-                source: "test".into(),
-                text: "20".into(),
-            });
+            .push(crate::AttentionLine::from_text(20, "test", "INFO", "20"));
         assert!(format!("{:?}", model.output_view(4, 40).1[0]).contains("13"));
         model.output.scroll(false);
         model.output_view(4, 40);
@@ -731,16 +674,8 @@ mod tests {
         let mut model = Model {
             board: Arc::new(crate::Board {
                 attention: vec![
-                    crate::AttentionLine {
-                        at_ms: 1_000,
-                        source: "old".into(),
-                        text: "handled".into(),
-                    },
-                    crate::AttentionLine {
-                        at_ms: 3_000,
-                        source: "new".into(),
-                        text: "unread".into(),
-                    },
+                    crate::AttentionLine::from_text(1_000, "old", "INFO", "handled"),
+                    crate::AttentionLine::from_text(3_000, "new", "INFO", "unread"),
                 ],
                 attention_seen_ms: 2_000,
                 local_times: [
@@ -756,19 +691,22 @@ mod tests {
         };
         let lines = model.output_view(5, 80).1;
         assert_eq!(lines.len(), 4);
-        assert_eq!(text(&lines[0]), "00:00:01 old handled");
+        let info = glyphs::NOTICE_INFO;
+        assert_eq!(text(&lines[0]), format!("00:00:01 {info}  old  handled"));
+        // A handled line is dim but for its glyph.
         assert!(
             lines[0]
                 .spans
                 .iter()
+                .enumerate()
                 .skip(1)
-                .all(|span| span.style.fg == Some(theme::FG_DIM))
+                .all(|(index, span)| index == 2 || span.style.fg == Some(theme::FG_DIM))
         );
+        assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
         assert!(text(&lines[1]).is_empty());
         assert!(text(&lines[2]).starts_with("── seen 00:00:02 ──"));
-        assert_eq!(text(&lines[3]), "00:00:03 new unread");
-        assert_eq!(lines[3].spans[2].style.fg, Some(theme::ACCENT_ALT));
-        assert_eq!(lines[3].spans[3].style.fg, Some(theme::FG));
+        assert_eq!(text(&lines[3]), format!("00:00:03 {info}  new  unread"));
+        assert_eq!(lines[3].spans.last().unwrap().style.fg, Some(theme::FG_MID));
         assert_eq!(model.output_view(5, 80).0, "attention · 1 new");
     }
 
@@ -776,27 +714,25 @@ mod tests {
     fn unset_attention_watermark_does_not_render_a_seen_marker() {
         let mut model = Model {
             board: Arc::new(crate::Board {
-                attention: vec![crate::AttentionLine {
-                    at_ms: 1_000,
-                    source: "test".into(),
-                    text: "new".into(),
-                }],
+                attention: vec![crate::AttentionLine::from_text(
+                    1_000, "test", "INFO", "new",
+                )],
                 ..Default::default()
             }),
             ..Default::default()
         };
         let lines = model.output_view(5, 80).1;
         assert_eq!(lines.len(), 1);
-        assert_eq!(text(&lines[0]), "00:00:01Z test new");
+        assert_eq!(
+            text(&lines[0]),
+            format!("00:00:01Z {}  test  new", glyphs::NOTICE_INFO)
+        );
     }
 
     #[test]
     fn following_attention_fills_to_the_bottom_and_heads_a_cut_entry() {
-        let line = |at_ms, text: &str| crate::AttentionLine {
-            at_ms,
-            source: "wt".into(),
-            text: text.into(),
-        };
+        // A failure wraps; it is the entry that can be cut at the top.
+        let line = |at_ms, text: &str| crate::AttentionLine::from_text(at_ms, "wt", "ERROR", text);
         let mut model = Model {
             board: Arc::new(crate::Board {
                 attention: vec![
@@ -851,11 +787,7 @@ mod tests {
 
     #[test]
     fn a_trailing_seen_rule_always_takes_the_bottom_row() {
-        let line = |at_ms, text: &str| crate::AttentionLine {
-            at_ms,
-            source: "wt".into(),
-            text: text.into(),
-        };
+        let line = |at_ms, text: &str| crate::AttentionLine::from_text(at_ms, "wt", "INFO", text);
         let first = "first entry wraps across several rows of a narrow pane";
         for second in ["second", "second entry also wraps onto a row"] {
             let mut model = Model {
@@ -906,11 +838,12 @@ mod tests {
     fn scroll_offsets_count_wrapped_visual_lines() {
         let mut model = Model {
             board: Arc::new(crate::Board {
-                attention: vec![crate::AttentionLine {
-                    at_ms: 1,
-                    source: "manager".into(),
-                    text: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty".into(),
-                }],
+                attention: vec![crate::AttentionLine::from_text(
+                    1,
+                    "manager",
+                    "ERROR",
+                    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty",
+                )],
                 ..Default::default()
             }),
             ..Default::default()

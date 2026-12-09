@@ -5,6 +5,7 @@ mod actions;
 mod badges;
 mod cleanup;
 mod editor;
+mod feed_lines;
 mod glyphs;
 mod help;
 mod history;

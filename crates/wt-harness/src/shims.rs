@@ -67,13 +67,16 @@ pub(crate) fn session_path(
 }
 
 /// `command` as a pane of `tmux` runs it, behind the shims and carrying
-/// `agent` as `WT_AGENT`. The directory is prepended inside the pane because
+/// `agent` as `WT_AGENT` and its worktree's number, when it has one, as
+/// `WT_ID` (an inherited one is dropped). The directory is prepended inside
+/// the pane because
 /// only there is `PATH` final: the session environment is applied after the
 /// user's shell startup files.
 pub(crate) fn session_command(
     cache_dir: &Path,
     tmux: &wt_tmux::TmuxClient,
     agent: &str,
+    id: Option<&str>,
     command: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
     let path = tmux
@@ -84,11 +87,12 @@ pub(crate) fn session_command(
     [
         "/bin/sh".to_owned(),
         "-c".to_owned(),
-        r#"PATH=$1${PATH:+:$PATH}; WT_AGENT=$2; export PATH WT_AGENT; shift 2; exec "$@""#
+        r#"PATH=$1${PATH:+:$PATH}; WT_AGENT=$2; export PATH WT_AGENT; if [ -n "$3" ]; then WT_ID=$3; export WT_ID; else unset WT_ID; fi; shift 3; exec "$@""#
             .to_owned(),
         "sh".to_owned(),
         shim_dir(cache_dir).to_string_lossy().into_owned(),
         agent.to_owned(),
+        id.unwrap_or_default().to_owned(),
     ]
     .into_iter()
     .chain(command)
@@ -501,7 +505,13 @@ mod tests {
         )
         .with_session_environment([("PATH".to_owned(), path.clone())]);
         let cache = tmp.path().join("cache");
-        let command = session_command(&cache, &tmux, "fixture-slug", ["agent".to_owned()]);
+        let command = session_command(
+            &cache,
+            &tmux,
+            "fixture-slug",
+            Some("WT-204"),
+            ["agent".to_owned()],
+        );
         let mut child = std::process::Command::new(&command[0])
             .args(&command[1..])
             .env("PATH", &path)
@@ -516,15 +526,25 @@ mod tests {
 
         let shown = std::process::Command::new(&command[0])
             .args(&command[1..command.len() - 1])
-            .args(["/bin/sh", "-c", "echo \"$PATH $WT_AGENT\""])
+            .args(["/bin/sh", "-c", "echo \"$PATH $WT_AGENT $WT_ID\""])
             .env("PATH", "")
             .env("WT_AGENT", "the-launching-session")
+            .env("WT_ID", "WT-1")
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&shown.stdout).trim_end(),
-            format!("{} fixture-slug", shim_dir(&cache).to_string_lossy())
+            format!("{} fixture-slug WT-204", shim_dir(&cache).to_string_lossy())
         );
+        // A slug with no number drops the launching session's.
+        let unnumbered = session_command(&cache, &tmux, "fixture-slug", None, ["agent".to_owned()]);
+        let shown = std::process::Command::new(&unnumbered[0])
+            .args(&unnumbered[1..unnumbered.len() - 1])
+            .args(["/bin/sh", "-c", "echo \"${WT_ID-unset}\""])
+            .env("WT_ID", "WT-1")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&shown.stdout).trim_end(), "unset");
     }
 
     #[test]

@@ -127,6 +127,16 @@ impl HarnessService {
         self.rebuild_claude_messenger()
     }
 
+    /// Export each launched session's worktree number as `WT_ID`, in every
+    /// harness.
+    pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
+        self.claude_sessions = self.claude_sessions.with_worktree_ids(ids.clone());
+        self.codex = self.codex.with_worktree_ids(ids.clone());
+        self.opencode = self.opencode.with_worktree_ids(ids.clone());
+        self.pi = self.pi.with_worktree_ids(ids);
+        self.rebuild_claude_messenger()
+    }
+
     /// The messenger cold-starts through its own manager copy, so it must
     /// see every launch setting applied to `claude_sessions`.
     /// Also append arguments to each `claude` created in one exact slot.

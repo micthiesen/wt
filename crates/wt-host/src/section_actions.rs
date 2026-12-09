@@ -242,8 +242,7 @@ fn layout_changed(board: &wt_tui::Board, changed: wt_store::LayoutChanged) -> an
             .rows
             .iter()
             .find(|row| row.key == key)
-            .map_or(key, |row| row.slug.as_str())
-            .to_owned()
+            .map_or_else(|| key.to_owned(), |row| row.name())
     };
     wt_app_core::host_errors::stale(match changed {
         wt_store::LayoutChanged::Filed(key) => format!("{} is filed elsewhere now", name(&key)),

@@ -131,6 +131,8 @@ pub struct ClaudeSessionManager {
     launch_auth: Option<ClaudeLaunchAuth>,
     launch_args: Vec<ClaudeLaunchArgs>,
     launch_env: Vec<(String, String)>,
+    /// Each launch's `WT_ID`.
+    ids: crate::WorktreeIds,
 }
 
 impl ClaudeSessionManager {
@@ -145,7 +147,14 @@ impl ClaudeSessionManager {
             launch_auth: None,
             launch_args: Vec::new(),
             launch_env: Vec::new(),
+            ids: crate::WorktreeIds::default(),
         }
+    }
+
+    /// Export each launched session's worktree number as `WT_ID`.
+    pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
+        self.ids = ids;
+        self
     }
 
     pub fn with_start_timeout(mut self, timeout: Duration) -> Self {
@@ -1308,6 +1317,7 @@ impl ClaudeSessionManager {
             "TMUX",
             "TMUX_PANE",
             "WT_AGENT",
+            "WT_ID",
             "BROWSER_CONTROL_SESSION",
             "NO_COLOR",
             "NO_COLOUR",
@@ -1337,6 +1347,9 @@ impl ClaudeSessionManager {
         command.push(format!("PATH={shim_path}"));
         command.push(format!("HOME={}", self.paths.home.to_string_lossy()));
         command.push(format!("WT_AGENT={}", target.slug));
+        if let Some(id) = self.ids.label(&target.slug) {
+            command.push(format!("WT_ID={id}"));
+        }
         command.extend(
             self.launch_env
                 .iter()

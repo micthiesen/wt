@@ -164,6 +164,7 @@ pub(crate) fn busy_board(rows: usize) -> Board {
         },
         activity: (0..500)
             .map(|index| ActivityLine {
+                number: None,
                 at_ms: 1_800_000_000_000 + index * 1000,
                 level: "info".into(),
                 channel: "activity".into(),
@@ -171,14 +172,47 @@ pub(crate) fn busy_board(rows: usize) -> Board {
                 text:
                     "checks passed; review requested from the configured bot and one human reviewer"
                         .into(),
+                event: None,
             })
             .collect(),
         attention: (0..200)
-            .map(|index| AttentionLine {
-                at_ms: 1_800_000_000_000 + index * 1000,
-                source: format!("eng-{}-session-refresh", index % 40),
-                text: "needs you: the staging check is due and the gate it waited for has cleared"
-                    .into(),
+            .map(|index| {
+                // Every structured kind, so a populated board carries each
+                // across the socket.
+                let event = match index % 4 {
+                    0 => wt_core::feed::FeedEvent::Status {
+                        state: wt_core::WorkState::Ready,
+                        risk: Some(wt_core::WorkRisk::Medium),
+                        blocked_on: Some("API deploy 4.2".into()),
+                        checks: vec![wt_core::feed::OwedCheckLine {
+                            stage: "staging".into(),
+                            headline: "the retry fires on a failed webhook".into(),
+                        }],
+                        note: Some(
+                            "the staging check is due and the gate it waited for has cleared"
+                                .into(),
+                        ),
+                    },
+                    1 => wt_core::feed::FeedEvent::Action {
+                        outcome: wt_core::feed::ActionOutcome::Conflict,
+                        label: wt_core::feed::CONFLICT_LABEL.into(),
+                        worktree: format!("eng-{}-session-refresh", index % 40),
+                        name: "Restack stack".into(),
+                        detail: Some("a conflict; handed to its agent".into()),
+                    },
+                    2 => wt_core::feed::FeedEvent::Moved {
+                        section: Some("Review".into()),
+                    },
+                    _ => wt_core::feed::FeedEvent::notice(
+                        "WARN",
+                        "Deploy probe for staging is failing: exit 1",
+                    ),
+                };
+                AttentionLine::of(
+                    1_800_000_000_000 + index * 1000,
+                    format!("eng-{}-session-refresh", index % 40),
+                    event,
+                )
             })
             .collect(),
         ..Default::default()

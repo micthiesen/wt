@@ -5,7 +5,9 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use wt_app_core::{context::AppContext, dev};
 use wt_dev::{DevServerStatus, DevStartOptions, DevWorktree, ReadyOutcome, WaitOutcome};
-use wt_ops::commands::resolve::resolve_worktree;
+use wt_ops::commands::resolve::{
+    WorktreeNumbers, numbered_label, resolve_worktree, worktree_label, worktree_numbers,
+};
 
 const SLOT_FULL: i32 = 75;
 
@@ -122,7 +124,10 @@ pub async fn run(context: &AppContext, args: &DevArgs) -> Result<i32> {
                 eprintln!("warning: {warning}");
             }
             stopped?;
-            println!("stopped dev server for {}", record.target.slug());
+            println!(
+                "stopped dev server for {}",
+                worktree_label(context, record.target.slug()).await
+            );
             Ok(0)
         }
         DevCommand::Status {
@@ -147,7 +152,10 @@ pub async fn run(context: &AppContext, args: &DevArgs) -> Result<i32> {
                 .await?
             {
                 Some(logs) => print!("{logs}"),
-                None => println!("no dev-server logs for {}", record.target.slug()),
+                None => println!(
+                    "no dev-server logs for {}",
+                    worktree_label(context, record.target.slug()).await
+                ),
             }
             Ok(0)
         }
@@ -236,7 +244,7 @@ async fn run_start(
         println!(
             "{} dev server for {}",
             if adopted { "joining" } else { "launching" },
-            worktree.slug
+            worktree_label(context, &worktree.slug).await
         );
         println!("port: {port}\nurl:  {url}");
         println!(
@@ -259,7 +267,7 @@ async fn run_start(
             }
             println!(
                 "dev server ready for {}\nport: {port}\nurl:  {url}",
-                worktree.slug
+                worktree_label(context, &worktree.slug).await
             );
             if let Some(health) = health {
                 println!("health: {}", health.message);
@@ -296,10 +304,9 @@ async fn run_status(
 ) -> Result<i32> {
     let service = dev::service(context)?;
     if all {
-        let records = context
-            .repository
-            .inventory(&context.cancellation)
-            .await?
+        let records = context.repository.inventory(&context.cancellation).await?;
+        let numbers = worktree_numbers(context, &records).await?;
+        let records = records
             .into_iter()
             .filter(|record| !record.is_main)
             .collect::<Vec<_>>();
@@ -316,7 +323,7 @@ async fn run_status(
             } else {
                 None
             };
-            rows.push(json!({"slug":record.target.slug(),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
+            rows.push(json!({"slug":record.target.slug(),"number":numbers.get(record.target.slug()),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
         }
         let value = json!({"worktrees":rows,"slots":snapshot.slots,"queue":snapshot.slots.waiters});
         if as_json {
@@ -332,10 +339,14 @@ async fn run_status(
                     limit
                 );
             }
-            print_queue(&snapshot.slots.waiters);
+            print_queue(&snapshot.slots.waiters, &numbers);
         }
     } else {
         let record = resolve_worktree(context, slug).await?;
+        let number = wt_ops::commands::resolve::stored_worktree_numbers(context)
+            .await
+            .get(record.target.slug())
+            .copied();
         let status = service
             .status(
                 record.target.slug(),
@@ -354,11 +365,15 @@ async fn run_status(
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &json!({"slug":record.target.slug(),"branch":record.target.branch,"status":status,"health":health})
+                    &json!({"slug":record.target.slug(),"number":number,"branch":record.target.branch,"status":status,"health":health})
                 )?
             );
         } else {
-            print_status(record.target.slug(), &status);
+            print_status(
+                &numbered_label(number, record.target.slug()),
+                record.target.slug(),
+                &status,
+            );
             if let Some(health) = health {
                 println!("health: {}", health.message);
             }
@@ -410,12 +425,13 @@ async fn run_queue(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_queue(&report.waiters);
+        let numbers = wt_ops::commands::resolve::stored_worktree_numbers(context).await;
+        print_queue(&report.waiters, &numbers);
     }
     Ok(0)
 }
 
-fn print_queue(waiters: &[wt_dev::DevWaiter]) {
+fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeNumbers) {
     if waiters.is_empty() {
         println!("dev-server queue: empty");
         return;
@@ -425,7 +441,7 @@ fn print_queue(waiters: &[wt_dev::DevWaiter]) {
         println!(
             "  #{} {}{}",
             rank + 1,
-            waiter.slug,
+            numbered_label(numbers.get(&waiter.slug).copied(), &waiter.slug),
             if waiter.priority > 0 { " (first)" } else { "" }
         );
     }
@@ -433,14 +449,20 @@ fn print_queue(waiters: &[wt_dev::DevWaiter]) {
 
 fn print_status_row(row: &serde_json::Value) {
     let slug = row.get("slug").and_then(|v| v.as_str()).unwrap_or("?");
+    let number = row
+        .get("number")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|number| u16::try_from(number).ok());
     if let Ok(status) =
         serde_json::from_value::<DevServerStatus>(row.get("status").cloned().unwrap_or_default())
     {
-        print_status(slug, &status);
+        print_status(&numbered_label(number, slug), slug, &status);
     }
 }
 
-fn print_status(slug: &str, status: &DevServerStatus) {
+/// One dev server's state, headed by the worktree's `label`; the commands
+/// it suggests take the `slug`.
+fn print_status(label: &str, slug: &str, status: &DevServerStatus) {
     let state = if status.running {
         "running"
     } else if status.starting {
@@ -451,7 +473,7 @@ fn print_status(slug: &str, status: &DevServerStatus) {
         "stopped"
     };
     println!(
-        "{slug}: {state}{}",
+        "{label}: {state}{}",
         status
             .port
             .map(|port| format!(" on :{port}"))

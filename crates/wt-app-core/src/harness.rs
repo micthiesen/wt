@@ -594,6 +594,39 @@ fn harness_session_environment(
 /// The `wt` special session's account selector. It names the configured
 /// `paths.wt_source` checkout, so a worktree that shares the slug never
 /// matches, and it applies to whichever path starts Claude there.
+/// Each launch reads its worktree's number from the state database as the
+/// launch happens: the number a creation issues lands after the harness
+/// was built, and launches are rare enough that one read each costs
+/// nothing.
+/// `WT-204 eng-12-fix` for a sender that is a numbered worktree; any other
+/// sender (`manager`, a person) as it is.
+async fn sender_name(context: &AppContext, sender: &str) -> String {
+    let slug = sender.to_owned();
+    let number = context
+        .database
+        .call(move |store| {
+            Ok(wt_store::stored_worktree_number(
+                &store.read_wt_state()?,
+                &slug,
+            ))
+        })
+        .await
+        .ok()
+        .flatten();
+    wt_core::worktree_display_name(number, sender)
+}
+
+fn worktree_ids(config: &wt_config::Config) -> wt_harness::WorktreeIds {
+    let path = config.paths.state_db.clone();
+    let identity =
+        wt_store::RepositoryIdentity::new(&config.repo_id, config.repo_path.to_string_lossy());
+    wt_harness::WorktreeIds::new(move |slug| {
+        let mut store = wt_store::Store::open_read_only(&path, identity.clone()).ok()?;
+        let number = wt_store::stored_worktree_number(&store.read_wt_state().ok()?, slug)?;
+        Some(wt_core::worktree_number_label(number))
+    })
+}
+
 pub fn claude_launch_auth(context: &AppContext) -> Option<wt_harness::ClaudeLaunchAuth> {
     let command = context
         .config
@@ -752,7 +785,8 @@ impl AppHarness {
                 .with_spawn_path(spawn_path.clone())
                 .with_launch_auth(launch_auth.clone())
                 .with_launch_args(launch_args.clone())
-                .with_launch_env(context.config.harness.claude_env.clone());
+                .with_launch_env(context.config.harness.claude_env.clone())
+                .with_worktree_ids(worktree_ids(&context.config));
         let claude_injector = ClaudeInjector::new(cache_root.clone());
         let service = HarnessService::new(
             claude_paths,
@@ -765,7 +799,8 @@ impl AppHarness {
         .with_spawn_path(spawn_path)
         .with_claude_launch_auth(launch_auth)
         .with_claude_launch_args(launch_args)
-        .with_claude_launch_env(context.config.harness.claude_env.clone());
+        .with_claude_launch_env(context.config.harness.claude_env.clone())
+        .with_worktree_ids(worktree_ids(&context.config));
         Self {
             service,
             tmux,
@@ -1156,6 +1191,11 @@ impl AppHarness {
         self.prepare_start(id, &route.target.slug, &route.target.cwd, context)
             .await
             .map_err(|error| error.context(NotSent))?;
+        // A worktree sender is named by its number too: `[WT-204 eng-12-fix]`.
+        let sender = match sender {
+            Some(sender) => Some(sender_name(context, sender).await),
+            None => None,
+        };
         // Read the slot's conversation generation as late as possible: a
         // fresh or back swap that committed since routing names the new one.
         let mut target = route.target.clone();
@@ -1172,7 +1212,7 @@ impl AppHarness {
                     slug: route.target.slug.clone(),
                     cwd: route.target.cwd.clone(),
                     managed_name: route.target.managed_name.clone(),
-                    sender: sender.map(str::to_owned),
+                    sender,
                     text: text.to_owned(),
                     steer,
                     full_permissions: target.sessions.full_permissions,

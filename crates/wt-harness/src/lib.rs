@@ -18,6 +18,7 @@ mod shims;
 pub mod slots;
 mod status;
 mod types;
+mod worktree_ids;
 
 pub use claude::{
     ActivityDelta, ActivityKind, ActivityLine, ActivityPatch, CLAUDE_OAUTH_TOKEN_ENV,
@@ -59,4 +60,5 @@ pub use types::{
     IdleCloseOutcome, LiveWitness, ReplaceOutcome, SessionSummary, SessionSummarySource,
     SpawnCommand,
 };
+pub use worktree_ids::WorktreeIds;
 pub use wt_core::HarnessId;

@@ -376,25 +376,23 @@ fn compose(
         for event in feed.events.iter().rev().take(100).rev() {
             let at_ms = u64::try_from(event.timestamp_ms).unwrap_or_default();
             let text = sanitize_terminal_text(&event.text);
-            let (level, attention) = match event.level {
-                crate::session_activity::ActivityKindDto::Warn => ("WARN", true),
-                crate::session_activity::ActivityKindDto::ToolError => ("ERROR", true),
-                _ => ("INFO", false),
+            let level = match event.level {
+                crate::session_activity::ActivityKindDto::Warn => "WARN",
+                crate::session_activity::ActivityKindDto::ToolError => "ERROR",
+                _ => "INFO",
             };
+            // A session's warnings and failed tool calls are its agent's to
+            // handle, so they stay on all activity; the session's state
+            // says when it needs a person.
             board.activity.push(wt_tui::ActivityLine {
+                number: None,
                 at_ms,
                 level: level.into(),
-                channel: if attention { "attention" } else { "activity" }.into(),
+                channel: "activity".into(),
                 source: "agent session".into(),
-                text: text.clone(),
+                text,
+                event: None,
             });
-            if attention {
-                board.attention.push(wt_tui::AttentionLine {
-                    at_ms,
-                    source: "agent session".into(),
-                    text,
-                });
-            }
         }
         if let Some(usage) = &feed.usage {
             board.usage.extend(rate_limit_items(usage));

@@ -115,15 +115,15 @@ fn the_list_is_ordered_due_then_gate_then_waiting_by_what_it_waits_for() {
     assert_eq!(
         brief(&items),
         [
-            "due step confirm prod logs (due since 10:00)",
-            "due step open the follow-up PR (due since 11:00)",
+            "due step confirm prod logs (due since 10:00 AM)",
+            "due step open the follow-up PR (due since 11:00 AM)",
             "waiting gate the prod secret is missing (clears when #3806 in production)",
             "waiting check check: open the page (in staging)",
             "waiting check check: watch the logs (in production)",
             "waiting step retire the flag (when in production)",
             "waiting step rotate the key (when check vault=X)",
-            "waiting step look at the queue (at 13:00)",
-            "waiting step rerun the renewal check (at 17:00)",
+            "waiting step look at the queue (at 01:00 PM)",
+            "waiting step rerun the renewal check (at 05:00 PM)",
         ]
     );
     assert_eq!(owed_phase(&items, false), None);
@@ -144,14 +144,14 @@ fn the_list_is_ordered_due_then_gate_then_waiting_by_what_it_waits_for() {
         brief(&items),
         [
             "due check check: open the page (due in staging)",
-            "due step confirm prod logs (due since 10:00)",
-            "due step open the follow-up PR (due since 11:00)",
+            "due step confirm prod logs (due since 10:00 AM)",
+            "due step open the follow-up PR (due since 11:00 AM)",
             "waiting check check: watch the logs (in production)",
             "waiting step retire the flag (when in production)",
             "waiting step rotate the key (when check vault=X)",
             "waiting step merge it (when #3806 in production)",
-            "waiting step look at the queue (at 13:00)",
-            "waiting step rerun the renewal check (at 17:00)",
+            "waiting step look at the queue (at 01:00 PM)",
+            "waiting step rerun the renewal check (at 05:00 PM)",
         ]
     );
     assert_eq!(owed_phase(&items, true), Some(OwedPhase::Due));
@@ -235,7 +235,7 @@ fn a_check_reads_by_where_it_stands() {
         brief(&items),
         [
             "waiting check check: watch the logs (in production)",
-            "waiting check check: open the page (in staging, not before 18:00 tomorrow)",
+            "waiting check check: open the page (in staging, not before 06:00 PM tomorrow)",
         ]
     );
     assert_eq!(owed_phase(&items, true), Some(OwedPhase::Waiting));
@@ -253,14 +253,14 @@ fn cleanup_is_held_by_checks_pending_wakes_and_due_steps_alike() {
     assert_eq!(
         owed_hazards(Some(&check), &waking, &due, UTC),
         [
-            "still owes: open the follow-up PR (due since 11:00); check: watch the logs (in production); rerun the renewal check (at 17:00)"
+            "still owes: open the follow-up PR (due since 11:00 AM); check: watch the logs (in production); rerun the renewal check (at 05:00 PM)"
         ]
     );
     let mut later = check.clone();
     later.defer_check(VerifyStage::Production, Some(NOON + 5 * HOUR_MS));
     assert_eq!(
         owed_hazards(Some(&later), &[], &[], UTC),
-        ["still owes: check: watch the logs (in production, not before 17:00)"]
+        ["still owes: check: watch the logs (in production, not before 05:00 PM)"]
     );
     // A watch that only tells the person, or whose owner is gone, is not owed.
     let mut tells = wake("tell22", &["merged"], "");
@@ -486,13 +486,13 @@ fn an_item_and_a_landed_row_are_filed_by_what_they_wait_for() {
         OwedBlock::row_waits_for(owed_phase(&items, true).unwrap(), &items, UTC)
     };
     assert_eq!(waits(&[]), "done");
-    assert_eq!(waits(&["time22"]), "17:00");
+    assert_eq!(waits(&["time22"]), "05:00 PM");
     assert_eq!(waits(&["pull22", "rels22"]), "staging");
     assert_eq!(waits(&["time22", "pull22"]), "production");
     assert_eq!(waits(&["mrge22"]), "other work");
     assert_eq!(
         OwedBlock::row_waits_for(OwedPhase::Waiting, &deferred, UTC),
-        "13:00"
+        "01:00 PM"
     );
     let mut due_check = ready();
     due_check.set_check(VerifyStage::Staging, "open the page");
@@ -510,7 +510,7 @@ fn an_item_and_a_landed_row_are_filed_by_what_they_wait_for() {
     assert_eq!(
         labels,
         [
-            "17:00",
+            "05:00 PM",
             "production +7d",
             "production",
             "#3889 production",
@@ -529,12 +529,18 @@ fn an_instant_and_a_countdown_read_in_the_fewest_words() {
     const DAY_MS: i64 = 24 * HOUR_MS;
     // NOON is a Tuesday.
     for (at_ms, expected) in [
-        (NOON + 5 * HOUR_MS, "17:00"),
-        (NOON - 2 * HOUR_MS, "10:00"),
-        (NOON + 2 * DAY_MS + 6 * HOUR_MS + 12 * 60_000, "Thu 18:12"),
-        (NOON - DAY_MS, "Mon 12:00"),
-        (NOON + 6 * DAY_MS, "Mon 12:00"),
-        (NOON + 8 * DAY_MS - 3 * HOUR_MS + 24 * 60_000, "Dec 2 09:24"),
+        (NOON + 5 * HOUR_MS, "05:00 PM"),
+        (NOON - 2 * HOUR_MS, "10:00 AM"),
+        (
+            NOON + 2 * DAY_MS + 6 * HOUR_MS + 12 * 60_000,
+            "Thu 06:12 PM",
+        ),
+        (NOON - DAY_MS, "Mon 12:00 PM"),
+        (NOON + 6 * DAY_MS, "Mon 12:00 PM"),
+        (
+            NOON + 8 * DAY_MS - 3 * HOUR_MS + 24 * 60_000,
+            "Dec 2 09:24 AM",
+        ),
     ] {
         assert_eq!(terse_instant(at_ms, UTC), expected);
     }
@@ -543,7 +549,7 @@ fn an_instant_and_a_countdown_read_in_the_fewest_words() {
         now_ms: NOON,
         utc_offset_minutes: 9 * 60,
     };
-    assert_eq!(terse_instant(NOON + 4 * HOUR_MS, tokyo), "Wed 01:00");
+    assert_eq!(terse_instant(NOON + 4 * HOUR_MS, tokyo), "Wed 01:00 AM");
     for (ms, expected) in [
         (6 * DAY_MS + 23 * HOUR_MS, "6d"),
         (DAY_MS + 21 * HOUR_MS + 5 * 60_000, "1d 21h"),

@@ -99,6 +99,9 @@ async fn list(ctx: &AppContext, state: &Value, json_output: bool) -> Result<i32>
     if sections.is_empty() {
         println!("No sections. Create one: wt section mv <slug> <section>");
     }
+    let label = |slug: &str| {
+        wt_core::worktree_display_name(wt_store::stored_worktree_number(state, slug), slug)
+    };
     for name in sections {
         let rows = slugs_in(state, Some(&name), &live);
         println!(
@@ -111,13 +114,13 @@ async fn list(ctx: &AppContext, state: &Value, json_output: bool) -> Result<i32>
             }
         );
         for slug in rows {
-            println!("  {slug}");
+            println!("  {}", label(&slug));
         }
     }
     if !inbox.is_empty() {
         println!("(inbox) · {}", inbox.len());
         for slug in inbox {
-            println!("  {slug}");
+            println!("  {}", label(&slug));
         }
     }
     Ok(0)
@@ -181,6 +184,7 @@ async fn move_members(
         Some(resolve_section(state, section_arg).unwrap_or_else(|| section_arg.trim().to_owned()))
     };
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
+    let numbers = crate::commands::resolve::worktree_numbers(ctx, &records).await?;
     let worktrees = records.iter().filter(|w| !w.is_main).collect::<Vec<_>>();
     // The stacks as the board draws them, so a move here and one in the TUI
     // take the same rows along: a row being removed is in no stack, and a
@@ -211,7 +215,7 @@ async fn move_members(
     let mut named = Vec::new();
     let mut unresolved = Vec::new();
     for arg in &positionals[..positionals.len() - 1] {
-        match resolve_from_inventory(&records, arg, true) {
+        match resolve_from_inventory(&records, &numbers, arg, true) {
             Ok(w) => named.push(w.target.slug().to_owned()),
             Err(error) => unresolved.push(format!("{arg} ({error})")),
         }
@@ -250,16 +254,20 @@ async fn move_members(
             )?)
         })
         .await?;
+    let label = |slug: &String| {
+        wt_core::worktree_display_name(wt_store::stored_worktree_number(state, slug), slug)
+    };
+    let labels = |slugs: &[String]| slugs.iter().map(label).collect::<Vec<_>>().join(", ");
     if changed.is_empty() {
         println!(
             "{} already in {}",
-            named.join(", "),
+            labels(&named),
             section.as_deref().unwrap_or("the inbox")
         );
     } else {
         println!(
             "✓ {} → {}{}",
-            named.join(", "),
+            labels(&named),
             section.as_deref().unwrap_or("the inbox"),
             if section
                 .as_deref()
@@ -279,7 +287,7 @@ async fn move_members(
             println!(
                 "  moved {} (stack), also {}",
                 changed.len(),
-                pulled.join(", ")
+                labels(&pulled)
             );
         }
     }

@@ -156,6 +156,11 @@ pub(super) fn rows(
         .max()
         .unwrap_or(0);
     let titles = title_width(review);
+    let numbers = review
+        .remove
+        .iter()
+        .chain(review.kept.iter().flat_map(|(_, rows)| rows))
+        .any(|row| row.number.is_some());
     // Reasons are what the review is for: past half the room a title
     // gives way before a reason does.
     let column = if titles + GAP + widest_reason <= room {
@@ -216,7 +221,7 @@ pub(super) fn rows(
                 truncate_end(&group.heading(*count), width.max(1)),
                 theme::bold(heading_color(*group)),
             )],
-            ReviewEntry::Row(row) => row_lines(row, column, room, review.expanded),
+            ReviewEntry::Row(row) => row_lines(row, numbers, column, room, review.expanded),
             ReviewEntry::More(count) => vec![Line::styled(
                 format!("{}+{count} more · V shows all", " ".repeat(LEAD)),
                 theme::dim(),
@@ -241,7 +246,15 @@ fn heading_color(group: KeptGroup) -> Color {
     }
 }
 
-fn row_lines(row: &ReviewRow, column: usize, room: usize, expanded: bool) -> Vec<Line<'static>> {
+fn row_lines(
+    row: &ReviewRow,
+    numbers: bool,
+    column: usize,
+    room: usize,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    // The number column, as the list draws it, comes out of the title's room.
+    let room = room.saturating_sub(if numbers { 4 } else { 0 });
     let remove = row.mark == CleanupMark::Remove;
     let (glyph, title_style, reason_style) = if remove {
         (
@@ -260,10 +273,18 @@ fn row_lines(row: &ReviewRow, column: usize, room: usize, expanded: bool) -> Vec
     let title = truncate_end(&label, column.min(room).max(1));
     let pad = column.saturating_sub(title.width());
     let reason_room = room.saturating_sub(column + GAP);
-    let mut spans = vec![
-        Span::styled(format!("{glyph}  "), theme::fg(row.mark.color())),
-        Span::styled(title, title_style),
-    ];
+    let mut spans = vec![Span::styled(
+        format!("{glyph}  "),
+        theme::fg(row.mark.color()),
+    )];
+    if numbers {
+        spans.push(Span::styled(
+            row.number
+                .map_or_else(|| " ".repeat(4), |number| format!("{number:>3} ")),
+            theme::fg(theme::FG_DIM),
+        ));
+    }
+    spans.push(Span::styled(title, title_style));
     if reason_room > 0 && !row.phrases.is_empty() {
         spans.push(Span::raw(" ".repeat(pad + GAP)));
         spans.push(Span::styled(

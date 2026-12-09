@@ -141,6 +141,8 @@ pub struct OpenCodeHarness {
     paths: OpenCodePaths,
     runner: ProcessRunner,
     tmux: TmuxClient,
+    /// Each launch's `WT_ID`.
+    ids: crate::WorktreeIds,
 }
 
 impl OpenCodeHarness {
@@ -150,8 +152,16 @@ impl OpenCodeHarness {
             paths,
             runner,
             tmux,
+            ids: crate::WorktreeIds::default(),
         }
     }
+
+    /// Export each launched session's worktree number as `WT_ID`.
+    pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
+        self.ids = ids;
+        self
+    }
+
     pub fn paths(&self) -> &OpenCodePaths {
         &self.paths
     }
@@ -326,8 +336,13 @@ impl OpenCodeHarness {
         // This reaches the terminal client only. OpenCode runs the model's
         // shells in its per-home service, which keeps the environment it was
         // started with, so `gh` there is not behind the shim.
-        let launch =
-            crate::shims::session_command(&self.paths.cache_dir, &self.tmux, &request.slug, launch);
+        let launch = crate::shims::session_command(
+            &self.paths.cache_dir,
+            &self.tmux,
+            &request.slug,
+            self.ids.label(&request.slug).as_deref(),
+            launch,
+        );
 
         let result = self
             .tmux

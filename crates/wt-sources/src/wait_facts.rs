@@ -178,9 +178,8 @@ fn budget_problem(next_ms: u64, utc_offset_minutes: i32) -> String {
     let minutes = (i64::try_from(next_ms / 60_000).unwrap_or(0) + i64::from(utc_offset_minutes))
         .rem_euclid(24 * 60);
     format!(
-        "GitHub budget low, next read at {:02}:{:02}",
-        minutes / 60,
-        minutes % 60
+        "GitHub budget low, next read at {}",
+        wt_core::clock_time(minutes / 60, minutes % 60)
     )
 }
 
@@ -1330,11 +1329,11 @@ mod tests {
         let at = (13 * 60 + 5) * 60_000;
         assert_eq!(
             budget_problem(at, 60),
-            "GitHub budget low, next read at 14:05"
+            "GitHub budget low, next read at 02:05 PM"
         );
         assert_eq!(
             budget_problem(at, -14 * 60),
-            "GitHub budget low, next read at 23:05"
+            "GitHub budget low, next read at 11:05 PM"
         );
     }
 

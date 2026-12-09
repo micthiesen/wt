@@ -2,6 +2,7 @@
 
 pub mod cleanup_review;
 mod domain;
+pub mod feed;
 mod fork_base;
 mod harness;
 mod merge_arm;
@@ -12,10 +13,11 @@ pub mod session_state;
 mod stack_layout;
 mod stamp;
 mod time;
-pub use time::parse_iso_millis;
+pub use time::{clock_time, clock_time_seconds, parse_iso_millis};
 pub mod watch;
 mod work_status;
 mod worktree_event;
+mod worktree_number;
 mod worktree_ref;
 mod worktree_target;
 
@@ -35,5 +37,6 @@ pub use stack_layout::*;
 pub use stamp::*;
 pub use work_status::*;
 pub use worktree_event::*;
+pub use worktree_number::*;
 pub use worktree_ref::*;
 pub use worktree_target::*;

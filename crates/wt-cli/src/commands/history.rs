@@ -13,7 +13,8 @@ use wt_ops::commands::resolve::resolve_worktree;
 #[derive(Debug, Clone, Args, Default)]
 pub struct HistoryArgs {
     /// Worktree slug or branch; defaults to the worktree of the current
-    /// directory, then WT_AGENT. A removed worktree is named by its slug.
+    /// directory, then WT_AGENT. A removed worktree is named by its slug or
+    /// the number it held last.
     #[arg(value_name = "SLUG")]
     pub slug: Option<String>,
     /// Print the events as a JSON array of {at_ms, event}, oldest first.
@@ -47,7 +48,10 @@ pub async fn run(ctx: &AppContext, args: &HistoryArgs) -> Result<i32> {
     }
     let lines = text(&events);
     if lines.is_empty() {
-        println!("no history recorded for {slug}");
+        println!(
+            "no history recorded for {}",
+            wt_ops::commands::resolve::last_worktree_label(ctx, &slug).await
+        );
     }
     for line in lines {
         println!("{line}");
@@ -61,7 +65,9 @@ async fn target(ctx: &AppContext, requested: Option<&str>) -> Result<String> {
     if let Some(requested) = requested {
         return Ok(match resolve_worktree(ctx, Some(requested)).await {
             Ok(record) => record.target.slug().to_owned(),
-            Err(_) => requested.to_owned(),
+            Err(_) => wt_ops::commands::resolve::slug_of_last_number(ctx, requested)
+                .await
+                .unwrap_or_else(|| requested.to_owned()),
         });
     }
     match resolve_worktree(ctx, None).await {
@@ -104,7 +110,10 @@ fn text(events: &[WorktreeEvent]) -> Vec<String> {
 fn stamp(at_ms: u64) -> String {
     match wt_app_core::display_time::local_time_components(at_ms) {
         Some((year, month, day, hour, minute, _)) => {
-            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+            format!(
+                "{year:04}-{month:02}-{day:02} {}",
+                wt_core::clock_time(hour, minute)
+            )
         }
         None => format!("{at_ms}ms"),
     }
@@ -357,8 +366,8 @@ mod tests {
             lines[0]
         );
         assert!(lines[1].ends_with("  created from main"), "{}", lines[1]);
-        // "YYYY-MM-DD HH:MM", then two spaces.
-        assert_eq!(lines[1].find("  "), Some(16), "{}", lines[1]);
+        // "YYYY-MM-DD HH:MM AM", then two spaces.
+        assert_eq!(lines[1].find("  "), Some(19), "{}", lines[1]);
         assert!(!lines.iter().any(|line| line.contains('\u{2014}')));
     }
 
@@ -527,6 +536,19 @@ mod tests {
         assert_eq!(target(ctx, Some("one")).await.unwrap(), "one");
         // No live worktree has this name: it is a removed slug.
         assert_eq!(target(ctx, Some("gone")).await.unwrap(), "gone");
+        // A removed worktree is also named by the number it held last.
+        let number = ctx
+            .database
+            .call(|store| {
+                let number = store.ensure_worktree_number("gone", 1)?;
+                store.retire_worktree_number("gone", 2)?;
+                Ok(number)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let label = wt_core::worktree_number_label(number);
+        assert_eq!(target(ctx, Some(&label)).await.unwrap(), "gone");
         let events = ctx
             .database
             .call(|store| Ok(store.read_worktree_events("one", 100)?))

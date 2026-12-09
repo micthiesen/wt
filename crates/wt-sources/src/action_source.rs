@@ -13,6 +13,7 @@ use notify::{RecursiveMode, Watcher};
 use wt_actions::{ActionRun, ActionRunStatus, ActionService};
 use wt_config::EffectTag;
 use wt_core::Domain;
+use wt_core::feed::{ActionOutcome, FeedEvent};
 use wt_platform::process::ProcessStream;
 use wt_runtime::{
     Confirmed, LeafHandle, Mutation, Pending, Persistence, RefreshPolicy, SourceHandle,
@@ -68,7 +69,7 @@ const CONFIRM_POLL: Duration = Duration::from_secs(5);
 /// How a restack that stopped on a conflict reads. Its worker has already
 /// handed the conflict to the failing worktree's session, so the run ended
 /// the way a conflict is meant to, not in a failure of the action.
-const CONFLICT_LABEL: &str = "stopped on a conflict";
+use wt_core::feed::CONFLICT_LABEL;
 
 fn restack_conflict(meta: &wt_actions::ActionMeta) -> bool {
     meta.action_id == wt_ops::restack_action::ACTION_ID
@@ -964,6 +965,9 @@ fn project(
                     if data == last_runs && error == last_error { continue; }
                     last_runs = data; last_error = error;
                     if let Some(history) = snapshot.data() {
+                        if let Some(state) = metadata.borrow().data() {
+                            tracker.numbers = wt_store::last_worktree_numbers(state.as_ref());
+                        }
                         for run in tracker.observe(&history.runs, tokio::time::Instant::now()) {
                             targets.completed(run);
                             tracing::info!(slug = run.meta.slug, action = run.meta.action_name, status = ?run.meta.status, "action completed");
@@ -1099,6 +1103,9 @@ struct Tracker {
     running: BTreeMap<String, IssueExpectation>,
     settled: BTreeSet<String>,
     attention: VecDeque<wt_tui::AttentionLine>,
+    /// Each worktree's number (or the one it held last), from the last
+    /// state read, so a run's line names its worktree after it is gone.
+    numbers: BTreeMap<String, u16>,
     /// Ids of actions with `retry_on_failure`. An automation's failed run
     /// of one is reported by the automation engine, once, when it gives up.
     retrying: BTreeSet<String>,
@@ -1117,6 +1124,7 @@ impl Tracker {
             running: BTreeMap::new(),
             settled: BTreeSet::new(),
             attention: VecDeque::new(),
+            numbers: BTreeMap::new(),
             retrying: BTreeSet::new(),
         }
     }
@@ -1148,33 +1156,37 @@ impl Tracker {
                     ActionRunStatus::Running | ActionRunStatus::Ambiguous => "uncertain".to_owned(),
                     _ => ended_label(meta),
                 };
+                let outcome = match meta.status {
+                    ActionRunStatus::Succeeded => ActionOutcome::Succeeded,
+                    ActionRunStatus::Skipped => ActionOutcome::Skipped,
+                    ActionRunStatus::Failed if restack_conflict(meta) => ActionOutcome::Conflict,
+                    ActionRunStatus::Failed => ActionOutcome::Failed,
+                    ActionRunStatus::Killed
+                    | ActionRunStatus::Running
+                    | ActionRunStatus::Ambiguous => ActionOutcome::Uncertain,
+                };
                 let detail = meta
                     .extra
                     .get("error")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let line = format!(
-                    "Action {label}: {} / {}{}",
-                    meta.slug,
-                    meta.action_name,
-                    if detail.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {detail}")
-                    }
-                );
-                let text = wt_core::sanitize_terminal_text(&line);
-                let at_ms = epoch_ms();
-                let source = wt_core::sanitize_terminal_text(&meta.slug);
+                    .filter(|detail| !detail.is_empty())
+                    .map(str::to_owned);
+                let event = FeedEvent::Action {
+                    outcome,
+                    label,
+                    worktree: meta.slug.clone(),
+                    name: meta.action_name.clone(),
+                    detail,
+                };
                 if retried {
-                    tracing::info!(slug = %source, %text, "failed automation run left to its retry");
-                } else {
-                    tracing::info!(target: "wt_attention", event_at_ms = at_ms, event_channel = "attention", event_source = %source, event_text = %text, "attention event");
-                    self.attention.push_back(wt_tui::AttentionLine {
-                        at_ms,
-                        source,
-                        text,
-                    });
+                    let text = wt_core::sanitize_terminal_text(&event.text());
+                    tracing::info!(slug = %meta.slug, %text, "failed automation run left to its retry");
+                } else if let Some(line) = wt_app_core::feeds::record(
+                    &meta.slug,
+                    self.numbers.get(&meta.slug).copied(),
+                    event,
+                ) {
+                    self.attention.push_back(line);
                 }
                 while self.attention.len() > 10 {
                     self.attention.pop_front();
@@ -1426,28 +1438,20 @@ fn compose(
             }
         }
     }
-    data.attention.retain(|line| {
-        !line.text.starts_with("Action succeeded:")
-            && !line.text.starts_with("Action failed:")
-            && !line.text.starts_with(&format!("Action {CONFLICT_LABEL}:"))
-            // How a restack worker reports its stops ("stopped on
-            // uncommitted changes", "kept").
-            && !line.text.starts_with("Action stopped")
-            && !line.text.starts_with("Action kept")
-            && !line.text.starts_with("Action refused")
-            && !line.text.starts_with("Action killed:")
-            && !line.text.starts_with("Action uncertain:")
-    });
+    data.attention
+        .retain(|line| !matches!(line.event, FeedEvent::Action { .. }));
     for event in &tracker.attention {
         if !data.activity.iter().any(|line| {
             line.at_ms == event.at_ms && line.source == event.source && line.text == event.text
         }) {
             data.activity.push(wt_tui::ActivityLine {
+                number: None,
                 at_ms: event.at_ms,
                 level: "INFO".into(),
                 channel: "attention".into(),
                 source: event.source.clone(),
                 text: event.text.clone(),
+                event: Some(event.event.clone()),
             });
         }
     }

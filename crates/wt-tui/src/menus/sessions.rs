@@ -65,7 +65,14 @@ pub(super) fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTar
     palette(
         board,
         &surface,
-        format!("Sessions · {}", wt_core::worktree_ledger_label(key)),
+        format!(
+            "Sessions · {}",
+            board
+                .rows
+                .iter()
+                .find(|row| row.key == key)
+                .map_or_else(|| wt_core::worktree_ledger_label(key), |row| row.name())
+        ),
         super::palette::session_row_actions(board, key),
     )
 }

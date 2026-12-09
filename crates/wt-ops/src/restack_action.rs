@@ -468,7 +468,7 @@ fn now_ms() -> i64 {
 }
 
 /// How a conflict stop reads on its row.
-const CONFLICT_LABEL: &str = "stopped on a conflict";
+use wt_core::feed::CONFLICT_LABEL;
 
 /// The restack itself. An idle restack (`S`) first
 /// waits for one of a few slots, so a whole board queued at once restacks a

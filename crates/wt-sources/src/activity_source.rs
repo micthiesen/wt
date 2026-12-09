@@ -218,11 +218,13 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
             wt_ops::commands::manager::ReportLevel::Err => "ERROR",
         };
         activity.push(ActivityLine {
+            number: None,
             at_ms,
             level: level.into(),
             channel: "attention".into(),
             source: "manager".into(),
             text: wt_core::sanitize_terminal_text(&report.text),
+            event: None,
         });
     }
     activity.sort_by_key(|event| event.at_ms);
@@ -373,12 +375,25 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
             )
         }
     };
+    // A structured producer logs its event beside the text; the text is
+    // derived from it, so the two never disagree.
+    let event = fields
+        .get("event_data")
+        .and_then(Value::as_str)
+        .and_then(|data| serde_json::from_str::<wt_core::feed::FeedEvent>(data).ok())
+        .map(wt_core::feed::FeedEvent::sanitized);
+    let number = fields
+        .get("event_number")
+        .and_then(Value::as_u64)
+        .and_then(|number| u16::try_from(number).ok());
     Some(ActivityLine {
         at_ms,
         level,
         channel,
+        number,
         source: wt_core::sanitize_terminal_text(&source),
         text: wt_core::sanitize_terminal_text(&text),
+        event,
     })
 }
 
@@ -418,11 +433,18 @@ fn attention_from_activity(activity: &[ActivityLine]) -> Vec<AttentionLine> {
                 !(line.source == event.source && line.text.starts_with(&event.text))
             });
         } else if event.channel == "attention" || event.level == "ERROR" {
-            attention.push(AttentionLine {
-                at_ms: event.at_ms,
-                source: event.source.clone(),
-                text: event.text.clone(),
-            });
+            // Lines logged before the pane's policy, or by an older build,
+            // keep to it too; all activity still shows them.
+            let feed = event.feed_event();
+            if feed.wants_attention() {
+                attention.push(AttentionLine {
+                    at_ms: event.at_ms,
+                    source: event.source.clone(),
+                    number: event.number,
+                    text: event.text.clone(),
+                    event: feed,
+                });
+            }
         }
     }
     collapse_repeats(&mut attention);
@@ -552,11 +574,13 @@ mod tests {
     #[test]
     fn a_resolved_failure_leaves_the_attention_feed() {
         let line = |at_ms, channel: &str, source: &str, text: &str| ActivityLine {
+            number: None,
             at_ms,
             level: "WARN".into(),
             channel: channel.into(),
             source: source.into(),
             text: text.into(),
+            event: None,
         };
         let attention = attention_from_activity(&[
             line(
@@ -584,34 +608,77 @@ mod tests {
     }
 
     #[test]
-    fn identical_consecutive_attention_lines_collapse() {
+    fn one_event_reported_twice_is_one_line_and_a_later_repeat_stays() {
         let line = |at_ms, text: &str| ActivityLine {
+            number: None,
             at_ms,
             level: "ERROR".into(),
             channel: "activity".into(),
             source: "wt".into(),
             text: text.into(),
+            event: None,
         };
         let attention = attention_from_activity(&[
             line(1_000, "action failed: offline"),
+            line(3_000, "action failed: offline"),
             line(60_000, "action failed: offline"),
             line(61_000, "feature: ready"),
-            line(90_000, "action failed: offline"),
         ]);
+        // The pane folds the later repeat into one row with a count.
         assert_eq!(
             attention.iter().map(|line| line.at_ms).collect::<Vec<_>>(),
-            [60_000, 61_000, 90_000],
-            "a recurring failure keeps its latest time"
+            [3_000, 60_000, 61_000],
         );
         let mut board = wt_tui::Board::default();
         append_attention_at(&mut board, epoch_ms(), "wt", "same");
-        board.attention.push(AttentionLine {
-            at_ms: board.attention[0].at_ms + 60_000,
-            source: "wt".into(),
-            text: "same".into(),
-        });
+        board.attention.push(AttentionLine::from_text(
+            board.attention[0].at_ms + 1_000,
+            "wt",
+            "ERROR",
+            "same",
+        ));
         bound_feeds(&mut board);
         assert_eq!(board.attention.len(), 1);
+    }
+
+    #[test]
+    fn a_line_logged_with_its_event_reads_back_as_that_event_and_progress_stays_off_attention() {
+        let event = wt_core::feed::FeedEvent::Status {
+            state: wt_core::WorkState::Ready,
+            risk: Some(wt_core::WorkRisk::Low),
+            blocked_on: None,
+            checks: vec![],
+            note: Some("a note - with a dash [and brackets]".into()),
+        };
+        let record = |channel: &str, text: &str, data: Option<String>| {
+            let mut fields = serde_json::json!({
+                "event_at_ms": 10,
+                "event_channel": channel,
+                "event_source": "one",
+                "event_text": text,
+            });
+            if let Some(data) = data {
+                fields["event_data"] = data.into();
+                fields["event_number"] = 204.into();
+            }
+            serde_json::json!({"timestamp":"2026-10-09T12:00:00Z","level":"INFO","fields":fields,"target":"wt_attention"}).to_string()
+        };
+        let parsed = parse_app_log_line(&record(
+            "attention",
+            &event.text(),
+            Some(serde_json::to_string(&event).unwrap()),
+        ))
+        .unwrap();
+        assert_eq!(parsed.event.as_ref(), Some(&event));
+        // The worktree's number rides with the line, so it outlives the row.
+        assert_eq!(parsed.number, Some(204));
+        // An older build logged progress on the attention channel; the feed
+        // keeps to today's policy, and all activity still shows it.
+        let working = parse_app_log_line(&record("attention", "→ working", None)).unwrap();
+        let attention = attention_from_activity(&[parsed, working]);
+        assert_eq!(attention.len(), 1);
+        assert_eq!(attention[0].event, event);
+        assert_eq!(attention[0].number, Some(204));
     }
 
     #[test]
@@ -631,11 +698,13 @@ mod tests {
     fn bounded_feed_keeps_independent_attention_tail() {
         let activity = (0..MAX_ACTIVITY + 10)
             .map(|at_ms| ActivityLine {
+                number: None,
                 at_ms: at_ms as u64,
                 level: if at_ms % 2 == 0 { "ERROR" } else { "INFO" }.into(),
                 channel: "activity".into(),
                 source: "test".into(),
                 text: at_ms.to_string(),
+                event: None,
             })
             .collect::<Vec<_>>();
         assert_eq!(activity.len(), MAX_ACTIVITY + 10);
@@ -645,11 +714,13 @@ mod tests {
     #[test]
     fn duplicate_attention_from_multiple_processes_collapses_only_nearby_lines() {
         let line = |at_ms| ActivityLine {
+            number: None,
             at_ms,
             level: "INFO".into(),
             channel: "attention".into(),
             source: "wt".into(),
             text: "feature: ready".into(),
+            event: None,
         };
         let mut events = vec![line(1_000), line(4_000), line(8_000)];
         dedupe_repeats(&mut events);

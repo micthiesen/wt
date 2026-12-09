@@ -1116,6 +1116,7 @@ impl LifecycleService {
             let slug = slug.to_owned();
             move |store| {
                 store.record_slug_created_since(&slug, &created_at, began)?;
+                store.ensure_worktree_number(&slug, now_ms())?;
                 if store.restore_owed(&slug, &owed_steps)? {
                     // They are the worktree's own now: the removal record
                     // kept for them is spent.
@@ -1871,9 +1872,9 @@ impl LifecycleService {
         };
         if let Err(error) = self
             .mutate_store(&durable_write, move |store| {
-                store
-                    .record_removed_worktrees(&[removed], now_ms())
-                    .map(|_| ())
+                let slug = removed.slug.clone();
+                store.record_removed_worktrees(&[removed], now_ms())?;
+                store.retire_worktree_number(&slug, now_ms()).map(|_| ())
             })
             .await
         {
@@ -2329,6 +2330,9 @@ impl LifecycleService {
                 };
                 store.clear_slug_state(&slug)?;
                 store.clear_removed_worktree(&slug)?;
+                // A worktree that had this slug is gone: the new one gets a
+                // number of its own, and the old one is held.
+                store.retire_worktree_number(&slug, now_ms())?;
                 Ok(prior)
             }
         })
@@ -5726,6 +5730,24 @@ mod tests {
             .unwrap();
         assert_eq!(created.target.slug(), "ENG-42-feature");
         assert!(Path::new(&created.target.path).join(".git").exists());
+        let number_of = |slug: &'static str| {
+            let path = service.config.state.path.clone();
+            let identity = service.config.state.identity.clone();
+            move || {
+                wt_store::stored_worktree_number(
+                    &Store::open_read_only(path, identity)
+                        .unwrap()
+                        .read_wt_state()
+                        .unwrap(),
+                    slug,
+                )
+            }
+        };
+        // A creation numbers its worktree.
+        let first = tokio::task::spawn_blocking(number_of("ENG-42-feature"))
+            .await
+            .unwrap()
+            .unwrap();
         let slug_state = tokio::task::spawn_blocking({
             let path = service.config.state.path.clone();
             let identity = service.config.state.identity.clone();
@@ -5831,6 +5853,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(history.len(), 1);
+        // Removal takes the number back.
+        assert_eq!(
+            tokio::task::spawn_blocking(number_of("ENG-42-feature"))
+                .await
+                .unwrap(),
+            None
+        );
         assert_eq!(
             service
                 .mutate_store(&cancellation, |store| store
@@ -5864,6 +5893,12 @@ mod tests {
             .await
             .unwrap();
         assert!(Path::new(&restored.target.path).exists());
+        // The same slug again is a new worktree: the old number is held.
+        let second = tokio::task::spawn_blocking(number_of("ENG-42-feature"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(second, first);
         assert!(
             service
                 .mutate_store(&cancellation, |store| store.read_removed_worktrees())

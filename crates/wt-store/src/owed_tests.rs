@@ -1014,7 +1014,7 @@ fn a_due_step_set_again_is_a_wake_watch_with_the_same_prompt() {
     assert_eq!(store.list_watches(Some("one")).unwrap(), [watch]);
     assert_eq!(
         owed_events(&store, "one").last().unwrap(),
-        "again at 17:00: confirm prod logs"
+        "again at 05:00 PM: confirm prod logs"
     );
 }
 

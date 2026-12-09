@@ -116,6 +116,10 @@ impl Store {
         &self.identity
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub fn has_repository_state(&self) -> Result<bool, StoreError> {
         let Some(db) = &self.db else { return Ok(false) };
         let found = db

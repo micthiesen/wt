@@ -169,7 +169,7 @@ pub async fn run_created(
     .await;
     println!(
         "✓ created {}\n  path: {}",
-        created.target.slug(),
+        crate::commands::resolve::worktree_label(ctx, created.target.slug()).await,
         created.target.path
     );
     if let Some(number) = args.gh {

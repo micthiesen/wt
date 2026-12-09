@@ -892,7 +892,7 @@ mod tests {
         assert!(!has_orphans(&watches, &[], &live));
         let delivered = deliverable(&watches, &live, NOON);
         assert_eq!(delivered.len(), 1);
-        assert_eq!(delivered[0].held, "12:30");
+        assert_eq!(delivered[0].held, "12:30 PM");
         assert_eq!(delivered[0].actions, [(WatchAction::Wake, "go".to_owned())]);
         // The time it was due travels with it; a watch on anything else,
         // or on a time and something else, has none.

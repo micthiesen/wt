@@ -86,6 +86,7 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             text,
         } => {
             let mut text = read_message(text, &context.cancellation).await?;
+            let target = &numbered_target(context, target, &routes).await;
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt"
                     && context
@@ -111,6 +112,7 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             .await
         }
         AgentCommand::Start { target, model } => {
+            let target = &numbered_target(context, target, &routes).await;
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt" && context.config.paths.wt_source.is_none() {
                     bail!("{}", unavailable_source_message());
@@ -249,7 +251,8 @@ async fn send_route(
     if let Some(notice) = app.claude_auth_restart_notice(route, context).await {
         eprintln!("note: {notice}");
     }
-    print_delivery(context, route, outcome)
+    let who = super::resolve::worktree_label(context, &route.target.slug).await;
+    print_delivery(context, &who, outcome)
 }
 
 fn inspector_disabled() -> bool {
@@ -562,11 +565,24 @@ impl Drop for NonblockingInput {
     }
 }
 
-fn print_delivery(
-    context: &AppContext,
-    route: &AgentRoute,
-    outcome: HarnessMessageOutcome,
-) -> Result<i32> {
+/// `target` as [`AppHarness::target_for`] reads it: a worktree number
+/// (`204`, `WT-204`) that names no route stands for the slug of the live
+/// worktree holding it.
+pub async fn numbered_target(context: &AppContext, target: &str, routes: &[AgentRoute]) -> String {
+    if AppHarness::target_for(target, routes).is_some() {
+        return target.to_owned();
+    }
+    let Some(number) = wt_core::parse_worktree_number(target) else {
+        return target.to_owned();
+    };
+    super::resolve::stored_worktree_numbers(context)
+        .await
+        .into_iter()
+        .find_map(|(slug, held)| (held == number).then_some(slug))
+        .unwrap_or_else(|| target.to_owned())
+}
+
+fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcome) -> Result<i32> {
     match outcome {
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
             transport,
@@ -579,13 +595,7 @@ fn print_delivery(
         }) => {
             println!(
                 "{}",
-                claude_sent_line(
-                    &route.target.slug,
-                    transport,
-                    cold_started,
-                    delivered,
-                    resent
-                )
+                claude_sent_line(who, transport, cold_started, delivered, resent)
             );
             for (level, advice) in claude_fallback_advice(
                 &context.config.paths.cache_root,
@@ -603,11 +613,11 @@ fn print_delivery(
         }) => {
             bail!(
                 "Claude delivery to {} failed (maybe_submitted={maybe_submitted}): {reason}",
-                route.target.slug
+                who
             )
         }
         HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Queued(delivery)) => {
-            let slug = &route.target.slug;
+            let slug = who;
             let reconciled = delivery.reconciled;
             match delivery.state {
                 wt_harness::QueueState::Steered => println!(
@@ -626,10 +636,7 @@ fn print_delivery(
             Ok(0)
         }
         HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::CliQueued { thread_id }) => {
-            println!(
-                "queued for {} in Codex thread {thread_id}",
-                route.target.slug
-            );
+            println!("queued for {} in Codex thread {thread_id}", who);
             Ok(0)
         }
         HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Terminal {
@@ -639,7 +646,7 @@ fn print_delivery(
         }) => {
             println!(
                 "sent to {} through Codex terminal (cold_started={cold_started}, delivered={delivered:?}): {reason}",
-                route.target.slug
+                who
             );
             Ok(0)
         }
@@ -648,22 +655,22 @@ fn print_delivery(
         }) => {
             bail!(
                 "Codex delivery to {} needs terminal fallback: {reason}",
-                route.target.slug
+                who
             )
         }
         HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Ambiguous { reason }) => {
             bail!(
                 "Codex delivery to {} is ambiguous; do not retry because it may already be queued: {reason}",
-                route.target.slug
+                who
             )
         }
         HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Failed { reason }) => {
-            bail!("Codex delivery to {} failed: {reason}", route.target.slug)
+            bail!("Codex delivery to {} failed: {reason}", who)
         }
         HarnessMessageOutcome::OpenCode(outcome) => {
             println!(
                 "sent to {} through OpenCode (cold_started={})",
-                route.target.slug, outcome.cold_started
+                who, outcome.cold_started
             );
             Ok(0)
         }

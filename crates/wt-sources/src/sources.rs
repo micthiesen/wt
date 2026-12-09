@@ -384,17 +384,20 @@ fn compose(
         let text = wt_core::sanitize_terminal_text(error);
         let at_ms = failures.at("attention", "activity feed", &text);
         board.activity.push(wt_tui::ActivityLine {
+            number: None,
             at_ms,
             level: "ERROR".into(),
             channel: "activity".into(),
             source: "activity feed".into(),
             text: text.clone(),
+            event: None,
         });
-        board.attention.push(wt_tui::AttentionLine {
+        board.attention.push(wt_tui::AttentionLine::from_text(
             at_ms,
-            source: "activity feed".into(),
+            "activity feed",
+            "ERROR",
             text,
-        });
+        ));
     }
     if let Some(data) = github.data() {
         if let Some(rate) = data.rate_limit {
@@ -752,17 +755,20 @@ mod tests {
         inputs.activity.publish_live(
             crate::activity_source::ActivitySnapshot {
                 activity: vec![wt_tui::ActivityLine {
+                    number: None,
                     at_ms: 1,
                     level: "INFO".into(),
                     channel: "attention".into(),
                     source: "manager".into(),
                     text: "manager report".into(),
+                    event: None,
                 }],
-                attention: vec![wt_tui::AttentionLine {
-                    at_ms: 1,
-                    source: "manager".into(),
-                    text: "manager report".into(),
-                }],
+                attention: vec![wt_tui::AttentionLine::from_text(
+                    1,
+                    "manager",
+                    "INFO",
+                    "manager report",
+                )],
             },
             Stamp::now(),
         );

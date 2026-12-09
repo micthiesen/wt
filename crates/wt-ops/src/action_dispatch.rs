@@ -191,7 +191,10 @@ pub async fn dispatch_automation(
                 return AutomationOutcome::NotStarted;
             };
             let text = if manager_prefix {
-                format!("[re: {}] {prompt}", fire.slug)
+                format!(
+                    "[re: {}] {prompt}",
+                    crate::commands::resolve::worktree_label(context, &fire.slug).await
+                )
             } else {
                 prompt
             };
@@ -835,7 +838,10 @@ pub async fn dispatch_prepared(
             };
             let mut text = prompt;
             if manager_row_prefix {
-                text = format!("[re: {}] {text}", action_context.slug);
+                text = format!(
+                    "[re: {}] {text}",
+                    crate::commands::resolve::worktree_label(context, &action_context.slug).await
+                );
             }
             let (harness, route) = delivery
                 .with_context(|| format!("no live target for action slot {route_slug:?}"))?;

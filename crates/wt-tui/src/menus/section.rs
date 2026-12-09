@@ -14,7 +14,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
     };
     let row = &board.rows[index];
     if row.removal.is_some() {
-        return LocalMenu::Notice(format!("{} is being removed", row.slug));
+        return LocalMenu::Notice(format!("{} is being removed", row.name()));
     }
     // A landed row is drawn in the Landed block; filing it would change
     // nothing on screen.
@@ -53,7 +53,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
             key: key.to_owned(),
             seen: Some(Seen(current)),
         },
-        title: format!("Move {} to section · n new", row.slug),
+        title: format!("Move {} to section · n new", row.name()),
         options,
         selected: 0,
     })
@@ -81,13 +81,13 @@ pub(super) fn delete_confirm(board: &Board, name: &str) -> LocalMenu {
     let seen = board.section_witness(name);
     // A landed row is filed here and drawn in the Landed block: it moves too, so it is named with where to find it.
     let mut shown = Vec::new();
-    let mut elsewhere = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    let mut elsewhere = std::collections::BTreeMap::<&str, Vec<String>>::new();
     for key in &seen {
         let Some(index) = board.rows.iter().position(|row| &row.key == key) else {
-            shown.push(key.as_str());
+            shown.push(key.clone());
             continue;
         };
-        let slug = board.rows[index].slug.as_str();
+        let slug = board.rows[index].name();
         match board
             .sections
             .iter()

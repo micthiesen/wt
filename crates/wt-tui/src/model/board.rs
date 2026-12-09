@@ -302,14 +302,69 @@ pub struct ActivityLine {
     pub level: String,
     pub channel: String,
     pub source: String,
+    /// The number of the worktree `source` names, as its producer logged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u16>,
     pub text: String,
+    /// What the line says as data, when its producer logged it; see
+    /// [`ActivityLine::feed_event`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<wt_core::feed::FeedEvent>,
+}
+
+impl ActivityLine {
+    /// The line's event: the one its producer logged, or the one its
+    /// words describe.
+    pub fn feed_event(&self) -> wt_core::feed::FeedEvent {
+        self.event
+            .clone()
+            .unwrap_or_else(|| wt_core::feed::FeedEvent::classify(&self.level, &self.text))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttentionLine {
     pub at_ms: u64,
+    /// Who the line is about: a worktree's ledger label, or a system
+    /// source such as `issues` or `deploy probe`.
     pub source: String,
+    /// The worktree's number, as its producer logged it: what names the
+    /// worktree once its row is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u16>,
+    /// [`wt_core::feed::FeedEvent::text`] of `event`: what the log says.
     pub text: String,
+    pub event: wt_core::feed::FeedEvent,
+}
+
+impl AttentionLine {
+    /// A line for `event`, its text derived from it.
+    pub fn of(at_ms: u64, source: impl Into<String>, event: wt_core::feed::FeedEvent) -> Self {
+        Self {
+            at_ms,
+            source: source.into(),
+            number: None,
+            text: event.text(),
+            event,
+        }
+    }
+
+    /// A line known only by its words and log level.
+    pub fn from_text(
+        at_ms: u64,
+        source: impl Into<String>,
+        level: &str,
+        text: impl Into<String>,
+    ) -> Self {
+        let text = text.into();
+        Self {
+            at_ms,
+            source: source.into(),
+            number: None,
+            event: wt_core::feed::FeedEvent::classify(level, &text),
+            text,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -601,10 +656,10 @@ pub struct LocalStamp {
     /// The day heading it falls under: `today`, `yesterday`, `tomorrow`,
     /// or a date such as `Mon 23 Nov`.
     pub day: String,
-    /// The clock time, `14:32`.
+    /// The clock time, `02:32 PM`.
     pub clock: String,
-    /// The fewest words that place it: `14:32` today, `Fri 18:12` within
-    /// six days either way, else `Dec 2 09:24`.
+    /// The fewest words that place it: `02:32 PM` today, `Fri 06:12 PM`
+    /// within six days either way, else `Dec 2 09:24 AM`.
     pub terse: String,
 }
 
@@ -613,11 +668,21 @@ pub struct RemovedHistorySnapshot {
     pub rows: Vec<RemovedHistoryRow>,
 }
 
+impl RemovedHistoryRow {
+    /// `WT-204 eng-12-fix`, or the slug alone.
+    pub fn name(&self) -> String {
+        wt_core::worktree_display_name(self.number, &self.slug)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemovedHistoryRow {
     pub key: String,
     pub host: Option<String>,
     pub slug: String,
+    /// The number the worktree held when it was removed.
+    #[serde(default)]
+    pub number: Option<u16>,
     pub branch: String,
     pub title: String,
     pub removed_at: String,
@@ -833,7 +898,7 @@ impl SectionRollup {
                     .as_ref()
                     .and_then(|work| work.record.as_ref())
                     .and_then(|record| record.blocked_on.as_deref())
-                    .map(|note| format!("{}: {}", row.slug, note))
+                    .map(|note| format!("{}: {}", row.name(), note))
             })
             .collect();
         SectionRollup {
@@ -1263,8 +1328,9 @@ pub struct RemovalView {
     /// retry. A failed record in this state can only be dismissed.
     #[serde(default)]
     pub checkout_absent: bool,
-    /// The work had landed when the removal began: the row then stays in
-    /// the Landed block until it is gone.
+    /// The row was drawn in the Landed block when the removal began (its
+    /// work landed, or ended with nothing to land): it stays there until it
+    /// is gone, after the Git facts that put it there are deleted.
     #[serde(default)]
     pub landed: bool,
 }
@@ -1300,6 +1366,14 @@ impl OtherPrView {
     }
 }
 
+impl BoardRow {
+    /// How a person reads the row's name where there is room: `WT-204
+    /// eng-12-fix`, or the slug alone when it has no number.
+    pub fn name(&self) -> String {
+        wt_core::worktree_display_name(self.number, &self.slug)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoardRow {
     /// The row's other branches (see [`OtherPrView`]).
@@ -1314,6 +1388,10 @@ pub struct BoardRow {
     pub key: String,
     pub host: Option<String>,
     pub slug: String,
+    /// The worktree's number (`WT-204`), an alias of its slug. `None` for a
+    /// row being created or one known only from a removal record.
+    #[serde(default)]
+    pub number: Option<u16>,
     pub title: String,
     pub branch: String,
     pub base_branch: Option<String>,

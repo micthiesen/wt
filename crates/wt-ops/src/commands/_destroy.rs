@@ -51,6 +51,10 @@ pub struct DestroyOptions {
     pub force: bool,
     pub delete_branch: bool,
     pub landed: bool,
+    /// `RemovalPlan::ended`: the work ended with nothing to land. It waives
+    /// nothing; it keeps the row drawn in Landed while it is removed, as a
+    /// landed one is, after the checkout's Git facts that put it there go.
+    pub ended: bool,
     pub expected_revision: Option<RemovalRevision>,
     pub removed_snapshot: Option<wt_store::RemovedWorktree>,
     /// `wt_lifecycle::RemoveOptions::require_idle_agents`, kept with the job.
@@ -130,12 +134,20 @@ pub struct ForegroundRemoval {
     job_path: PathBuf,
 }
 
+/// Whether the board draws the row in Landed while this job removes it: its
+/// work landed, or ended with nothing to land. Display only; the removal's
+/// waivers read `landed` alone.
+fn drawn_landed(options: &Value) -> bool {
+    options["landed"].as_bool().unwrap_or(false) || options["ended"].as_bool().unwrap_or(false)
+}
+
 /// Record a removal this process is about to run. `None` when another
 /// removal of the worktree is active, which then owns it.
 pub async fn begin_foreground(
     ctx: &AppContext,
     record: &WorktreeRecord,
     landed: bool,
+    ended: bool,
 ) -> Result<Option<ForegroundRemoval>> {
     prepare_removals(ctx).await?;
     let job_id = new_id();
@@ -153,7 +165,7 @@ pub async fn begin_foreground(
         },
         "operation": "remove",
         "foreground": true,
-        "options": {"landed": landed},
+        "options": {"landed": landed, "ended": ended},
         "createdAt": now_string(),
         "workerPid": pid,
         "workerStartIdentity": process_start_identity(pid, &ctx.processes).await,
@@ -167,6 +179,7 @@ pub async fn begin_foreground(
         record.target.branch.clone(),
         job_id.clone(),
     );
+    let landed = drawn_landed(&job["options"]);
     let accepted = ctx
         .database
         .call(move |store| Ok(store.begin_removal_of(&key, &id, &path, &branch, landed)?))
@@ -467,6 +480,7 @@ async fn start_remove_inner(
             "force": options.force,
             "deleteBranch": options.delete_branch,
             "landed": options.landed,
+            "ended": options.ended,
             "removedSnapshot": options.removed_snapshot,
             "requireIdleAgents": options.require_idle_agents,
         },
@@ -836,7 +850,7 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
         .as_str()
         .context("job missing branch")?
         .to_owned();
-    let landed = job["options"]["landed"].as_bool().unwrap_or(false);
+    let landed = drawn_landed(&job["options"]);
     let accepted = ctx
         .database
         .call(move |store| Ok(store.begin_removal_of(&key, &job_id, &path, &branch, landed)?))
@@ -863,13 +877,23 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
             job["completedAt"] = json!(now_string());
             atomic_write(&job_path, &job).await?;
             publish_removal_result(ctx, &job).await?;
-            tracing::info!(
-                target: "wt_attention",
-                event_channel = "attention",
-                event_source = job["target"]["key"].as_str().unwrap_or("wt"),
-                event_text = "Worktree removed",
-                "background removal completed"
-            );
+            tracing::info!("background removal completed");
+            let source = job["target"]["key"].as_str().unwrap_or("wt").to_owned();
+            // Retired with the worktree, so the line still names it.
+            let number = {
+                let slug = source.clone();
+                ctx.database
+                    .call(move |store| {
+                        Ok(wt_store::last_worktree_number(
+                            &store.read_wt_state()?,
+                            &slug,
+                        ))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            wt_app_core::feeds::record(&source, number, wt_core::feed::FeedEvent::Removed);
             delete_after_success(ctx, &job, quarantined).await;
             Ok(0)
         }
@@ -1170,7 +1194,7 @@ async fn execute_job(
     Ok(quarantined)
 }
 
-fn job_dir(ctx: &AppContext) -> PathBuf {
+pub(crate) fn job_dir(ctx: &AppContext) -> PathBuf {
     ctx.config.paths.lock_dir.join("destroy-jobs")
 }
 
@@ -1409,14 +1433,25 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let shown = begin_foreground(ctx, &row, false, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(wt_core::removal_in_progress(&state().await, &row.target));
         // While it runs, it owns the worktree.
-        assert!(begin_foreground(ctx, &row, false).await.unwrap().is_none());
+        assert!(
+            begin_foreground(ctx, &row, false, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         finish_foreground(ctx, shown, Ok(())).await.unwrap();
         assert!(state().await["removals"]["one"].is_null());
 
-        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let shown = begin_foreground(ctx, &row, false, false)
+            .await
+            .unwrap()
+            .unwrap();
         let failure = wt_lifecycle::LifecycleError::Invalid("hook failed".into());
         finish_foreground(ctx, shown, Err(&failure)).await.unwrap();
         let failed = state().await;
@@ -1429,7 +1464,10 @@ mod tests {
         assert!(!wt_core::removal_in_progress(&failed, &row.target));
 
         // A retry whose process then dies without finishing.
-        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let shown = begin_foreground(ctx, &row, false, false)
+            .await
+            .unwrap()
+            .unwrap();
         let mut gone = std::process::Command::new("true").spawn().unwrap();
         let dead = gone.id();
         gone.wait().unwrap();
@@ -1582,7 +1620,10 @@ mod tests {
             removal_display(ctx, &state().await, &row.target).await,
             None
         );
-        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let shown = begin_foreground(ctx, &row, false, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             removal_display(ctx, &state().await, &row.target).await,
             Some("removing")
@@ -1616,7 +1657,10 @@ mod tests {
         let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
 
         // The CLI's own attempt.
-        let shown = begin_foreground(ctx, &row, false).await.unwrap().unwrap();
+        let shown = begin_foreground(ctx, &row, false, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(row_as_seen(ctx).await.3, "recorded while it runs");
         let refused = wt_lifecycle::LifecycleError::Refused("one: 1 unpushed commit".into());
         finish_foreground(ctx, shown, Err(&refused)).await.unwrap();
@@ -2220,6 +2264,57 @@ mod tests {
             // Drawn as landed by the first attempt, it stays drawn there.
             assert_eq!(record["landed"], true, "{record}");
         }
+        fixture.close().await.unwrap();
+    }
+
+    /// Work that ended with nothing to land is drawn in Landed by what it
+    /// owes, and that reading needs the checkout's Git facts, which the
+    /// removal deletes before the row goes. Its record keeps it drawn there,
+    /// as a landed row's does, while the job keeps `landed` false: no waiver.
+    #[tokio::test]
+    async fn a_removal_of_work_that_ended_with_nothing_to_land_stays_drawn_in_landed() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let row = crate::lifecycle_ops::resolve_key(ctx, "one").await.unwrap();
+        let revision = crate::lifecycle_ops::service(ctx)
+            .unwrap()
+            .removal_revision(&row.target, false, &ctx.cancellation)
+            .await
+            .unwrap();
+        let jobs = job_dir(ctx);
+        tokio::fs::create_dir_all(&jobs).await.unwrap();
+        atomic_write(
+            &jobs.join("7-g.json"),
+            &json!({
+                "version": VERSION, "id": "7-g", "state": "starting",
+                "operation": "remove",
+                "options": {"force": false, "deleteBranch": true, "landed": false, "ended": true, "requireIdleAgents": false},
+                // A head the checkout is no longer on stops the job after it
+                // began, so its record can be read mid-removal.
+                "target": {
+                    "key": "one", "path": row.target.path, "branch": row.target.branch,
+                    "head": "old-head", "revision": revision,
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        run_worker(
+            ctx,
+            &DestroyWorkerArgs {
+                job_id: "7-g".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let record = &state["removals"]["one"];
+        assert_eq!(record["jobId"], "7-g");
+        assert_eq!(record["landed"], true, "{record}");
         fixture.close().await.unwrap();
     }
 

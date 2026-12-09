@@ -346,7 +346,15 @@ fn day_rule(label: &str, width: usize) -> Line<'static> {
     ])
 }
 
-fn history_row(row: &crate::RemovedHistoryRow, selected: bool, width: usize) -> Line<'static> {
+/// Rows narrower than this drop the number column, as the list does.
+const NUMBER_MIN_WIDTH: usize = 36;
+
+fn history_row(
+    row: &crate::RemovedHistoryRow,
+    selected: bool,
+    numbers: bool,
+    width: usize,
+) -> Line<'static> {
     let background = selected.then_some(theme::SELECTED_BG);
     let style = |color: Color| {
         let style = theme::fg(color);
@@ -368,7 +376,10 @@ fn history_row(row: &crate::RemovedHistoryRow, selected: bool, width: usize) -> 
         + 4;
     let remote = row.host.is_some();
     // One cell of padding each side and the three-cell marker slot.
-    let budget = width.saturating_sub(2 + 3 + if remote { 2 } else { 0 } + right_width);
+    // The number the worktree held, in the list's number column.
+    let number_cells = if numbers { 4 } else { 0 };
+    let budget =
+        width.saturating_sub(2 + 3 + number_cells + if remote { 2 } else { 0 } + right_width);
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
@@ -376,6 +387,13 @@ fn history_row(row: &crate::RemovedHistoryRow, selected: bool, width: usize) -> 
         Span::styled(" ", style(theme::FG)),
         Span::styled(format!("{}  ", marker.glyph), style(marker.color)),
     ];
+    if numbers {
+        spans.push(Span::styled(
+            row.number
+                .map_or_else(|| " ".repeat(4), |number| format!("{number:>3} ")),
+            style(theme::FG_DIM),
+        ));
+    }
     if remote {
         spans.push(Span::styled(
             format!("{} ", badges::REMOTE_HOST.glyph),
@@ -412,6 +430,7 @@ fn history_lines(
 ) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut row_count = 0;
+    let numbers = width >= NUMBER_MIN_WIDTH && rows.iter().any(|row| row.number.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
@@ -434,7 +453,7 @@ fn history_lines(
             }
             lines.push(day_rule(day, width));
         }
-        lines.push(history_row(row, index == selected, width));
+        lines.push(history_row(row, index == selected, numbers, width));
         row_count += 1;
         previous_day = day;
     }

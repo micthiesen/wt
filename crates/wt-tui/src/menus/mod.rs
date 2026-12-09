@@ -153,7 +153,7 @@ impl UiAction {
             // The dev server's terminal output is read live from its host.
             A::PrepareDevLogs { key } => Menu::Overlay(LoadingOverlay {
                 title: match board.rows.iter().find(|row| row.key == *key) {
-                    Some(row) => format!("{} dev logs", row.slug),
+                    Some(row) => format!("{} dev logs", row.name()),
                     None => "dev logs".into(),
                 },
                 close_key: Some('l'),

@@ -129,7 +129,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
             key: key.to_owned(),
             seen: Seen(row.created_at.clone()),
         },
-        title: format!("Notify me when {} is…", row.slug),
+        title: format!("Notify me when {} is…", row.name()),
         options,
         selected,
     })

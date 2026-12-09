@@ -117,9 +117,16 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
 
 /// One worktree as `wt owed --json` prints it, alone or in the `--all`
 /// array: the same object either way.
-fn row_json(slug: &str, kind: &str, owed: &RowOwed, clock: LocalClock) -> Value {
+fn row_json(
+    slug: &str,
+    number: Option<u16>,
+    kind: &str,
+    owed: &RowOwed,
+    clock: LocalClock,
+) -> Value {
     json!({
         "slug": slug,
+        "number": number,
         "kind": kind,
         "landing": owed.landing.word(),
         "owed_phase": phase_json(owed.phase),
@@ -249,7 +256,7 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
 pub(crate) const LANDING_UNKNOWN: &str = "landing unknown: GitHub could not be read, so whether this work has merged is not known and what waits for a stage may already be due";
 
 /// How the list names the worktree it is about: "This worktree" when the
-/// command runs inside it.
+/// command runs inside it, else `WT-204 <slug>`.
 pub(crate) fn who(inventory: &Inventory, record: &WorktreeRecord) -> String {
     let own = inventory
         .current()
@@ -257,8 +264,16 @@ pub(crate) fn who(inventory: &Inventory, record: &WorktreeRecord) -> String {
     if own {
         OWN.to_owned()
     } else {
-        record.target.slug().to_owned()
+        inventory.label(record.target.slug())
     }
+}
+
+/// How the list names a removed worktree: by the number it held last.
+async fn removed_who(ctx: &AppContext, slug: &str) -> String {
+    format!(
+        "{} (removed)",
+        wt_ops::commands::resolve::last_worktree_label(ctx, slug).await
+    )
 }
 
 /// What the live worktree owes right now, read fresh.
@@ -344,10 +359,10 @@ pub struct OwedArgs {
     /// staging, production, a time, other work.
     #[arg(long)]
     pub all: bool,
-    /// Print JSON: the worktree (slug, kind, landing, owed_phase, owes),
+    /// Print JSON: the worktree (slug, number, kind, landing, owed_phase, owes),
     /// whose owes is an array of items (id, kind, state, stage, when, what,
     /// before_release, overdue, due_at), or with --all an array of
-    /// worktrees (slug, kind, landing, owed_phase, owes).
+    /// worktrees (slug, number, kind, landing, owed_phase, owes).
     #[arg(long)]
     pub json: bool,
     /// The worktree whose list to show (default: the current one). A
@@ -364,6 +379,14 @@ async fn removed_entries(ctx: &AppContext, live: BTreeSet<String>) -> Result<Vec
             Ok(removed)
         })
         .await
+}
+
+/// The slug a removed worktree's `--slug` names: its slug, or the number
+/// it held last.
+async fn removed_slug(ctx: &AppContext, input: &str) -> String {
+    wt_ops::commands::resolve::slug_of_last_number(ctx, input)
+        .await
+        .unwrap_or_else(|| input.to_owned())
 }
 
 async fn removed_entry(ctx: &AppContext, slug: &str) -> Result<Option<RemovedWorktree>> {
@@ -395,7 +418,7 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
                 return Ok(1);
             }
             Err(error) => {
-                let slug = args.slug.as_deref().unwrap_or_default();
+                let slug = &removed_slug(ctx, args.slug.as_deref().unwrap_or_default()).await;
                 let Some(entry) = removed_entry(ctx, slug).await? else {
                     eprintln!("{error}");
                     return Ok(1);
@@ -406,14 +429,17 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
                     clock.now_ms,
                 );
                 if args.json {
+                    let number = wt_ops::commands::resolve::last_worktree_number(ctx, slug).await;
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&row_json(slug, "removed", &owed, clock))?
+                        serde_json::to_string_pretty(&row_json(
+                            slug, number, "removed", &owed, clock
+                        ))?
                     );
                 } else {
                     println!(
                         "{}",
-                        owed_text(&format!("{slug} (removed)"), slug, &owed, clock)
+                        owed_text(&removed_who(ctx, slug).await, slug, &owed, clock)
                     );
                 }
                 return Ok(0);
@@ -424,9 +450,13 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         let slug = record.target.slug();
         if args.json {
             let owed = read_for(ctx, &record, Want::Phases).await?;
+            let number = inventory
+                .as_ref()
+                .ok()
+                .and_then(|inventory| inventory.number(slug));
             println!(
                 "{}",
-                serde_json::to_string_pretty(&row_json(slug, "live", &owed, clock))?
+                serde_json::to_string_pretty(&row_json(slug, number, "live", &owed, clock))?
             );
             return Ok(0);
         }
@@ -481,12 +511,15 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
     if args.json {
         let listing = fleet
             .iter()
-            .map(|(slug, kind, owed)| row_json(slug, kind, owed, clock))
+            .map(|(slug, kind, owed)| {
+                let number = wt_store::last_worktree_number(&state, slug);
+                row_json(slug, number, kind, owed, clock)
+            })
             .collect::<Vec<_>>();
         println!("{}", serde_json::to_string_pretty(&listing)?);
         return Ok(0);
     }
-    let text = fleet_text(&fleet, clock);
+    let text = fleet_text(&fleet, &state, clock);
     if text.is_empty() {
         println!("no worktree owes anything");
     } else {
@@ -503,11 +536,22 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
     Ok(0)
 }
 
-fn fleet_text(fleet: &[(String, &str, RowOwed)], clock: LocalClock) -> String {
+fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalClock) -> String {
+    let labels = fleet
+        .iter()
+        .map(|(slug, ..)| {
+            let number = wt_store::last_worktree_number(state, slug);
+            (
+                slug.as_str(),
+                wt_ops::commands::resolve::numbered_label(number, slug),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let labels = &labels;
     let width = fleet
         .iter()
         .filter(|(.., owed)| !owed.items.is_empty())
-        .map(|(slug, ..)| slug.chars().count())
+        .map(|(slug, ..)| labels[slug.as_str()].chars().count())
         .max()
         .unwrap_or(0);
     let mut sections = Vec::new();
@@ -522,7 +566,8 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], clock: LocalClock) -> String {
                     .filter(move |item| wt_core::OwedBlock::of_item(item) == block)
                     .map(move |item| {
                         let line = item_line_from(item, slug, clock, true, *kind == "removed");
-                        format!("  {slug:<width$}  {line}")
+                        let label = &labels[slug.as_str()];
+                        format!("  {label:<width$}  {line}")
                     })
             })
             .collect::<Vec<_>>();
@@ -641,6 +686,7 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
                 eprintln!("not inside a worktree: run this in one, or pass --slug <slug>");
                 return Ok(1);
             };
+            let slug = &removed_slug(ctx, slug).await;
             // A removed row keeps what it owed: it is closed on its record.
             if removed_entry(ctx, slug).await?.is_none() {
                 eprintln!("{error}");
@@ -651,7 +697,7 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
     };
     let slug = match &record {
         Some(record) => record.target.slug().to_owned(),
-        None => args.slug.clone().unwrap_or_default(),
+        None => removed_slug(ctx, args.slug.as_deref().unwrap_or_default()).await,
     };
     let mut seen = None;
     let owed = match &record {
@@ -673,7 +719,7 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
     };
     let who = match &record {
         Some(record) => who(&inventory, record),
-        None => format!("{slug} (removed)"),
+        None => removed_who(ctx, &slug).await,
     };
     let targets = if args.targets.is_empty() {
         // A removed row's deploys cannot be read: every check it still
@@ -1590,7 +1636,19 @@ mod tests {
         );
         // The fleet view groups by what is due and what each item waits for.
         let fleet = [("one".to_owned(), "live", owed)];
-        let grouped = fleet_text(&fleet, clock);
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let grouped = fleet_text(&fleet, &state, clock);
+        // Each line names its worktree by number and slug.
+        let number = wt_store::stored_worktree_number(&state, "one").unwrap();
+        let label = wt_core::worktree_number_label(number);
+        assert!(
+            grouped.contains(&format!("\n  {label} one  due ")),
+            "{grouped}"
+        );
         let titles = grouped
             .lines()
             .filter(|line| !line.starts_with(' ') && !line.is_empty())
@@ -1877,9 +1935,9 @@ mod tests {
             landing: RowLanding::known(Landing::new(true, false, true)),
         };
         assert_eq!(
-            row_json("one", "live", &owed, clock()),
+            row_json("one", Some(204), "live", &owed, clock()),
             json!({
-                "slug": "one", "kind": "live", "landing": "landed",
+                "slug": "one", "number": 204, "kind": "live", "landing": "landed",
                 "owed_phase": "done", "owes": [],
             })
         );

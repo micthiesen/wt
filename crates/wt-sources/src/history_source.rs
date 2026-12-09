@@ -493,6 +493,11 @@ fn present(
         key: entry.slug.clone(),
         host: None,
         slug: sanitize_terminal_text(&entry.slug),
+        number: entry
+            .extra
+            .get("number")
+            .and_then(Value::as_u64)
+            .and_then(|number| u16::try_from(number).ok()),
         branch: sanitize_terminal_text(&entry.branch),
         title: entry
             .extra

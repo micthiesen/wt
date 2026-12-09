@@ -31,8 +31,10 @@ use crate::{
     theme,
 };
 
-/// The time column: a clock (`14:32`) or a right-aligned age (`3d`).
+/// The time column of a timeline told in ages, right-aligned (`3d`).
 const TIME_CELLS: usize = 5;
+/// The time column of a timeline told in clock times (`02:32 PM`).
+const CLOCK_CELLS: usize = 8;
 /// Fires of one automation this close together are one burst.
 const BURST_MS: u64 = 10 * 60 * 1000;
 /// A status has to change this many times in a row to read as flapping.
@@ -590,11 +592,11 @@ fn show_event(
     })
 }
 
-fn entry_line(time: &str, shown: Shown) -> Line<'static> {
+fn entry_line(time: &str, cells: usize, shown: Shown) -> Line<'static> {
     let color = shown.badge.color;
     let mut spans = vec![
         Span::styled(
-            format!("{:>TIME_CELLS$}  ", truncate_end(time, TIME_CELLS)),
+            format!("{:>cells$}  ", truncate_end(time, cells)),
             theme::dim(),
         ),
         Span::styled(format!("{}  ", shown.badge.glyph), theme::fg(color)),
@@ -680,7 +682,7 @@ pub(crate) fn timeline(
             day = Some(heading);
         }
         lines.push(TimelineLine {
-            line: entry_line(&time, shown),
+            line: entry_line(&time, if clock { CLOCK_CELLS } else { TIME_CELLS }, shown),
             entry: Some(entry.first_ms),
         });
     }
@@ -823,9 +825,9 @@ fn header(board: &Board, key: &str, events: &[WorktreeEvent], now_ms: u64) -> Ve
             format!("{}  ", marker.glyph),
             theme::fg(marker.color),
         ));
-        spans.extend(title(&row.title, &row.slug));
+        spans.extend(title(&row.title, &row.name()));
     } else if let Some(row) = board.removed_history.rows.iter().find(|row| row.key == key) {
-        spans.extend(title(&row.title, &row.slug));
+        spans.extend(title(&row.title, &row.name()));
     } else {
         // The row left the board while its history was open.
         spans.extend(title("", key));
@@ -1480,6 +1482,7 @@ mod tests {
         );
         let drawn = entry_line(
             "now",
+            TIME_CELLS,
             show_event(&done, None, &DisplayPolicy::default(), "fix-login").unwrap(),
         );
         let evidence = drawn
@@ -1981,22 +1984,22 @@ mod tests {
             ..Default::default()
         };
         let mut times: BTreeMap<u64, LocalStamp> = [
-            (NOW - 2 * DAY, stamp("Sat 21 Nov", "09:05")),
-            (NOW - DAY, stamp("yesterday", "23:40")),
-            (NOW - HOUR, stamp("today", "14:32")),
+            (NOW - 2 * DAY, stamp("Sat 21 Nov", "09:05 AM")),
+            (NOW - DAY, stamp("yesterday", "11:40 PM")),
+            (NOW - HOUR, stamp("today", "02:32 PM")),
         ]
         .into();
         assert_eq!(
             texts(&events, &times),
             [
                 "Today".to_owned(),
-                format!("14:32  {}  ready", glyphs::DOT),
+                format!("02:32 PM  {}  ready", glyphs::DOT),
                 String::new(),
                 "Yesterday".to_owned(),
-                format!("23:40  {}  review", glyphs::DOT),
+                format!("11:40 PM  {}  review", glyphs::DOT),
                 String::new(),
                 "Sat 21 Nov".to_owned(),
-                format!("09:05  {}  working", glyphs::DOT),
+                format!("09:05 AM  {}  working", glyphs::DOT),
             ]
         );
         // One event without a label: ages throughout, never a mix.
@@ -2099,14 +2102,14 @@ mod tests {
         labelled.history_times = story(now)
             .iter()
             .map(|event| {
-                let minutes = event.at_ms / MINUTE % (24 * 60);
+                let minutes = i64::try_from(event.at_ms / MINUTE % (24 * 60)).unwrap();
                 let stamp = LocalStamp {
                     day: match (now - event.at_ms) / DAY {
                         0 => "today".into(),
                         1 => "yesterday".into(),
                         days => format!("{days} Nov"),
                     },
-                    clock: format!("{:02}:{:02}", minutes / 60, minutes % 60),
+                    clock: wt_core::clock_time(minutes / 60, minutes % 60),
                     ..Default::default()
                 };
                 (event.at_ms, stamp)

@@ -2288,6 +2288,14 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
     row_items.extend([
         glyph_item(
             Badge {
+                glyph: "204",
+                color: theme::FG_DIM,
+            },
+            "its number, WT-204 in text: wt takes it wherever a slug goes",
+            "number id wt-",
+        ),
+        glyph_item(
+            Badge {
                 glyph: glyphs::BOLT,
                 color: theme::WARN,
             },
@@ -3307,10 +3315,11 @@ mod tests {
         assert!(model.help_max_scroll > 0);
         // Scroll to the end: the legend uses the list's own glyphs.
         model.help_scroll = usize::MAX;
-        let buffer = draw(&mut model, 200, 50);
+        let buffer = draw(&mut model, 200, 60);
         let text = rows(&buffer).join("\n");
         assert!(text.contains("AI session states"), "{text}");
         assert!(text.contains(glyphs::CHECK_FAIL));
+        assert!(text.contains("its number, WT-204 in text"), "{text}");
         assert_eq!(model.help_scroll, model.help_max_scroll);
     }
 
@@ -3645,7 +3654,7 @@ mod tests {
                 session: session.map(Into::into),
             };
         let view = crate::PerfView {
-            sampled_at: "14:03:22".into(),
+            sampled_at: "02:03:22 PM".into(),
             verdict: "wt is most of the load: 600% of the 800% in use (75%)".into(),
             verdict_tone: crate::PerfTone::Ours,
             cores: 8,
@@ -3694,7 +3703,7 @@ mod tests {
         let buffer = draw(&mut model, 120, 80);
         let text = rows(&buffer).join("\n");
         assert!(
-            text.contains("Perf · 3 processes downstream of wt · sampled 14:03:22"),
+            text.contains("Perf · 3 processes downstream of wt · sampled 02:03:22 PM"),
             "{text}"
         );
         let (x, y) = find(&buffer, "wt is most of the load").unwrap();

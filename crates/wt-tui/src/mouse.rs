@@ -322,11 +322,7 @@ mod tests {
                 ..Default::default()
             }],
             attention: (0..30)
-                .map(|index| AttentionLine {
-                    at_ms: index,
-                    source: "test".into(),
-                    text: index.to_string(),
-                })
+                .map(|index| AttentionLine::from_text(index, "test", "INFO", index.to_string()))
                 .collect(),
             ..Default::default()
         };
@@ -369,11 +365,7 @@ mod tests {
     fn output_wheel_keeps_working_while_history_view_is_open() {
         let board = Board {
             attention: (0..30)
-                .map(|index| AttentionLine {
-                    at_ms: index,
-                    source: "test".into(),
-                    text: index.to_string(),
-                })
+                .map(|index| AttentionLine::from_text(index, "test", "INFO", index.to_string()))
                 .collect(),
             ..Default::default()
         };

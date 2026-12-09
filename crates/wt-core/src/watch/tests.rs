@@ -259,6 +259,13 @@ fn times_are_local_wall_clock_and_strictly_in_the_future() {
     assert_eq!(at("12am", UTC), NOON + 12 * HOUR_MS);
     assert_eq!(at("12pm", UTC), NOON + DAY_MS);
     assert_eq!(at("9am", UTC), NOON + 21 * HOUR_MS);
+    // The padded 12-hour clock wt shows reads back as typed.
+    assert_eq!(at("05:00 PM", UTC), NOON + 5 * HOUR_MS);
+    assert_eq!(at("02:29pm", UTC), NOON + 2 * HOUR_MS + 29 * MINUTE_MS);
+    assert_eq!(at("2pm", UTC), NOON + 2 * HOUR_MS);
+    assert_eq!(at("12:00 AM", UTC), NOON + 12 * HOUR_MS);
+    assert_eq!(at("tomorrow 09:00 AM", UTC), NOON + 21 * HOUR_MS);
+    assert_eq!(at("05:00 PM UTC", WEST), NOON + 5 * HOUR_MS);
     assert_eq!(at("3h", UTC), at("+3h", UTC));
     assert_eq!(at("90m", UTC), at("+90m", UTC));
     assert_eq!(at("2d", UTC), at("+2d", UTC));
@@ -462,40 +469,46 @@ fn a_time_may_name_its_zone() {
 #[test]
 fn a_time_shown_now_says_its_utc_and_kept_text_does_not() {
     let west = |arg: &str| parse(arg, WEST).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(west("17:00").describe_with_utc(WEST), "17:00 (22:00 UTC)");
+    assert_eq!(
+        west("17:00").describe_with_utc(WEST),
+        "05:00 PM (10:00 PM UTC)"
+    );
     // 19:00 tomorrow here is midnight UTC the day after.
     let late = west("2026-11-25T19:00");
-    assert_eq!(late.describe_with_utc(WEST), "19:00 tomorrow (00:00 UTC)");
-    assert_eq!(late.describe(WEST), "19:00 tomorrow");
-    assert_eq!(late.label(WEST), "Wed 19:00");
+    assert_eq!(
+        late.describe_with_utc(WEST),
+        "07:00 PM tomorrow (12:00 AM UTC)"
+    );
+    assert_eq!(late.describe(WEST), "07:00 PM tomorrow");
+    assert_eq!(late.label(WEST), "Wed 07:00 PM");
     let mut set_west = watch(&[]);
     set_west.utc_offset_minutes = WEST.utc_offset_minutes;
     set_west.when = vec![late];
     assert_eq!(
         set_west.when_summary_with_utc(),
-        "at 19:00 tomorrow (00:00 UTC)"
+        "at 07:00 PM tomorrow (12:00 AM UTC)"
     );
     set_west.when = vec![cond("merged"), west("17:00")];
     assert_eq!(
         set_west.when_summary_with_utc(),
-        "when merged and 17:00 (22:00 UTC)"
+        "when merged and 05:00 PM (10:00 PM UTC)"
     );
-    assert_eq!(set_west.when_summary(), "when merged and 17:00");
+    assert_eq!(set_west.when_summary(), "when merged and 05:00 PM");
     assert_eq!(
         describe_instant_with_utc(NOON + 3 * DAY_MS, WEST),
-        "Nov 27 07:00 (12:00 UTC)"
+        "Nov 27 07:00 AM (12:00 PM UTC)"
     );
     // Where local time is UTC, it is said once.
-    assert_eq!(cond("17:00").describe_with_utc(UTC), "17:00");
-    assert_eq!(describe_instant_with_utc(NOON, UTC), "12:00");
+    assert_eq!(cond("17:00").describe_with_utc(UTC), "05:00 PM");
+    assert_eq!(describe_instant_with_utc(NOON, UTC), "12:00 PM");
     // The setter's confirmation adds UTC; the kept summary stays a phrase
     // history reads back as a time.
     let mut set = watch(&["17:00"]);
     set.utc_offset_minutes = 60;
-    assert_eq!(set.when_summary_with_utc(), "at 18:00 (17:00 UTC)");
-    assert_eq!(set.summary(), "18:00");
+    assert_eq!(set.when_summary_with_utc(), "at 06:00 PM (05:00 PM UTC)");
+    assert_eq!(set.summary(), "06:00 PM");
     assert!(is_time_phrase(&set.summary()));
-    assert_eq!(set.summary_with_utc(), "18:00 (17:00 UTC)");
+    assert_eq!(set.summary_with_utc(), "06:00 PM (05:00 PM UTC)");
 }
 
 #[test]
@@ -505,10 +518,10 @@ fn conditions_read_in_words() {
         ("#3806", "#3806 merged"),
         ("release:production", "next production release"),
         ("release:production+24h", "1d after next production release"),
-        ("17:00", "17:00"),
-        ("09:00", "09:00 tomorrow"),
-        ("2026-11-30T09:00:30", "Nov 30 09:00"),
-        ("2027-01-02T09:00", "Jan 2 09:00, 2027"),
+        ("17:00", "05:00 PM"),
+        ("09:00", "09:00 AM tomorrow"),
+        ("2026-11-30T09:00:30", "Nov 30 09:00 AM"),
+        ("2027-01-02T09:00", "Jan 2 09:00 AM, 2027"),
         ("green+1h", "PR checks green for 1h"),
         ("check:secret=FOO", "check secret=FOO"),
         ("check:up+10m", "check up for 10m"),
@@ -542,14 +555,14 @@ fn conditions_read_in_words() {
         assert_eq!(headline(text), line);
     }
     // Local 07:00: 01:00 UTC tomorrow is still today, 20:00 local.
-    assert_eq!(cond("at:1795568400000").describe(WEST), "20:00");
+    assert_eq!(cond("at:1795568400000").describe(WEST), "08:00 PM");
     let mut both = watch(&["#3806:production", "17:00"]);
-    assert_eq!(both.describe(UTC), "#3806 in production and 17:00");
+    assert_eq!(both.describe(UTC), "#3806 in production and 05:00 PM");
     // Kept text reads from the day the watch was set, in its setter's time.
     both.utc_offset_minutes = 60;
-    assert_eq!(both.summary(), "#3806 in production and 18:00");
-    assert_eq!(watch(&["09:00"]).summary(), "09:00 tomorrow");
-    assert_eq!(watch(&["2026-11-26T17:00:05"]).summary(), "Nov 26 17:00");
+    assert_eq!(both.summary(), "#3806 in production and 06:00 PM");
+    assert_eq!(watch(&["09:00 AM"]).summary(), "09:00 AM tomorrow");
+    assert_eq!(watch(&["2026-11-26T17:00:05"]).summary(), "Nov 26 05:00 PM");
     // What is typed back keeps the whole instant.
     assert_eq!(cond("2026-11-26T17:00:05").to_arg(0), "2026-11-26 17:00:05");
 }
@@ -557,17 +570,17 @@ fn conditions_read_in_words() {
 #[test]
 fn a_time_reads_at_and_anything_else_reads_when() {
     for (conditions, kept) in [
-        (&["17:00"][..], "at 17:00"),
-        (&["09:00"], "at 09:00 tomorrow"),
-        (&["2026-11-30T09:00"], "at Nov 30 09:00"),
-        (&["2027-01-02T09:00"], "at Jan 2 09:00, 2027"),
+        (&["17:00"][..], "at 05:00 PM"),
+        (&["09:00"], "at 09:00 AM tomorrow"),
+        (&["2026-11-30T09:00"], "at Nov 30 09:00 AM"),
+        (&["2027-01-02T09:00"], "at Jan 2 09:00 AM, 2027"),
         (&["merged"], "when merged"),
         (&["check:flag=go"], "when check flag=go"),
         (
             &["#3806:production", "17:00"],
-            "when #3806 in production and 17:00",
+            "when #3806 in production and 05:00 PM",
         ),
-        (&["17:00", "18:00"], "when 17:00 and 18:00"),
+        (&["17:00", "18:00"], "when 05:00 PM and 06:00 PM"),
     ] {
         let watch = watch(conditions);
         assert_eq!(watch.when_summary(), kept);
@@ -577,6 +590,10 @@ fn a_time_reads_at_and_anything_else_reads_when() {
     }
     // As earlier builds wrote the day.
     assert_eq!(when_phrase("tomorrow 09:00"), "at tomorrow 09:00");
+    // Earlier builds kept 24-hour words; they still read as a time.
+    assert_eq!(when_phrase("17:00"), "at 17:00");
+    assert_eq!(when_phrase("09:00 tomorrow"), "at 09:00 tomorrow");
+    assert_eq!(when_phrase("Nov 26 17:00, 2027"), "at Nov 26 17:00, 2027");
     for words in ["1h after merged", "May flowers", "Nov 30", "17:00 sharp"] {
         assert!(!is_time_phrase(words), "{words}");
     }
@@ -585,10 +602,10 @@ fn a_time_reads_at_and_anything_else_reads_when() {
 #[test]
 fn what_a_met_watch_did_reads_from_the_day_it_was_met() {
     let mut early = watch(&["09:00"]);
-    assert_eq!(early.summary_met(), "09:00 tomorrow");
+    assert_eq!(early.summary_met(), "09:00 AM tomorrow");
     early.met_at_ms = Some(NOON + 21 * HOUR_MS);
-    assert_eq!(early.summary_met(), "09:00");
-    assert_eq!(early.summary(), "09:00 tomorrow");
+    assert_eq!(early.summary_met(), "09:00 AM");
+    assert_eq!(early.summary(), "09:00 AM tomorrow");
 }
 
 #[test]
@@ -599,7 +616,7 @@ fn only_a_wake_still_owed_to_a_live_worktree_wakes_its_owner() {
     assert!(watch.wakes_owner());
     assert_eq!(
         when_described(&watch.when, UTC),
-        "when #3806 in production and 09:00 tomorrow"
+        "when #3806 in production and 09:00 AM tomorrow"
     );
     // A gate that wakes afterwards counts; the gate alone does not.
     watch.then.unblock = Some("the release".into());

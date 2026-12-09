@@ -61,9 +61,14 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
             eprintln!("Picking a worktree requires a TTY.");
             return Ok(2);
         }
+        let numbers = super::resolve::stored_worktree_numbers(ctx).await;
         let choices = rows
             .iter()
-            .map(|row| format!("{}  {}", row.target.slug(), row.target.branch))
+            .map(|row| {
+                let slug = row.target.slug();
+                let label = super::resolve::numbered_label(numbers.get(slug).copied(), slug);
+                format!("{label}  {}", row.target.branch)
+            })
             .collect::<Vec<_>>();
         let Some(index) =
             wt_app_core::prompt::pick(&choices, "Remove which worktree?", &ctx.cancellation)
@@ -96,21 +101,27 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 force: args.force,
                 delete_branch: !args.keep_branch,
                 landed: plan.landed,
+                ended: plan.ended,
                 expected_revision: Some(plan.revision),
                 removed_snapshot: Some(plan.removed_snapshot.clone()),
                 require_idle_agents: false,
             },
         )
         .await?;
-        println!("✓ removal queued for {} (job {job})", record.target.slug());
+        println!(
+            "✓ removal queued for {} (job {job})",
+            super::resolve::worktree_label(ctx, record.target.slug()).await
+        );
         return Ok(0);
     }
     let service = lifecycle_ops::service(ctx)?;
+    // Read before the removal retires the number.
+    let label = super::resolve::worktree_label(ctx, record.target.slug()).await;
     let dev_port = crate::host_cleanup::stored_dev_port(ctx, record.target.slug()).await;
     // Shown as removing while it runs, as a TUI removal is. One the plan
     // already refuses is not begun: a refusal is no failed removal.
     let shown = if plan.hazards.is_empty() || args.force {
-        match super::_destroy::begin_foreground(ctx, &record, plan.landed).await? {
+        match super::_destroy::begin_foreground(ctx, &record, plan.landed, plan.ended).await? {
             Some(shown) => Some(shown),
             None => {
                 eprintln!("Failed: another removal is already active for this worktree");
@@ -142,7 +153,7 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
     }
     match result {
         Ok((result, quarantined)) => {
-            println!("✓ removed {}", record.target.slug());
+            println!("✓ removed {label}");
             if result.removed {
                 for warning in
                     crate::host_cleanup::after_remove(ctx, record.target.slug(), dev_port).await

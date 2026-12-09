@@ -158,17 +158,20 @@ fn compose(
             for line in wt_ops::managed::notices(&status.report) {
                 let text = wt_core::sanitize_terminal_text(&line);
                 board.activity.push(wt_tui::ActivityLine {
+                    number: None,
                     at_ms: status.at_ms,
                     level: "WARN".into(),
                     channel: "attention".into(),
                     source: label.clone(),
                     text: text.clone(),
+                    event: None,
                 });
-                board.attention.push(wt_tui::AttentionLine {
-                    at_ms: status.at_ms,
-                    source: label.clone(),
+                board.attention.push(wt_tui::AttentionLine::from_text(
+                    status.at_ms,
+                    label.clone(),
+                    "WARN",
                     text,
-                });
+                ));
             }
         }
         board.hosts.push(HostChoice {
@@ -219,6 +222,10 @@ fn compose(
                 let local_key = row.key.clone();
                 row.key = wt_core::remote_worktree_ledger_key(&host, &local_key);
                 row.host = Some(host.clone());
+                // The host numbers its rows from its own store; numbers on
+                // this board name this controller's worktrees only, so a
+                // remote row shows its slug where a number would go.
+                row.number = None;
                 row.badge = format!("▣ {label} {}", row.badge);
                 row.details.insert(0, format!("Host: {label}"));
                 if let Some(error) = &error {
@@ -426,6 +433,7 @@ fn compose(
                         line.source =
                             format!("{label}: {}", wt_core::sanitize_terminal_text(&line.source));
                         line.text = wt_core::sanitize_terminal_text(&line.text);
+                        line.number = None;
                         line
                     }));
                 board
@@ -434,6 +442,7 @@ fn compose(
                         line.source =
                             format!("{label}: {}", wt_core::sanitize_terminal_text(&line.source));
                         line.text = wt_core::sanitize_terminal_text(&line.text);
+                        line.number = None;
                         line
                     }));
                 // Usage describes the account, which the local header already shows.
@@ -482,17 +491,20 @@ fn compose(
             let text = wt_core::sanitize_terminal_text(&error);
             let at_ms = failures.at("attention", &label, &text);
             board.activity.push(wt_tui::ActivityLine {
+                number: None,
                 at_ms,
                 level: "ERROR".into(),
                 channel: "attention".into(),
                 source: label.clone(),
                 text: text.clone(),
+                event: None,
             });
-            board.attention.push(wt_tui::AttentionLine {
+            board.attention.push(wt_tui::AttentionLine::from_text(
                 at_ms,
-                source: label.clone(),
+                label.clone(),
+                "ERROR",
                 text,
-            });
+            ));
         }
     }
     failures.sweep();
@@ -1119,6 +1131,74 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("SSH disconnected"))
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// A number on this board is resolved against this controller's store,
+    /// which numbers only its local worktrees. A host numbers its own rows
+    /// from its own store, so a host's `12` can be another worktree than
+    /// the local `WT-12`: a remote row and its feed lines carry none.
+    #[tokio::test]
+    async fn a_hosts_own_numbers_never_reach_this_board() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let row = wt_tui::BoardRow {
+            key: "one".into(),
+            slug: "one".into(),
+            branch: "feature/one".into(),
+            number: Some(12),
+            ..Default::default()
+        };
+        let local = ready(Board {
+            rows: vec![row.clone()],
+            ..Default::default()
+        });
+        let metadata = ready(serde_json::json!({"slugs":{}}));
+        let remote = wt_config::RemoteConfig {
+            host: "builder-a".into(),
+            label: "A".into(),
+            ..Default::default()
+        };
+        let mut line = wt_tui::AttentionLine::of(1, "one", wt_core::feed::FeedEvent::Removed);
+        line.number = Some(12);
+        let source = host(HostSnapshot {
+            board: Some(Board {
+                rows: vec![row],
+                attention: vec![line.clone()],
+                activity: vec![wt_tui::ActivityLine {
+                    at_ms: 1,
+                    level: "INFO".into(),
+                    channel: "attention".into(),
+                    source: "one".into(),
+                    number: Some(12),
+                    text: line.text.clone(),
+                    event: None,
+                }],
+                ..Default::default()
+            }),
+            state: HostState::Ready,
+            domains: Default::default(),
+            layout: Default::default(),
+        });
+        let board = compose(
+            &mut FailureClock::default(),
+            &fixture.ctx.config,
+            local,
+            metadata,
+            &[(&remote, source, None)],
+        )
+        .data()
+        .cloned()
+        .unwrap();
+        let numbered: Vec<_> = board
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.number?, row.host.clone())))
+            .collect();
+        assert_eq!(numbered, [(12, None)], "only the local row is WT-12");
+        assert!(board.attention.iter().all(|line| line.number.is_none()));
+        assert!(board.activity.iter().all(|line| line.number.is_none()));
         fixture.close().await.unwrap();
     }
 

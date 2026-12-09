@@ -28,7 +28,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
     {
         return dismiss(row, removal, error, key);
     }
-    let mut lines = vec![format!("{} ({})", row.slug, row.branch)];
+    let mut lines = vec![format!("{} ({})", row.name(), row.branch)];
     if let Some(error) = row
         .removal
         .as_ref()
@@ -93,7 +93,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
 /// Dismissal forgets only that record; files and branches stay as they are.
 fn dismiss(row: &crate::BoardRow, removal: &crate::RemovalView, error: &str, key: &str) -> Menu {
     let mut lines = vec![
-        format!("{} ({})", row.slug, row.branch),
+        format!("{} ({})", row.name(), row.branch),
         format!("Removal failed: {error}"),
         format!("Checkout {} is no longer in Git inventory.", row.path),
     ];

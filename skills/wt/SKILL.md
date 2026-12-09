@@ -51,6 +51,7 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
 
 ## Rules
 
+- **Worktree numbers.** `WT-204` (your own is `$WT_ID`, `wt ls` lists them) names a worktree in notes and messages, and `204` or `WT-204` works anywhere a slug does.
 - **Naming a new worktree.** Lead with the tracker id:
   `wt new ENG-1953 --slug calendar-week-view`. Pass the id, never a URL. The
   tracker supplies the title, which the worktree's agent replaces with its

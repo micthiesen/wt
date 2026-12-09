@@ -160,6 +160,8 @@ pub struct PiHarness {
     paths: PiPaths,
     tmux: TmuxClient,
     runner: ProcessRunner,
+    /// Each launch's `WT_ID`.
+    ids: crate::WorktreeIds,
 }
 impl PiHarness {
     pub fn new(paths: PiPaths, runner: ProcessRunner, tmux: TmuxClient) -> Self {
@@ -167,8 +169,16 @@ impl PiHarness {
             paths,
             tmux,
             runner,
+            ids: crate::WorktreeIds::default(),
         }
     }
+
+    /// Export each launched session's worktree number as `WT_ID`.
+    pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
+        self.ids = ids;
+        self
+    }
+
     pub fn paths(&self) -> &PiPaths {
         &self.paths
     }
@@ -502,6 +512,7 @@ impl PiHarness {
                 &self.paths.cache_dir,
                 &self.tmux,
                 agent,
+                self.ids.label(agent).as_deref(),
                 std::iter::once("pi".into()).chain(args),
             ),
             width: None,

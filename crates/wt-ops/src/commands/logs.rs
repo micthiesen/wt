@@ -11,8 +11,9 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct LogsArgs {
-    /// Show this worktree's latest destroy log, including retained removed
-    /// worktrees (default: the newest destroy log of any worktree).
+    /// Show this worktree's latest destroy log, by slug or number, including
+    /// retained removed worktrees (default: the newest destroy log of any
+    /// worktree).
     pub slug: Option<String>,
     /// Print the last 200 lines and exit instead of following the log. This
     /// is the default when stdout is not a terminal.
@@ -30,7 +31,16 @@ fn last_lines(text: &str, count: usize) -> &str {
 }
 
 pub async fn run(context: &AppContext, args: &LogsArgs) -> Result<i32> {
-    let Some(path) = latest(context, args.slug.as_deref()).await? else {
+    // A removed worktree's logs are kept: its last number names it too.
+    let slug = match args.slug.as_deref() {
+        Some(slug) => Some(
+            super::resolve::slug_of_last_number(context, slug)
+                .await
+                .unwrap_or_else(|| slug.to_owned()),
+        ),
+        None => None,
+    };
+    let Some(path) = latest(context, slug.as_deref()).await? else {
         eprintln!(
             "No destroy logs{}.\nSession routing: wt agent ls; application logs: {}",
             args.slug

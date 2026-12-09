@@ -21,6 +21,7 @@ use crate::{
     session_source::{DiscoveredSession, SessionDiscoveries},
 };
 use wt_app_core::context::AppContext;
+use wt_core::feed::FeedEvent;
 
 const MAX_ATTENTION_LINES: usize = 50;
 const MAX_ATTENTION_FEED: usize = 200;
@@ -294,32 +295,37 @@ struct TransitionTracker {
     /// The manager's session and whether it waits on a person.
     manager: Option<(String, bool)>,
     comments: BTreeMap<String, String>,
+    /// Each worktree's number (or the one it held last), from the last
+    /// state read, for lines whose producer has no state at hand.
+    numbers: BTreeMap<String, u16>,
     events: VecDeque<wt_tui::AttentionLine>,
+    /// Every event narrated, attention or not, for tests to read.
+    #[cfg(test)]
+    narrated: Vec<FeedEvent>,
 }
 
 impl TransitionTracker {
-    fn push(&mut self, line: String) {
-        self.push_from("wt", line);
+    fn push(&mut self, event: FeedEvent) {
+        self.push_from("wt", None, event);
     }
 
-    /// An event about one worktree or feed: the feed shows `source` in its
-    /// right-aligned column and `line` beside it, as TS did.
-    fn push_from(&mut self, source: &str, line: String) {
-        let text = wt_core::sanitize_terminal_text(&line);
-        let at_ms = wt_app_core::feeds::epoch_ms();
-        let source = wt_core::sanitize_terminal_text(source);
-        tracing::info!(target: "wt_attention", event_at_ms = at_ms, event_channel = "attention", event_source = %source, event_text = %text, "attention event");
-        self.events.push_back(wt_tui::AttentionLine {
-            at_ms,
-            source,
-            text,
-        });
+    /// An event about one worktree or feed (`source`). Every event is
+    /// logged; only those that want a person reach the attention feed.
+    fn push_from(&mut self, source: &str, number: Option<u16>, event: FeedEvent) {
+        #[cfg(test)]
+        self.narrated.push(event.clone());
+        let Some(line) = wt_app_core::feeds::record(source, number, event) else {
+            return;
+        };
+        self.events.push_back(line);
         while self.events.len() > MAX_ATTENTION_LINES {
             self.events.pop_front();
         }
     }
 
     fn metadata(&mut self, state: &Value) {
+        self.numbers = wt_store::last_worktree_numbers(state);
+        let number = |slug: &str| wt_store::last_worktree_number(state, slug);
         let next_statuses = local_statuses(state);
         let next_sections = sections(state);
         if let Some(previous) = self.statuses.clone() {
@@ -335,12 +341,12 @@ impl TransitionTracker {
                     continue;
                 };
                 let label = wt_core::worktree_ledger_label(slug);
-                let text = describe_status(record);
+                let event = status_event(record);
                 // A status the human set in the TUI already showed a toast.
                 if record.get("by").and_then(Value::as_str) == Some("human") {
-                    tracing::info!(target: "wt::status", event_source = %label, event_text = %text, "status set by the human");
+                    tracing::info!(target: "wt::status", event_source = %label, event_text = %event.text(), "status set by the human");
                 } else {
-                    self.push_from(&label, text);
+                    self.push_from(&label, number(slug), event);
                 }
             }
         }
@@ -349,17 +355,16 @@ impl TransitionTracker {
                 if !previous.contains_key(key) || previous.get(key) == Some(section) {
                     continue;
                 }
-                let destination = section
-                    .as_ref()
-                    .map_or_else(|| "the inbox".to_owned(), Clone::clone);
                 let label = wt_core::worktree_ledger_label(key);
-                let text = format!("moved to {destination}");
+                let event = FeedEvent::Moved {
+                    section: section.clone(),
+                };
                 // The user's own move already showed a toast; only a move
                 // made elsewhere interrupts.
                 if self.own_section_writes.consume(key, section.as_deref()) {
-                    tracing::info!(target: "wt::sections", event_source = %label, event_text = %text, "section move");
+                    tracing::info!(target: "wt::sections", event_source = %label, event_text = %event.text(), "section move");
                 } else {
-                    self.push_from(&label, text);
+                    self.push_from(&label, number(key), event);
                 }
             }
         }
@@ -372,7 +377,15 @@ impl TransitionTracker {
         if let Some(previous) = self.issues.clone() {
             for (id, status) in &next {
                 if let Some(old) = previous.get(id).filter(|old| *old != status) {
-                    self.push_from("issues", format!("#{id}: {old} → {status}"));
+                    self.push_from(
+                        "issues",
+                        None,
+                        FeedEvent::Issue {
+                            id: id.clone(),
+                            from: old.clone(),
+                            to: status.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -392,7 +405,8 @@ impl TransitionTracker {
             if status.crashed && next.get(&row.slug) == Some(&false) {
                 self.push_from(
                     &wt_core::worktree_ledger_label(&row.slug),
-                    "dev server crashed, see `wt dev logs`".into(),
+                    self.numbers.get(&row.slug).copied(),
+                    FeedEvent::DevCrashed,
                 );
             }
             next.insert(row.slug.clone(), status.crashed);
@@ -420,7 +434,7 @@ impl TransitionTracker {
         if let (Some((old_id, false)), Some((id, true))) = (previous, current)
             && old_id == id
         {
-            self.push("manager session is waiting on input (m to attach)".into());
+            self.push(FeedEvent::ManagerWaiting);
         }
     }
 
@@ -443,12 +457,13 @@ impl TransitionTracker {
                     .map(|comment| comment.created_at.clone())
                     .unwrap_or(mark),
             );
-            let label = board
-                .and_then(|board| board.rows.iter().find(|row| row.branch == *branch))
+            let row = board.and_then(|board| board.rows.iter().find(|row| row.branch == *branch));
+            let label = row
                 .map(|row| wt_core::worktree_ledger_label(&row.key))
                 .unwrap_or_else(|| branch.clone());
+            let number = row.and_then(|row| row.number);
             for line in comment_lines(&fresh) {
-                self.push_from(&label, line);
+                self.push_from(&label, number, line);
             }
         }
         while self.comments.len() > 256 {
@@ -508,50 +523,49 @@ fn sections(state: &Value) -> BTreeMap<String, Option<String>> {
     next
 }
 
-fn describe_status(record: &Value) -> String {
-    let status = record
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let label = match status {
-        "needs-human" => "needs you".to_owned(),
-        "ready" => "ready to merge".to_owned(),
-        "needs-testing" => "needs testing".to_owned(),
-        "dropped" => "dropped, will not land".to_owned(),
-        other => format!("→ {other}"),
+fn status_event(record: &Value) -> FeedEvent {
+    let state = wt_core::parse_work_status(record).map(|status| status.state);
+    let text = |key: &str, limit: usize| {
+        record
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|value| wt_core::feed::cut(value, limit))
     };
-    let risk = record
-        .get("risk")
-        .and_then(Value::as_str)
-        .map(|value| format!(" (risk: {value})"))
-        .unwrap_or_default();
-    let note = record
-        .get("note")
-        .and_then(Value::as_str)
-        .map(|value| format!(" - {}", truncate(value, 160)))
-        .unwrap_or_default();
-    let blocked = record
-        .get("blockedOn")
-        .and_then(Value::as_str)
-        .map(|value| format!(" [blocked on: {}]", truncate(value, 80)))
-        .unwrap_or_default();
+    let Some(state) = state else {
+        return FeedEvent::notice(
+            "INFO",
+            format!(
+                "→ {}",
+                record
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+            ),
+        );
+    };
     // One per stage the status still owes a check in.
-    let verify: String = wt_core::parse_work_status(record)
+    let checks = wt_core::parse_work_status(record)
         .map(|status| {
             status
                 .open_checks()
                 .iter()
-                .map(|(stage, check)| {
-                    format!(
-                        " [check owed in {}: {}]",
-                        stage.as_str(),
-                        wt_core::watch::headline(&check.steps)
-                    )
+                .map(|(stage, check)| wt_core::feed::OwedCheckLine {
+                    stage: stage.as_str().to_owned(),
+                    headline: wt_core::watch::headline(&check.steps),
                 })
                 .collect()
         })
         .unwrap_or_default();
-    format!("{label}{risk}{blocked}{verify}{note}")
+    FeedEvent::Status {
+        state,
+        risk: record
+            .get("risk")
+            .and_then(Value::as_str)
+            .and_then(|risk| serde_json::from_value(Value::String(risk.to_owned())).ok()),
+        blocked_on: text("blockedOn", wt_core::feed::GATE_CHARS),
+        checks,
+        note: text("note", wt_core::feed::NOTE_CHARS),
+    }
 }
 
 fn has_comments(data: &GithubData) -> bool {
@@ -583,17 +597,16 @@ fn new_comments_since<'a>(
     fresh
 }
 
-fn comment_lines(fresh: &[&PrComment]) -> Vec<String> {
+fn comment_lines(fresh: &[&PrComment]) -> Vec<FeedEvent> {
     if fresh.len() > MAX_COMMENT_LINES {
         let authors = fresh
             .iter()
             .map(|comment| comment.author.as_str())
             .collect::<BTreeSet<_>>();
-        return vec![format!(
-            "{} new PR comments ({})",
-            fresh.len(),
-            authors.into_iter().collect::<Vec<_>>().join(", ")
-        )];
+        return vec![FeedEvent::Comments {
+            count: fresh.len(),
+            authors: authors.into_iter().map(str::to_owned).collect(),
+        }];
     }
     fresh
         .iter()
@@ -603,20 +616,12 @@ fn comment_lines(fresh: &[&PrComment]) -> Vec<String> {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let body = truncate(&body, COMMENT_BODY_CHARS);
-            format!("{} commented: {body}", comment.author)
+            FeedEvent::Comment {
+                author: comment.author.clone(),
+                body: wt_core::feed::cut(&body, COMMENT_BODY_CHARS),
+            }
         })
         .collect()
-}
-
-fn truncate(value: &str, limit: usize) -> String {
-    let mut chars = value.chars();
-    let prefix = chars.by_ref().take(limit).collect::<String>();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
 }
 
 #[cfg(test)]
@@ -709,15 +714,13 @@ mod tests {
             "staging":{"steps":"Staging proves the retry. STEPS: 1. fail a webhook 2. watch it retry"},
             "production":{"steps":"watch the logs"}}});
         assert_eq!(
-            describe_status(&owing),
+            status_event(&owing).text(),
             "ready to merge (risk: low) [check owed in staging: Staging proves the retry.] [check owed in production: watch the logs]"
         );
         // Lines the board already carries are not said twice, even when
         // several share a millisecond and the repeats are not adjacent.
-        let line = |at_ms, source: &str, text: &str| wt_tui::AttentionLine {
-            at_ms,
-            source: source.into(),
-            text: text.into(),
+        let line = |at_ms, source: &str, text: &str| {
+            wt_tui::AttentionLine::from_text(at_ms, source, "INFO", text)
         };
         let block = [
             line(5, "clean", "ready to merge"),
@@ -804,11 +807,19 @@ mod tests {
             statuses: [("ENG-1".into(), "Review".into())].into(),
         });
         tracker.dev_status(&[dev(true)], &BTreeSet::from(["one"]));
+        // The issue's move is narrated to all activity; it mirrors the row's
+        // tracker badge, so it does not interrupt.
         assert!(
             tracker
+                .narrated
+                .iter()
+                .any(|event| event.text() == "#ENG-1: Open → Review")
+        );
+        assert!(
+            !tracker
                 .events
                 .iter()
-                .any(|line| line.text.contains("#ENG-1: Open → Review"))
+                .any(|line| line.text.contains("#ENG-1"))
         );
         assert!(
             tracker
@@ -819,10 +830,31 @@ mod tests {
     }
 
     #[test]
+    fn progress_is_narrated_to_all_activity_only() {
+        let at = |state: &str, at: &str| serde_json::json!({"slugs":{"one":{"work":{"state":state,"at":at}}}});
+        let mut tracker = TransitionTracker::default();
+        tracker.metadata(&at("todo", "1"));
+        for (state, stamp) in [("working", "2"), ("review", "3"), ("needs-testing", "4")] {
+            tracker.metadata(&at(state, stamp));
+        }
+        assert_eq!(tracker.narrated.len(), 3);
+        assert!(tracker.events.is_empty());
+        tracker.metadata(&at("needs-human", "5"));
+        assert_eq!(tracker.events.len(), 1);
+        assert!(matches!(
+            tracker.events[0].event,
+            FeedEvent::Status {
+                state: wt_core::WorkState::NeedsHuman,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn attention_tail_is_bounded() {
         let mut tracker = TransitionTracker::default();
         for index in 0..MAX_ATTENTION_LINES + 5 {
-            tracker.push(format!("line {index}"));
+            tracker.push(FeedEvent::notice("WARN", format!("line {index}")));
         }
         assert_eq!(tracker.events.len(), MAX_ATTENTION_LINES);
         assert_eq!(
@@ -852,7 +884,7 @@ mod tests {
             wt_core::Domain::Issues,
         );
         observe_issues(&mut tracker, &failed);
-        assert!(tracker.events.is_empty());
+        assert!(tracker.narrated.is_empty());
         observe_issues(
             &mut tracker,
             &SourceSnapshot::test_live(
@@ -866,9 +898,9 @@ mod tests {
         );
         assert!(
             tracker
-                .events
+                .narrated
                 .iter()
-                .any(|line| line.text.contains("Open → Review"))
+                .any(|event| event.text().contains("Open → Review"))
         );
     }
 

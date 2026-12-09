@@ -79,6 +79,12 @@ pub(crate) const SEND: &str = "\u{F1D8}"; // paper plane: a message to the agent
 pub(crate) const SKILL: &str = "\u{F120}"; // terminal prompt: a skill or slash command ran
 pub(crate) const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 
+// Feed lines (the attention and activity panes) that no board fact covers.
+pub(crate) const SECTION: &str = "\u{F07C}"; // open folder: moved to a section
+pub(crate) const PR_COMMENT: &str = "\u{F075}"; // speech bubble: someone commented
+pub(crate) const NOTICE_WARN: &str = "\u{F06A}"; // exclamation circle: something degraded
+pub(crate) const NOTICE_INFO: &str = "\u{F05A}"; // info circle: anything else
+
 // What a row owes, in the details pane. Base-font shapes: they center on
 // the line like the note rail beneath them, unlike the Nerd Font dots.
 pub(crate) const OWED_DUE: &str = "●";

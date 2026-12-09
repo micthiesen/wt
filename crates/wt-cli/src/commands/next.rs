@@ -551,7 +551,8 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
     .success();
 
     println!(
-        "✓ {slug} is on {branch} at origin/{trunk} {}",
+        "✓ {} is on {branch} at origin/{trunk} {}",
+        wt_ops::commands::resolve::worktree_label(ctx, &slug).await,
         short(&trunk_tip)
     );
     if let Some(count) = carried {
@@ -927,6 +928,7 @@ fn short(sha: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_ops::commands::resolve::Inventory;
 
     #[tokio::test]
     async fn the_next_pr_needs_a_title_or_an_issue_to_take_one_from() {
@@ -1156,9 +1158,18 @@ mod tests {
             .unwrap();
         let ctx = &fixture.ctx;
         let Merged { trunk, after, .. } = merged_then_committed(&fixture, false, true).await;
+        let number = Inventory::read(ctx).await.unwrap().number("one").unwrap();
         assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 0);
         assert_eq!(
             out(ctx, &["symbolic-ref", "--short", "HEAD"]).await,
+            "feature/one-2"
+        );
+        // The worktree keeps its number on its next branch.
+        let inventory = Inventory::read(ctx).await.unwrap();
+        assert_eq!(inventory.number("one"), Some(number));
+        let label = wt_core::worktree_number_label(number);
+        assert_eq!(
+            inventory.resolve(Some(&label)).unwrap().target.branch,
             "feature/one-2"
         );
         // The commit, replayed onto origin's trunk tip, and nothing else.

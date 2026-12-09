@@ -12,14 +12,14 @@ On upgrade from cwd-only Codex discovery, existing unmarked conversations remain
 
 ## Scope
 
-The manager's mandate is the target set the human assigns (worktrees, PRs, a section or wave), or the fleet when none is named. Incoming routine messages, `[re: <slug>]` briefings and needs-human alerts about rows outside that set do not widen it: the manager records at most a silent `--examined` verdict and does not intervene in, nudge or ask about unrelated active worktrees. It acts outside the set only on a concrete conflict with it: a cross-owner decision a target waits on, a shared-resource conflict, or an assigned slot another owner needs released. Repeated unchanged alerts get the same silent verdict rather than another ask or nudge. An assigned run ends when every target PR has merged and its owed closure is done, or only a genuine human block remains; a human's merge delegation for the set replaces the default stop at `ready`. Coordination the human authorized for the set, such as serializing host-wide checks, stays valid and grants no new approvals or holds. The full contract is in [fleet.md](fleet.md#agency-levels); the playbook is the bundled `manager` skill.
+The manager's mandate is the target set the human assigns (worktrees, PRs, a section or wave), or the fleet when none is named. Incoming routine messages, `[re: …]` briefings and needs-human alerts about rows outside that set do not widen it: the manager records at most a silent `--examined` verdict and does not intervene in, nudge or ask about unrelated active worktrees. It acts outside the set only on a concrete conflict with it: a cross-owner decision a target waits on, a shared-resource conflict, or an assigned slot another owner needs released. Repeated unchanged alerts get the same silent verdict rather than another ask or nudge. An assigned run ends when every target PR has merged and its owed closure is done, or only a genuine human block remains; a human's merge delegation for the set replaces the default stop at `ready`. Coordination the human authorized for the set, such as serializing host-wide checks, stays valid and grants no new approvals or holds. The full contract is in [fleet.md](fleet.md#agency-levels); the playbook is the bundled `manager` skill.
 
 ## Entry points
 
 - **`m`** in the TUI attaches it (F12 detaches back), creating it on first use with the Shift+TAB-selected primary harness.
 - **`M`** opens the [command palette](#the-command-palette-m) — push a canned play (or free text) into the manager without attaching. (Auto-merge, which once lived on `M`, is now the `! m` picker row.)
-- **`wt manager`** attaches from a shell; **`wt manager send <text…>`** sends a message, cold-starting the session detached if needed. It is the single outbound channel for worktree agents and scripts, and it stamps the sending worktree's slug on the message automatically.
-- **`[[actions]]` with `target = "manager"`** send their rendered prompt to the manager instead of the worktree's session, prefixed `[re: <slug>]` so the subject is explicit. Combined with [automations](automations.md), that's how wt briefs the manager hands-free:
+- **`wt manager`** attaches from a shell; **`wt manager send <text…>`** sends a message, cold-starting the session detached if needed. It is the single outbound channel for worktree agents and scripts, and it stamps the sending worktree's number and slug on the message automatically (`[WT-204 eng-12-fix] …`).
+- **`[[actions]]` with `target = "manager"`** send their rendered prompt to the manager instead of the worktree's session, prefixed `[re: WT-204 <slug>]` (the slug alone for a worktree without a number) so the subject is explicit. Combined with [automations](automations.md), that's how wt briefs the manager hands-free:
 
 ```toml
 [[actions]]
@@ -62,7 +62,7 @@ Then the plays. Builtins, in order:
 | `n` | Nudge stalled workers | pointed `wt agent send` to quiet working/review rows |
 | `a` | Audit work statuses | cross-check every assertion against PR/CI/session reality, fix drifted records |
 | `s` | Start next todo | pick the highest-value `todo` row(s) and kick their agents off |
-| `r` | Ask about selected row | free text about the list-pane selection, delivered `[re: <slug>]` |
+| `r` | Ask about selected row | free text about the list-pane selection, delivered `[re: WT-204 <slug>]` |
 | `m` | Compact manager context | native `/compact` (no extras screen); one terminal command for Codex |
 | `c` | Custom message… | free text to the manager, fleet-scoped |
 

@@ -9,6 +9,7 @@ mod events;
 mod maintenance;
 mod migrations;
 mod mutations;
+mod numbers;
 mod owed;
 mod sessions;
 mod stamps;
@@ -30,6 +31,10 @@ pub use mutations::{
     BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle, SeenToggle,
     ShownSection, ShownUnit, is_merged_removal, only_checks_left, verification_owed_at_removal,
     work_status_event,
+};
+pub use numbers::{
+    WORKTREE_NUMBER_HOLD_MS, last_worktree_number, last_worktree_numbers, stored_worktree_number,
+    stored_worktree_numbers,
 };
 pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,

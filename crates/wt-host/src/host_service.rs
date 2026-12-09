@@ -102,6 +102,29 @@ impl HostService {
                 Err(error) => tracing::warn!(%error, "could not adopt explicit sections"),
             }
         });
+        // Number the worktrees that have none (an existing fleet on the
+        // first run of a build with numbers, or one made outside wt) and
+        // retire the numbers of those gone, then redraw with them.
+        let numbering = context.clone();
+        let metadata = sources.metadata.clone();
+        scope.spawn(async move {
+            let numbered = match numbering
+                .repository
+                .inventory(&numbering.cancellation)
+                .await
+            {
+                Ok(records) => {
+                    wt_ops::commands::resolve::worktree_numbers(&numbering, &records).await
+                }
+                Err(error) => Err(error.into()),
+            };
+            match numbered {
+                Ok(_) => {
+                    metadata.refresh();
+                }
+                Err(error) => tracing::warn!(%error, "could not number the worktrees"),
+            }
+        });
         // wt no longer generates titles or summaries; drop their cache.
         let retired = context.config.paths.cache_root.join("naming-v1.json");
         scope.spawn(async move {
@@ -381,7 +404,14 @@ impl HostService {
                 ))
                 .await?;
                 UiReply {
-                    message: format!("Created {} for review", created.target.slug()),
+                    message: format!(
+                        "Created {} for review",
+                        wt_ops::commands::resolve::worktree_label(
+                            &self.context,
+                            created.target.slug()
+                        )
+                        .await
+                    ),
                     select_when_visible: Some(wt_core::worktree_target_key(&created.target)),
                     ..Default::default()
                 }

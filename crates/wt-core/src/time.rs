@@ -214,9 +214,45 @@ pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// A local time of day as wt shows it to a person: 12-hour, zero-padded so
+/// times line up in a column, `02:29 PM`. Machine formats (ISO stamps,
+/// logs, typed-back arguments) stay 24-hour and do not use this.
+pub fn clock_time(hour: impl Into<i64>, minute: impl Into<i64>) -> String {
+    let (hour, half) = twelve_hour(hour.into());
+    format!("{hour:02}:{:02} {half}", minute.into())
+}
+
+/// [`clock_time`] with seconds, `02:29:07 PM`.
+pub fn clock_time_seconds(
+    hour: impl Into<i64>,
+    minute: impl Into<i64>,
+    second: impl Into<i64>,
+) -> String {
+    let (hour, half) = twelve_hour(hour.into());
+    format!("{hour:02}:{:02}:{:02} {half}", minute.into(), second.into())
+}
+
+fn twelve_hour(hour: i64) -> (i64, &'static str) {
+    let hour = hour.rem_euclid(24);
+    let half = if hour < 12 { "AM" } else { "PM" };
+    (if hour % 12 == 0 { 12 } else { hour % 12 }, half)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_time_is_padded_twelve_hour() {
+        assert_eq!(clock_time(0, 0), "12:00 AM");
+        assert_eq!(clock_time(0_u8, 5_u8), "12:05 AM");
+        assert_eq!(clock_time(9, 30), "09:30 AM");
+        assert_eq!(clock_time(12, 0), "12:00 PM");
+        assert_eq!(clock_time(14, 29), "02:29 PM");
+        assert_eq!(clock_time(23, 59), "11:59 PM");
+        assert_eq!(clock_time_seconds(14, 29, 7), "02:29:07 PM");
+        assert_eq!(clock_time_seconds(0, 0, 0), "12:00:00 AM");
+    }
 
     #[test]
     fn parses_dates_offsets_and_millisecond_fractions() {

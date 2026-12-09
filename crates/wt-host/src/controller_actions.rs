@@ -51,7 +51,10 @@ async fn dismiss_failed_removal(
     };
     match wt_ops::commands::_destroy::finish_left_removal(ctx, &left).await? {
         wt_ops::commands::_destroy::Finished::Cleared { emptied, branch } => {
-            let mut text = format!("Finished the failed removal of {key}");
+            let mut text = format!(
+                "Finished the failed removal of {}",
+                wt_ops::commands::resolve::last_worktree_label(ctx, &key).await
+            );
             if emptied {
                 text.push_str("; deleted its empty directory");
             }
@@ -382,7 +385,10 @@ pub async fn execute_with_shutdown(
         UiAction::OpenEditor { key } => {
             let checkout = checkout(ctx, board, &key).await?;
             wt_app_core::editor::open(ctx, &checkout.path).await?;
-            Ok(message(format!("Opened {}", checkout.slug)))
+            Ok(message(format!(
+                "Opened {}",
+                wt_ops::commands::resolve::worktree_label(ctx, &checkout.slug).await
+            )))
         }
         UiAction::PrepareRemove { key } => {
             let row = resolve_key(ctx, &key).await?;
@@ -395,7 +401,7 @@ pub async fn execute_with_shutdown(
             let force = !plan.hazards.is_empty();
             let mut lines = vec![format!(
                 "{} ({})",
-                plan.row.target.slug(),
+                wt_ops::commands::resolve::worktree_label(ctx, plan.row.target.slug()).await,
                 plan.row.target.branch
             )];
             if force {
@@ -467,7 +473,12 @@ pub async fn execute_with_shutdown(
             if changed || (revision.is_none() && (force || review)) {
                 let next_force = !plan.hazards.is_empty();
                 let mut lines = vec![
-                    format!("{} ({})", plan.row.target.slug(), plan.row.target.branch),
+                    format!(
+                        "{} ({})",
+                        wt_ops::commands::resolve::worktree_label(ctx, plan.row.target.slug())
+                            .await,
+                        plan.row.target.branch
+                    ),
                     if changed {
                         "Checkout or hazards changed since the previous confirmation."
                     } else {
@@ -510,6 +521,7 @@ pub async fn execute_with_shutdown(
                     force,
                     delete_branch: true,
                     landed: plan.landed,
+                    ended: plan.ended,
                     expected_revision: Some(plan.revision.clone()),
                     removed_snapshot: Some(plan.removed_snapshot.clone()),
                     require_idle_agents: false,
@@ -527,9 +539,11 @@ pub async fn execute_with_shutdown(
             match wt_ops::commands::_destroy::wait_for_completion_or_shutdown(ctx, &job, shutdown)
                 .await?
             {
-                wt_ops::commands::_destroy::RemovalWait::Completed => {
-                    Ok(message(format!("Removed {}", plan.row.target.slug())))
-                }
+                wt_ops::commands::_destroy::RemovalWait::Completed => Ok(message(format!(
+                    "Removed {}",
+                    wt_ops::commands::resolve::last_worktree_label(ctx, plan.row.target.slug())
+                        .await
+                ))),
                 wt_ops::commands::_destroy::RemovalWait::ContinuesInBackground => Ok(UiReply {
                     message: format!(
                         "Removal job {job} continues in the background; use `wt logs` to follow it"
@@ -754,7 +768,7 @@ async fn create_resolved(ctx: &AppContext, plan: wt_tui::CreatePlan) -> Result<U
     Ok(UiReply {
         message: format!(
             "Created {}{}",
-            target.slug(),
+            wt_ops::commands::resolve::worktree_label(ctx, target.slug()).await,
             setup_warning.unwrap_or_default()
         ),
         creation_reused: reused,

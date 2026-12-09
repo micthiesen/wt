@@ -235,7 +235,10 @@ async fn dev_logs(
     let skip = lines.len().saturating_sub(DEV_LOG_LINES as usize);
     Ok(UiReply {
         modal: Some(UiModal::Log {
-            title: format!("{slug} dev logs"),
+            title: format!(
+                "{} dev logs",
+                wt_ops::commands::resolve::worktree_label(ctx, &slug).await
+            ),
             lines: lines.into_iter().skip(skip).collect(),
             close_key: Some('l'),
             refresh: Some(Box::new(UiAction::PrepareDevLogs { key })),

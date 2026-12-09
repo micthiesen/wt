@@ -1111,10 +1111,8 @@ fn attention_toggle_and_seen_mark_preserve_the_feed_contract() {
     let mut model = Model {
         board: Arc::new(Board {
             attention: (0..20)
-                .map(|at_ms| crate::AttentionLine {
-                    at_ms,
-                    source: "test".into(),
-                    text: at_ms.to_string(),
+                .map(|at_ms| {
+                    crate::AttentionLine::from_text(at_ms, "test", "INFO", at_ms.to_string())
                 })
                 .collect(),
             ..Default::default()
@@ -1493,11 +1491,7 @@ fn remote_inventory_before_create_reply_never_duplicates_rows_or_blocks_attentio
     arrived
         .test_data_mut()
         .attention
-        .push(crate::AttentionLine {
-            at_ms: 1,
-            source: "test".into(),
-            text: "event".into(),
-        });
+        .push(crate::AttentionLine::from_text(1, "test", "INFO", "event"));
     model.apply(arrived);
     assert_eq!(model.board.rows.len(), 3);
     assert_eq!(
