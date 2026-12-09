@@ -1126,10 +1126,10 @@ fn parse_actions(raw: &toml::Value, errors: &mut Vec<String>) -> Vec<ActionDef> 
 fn default_actions() -> Vec<ActionDef> {
     vec![
         ActionDef { id: "rebase-main".into(), name: "Rebase on base".into(),
-            prompt: Some("Please rebase this branch on origin/{{base_branch}} and intelligently resolve any conflicts that come up. Push when you're done.".into()),
+            prompt: Some("Run `wt restack` from this worktree to bring this branch up to date with {{base_branch}}. If it stops on a conflict, resolve it as the {{skill_prefix}}restack skill says, including how to push.".into()),
             affects: Some(vec![EffectTag::Git, EffectTag::Github]), ..ActionDef::default() },
         ActionDef { id: "address-review".into(), name: "Address PR review".into(),
-            prompt: Some("Check the requested changes from the review on the PR for this branch and address them. Push the changes, then resolve the review threads (no reply comments). When done, request a re-review from the original reviewers.".into()),
+            prompt: Some("Check the requested changes from the review on the PR for this branch and address them. Push the changes, then reply on each review thread saying what you did or why you declined, and resolve it. When done, request a re-review from the original reviewers.".into()),
             target: ActionTarget::Session, affects: Some(vec![EffectTag::Git, EffectTag::Github]),
             requires: vec![RequireTag::PrReady], ..ActionDef::default() },
     ]
