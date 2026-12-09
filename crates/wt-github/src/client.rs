@@ -4455,6 +4455,266 @@ else:
         );
     }
 
+    fn checklist_options() -> GithubOptions {
+        GithubOptions {
+            review_bot_mode: ReviewBotMode::Checklist,
+            review_bot_login: "review-bot".into(),
+            review_bot_summary_markers: vec!["<!-- summary -->".into()],
+            review_bot_pending_marker: Some("<!-- pending -->".into()),
+            ..options()
+        }
+    }
+
+    fn bot_comment(body: &str, created: &str, updated: &str) -> Value {
+        serde_json::json!({"author": {"login": "review-bot[bot]"}, "body": body, "createdAt": created, "updatedAt": updated})
+    }
+
+    fn checklist_pr(comments: Vec<Value>) -> Value {
+        serde_json::json!({
+            "headRefOid": "abcdef0123456789",
+            "commits": {"nodes": [{"commit": {"committedDate": "2026-10-05T00:00:00Z"}}]},
+            "comments": {"nodes": comments}
+        })
+    }
+
+    fn checklist_state(comments: Vec<Value>, contexts: &[Value]) -> (String, u32, Option<bool>) {
+        let status = review_bot_status(
+            &checklist_pr(comments),
+            "OPEN",
+            contexts,
+            &checklist_options(),
+        );
+        (status.state, status.unresolved, status.stale)
+    }
+
+    #[test]
+    fn a_checklist_bots_newest_summary_decides_whatever_order_github_lists_them() {
+        let old = bot_comment(
+            "<!-- summary -->\n- [ ] Fix this",
+            "2026-10-01T00:00:00Z",
+            "2026-10-01T00:00:00Z",
+        );
+        let new = bot_comment(
+            "<!-- summary -->\n- [x] Fix this",
+            "2026-10-06T00:00:00Z",
+            "2026-10-06T00:00:00Z",
+        );
+        for comments in [
+            vec![old.clone(), new.clone()],
+            vec![new.clone(), old.clone()],
+        ] {
+            assert_eq!(
+                checklist_state(comments, &[]),
+                ("clean".into(), 0, Some(false))
+            );
+        }
+        assert_eq!(checklist_state(vec![], &[]), ("none".into(), 0, None));
+    }
+
+    /// A pending marker newer than the summary's last edit means the bot is
+    /// reviewing again; an older one, or any other bot comment, does not.
+    #[test]
+    fn a_checklist_bot_is_pending_only_after_its_newest_pending_marker() {
+        let summary = bot_comment(
+            "<!-- summary -->\n- [x] Fixed",
+            "2026-10-06T00:00:00Z",
+            "2026-10-07T00:00:00Z",
+        );
+        let ack = |at: &str| bot_comment("<!-- pending -->\nReviewing", at, at);
+        let chatter = bot_comment(
+            "Thanks for the update",
+            "2026-10-08T00:00:00Z",
+            "2026-10-08T00:00:00Z",
+        );
+        assert_eq!(
+            checklist_state(vec![summary.clone(), ack("2026-10-08T00:00:00Z")], &[]).0,
+            "pending"
+        );
+        assert_eq!(
+            checklist_state(vec![ack("2026-10-06T12:00:00Z"), summary.clone()], &[]).0,
+            "clean"
+        );
+        assert_eq!(
+            checklist_state(vec![summary.clone(), chatter], &[]).0,
+            "clean"
+        );
+        assert_eq!(
+            checklist_state(
+                vec![
+                    ack("2026-10-06T12:00:00Z"),
+                    summary.clone(),
+                    ack("2026-10-08T00:00:00Z")
+                ],
+                &[]
+            )
+            .0,
+            "pending"
+        );
+    }
+
+    /// Only the bot's own check contexts say it is still running, whether
+    /// they are check runs or commit statuses.
+    #[test]
+    fn a_checklist_bot_is_pending_while_its_own_context_runs() {
+        let summary = bot_comment(
+            "<!-- summary -->\n- [x] Fixed",
+            "2026-10-06T00:00:00Z",
+            "2026-10-06T00:00:00Z",
+        );
+        let run = |status: &str| serde_json::json!({"__typename": "CheckRun", "name": "CodeRabbit", "status": status});
+        let commit_status = |state: &str| serde_json::json!({"__typename": "StatusContext", "context": "CodeRabbit", "state": state});
+        let other =
+            serde_json::json!({"__typename": "CheckRun", "name": "Tests", "status": "IN_PROGRESS"});
+        let state = |contexts: &[Value]| checklist_state(vec![summary.clone()], contexts).0;
+        assert_eq!(state(&[run("IN_PROGRESS")]), "pending");
+        assert_eq!(state(&[commit_status("PENDING")]), "pending");
+        assert_eq!(state(&[run("COMPLETED")]), "clean");
+        assert_eq!(state(&[commit_status("SUCCESS")]), "clean");
+        assert_eq!(state(&[other, run("COMPLETED")]), "clean");
+    }
+
+    /// A summary older than the head is stale unless it names the head or
+    /// the bot reports a check context for it.
+    #[test]
+    fn a_checklist_summary_is_stale_only_when_nothing_ties_it_to_the_head() {
+        let summary =
+            |body: &str| bot_comment(body, "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z");
+        assert_eq!(
+            checklist_state(
+                vec![summary("<!-- summary -->\nReviewed abcdef0\n- [x] ok")],
+                &[]
+            )
+            .2,
+            Some(false)
+        );
+        assert_eq!(
+            checklist_state(vec![summary("<!-- summary -->\n- [x] ok")], &[]).2,
+            Some(true)
+        );
+        let done = serde_json::json!({"__typename": "CheckRun", "name": "CodeRabbit", "status": "COMPLETED"});
+        assert_eq!(
+            checklist_state(vec![summary("<!-- summary -->\n- [x] ok")], &[done]).2,
+            Some(false)
+        );
+    }
+
+    /// A bot that reports through commit statuses is read like one that
+    /// reports check runs.
+    #[test]
+    fn a_bot_commit_status_is_its_review_of_the_head() {
+        let pr = serde_json::json!({"reviewThreads": {"nodes": []}});
+        let status = |state: &str| serde_json::json!({"__typename": "StatusContext", "context": "CodeRabbit", "state": state, "createdAt": "2026-12-02T10:00:00Z"});
+        let state = |s: &str| review_bot_status(&pr, "OPEN", &[status(s)], &options()).state;
+        assert_eq!(state("PENDING"), "pending");
+        assert_eq!(state("EXPECTED"), "pending");
+        assert_eq!(state("SUCCESS"), "clean");
+        assert_eq!(state("FAILURE"), "none");
+
+        // A gate's failed status with an open finding is its review of this head.
+        let gate = |s: &str| serde_json::json!({"__typename": "StatusContext", "context": "Gate", "state": s, "createdAt": "2026-12-02T10:00:00Z"});
+        let open = serde_json::json!({"reviewThreads": {"nodes": [gate_thread(false)]}});
+        let stale = |s: &str| review_bot_status(&open, "OPEN", &[gate(s)], &gate_options()).stale;
+        assert_eq!(stale("FAILURE"), Some(false));
+        assert_eq!(stale("SUCCESS"), Some(false));
+        assert_eq!(stale("PENDING"), Some(true));
+    }
+
+    /// A re-requested reviewer whose last decisive review asked for changes
+    /// is waited on again; other reviewers' requests still stand.
+    #[test]
+    fn a_changes_request_is_pending_once_its_reviewer_is_asked_again() {
+        let pr = |requested: &[&str], reviews: Value| {
+            let requests: Vec<_> = requested
+                .iter()
+                .map(|login| serde_json::json!({"requestedReviewer": {"__typename": "User", "login": login}}))
+                .collect();
+            serde_json::json!({
+                "number": 7, "url": "https://example.test/pr/7", "headRefName": "feature/a", "state": "OPEN",
+                "reviewDecision": "CHANGES_REQUESTED",
+                "reviewRequests": {"nodes": requests},
+                "reviews": {"nodes": reviews}
+            })
+        };
+        let review = |login: &str, state: &str| serde_json::json!({"author": {"login": login}, "state": state, "body": ""});
+        let decide = |requested: &[&str], reviews: Value| {
+            parse_pr(&pr(requested, reviews), &options())
+                .unwrap()
+                .review
+        };
+        let alice_asked_for_changes = serde_json::json!([review("alice", "CHANGES_REQUESTED")]);
+        assert_eq!(
+            decide(&["alice"], alice_asked_for_changes.clone()),
+            PrReview::Pending
+        );
+        assert_eq!(
+            decide(&[], alice_asked_for_changes.clone()),
+            PrReview::ChangesRequested
+        );
+        assert_eq!(
+            decide(&["bob"], alice_asked_for_changes),
+            PrReview::ChangesRequested
+        );
+        // Alice's newest decisive review approved; Bob's changes request stands.
+        let reviews = serde_json::json!([
+            review("bob", "CHANGES_REQUESTED"),
+            review("alice", "CHANGES_REQUESTED"),
+            review("alice", "APPROVED"),
+            review("alice", "COMMENTED"),
+        ]);
+        assert_eq!(decide(&["alice"], reviews), PrReview::ChangesRequested);
+    }
+
+    #[test]
+    fn only_human_comments_are_shown_newest_first() {
+        let comment = |login: &str, typename: &str, body: &str, at: &str| serde_json::json!({"author": {"__typename": typename, "login": login}, "body": body, "createdAt": at});
+        let pr = serde_json::json!({
+            "comments": {"nodes": [
+                comment("alice", "User", "first", "2026-10-01T00:00:00Z"),
+                comment("github-actions", "Bot", "deploy preview", "2026-10-02T00:00:00Z"),
+                comment("coderabbitai", "User", "summary", "2026-10-03T00:00:00Z"),
+                comment("bob", "User", "  ", "2026-10-04T00:00:00Z"),
+            ]},
+            "reviews": {"nodes": [comment("bob", "User", "looks good", "2026-10-05T00:00:00Z")]}
+        });
+        let shown: Vec<_> = human_comments(&pr, "coderabbitai[bot]")
+            .into_iter()
+            .map(|c| (c.author, c.body))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("bob".to_owned(), "looks good".to_owned()),
+                ("alice".to_owned(), "first".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_request_with_no_checks_yet_is_pending_where_the_repository_has_ci() {
+        let node = |contexts: Value| {
+            serde_json::json!({
+                "number": 9, "url": "https://example.test/pr/9", "title": "Review me",
+                "repository": {"nameWithOwner": "acme/app"},
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}
+            })
+        };
+        let passing = serde_json::json!([{"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-10-01T00:00:00Z"}]);
+        let without_ci = GithubOptions {
+            repo_has_ci: false,
+            ..options()
+        };
+        let checks = |v: Value, o: &GithubOptions| parse_review_request(&v, o).unwrap().checks;
+        assert_eq!(
+            checks(node(serde_json::json!([])), &options()),
+            PrChecks::Pending
+        );
+        assert_eq!(
+            checks(node(serde_json::json!([])), &without_ci),
+            PrChecks::None
+        );
+        assert_eq!(checks(node(passing), &options()), PrChecks::Pass);
+    }
+
     #[test]
     fn a_full_page_of_queue_entries_is_not_the_whole_queue() {
         let chunk = |entries: usize, with_queue: bool| {

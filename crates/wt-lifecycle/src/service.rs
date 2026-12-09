@@ -4274,6 +4274,11 @@ impl LifecycleService {
     ) -> Result<Option<u32>, LifecycleError> {
         let path = Path::new(&row.target.path);
         let origin_branch = format!("refs/remotes/origin/{}", row.target.branch);
+        // A merged branch is usually deleted on origin, and after a squash
+        // nothing local says which commits it held. Nothing can be counted
+        // here then: the caller's landing proof is what ties this HEAD to
+        // the merged head, and the removal witness refuses a HEAD that moved
+        // since.
         if row.target.branch.is_empty()
             || !self.ref_exists(path, &origin_branch, cancellation).await?
         {
@@ -10611,5 +10616,651 @@ mod tests {
         .expect("the install lock is free once the copy has ended")
         .unwrap();
         assert!(!root.join("ENG-90-rift").exists());
+    }
+
+    async fn live_row(service: &LifecycleService, target: &WorktreeTarget) -> WorktreeRecord {
+        service
+            .find_live_target(target, &CancellationToken::new())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_a_path_strictly_inside_the_worktree_root_is_managed() {
+        let (scratch, service, _runner, main, root) = setup().await;
+        let root = fs::canonicalize(&root).await.unwrap();
+        assert!(
+            service
+                .ensure_managed_path(&root.join("ENG-1-a"), &root)
+                .is_ok()
+        );
+        for outside in [
+            root.clone(),
+            fs::canonicalize(&main).await.unwrap(),
+            scratch.path().join("elsewhere"),
+        ] {
+            assert!(
+                matches!(
+                    service.ensure_managed_path(&outside, &root),
+                    Err(LifecycleError::Refused(_))
+                ),
+                "{}",
+                outside.display()
+            );
+        }
+    }
+
+    /// Moving a checkout aside bypasses Git's own refusals, so a worktree
+    /// Git would refuse (locked, or unforced with submodules) is left to Git.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_worktree_git_would_remove_is_moved_aside() {
+        let (_scratch, service, _runner, _main, _root) = setup().await;
+        let target = linked(&service, "michael/ENG-35-movable").await;
+        let row = live_row(&service, &target).await;
+        let path = fs::canonicalize(&target.path).await.unwrap();
+        let identity = directory_identity(&std::fs::symlink_metadata(&path).unwrap());
+        for force in [false, true] {
+            assert_eq!(
+                service
+                    .movable_linked_worktree(&row, &path, Some(identity), force)
+                    .await
+                    .unwrap(),
+                Some(identity)
+            );
+        }
+
+        // Git reports the worktree locked although its lock file is gone.
+        let locked = WorktreeRecord {
+            locked: true,
+            ..row.clone()
+        };
+        let refused = service
+            .movable_linked_worktree(&locked, &path, Some(identity), true)
+            .await;
+        assert!(
+            matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("locked in Git")),
+            "{refused:?}"
+        );
+
+        fs::write(path.join(".gitmodules"), "").await.unwrap();
+        assert_eq!(
+            service
+                .movable_linked_worktree(&row, &path, Some(identity), false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            service
+                .movable_linked_worktree(&row, &path, Some(identity), true)
+                .await
+                .unwrap(),
+            Some(identity)
+        );
+    }
+
+    /// The branch's own checkout is not another worktree holding it.
+    #[tokio::test]
+    async fn a_branch_is_kept_only_for_another_worktree_on_it_not_its_own() {
+        let (_scratch, service, runner, main, root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let target = linked(&service, "michael/ENG-36-shared").await;
+        let row = live_row(&service, &target).await;
+        assert_eq!(
+            service
+                .kept_branch(&row, false, &cancellation)
+                .await
+                .unwrap(),
+            None
+        );
+        let second = root.join("second");
+        run(
+            &runner,
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-f",
+                second.to_str().unwrap(),
+                "michael/ENG-36-shared",
+            ],
+        )
+        .await;
+        let kept = service
+            .kept_branch(&row, false, &cancellation)
+            .await
+            .unwrap();
+        assert!(
+            kept.as_deref()
+                .is_some_and(|why| why.contains("has it checked out")),
+            "{kept:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_idle_agent_check_is_a_cancellation_not_a_busy_agent() {
+        let (_scratch, service, _runner, _main, _root) = setup().await;
+        let service = service
+            .with_idle_agent_check(|_, _| async { Err("the session did not answer".to_owned()) });
+        let target = linked(&service, "michael/ENG-37-idle").await;
+        let row = live_row(&service, &target).await;
+        let options = RemoveOptions {
+            require_idle_agents: true,
+            ..RemoveOptions::default()
+        };
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            service.hold_idle_agents(&row, &options, &cancelled).await,
+            Err(LifecycleError::Cancelled)
+        ));
+        assert!(matches!(
+            service.hold_idle_agents(&row, &options, &CancellationToken::new()).await,
+            Err(LifecycleError::AgentNotIdle(why)) if why.contains("the session did not answer")
+        ));
+    }
+
+    /// History written at removal must describe this worktree: a snapshot
+    /// taken of another slug or another branch removes nothing.
+    #[tokio::test]
+    async fn a_removed_history_snapshot_of_another_slug_or_branch_removes_nothing() {
+        let (_scratch, service, _runner, _main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let target = linked(&service, "michael/ENG-38-snapshot").await;
+        let snapshot = |slug: &str, branch: &str| RemovedWorktree {
+            slug: slug.into(),
+            branch: branch.into(),
+            removed_at: String::new(),
+            work: None,
+            automations_paused: None,
+            extra: serde_json::Map::new(),
+        };
+        for stale in [
+            snapshot("ENG-38-snapshot", "michael/ENG-38-other"),
+            snapshot("ENG-38-other", "michael/ENG-38-snapshot"),
+        ] {
+            let refused = service
+                .remove(
+                    &target,
+                    RemoveOptions {
+                        removed_snapshot: Some(stale),
+                        ..RemoveOptions::default()
+                    },
+                    &cancellation,
+                )
+                .await;
+            assert!(
+                matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("snapshot no longer matches")),
+                "{refused:?}"
+            );
+            assert!(Path::new(&target.path).exists());
+        }
+    }
+
+    async fn with_bare_origin(runner: &ProcessRunner, scratch: &Path, main: &Path) {
+        let remote = scratch.join("origin.git");
+        run(
+            runner,
+            scratch,
+            &["init", "--bare", remote.to_str().unwrap()],
+        )
+        .await;
+        run(
+            runner,
+            main,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        run(runner, main, &["push", "-q", "origin", "main"]).await;
+    }
+
+    /// The branch wt made the worktree for keeps it while it holds commits
+    /// nothing else has, even with the checkout switched to another branch.
+    #[tokio::test]
+    async fn removal_holds_for_unpushed_work_on_the_recorded_branch_the_checkout_left() {
+        let (_scratch, service, runner, _main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let own = "michael/ENG-44-recorded";
+        let target = linked(&service, own).await;
+        let path = PathBuf::from(&target.path);
+        fs::write(path.join("tracked.txt"), "recorded work\n")
+            .await
+            .unwrap();
+        run(&runner, &path, &["commit", "-qam", "recorded work"]).await;
+        run(
+            &runner,
+            &path,
+            &["switch", "-q", "-c", "michael/ENG-44-other", "main"],
+        )
+        .await;
+        let mut moved = target.clone();
+        moved.branch = "michael/ENG-44-other".into();
+        let hazards = service
+            .removal_hazards(&moved, false, &cancellation)
+            .await
+            .unwrap();
+        assert!(
+            hazards
+                .iter()
+                .any(|hazard| hazard.starts_with(&format!("1 unpushed commit on branch {own}"))),
+            "{hazards:?}"
+        );
+    }
+
+    /// An open pull request on a branch only this clone has: `wt new` can
+    /// still adopt it, so the hazard says how rather than that it is gone.
+    #[tokio::test]
+    async fn an_open_pr_on_a_branch_only_this_clone_has_can_still_be_adopted() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        with_bare_origin(&runner, scratch.path(), &main).await;
+        let own = "michael/ENG-46-adopt";
+        let target = linked(&service, own).await;
+        let path = PathBuf::from(&target.path);
+        run(
+            &runner,
+            &path,
+            &["switch", "-q", "-c", "michael/ENG-46-local"],
+        )
+        .await;
+        run(&runner, &path, &["switch", "-q", own]).await;
+        let open = wt_core::OtherBranch {
+            branch: "michael/ENG-46-local".into(),
+            number: Some(78),
+            state: wt_core::OtherPrState::Open,
+            draft: false,
+            checked_at_ms: Some(now_ms()),
+        };
+        let slug = target.slug().to_owned();
+        service
+            .mutate_store(&cancellation, move |store| {
+                store.record_other_branches(&slug, None, std::slice::from_ref(&open))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .removal_hazards(&target, false, &cancellation)
+                .await
+                .unwrap(),
+            [wt_core::open_pr_hazard(
+                "michael/ENG-46-local",
+                Some(78),
+                None,
+                true
+            )]
+        );
+    }
+
+    /// A Rift clone's stash is kept by the main clone only when the main
+    /// clone has that same stash, not merely some stash.
+    #[tokio::test]
+    async fn clone_removal_refuses_its_stash_although_the_main_clone_has_another() {
+        let (_scratch, mut service, runner, main, root) = setup().await;
+        service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
+        let cancellation = CancellationToken::new();
+        fs::write(main.join("tracked.txt"), "main clone shelved\n")
+            .await
+            .unwrap();
+        run(&runner, &main, &["stash"]).await;
+        let target = retired_clone_fixture(&runner, &main, &root, "stashed-both").await;
+        let path = PathBuf::from(&target.path);
+        fs::write(path.join("tracked.txt"), "clone shelved\n")
+            .await
+            .unwrap();
+        run(&runner, &path, &["stash"]).await;
+        let stash = rev(&runner, &path, "refs/stash").await;
+        assert_ne!(stash, rev(&runner, &main, "refs/stash").await);
+
+        let result = service
+            .remove(&target, RemoveOptions::default(), &cancellation)
+            .await;
+        let expected = format!("1 stash (latest {})", &stash[..10]);
+        assert!(
+            matches!(result, Err(LifecycleError::Refused(ref message)) if message.contains(&expected)),
+            "{result:?}"
+        );
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_slug_that_could_leave_the_worktree_root_is_refused() {
+        for unsafe_slug in ["", ".", "..", "a/b", "a\\b", "a\nb", "tab\there"] {
+            assert!(
+                matches!(validate_slug(unsafe_slug), Err(LifecycleError::Invalid(_))),
+                "{unsafe_slug:?}"
+            );
+        }
+        for slug in ["ENG-1-a", "..a", "a.b", "café"] {
+            assert!(validate_slug(slug).is_ok(), "{slug:?}");
+        }
+    }
+
+    #[test]
+    fn an_object_id_is_a_full_sha1_or_sha256_in_hex() {
+        assert!(valid_object_id(&"a1".repeat(20)));
+        assert!(valid_object_id(&"F0".repeat(32)));
+        for invalid in [
+            "a".repeat(39),
+            "a".repeat(41),
+            "g".repeat(40),
+            "z".repeat(64),
+            String::new(),
+        ] {
+            assert!(!valid_object_id(&invalid), "{invalid}");
+        }
+    }
+
+    /// Only a prunable linked worktree whose directory is gone is missing;
+    /// a registration Git calls prunable while its directory exists is not.
+    #[tokio::test]
+    async fn a_checkout_is_missing_only_when_git_and_the_filesystem_agree() {
+        let (scratch, service, _runner, _main, _root) = setup().await;
+        let target = linked(&service, "michael/ENG-47-missing").await;
+        let row = live_row(&service, &target).await;
+        assert!(!checkout_missing(&row).await);
+        let prunable = WorktreeRecord {
+            prunable: true,
+            ..row.clone()
+        };
+        assert!(!checkout_missing(&prunable).await);
+        let mut gone = prunable.clone();
+        gone.target.path = scratch.path().join("gone").to_string_lossy().into_owned();
+        assert!(checkout_missing(&gone).await);
+        let not_prunable = WorktreeRecord {
+            prunable: false,
+            ..gone.clone()
+        };
+        assert!(!checkout_missing(&not_prunable).await);
+        let main = WorktreeRecord {
+            is_main: true,
+            ..gone
+        };
+        assert!(!checkout_missing(&main).await);
+    }
+
+    /// The untracked names a capture keeps fill the output limit exactly;
+    /// one byte more marks the capture overflowed.
+    #[test]
+    fn untracked_names_fill_the_output_limit_and_no_more() {
+        let record = |name_len: usize| {
+            let mut bytes = b"? ".to_vec();
+            bytes.extend(std::iter::repeat_n(b'a', name_len));
+            bytes.push(0);
+            bytes
+        };
+        let mut exact = StatusUntracked::default();
+        exact.feed(&record(PROCESS_OUTPUT_LIMIT - 1));
+        assert!(!exact.overflowed);
+        assert_eq!(exact.paths.len(), PROCESS_OUTPUT_LIMIT);
+        let mut over = StatusUntracked::default();
+        over.feed(&record(PROCESS_OUTPUT_LIMIT));
+        assert!(over.overflowed);
+        assert!(over.paths.is_empty());
+    }
+
+    #[test]
+    fn a_path_that_could_leave_the_checkout_is_refused() {
+        for escaping in ["../secret", "config/../../secret", "/etc/passwd"] {
+            assert!(
+                matches!(
+                    validate_relative_path(escaping),
+                    Err(LifecycleError::Invalid(_))
+                ),
+                "{escaping}"
+            );
+        }
+        assert_eq!(
+            validate_relative_path("config/.env").unwrap(),
+            Path::new("config/.env")
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let checkout = scratch.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(scratch.path().join("outside"), "x").unwrap();
+        let read = |listing: &[u8]| {
+            untracked_metadata(
+                &checkout,
+                listing,
+                Some(Duration::from_secs(30)),
+                &CancellationToken::new(),
+            )
+        };
+        assert!(matches!(
+            read(b"../outside\0"),
+            Err(UntrackedSnapshotError::Unsafe(_))
+        ));
+    }
+
+    #[test]
+    fn only_a_counted_unpushed_commit_or_stash_line_is_lost_work() {
+        for not_lost in [
+            "2 open threads",
+            "some unpushed commits",
+            "many stashes (latest 0123456789)",
+            "x unpushed commit on branch side",
+        ] {
+            assert!(!is_lost_work_hazard(not_lost), "{not_lost}");
+        }
+    }
+
+    /// The directory moved aside must be the one the witness verified: a
+    /// symlink, a file or another directory in its place is refused untouched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quarantine_refuses_anything_but_the_witnessed_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let checkout = scratch.path().join("checkout");
+        let other = scratch.path().join("other");
+        let file = scratch.path().join("file");
+        let link = scratch.path().join("link");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        std::os::unix::fs::symlink(&checkout, &link).unwrap();
+        let identity = |path: &Path| directory_identity(&std::fs::symlink_metadata(path).unwrap());
+        for (path, expected) in [
+            (&checkout, identity(&other)),
+            (&file, identity(&file)),
+            (&link, identity(&link)),
+        ] {
+            let refused = quarantine_checkout(path, expected, true).await;
+            assert!(
+                matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("identity changed before removal")),
+                "{}: {refused:?}",
+                path.display()
+            );
+            assert!(std::fs::symlink_metadata(path).is_ok());
+        }
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_target_resolves_only_to_the_row_with_its_slug_at_its_path() {
+        let (scratch, service, _runner, _main, _root) = setup().await;
+        let target = linked(&service, "michael/ENG-39-resolve").await;
+        assert_eq!(live_row(&service, &target).await.target, target);
+        let mut elsewhere = target.clone();
+        elsewhere.path = scratch
+            .path()
+            .join("other root")
+            .join(target.slug())
+            .to_string_lossy()
+            .into_owned();
+        let refused = service
+            .find_live_target(&elsewhere, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("not a live local worktree")),
+            "{refused:?}"
+        );
+    }
+
+    /// Names in the reflog are branches only while a local or origin ref
+    /// has them; one another worktree has checked out is that worktree's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn other_branch_names_keep_only_real_branches_no_other_worktree_holds() {
+        let (scratch, service, runner, main, root) = setup().await;
+        let cancellation = CancellationToken::new();
+        with_bare_origin(&runner, scratch.path(), &main).await;
+        let own = "michael/ENG-40-names";
+        let target = linked(&service, own).await;
+        let path = PathBuf::from(&target.path);
+        run(&runner, &path, &["tag", "v1"]).await;
+        let head = rev(&runner, &path, "HEAD").await;
+        for detached in ["v1", head.as_str()] {
+            run(&runner, &path, &["checkout", "-q", detached]).await;
+            run(&runner, &path, &["switch", "-q", own]).await;
+        }
+        for branch in ["side", "pushed-only", "elsewhere", "gone"] {
+            run(&runner, &path, &["switch", "-q", "-c", branch]).await;
+            run(&runner, &path, &["switch", "-q", own]).await;
+        }
+        run(&runner, &path, &["push", "-q", "origin", "pushed-only"]).await;
+        run(
+            &runner,
+            &path,
+            &["branch", "-q", "-D", "pushed-only", "gone"],
+        )
+        .await;
+        run(
+            &runner,
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                root.join("holder").to_str().unwrap(),
+                "elsewhere",
+            ],
+        )
+        .await;
+        let row = live_row(&service, &target).await;
+        let (names, readable) = service
+            .other_branch_names(&row, None, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["pushed-only", "side"]
+        );
+        assert!(readable);
+
+        // Refs that cannot be listed prove nothing, and say so.
+        let pointer = path.join(".git");
+        let saved = fs::read(&pointer).await.unwrap();
+        fs::write(&pointer, "gitdir: /nonexistent/wt-fixture\n")
+            .await
+            .unwrap();
+        let unlisted = service.other_branch_names(&row, None, &cancellation).await;
+        fs::write(&pointer, saved).await.unwrap();
+        assert!(!unlisted.unwrap().1);
+    }
+
+    /// A reflog that is absent says the checkout was on nothing else; one
+    /// that exists and cannot be read says nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_reflog_is_not_an_empty_one() {
+        let (scratch, service, _runner, _main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let target = linked(&service, "michael/ENG-41-reflog").await;
+        let row = live_row(&service, &target).await;
+        let absent = scratch.path().join("no reflog");
+        fs::create_dir_all(&absent).await.unwrap();
+        let broken = scratch.path().join("broken reflog");
+        fs::create_dir_all(broken.join("logs/HEAD")).await.unwrap();
+        let readable = |git_dir: PathBuf| {
+            let row = WorktreeRecord {
+                git_dir: Some(git_dir),
+                ..row.clone()
+            };
+            let (service, cancellation) = (&service, &cancellation);
+            async move {
+                service
+                    .other_branch_names(&row, None, cancellation)
+                    .await
+                    .unwrap()
+                    .1
+            }
+        };
+        assert!(readable(absent).await);
+        assert!(!readable(broken).await);
+    }
+
+    /// A checkout that is gone keeps the branches recorded for it in the
+    /// main clone, and a pull request may be open on one of them.
+    #[tokio::test]
+    async fn a_missing_checkout_still_holds_for_its_other_branches() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        with_bare_origin(&runner, scratch.path(), &main).await;
+        let own = "michael/ENG-42-missing";
+        let target = linked(&service, own).await;
+        let path = PathBuf::from(&target.path);
+        run(&runner, &path, &["switch", "-q", "-c", "side"]).await;
+        run(&runner, &path, &["push", "-q", "origin", "side"]).await;
+        run(&runner, &path, &["switch", "-q", own]).await;
+        let side = wt_core::OtherBranch {
+            branch: "side".into(),
+            ..wt_core::OtherBranch::default()
+        };
+        let slug = target.slug().to_owned();
+        service
+            .mutate_store(&cancellation, move |store| {
+                store.record_other_branches(&slug, Some(own), std::slice::from_ref(&side))
+            })
+            .await
+            .unwrap();
+        fs::remove_dir_all(&path).await.unwrap();
+        let revision = service
+            .removal_revision(&target, false, &cancellation)
+            .await
+            .unwrap();
+        assert!(
+            revision
+                .hazards
+                .contains(&wt_core::unknown_pr_hazard("side")),
+            "{:?}",
+            revision.hazards
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_published_base_proof_removes_nothing() {
+        let (_scratch, service, _runner, _main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        let target = linked(&service, "michael/ENG-43-proof").await;
+        let revision = service
+            .removal_revision(&target, true, &cancellation)
+            .await
+            .unwrap();
+        let tip = "a".repeat(40);
+        for (reference, tip) in [
+            ("main", tip.clone()),
+            ("refs/heads/main", "a".repeat(39)),
+            ("refs/heads/main", "g".repeat(40)),
+        ] {
+            let mut forged = revision.clone();
+            forged.published_base = Some(Box::new((reference.into(), tip)));
+            let refused = service
+                .remove_with_revision(
+                    &target,
+                    RemoveOptions {
+                        landed: true,
+                        ..RemoveOptions::default()
+                    },
+                    &forged,
+                    &cancellation,
+                )
+                .await;
+            assert!(
+                matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("invalid published-base")),
+                "{reference}: {refused:?}"
+            );
+            assert!(Path::new(&target.path).exists());
+        }
     }
 }

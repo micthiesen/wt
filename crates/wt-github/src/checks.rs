@@ -530,4 +530,201 @@ mod tests {
         assert_eq!(message.chars().count(), MAX_FAILURE_MESSAGE_CHARS + 3);
         assert_eq!(output_failure(&failed("", "gh: short")).0, "gh: short");
     }
+
+    fn run(name: &str, conclusion: &str, started: &str) -> Value {
+        json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":conclusion,"startedAt":started})
+    }
+
+    fn status(context: &str, state: &str, created: &str) -> Value {
+        json!({"__typename":"StatusContext","context":context,"state":state,"createdAt":created})
+    }
+
+    #[test]
+    fn a_failed_check_run_or_status_fails_the_rollup_by_name() {
+        let raw = vec![
+            run("Tests", "SUCCESS", "2026-01-01T00:00:00Z"),
+            run("Lint", "FAILURE", "2026-01-01T00:00:00Z"),
+            status("deploy", "ERROR", "2026-01-01T00:00:00Z"),
+        ];
+        assert_eq!(
+            rollup_checks(&raw, &[], &[]),
+            (PrChecks::Fail, vec!["Lint".to_owned(), "deploy".to_owned()])
+        );
+    }
+
+    #[test]
+    fn ignored_patterns_and_bot_contexts_leave_the_rollup_by_name() {
+        let raw = vec![
+            run("Tests", "SUCCESS", "2026-01-01T00:00:00Z"),
+            run("Preview deploy", "FAILURE", "2026-01-01T00:00:00Z"),
+            status("CodeRabbit", "PENDING", "2026-01-01T00:00:00Z"),
+        ];
+        assert_eq!(
+            rollup_checks(&raw, &["preview *".to_owned()], &["coderabbit".to_owned()]),
+            (PrChecks::Pass, Vec::new())
+        );
+        // Only the patterns given are ignored.
+        assert_eq!(
+            rollup_checks(&raw, &[], &["coderabbit".to_owned()]),
+            (PrChecks::Fail, vec!["Preview deploy".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_newest_run_of_a_context_decides_whatever_order_github_lists_them() {
+        let old_fail = run("Tests", "FAILURE", "2026-01-01T00:00:00Z");
+        let new_pass = run("Tests", "SUCCESS", "2026-01-02T00:00:00Z");
+        for raw in [
+            vec![old_fail.clone(), new_pass.clone()],
+            vec![new_pass.clone(), old_fail.clone()],
+        ] {
+            assert_eq!(rollup_checks(&raw, &[], &[]), (PrChecks::Pass, Vec::new()));
+        }
+        let old_pass = status("deploy", "SUCCESS", "2026-01-01T00:00:00Z");
+        let new_fail = status("deploy", "FAILURE", "2026-01-02T00:00:00Z");
+        for raw in [
+            vec![old_pass.clone(), new_fail.clone()],
+            vec![new_fail.clone(), old_pass.clone()],
+        ] {
+            assert_eq!(
+                rollup_checks(&raw, &[], &[]),
+                (PrChecks::Fail, vec!["deploy".to_owned()])
+            );
+        }
+        // Equal starts: the later context in GitHub's list wins.
+        let tie_pass = run("Tests", "SUCCESS", "2026-01-01T00:00:00Z");
+        assert_eq!(
+            rollup_checks(&[old_fail.clone(), tie_pass.clone()], &[], &[]),
+            (PrChecks::Pass, Vec::new())
+        );
+        assert_eq!(
+            rollup_checks(&[tie_pass, old_fail], &[], &[]),
+            (PrChecks::Fail, vec!["Tests".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_newest_workflow_run_counts_and_its_failure_shows() {
+        let in_run = |name: &str, conclusion: &str, run: u64| json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":conclusion,"startedAt":"2026-01-01T00:00:00Z","checkSuite":{"workflowRun":{"databaseId":run,"workflow":{"databaseId":7}}}});
+        let raw = vec![in_run("Tests", "SUCCESS", 4), in_run("Tests", "FAILURE", 5)];
+        assert_eq!(
+            rollup_checks(&raw, &[], &[]),
+            (PrChecks::Fail, vec!["Tests".to_owned()])
+        );
+    }
+
+    #[test]
+    fn wildcard_patterns_match_whole_names_without_case() {
+        for (pattern, name) in [
+            ("CodeRabbit", "coderabbit"),
+            ("ci/*", "CI/build"),
+            ("*/lint", "ci/lint"),
+            ("ci/*/test", "ci/linux/test"),
+            ("*", "anything"),
+        ] {
+            assert!(wildcard_eq(pattern, name), "{pattern} should match {name}");
+        }
+        for (pattern, name) in [
+            ("coderabbit", "coderabbit-pro"),
+            ("ci/*", "my-ci/build"),
+            ("*/lint", "ci/lint-extra"),
+            ("ci/*/test", "ci/linux/test/2"),
+            ("a*b*c", "a-c-b"),
+            ("ab*ab", "ab"),
+        ] {
+            assert!(
+                !wildcard_eq(pattern, name),
+                "{pattern} should not match {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_queue_refusals_and_workflow_scope_are_recognised_by_their_wording() {
+        for error in [
+            "Required status checks have not succeeded",
+            "Required status check \"ci\" is expected.",
+            "Pull request is not in a mergeable state",
+            "Pull Request is not mergeable",
+        ] {
+            assert!(not_yet_enqueueable(error), "{error}");
+        }
+        assert!(!not_yet_enqueueable("Bad credentials"));
+        for error in [
+            "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope",
+            "push rejected without `workflow` scope",
+            "push rejected without workflow scope",
+        ] {
+            assert!(missing_workflow_scope(error), "{error}");
+        }
+        assert!(!missing_workflow_scope("refusing to allow a force push"));
+        assert!(!missing_workflow_scope("cannot create or update workflow"));
+    }
+
+    #[test]
+    fn a_failure_is_reported_by_its_rate_limit_or_workflow_scope_line() {
+        let message = |stderr: &str| text_failure(stderr, "").0;
+        assert_eq!(
+            message("gh: request failed\nAPI rate limit exceeded for user"),
+            "API rate limit exceeded for user"
+        );
+        assert_eq!(
+            message(
+                "! [remote rejected]\nrefusing to allow an OAuth App to create or update workflow"
+            ),
+            "refusing to allow an OAuth App to create or update workflow"
+        );
+        assert_eq!(
+            message("! [remote rejected]\npush declined without `workflow` scope"),
+            "push declined without `workflow` scope"
+        );
+        // Each word alone is ordinary text.
+        assert_eq!(
+            message(
+                "error: push failed\nthe token scope is read-only\nretried without a workflow change"
+            ),
+            "error: push failed"
+        );
+    }
+
+    #[test]
+    fn transient_failures_need_their_whole_signature() {
+        assert!(is_transient_failure(
+            "stream error: stream ID 3; CANCEL",
+            "",
+            false
+        ));
+        assert!(!is_transient_failure(
+            "stream error: stream ID 3; PROTOCOL_ERROR",
+            "",
+            false
+        ));
+        assert!(!is_transient_failure(
+            "the operation was cancelled",
+            "",
+            false
+        ));
+        assert!(is_transient_failure("SERVICE_UNAVAILABLE", "", false));
+    }
+
+    #[test]
+    fn a_rate_limit_leads_the_error_message_and_a_rest_reply_keeps_its_message() {
+        let body = json!({"errors": [
+            {"type": "FORBIDDEN", "message": "Resource not accessible."},
+            {"type": "RATE_LIMITED", "message": "API rate limit exceeded."},
+        ]})
+        .to_string();
+        assert_eq!(
+            response_errors(&body).as_deref(),
+            Some("RATE_LIMITED: API rate limit exceeded.; FORBIDDEN: Resource not accessible.")
+        );
+        let rest = json!({"message": " Validation Failed ", "errors": [{"code": "invalid", "message": "Head sha can't be blank"}]})
+            .to_string();
+        assert_eq!(
+            response_errors(&rest).as_deref(),
+            Some("Validation Failed; invalid: Head sha can't be blank")
+        );
+        let blank = json!({"message": "  ", "errors": ["plain"]}).to_string();
+        assert_eq!(response_errors(&blank).as_deref(), Some("plain"));
+    }
 }
