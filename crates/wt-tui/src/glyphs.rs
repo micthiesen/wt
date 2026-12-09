@@ -34,6 +34,8 @@ pub(crate) const PR_OPEN: &str = "\u{F407}";
 pub(crate) const PR_DRAFT: &str = "\u{F4DD}";
 pub(crate) const PR_MERGED: &str = "\u{F4C9}";
 pub(crate) const PR_CLOSED: &str = "\u{F4DC}";
+// Material Design's baby face, advanced two cells like the octicons above.
+pub(crate) const BABY: &str = "\u{F0E7C}"; // the agent holds the merge (`wt babysit`)
 
 // CI checks.
 pub(crate) const CHECK_PASS: &str = "\u{F49E}";

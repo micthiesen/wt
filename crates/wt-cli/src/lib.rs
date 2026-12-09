@@ -392,6 +392,14 @@ enum Command {
     Edge(commands::edge::EdgeArgs),
     /// Show or record the worktree's change guide (`[guides] enabled`).
     Guide(commands::guide::GuideArgs),
+    /// Record that this worktree's agent holds the merge of its branch
+    /// until it lands.
+    ///
+    /// The board draws a baby in the row's PR slot meanwhile. It ends by
+    /// itself when the pull request merges or closes, the branch lands,
+    /// `wt next` moves the worktree on, or the work is dropped. It is not a
+    /// status and leaves the status alone.
+    Babysit(commands::babysit::BabysitArgs),
     /// Show a worktree's recorded history: statuses, PR, checks, reviews,
     /// messages and automation fires, newest first.
     History(commands::history::HistoryArgs),
@@ -1016,6 +1024,7 @@ async fn dispatch_command(
         Command::Section(args) => commands::section::run(context, args).await,
         Command::Edge(args) => commands::edge::run(context, args).await,
         Command::Guide(args) => commands::guide::run(context, args).await,
+        Command::Babysit(args) => commands::babysit::run(context, args).await,
         Command::History(args) => commands::history::run(context, args).await,
         Command::Mark(args) => commands::mark::run(context, args).await,
         Command::Title(args) => commands::title::run(context, args).await,

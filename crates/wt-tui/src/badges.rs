@@ -525,6 +525,19 @@ pub(crate) fn pr_state_badge(pr: &PrPresentation) -> Badge {
     }
 }
 
+/// While the row's agent holds the merge (`wt babysit`) and its pull request
+/// is still open, or not opened yet, the PR slot wears a baby in the colour
+/// the slot would have had. A merged or closed pull request draws as it
+/// always did, before the host has cleared the record too.
+pub(crate) fn babysitting(row: &BoardRow) -> bool {
+    row.babysat
+        && row
+            .pr
+            .as_ref()
+            .filter(|pr| pr.number.is_some())
+            .is_none_or(PrPresentation::is_open)
+}
+
 /// The list's PR slot: an armed-but-not-queued PR shows the merge-queue
 /// icon without a position, since the list has no room for a separate
 /// auto-merge segment.
@@ -904,7 +917,14 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
     if let Some((harness, state)) = session.as_ref().filter(|_| shows(policy, "session")) {
         push(6, harness_glyph(harness), session_color(harness, state), 2);
     }
-    if let Some(pr) = row.pr.as_ref().filter(|pr| pr.number.is_some()) {
+    let baby = babysitting(row).then_some(glyphs::BABY);
+    let pr = row.pr.as_ref().filter(|pr| pr.number.is_some());
+    if let (None, Some(baby)) = (pr, baby)
+        && shows(policy, "pr")
+    {
+        push(9, baby, dim.unwrap_or(theme::FG_DIM), 2);
+    }
+    if let Some(pr) = pr {
         if shows(policy, "review_bot")
             && let Some(bot) = review_bot_badge(pr, policy)
         {
@@ -926,13 +946,13 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
                 };
                 push(
                     9,
-                    &format!("{} {position}", glyphs::MERGE_QUEUE),
+                    &format!("{} {position}", baby.unwrap_or(glyphs::MERGE_QUEUE)),
                     dim.unwrap_or(merge_queue_state(&queue.state).1),
                     4,
                 );
             } else {
                 let slot = pr_slot_badge(pr);
-                push(9, slot.glyph, dim.unwrap_or(slot.color), 2);
+                push(9, baby.unwrap_or(slot.glyph), dim.unwrap_or(slot.color), 2);
             }
         }
         if shows(policy, "checks")
@@ -1019,6 +1039,75 @@ pub(crate) fn cluster_spans(
 mod tests {
     use super::*;
     use crate::{GitPresentation, MergeQueueView, ReviewBotView};
+
+    #[test]
+    fn a_babysat_rows_pr_slot_wears_a_baby_until_its_pr_merges_or_closes() {
+        let policy = DisplayPolicy::default();
+        let slot = |row: &BoardRow| {
+            cluster(row, &policy)
+                .into_iter()
+                .find(|slot| slot.kind == 9)
+                .map(|slot| (slot.text, slot.color))
+        };
+        let with_pr = |state: &str, babysat: bool| BoardRow {
+            babysat,
+            pr: Some(PrPresentation {
+                number: Some(7),
+                state: Some(state.into()),
+                ..Default::default()
+            }),
+            ..row()
+        };
+        let open = theme::ACCENT_ALT;
+        assert_eq!(
+            slot(&with_pr("OPEN", false)),
+            Some((glyphs::PR_OPEN.into(), open))
+        );
+        assert_eq!(
+            slot(&with_pr("OPEN", true)),
+            Some((glyphs::BABY.into(), open))
+        );
+        // The slot keeps its colour: a draft stays dim, an armed PR blue
+        // and a queued one its queue state's, with the position.
+        let mut draft = with_pr("OPEN", true);
+        draft.pr.as_mut().unwrap().draft = true;
+        assert_eq!(slot(&draft), Some((glyphs::BABY.into(), theme::FG_DIM)));
+        let mut armed = with_pr("OPEN", true);
+        armed.pr.as_mut().unwrap().auto_merge_armed = true;
+        assert_eq!(slot(&armed), Some((glyphs::BABY.into(), theme::INFO)));
+        let mut queued = with_pr("OPEN", true);
+        queued.pr.as_mut().unwrap().merge_queue = Some(MergeQueueView {
+            position: 2,
+            state: "QUEUED".into(),
+        });
+        assert_eq!(
+            slot(&queued),
+            Some((format!("{} 2", glyphs::BABY), theme::WARN))
+        );
+        // Merged or closed, the row draws as before though the record has
+        // not been cleared yet.
+        assert_eq!(
+            slot(&with_pr("MERGED", true)),
+            Some((glyphs::PR_MERGED.into(), theme::INFO))
+        );
+        assert_eq!(
+            slot(&with_pr("CLOSED", true)),
+            Some((glyphs::PR_CLOSED.into(), theme::ERR))
+        );
+        // Before the agent opens the PR, the slot that would hold it says so.
+        let unopened = BoardRow {
+            babysat: true,
+            ..row()
+        };
+        assert_eq!(slot(&unopened), Some((glyphs::BABY.into(), theme::FG_DIM)));
+        assert_eq!(slot(&row()), None);
+        let hidden = DisplayPolicy {
+            hidden_badges: vec!["pr".into()],
+            ..Default::default()
+        };
+        assert!(cluster(&unopened, &hidden).is_empty());
+        assert_eq!(glyphs::BABY.width(), 1);
+    }
 
     #[test]
     fn a_failed_removal_wears_one_glyph_in_the_list_and_the_git_line() {

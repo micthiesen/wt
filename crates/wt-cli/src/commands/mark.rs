@@ -262,10 +262,20 @@ async fn target(
     slug: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(String, Inventory), String> {
+    target_for(ctx, slug, agent, "a mark").await
+}
+
+/// [`target`] for another command; `what` names what it writes.
+pub(super) async fn target_for(
+    ctx: &AppContext,
+    slug: Option<&str>,
+    agent: Option<&str>,
+    what: &str,
+) -> Result<(String, Inventory), String> {
     let inventory = super::watch::inventory(ctx).await?;
-    let found = match (owner_in(&inventory, slug, "a mark"), slug, agent) {
+    let found = match (owner_in(&inventory, slug, what), slug, agent) {
         (Err(error), None, Some(agent)) if agent != "manager" => {
-            owner_in(&inventory, Some(agent), "a mark").map_err(|_| error)
+            owner_in(&inventory, Some(agent), what).map_err(|_| error)
         }
         (found, ..) => found,
     };

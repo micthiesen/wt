@@ -2203,6 +2203,14 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             "merge when ready armed, not queued yet",
             "auto-merge",
         ),
+        glyph_item(
+            Badge {
+                glyph: glyphs::BABY,
+                ..pr("OPEN", false)
+            },
+            "its agent holds the merge (wt babysit) · in the PR's colour",
+            "babysit babysat",
+        ),
     ];
     for (state, label) in [
         ("MERGEABLE", "merge queue position N · mergeable"),

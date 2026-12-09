@@ -25,6 +25,11 @@ running, dirty, rebase or conflict, deploy, AI session
 state, review bot, review decision, PR state or merge-queue position, and CI
 checks. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
+While the row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
+and its pull request is open or not opened yet, the PR slot draws a baby face
+in place of the PR or merge-queue glyph, in the colour that slot would have
+had (dim before a PR exists, with the queue position when queued). A merged
+or closed pull request draws as it always did.
 Review requests sit at the bottom of the list. The cursor keeps three rows of context while scrolling and the
 list border carries a scrollbar when rows overflow. When the board changes on
 its own (a refresh adds, removes or moves rows), the cursor's row stays on the

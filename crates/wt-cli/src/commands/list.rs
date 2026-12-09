@@ -578,6 +578,7 @@ fn live_json(
         "dev": dev,
         "dev_error": dev_error,
         "dirty": snapshot.status.as_ref().is_some_and(|status| status.dirty),
+        "babysat": wt_store::stored_babysat(state, target.slug(), &target.branch).is_some(),
         "facts": facts,
         "unpushed": push.unpushed,
         "pushed": push.pushed,

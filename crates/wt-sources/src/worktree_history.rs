@@ -338,6 +338,7 @@ pub fn observe(
                 matches!(github_snapshot.state(), SourceState::Ready)
             });
             let bot = context.config.review_bot.name.clone();
+            let branches = local_branches(&board_snapshot);
             // Choosing a branch's pull request stats the checkout.
             let observed = tokio::task::spawn_blocking(move || {
                 observations(&board_snapshot, confirmed.as_ref(), &bot)
@@ -352,6 +353,7 @@ pub fn observe(
                 .confirm(&state_snapshot)
                 .filter(|_| matches!(state_snapshot.state(), SourceState::Ready))
             {
+                end_babysits(&context, babysits_ended(&observed, &branches, &state)).await;
                 for (slug, row) in &mut observed {
                     row.work = Some(
                         state
@@ -417,6 +419,63 @@ pub fn observe(
             }
         }
     });
+}
+
+/// Each local row's branch, by slug, as the observed board shows it.
+fn local_branches(board: &SourceSnapshot<Board>) -> BTreeMap<String, String> {
+    board
+        .data()
+        .into_iter()
+        .flat_map(|board| board.rows.iter())
+        .filter(|row| local_worktree(row))
+        .map(|row| (row.slug.clone(), row.branch.clone()))
+        .collect()
+}
+
+/// The handovers (`wt babysit`) whose merge is over: the branch's pull
+/// request merged or closed, or the branch landed. Only facts this read
+/// confirmed count, so a fetch that failed or did not cover the branch
+/// ends nothing; each is `(slug, branch)` for the branch that was observed.
+fn babysits_ended(
+    observed: &BTreeMap<String, ObservedRow>,
+    branches: &BTreeMap<String, String>,
+    state: &serde_json::Value,
+) -> Vec<(String, String)> {
+    observed
+        .iter()
+        .filter(|(_, row)| {
+            row.landed.is_some()
+                || row
+                    .pr
+                    .as_ref()
+                    .is_some_and(|pr| matches!(pr.phase, PrPhase::Merged | PrPhase::Closed))
+        })
+        .filter_map(|(slug, _)| {
+            let branch = branches.get(slug)?;
+            wt_store::stored_babysat(state, slug, branch)?;
+            Some((slug.clone(), branch.clone()))
+        })
+        .collect()
+}
+
+/// Clear the records `babysits_ended` found. The store clears one only
+/// while it is still for the observed branch.
+async fn end_babysits(context: &AppContext, ended: Vec<(String, String)>) {
+    if ended.is_empty() {
+        return;
+    }
+    let cleared = context
+        .database
+        .call(move |store| {
+            for (slug, branch) in &ended {
+                store.end_slug_babysat(slug, branch)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = cleared {
+        tracing::warn!(%error, "could not end a finished babysit");
+    }
 }
 
 /// The time of each slug's `created` event, where its published history
@@ -625,6 +684,42 @@ mod tests {
         })
         .await
         .expect("the observer records the events")
+    }
+
+    /// A handover ends on a confirmed merge, close or landing of the branch
+    /// it was for, and on nothing a read could not confirm.
+    #[test]
+    fn a_babysit_ends_when_its_branch_is_confirmed_merged_closed_or_landed() {
+        let board = live_board(vec![row(None)]);
+        let branches = local_branches(&board);
+        let state = |branch: &str| serde_json::json!({"slugs": {"one": {"babysat": {"at": "t", "branch": branch}}}});
+        let handed = state("feature/one");
+        let with = |pr_state: &str| {
+            let mut data = github(7, "pass");
+            data.prs.get_mut("feature/one").unwrap().state = pr_state.into();
+            Confirmed::for_test(data)
+        };
+        let ended = |github: Option<&Confirmed<GithubData>>, state: &serde_json::Value| {
+            babysits_ended(&observations(&board, github, "Reviewer"), &branches, state)
+        };
+        let one = vec![("one".to_owned(), "feature/one".to_owned())];
+        assert_eq!(ended(Some(&with("MERGED")), &handed), one);
+        assert_eq!(ended(Some(&with("CLOSED")), &handed), one);
+        assert!(ended(Some(&with("OPEN")), &handed).is_empty());
+        // An unread or uncovered branch has no known pull request.
+        assert!(ended(None, &handed).is_empty());
+        let mut uncovered = github(7, "pass");
+        uncovered.prs.get_mut("feature/one").unwrap().state = "MERGED".into();
+        uncovered.covered_branches.clear();
+        assert!(ended(Some(&Confirmed::for_test(uncovered)), &handed).is_empty());
+        // A record for another branch, or none, is not this branch's.
+        assert!(ended(Some(&with("MERGED")), &state("feature/next")).is_empty());
+        assert!(ended(Some(&with("MERGED")), &serde_json::json!({})).is_empty());
+        // Landed with no pull request read at all.
+        let mut landed = row(None);
+        landed.git.landed_on = Some(LandingKind::Base);
+        let landed = observations(&live_board(vec![landed]), None, "Reviewer");
+        assert_eq!(babysits_ended(&landed, &branches, &handed), one);
     }
 
     #[test]

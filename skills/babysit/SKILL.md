@@ -27,6 +27,9 @@ Before any command that writes, including `wt status`:
   and code changes and merges belong to the owning worktree's session.
 - unset: find your worktree from the checkout path first.
 
+Then run `wt babysit`: the row shows the merge is yours until it lands.
+`wt babysit --stop` if you hand it back.
+
 ## The loop
 
 Each pass: read your row, do the one thing it calls for, wait for the next

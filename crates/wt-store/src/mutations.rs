@@ -1324,6 +1324,7 @@ impl Store {
             }
             entry.insert(wt_core::RECORDED_BRANCH.to_owned(), json!(branch));
             object_mut(state, "slugs").insert(slug.to_owned(), Value::Object(entry));
+            crate::babysat::drop_babysat(state, slug, Some(branch));
             Ok(((), true))
         })
     }
@@ -2649,14 +2650,14 @@ pub(crate) fn array_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Vec<Valu
     state[key].as_array_mut().expect("array shape established")
 }
 
-fn has_slug(state: &Value, slug: &str) -> bool {
+pub(crate) fn has_slug(state: &Value, slug: &str) -> bool {
     state
         .get("slugs")
         .and_then(|slugs| slugs.get(slug))
         .is_some()
 }
 
-fn slug_entry(state: &Value, slug: &str) -> Map<String, Value> {
+pub(crate) fn slug_entry(state: &Value, slug: &str) -> Map<String, Value> {
     let mut entry = state
         .get("slugs")
         .and_then(|slugs| slugs.get(slug))
@@ -3767,6 +3768,10 @@ pub(crate) fn write_work_status(
         entry.remove("work");
     }
     object_mut(state, "slugs").insert(slug.to_owned(), Value::Object(entry));
+    // Dropped work has no merge left to hold.
+    if record.and_then(work_state) == Some(wt_core::WorkState::Dropped) {
+        crate::babysat::drop_babysat(state, slug, None);
+    }
     let cancelled_watches = crate::watches::gate_written(
         state,
         slug,

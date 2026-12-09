@@ -4,6 +4,7 @@
 //! asynchronous behavior should move it to a dedicated database thread rather
 //! than hold an async mutex while SQLite performs I/O.
 
+mod babysat;
 mod events;
 mod maintenance;
 mod migrations;
@@ -16,6 +17,7 @@ mod titles;
 mod types;
 mod watches;
 
+pub use babysat::{BabysatRecord, stored_babysat};
 pub use events::{
     WORKTREE_EVENT_CHECKS_MAX, WORKTREE_EVENT_MAX_AGE_MS, WORKTREE_EVENTS_PER_SLUG,
     bound_worktree_event,

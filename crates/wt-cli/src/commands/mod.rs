@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod automations;
+pub mod babysit;
 pub mod base;
 pub mod claude;
 pub mod cleanup;

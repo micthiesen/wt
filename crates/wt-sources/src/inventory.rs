@@ -90,6 +90,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                 ..wt_tui::GitPresentation::default()
             },
             automations_paused: stored["automationsPaused"].as_bool() == Some(true),
+            babysat: wt_store::stored_babysat(state, target.slug(), &target.branch).is_some(),
             guide: serde_json::from_value::<wt_store::GuideRecord>(stored["guide"].clone())
                 .ok()
                 .filter(|guide| !guide.url.chars().any(char::is_control))

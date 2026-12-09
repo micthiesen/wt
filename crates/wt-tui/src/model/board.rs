@@ -1409,6 +1409,9 @@ pub struct BoardRow {
     pub pr: Option<PrPresentation>,
     #[serde(default)]
     pub automations_paused: bool,
+    /// The worktree's agent holds the merge of this branch (`wt babysit`).
+    #[serde(default)]
+    pub babysat: bool,
     #[serde(default)]
     pub detail_groups: Vec<PreparedDetailGroup>,
     #[serde(default)]

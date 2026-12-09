@@ -110,6 +110,7 @@ fn busy_row(index: usize) -> BoardRow {
             unresolved_threads: 2,
             ..Default::default()
         }),
+        babysat: index.is_multiple_of(3),
         detail_groups: vec![
             group("branch", &["feature/eng-12", "main"]),
             group("issue", &[]),

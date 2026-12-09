@@ -31,6 +31,7 @@ wt edge <from> before|enables|conflicts <to> [--blocks] [-m why]
 wt restack [<branch>]
 wt restack prune-backups [--days <n>]   # delete old backup/restack-* branches
 wt merge [slug] [--cancel]             # arm merge-when-ready
+wt babysit [--slug <s>] [--stop]       # this agent holds the merge until it lands (the babysit skill runs it)
 wt status ready --risk <r> --blocked-on "<why>" --until <cond>… [--then "<prompt>"]   # a gate that clears itself
 wt wait [--any] <cond>… [--timeout 30m] # block here until it holds: CI, a bot review, the merge queue
 wt wake <cond>… -m "<what to do then>" # for what outlives the session: wake it then; end the turn
