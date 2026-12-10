@@ -253,10 +253,11 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         }
         None => (None, None),
     };
-    println!(
-        "{:<2}  {:<30}  {:<38}  {:<16}  STATUS  PATH",
-        "ID", "SLUG", "BRANCH", "PR"
-    );
+    let mut table = vec![
+        ["ID", "SLUG", "BRANCH", "PR", "STATUS", "PATH"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
     for snapshot in live {
         let row = &snapshot.worktree;
         let status = if let Some(removal) = removals.get(row.target.slug()) {
@@ -281,17 +282,16 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                 ))
             })
             .unwrap_or_else(|| "unavailable".into());
-        println!(
-            "{:<2}  {:<30}  {:<38}  {:<16}  {}  {}",
+        table.push(vec![
             wt_store::stored_worktree_id(&state, row.target.slug())
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
-            row.target.slug(),
-            row.target.branch,
+            row.target.slug().to_owned(),
+            row.target.branch.clone(),
             pr,
             status,
-            row.target.path
-        );
+            row.target.path.clone(),
+        ]);
     }
     for (removal, shown) in &left {
         let status = if *shown == "removing" {
@@ -299,10 +299,17 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         } else {
             "removal failed"
         };
-        println!(
-            "{:<2}  {:<30}  {:<38}  {:<16}  {}  {}",
-            "", removal.key, removal.branch, "—", status, removal.path
-        );
+        table.push(vec![
+            String::new(),
+            removal.key.clone(),
+            removal.branch.clone(),
+            "—".to_owned(),
+            status.to_owned(),
+            removal.path.clone(),
+        ]);
+    }
+    for line in super::table::lines(&table) {
+        println!("{line}");
     }
     let merged = removed
         .iter()

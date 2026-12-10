@@ -35,6 +35,7 @@ pub(crate) mod service_env;
 pub(crate) mod service_unit;
 pub mod skills;
 pub mod status;
+mod table;
 pub mod title;
 pub mod update;
 pub mod wait;

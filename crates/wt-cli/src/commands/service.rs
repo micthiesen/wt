@@ -2710,7 +2710,7 @@ fn print_status(view: &StatusView) {
         );
     }
     if let Some(pid) = view.pid {
-        println!("  pid           {pid}");
+        println!("  pid            {pid}");
     }
     if let (Some(version), Some(build)) = (&view.version, &view.build) {
         let this = if build == wt_app_core::build_info::build_id() {
@@ -2724,39 +2724,39 @@ fn print_status(view: &StatusView) {
                 note.trim_start_matches(&format!("build {build}, "))
             )
         };
-        println!("  version       wt {version}, build {build}{this}");
+        println!("  version        wt {version}, build {build}{this}");
     }
     if let Some(uptime) = view.uptime_seconds {
-        println!("  uptime        {}", duration_text(uptime));
+        println!("  uptime         {}", duration_text(uptime));
     }
     // A board running the engine in-process records itself in the
     // service's state file; what follows describes services only.
     let service = !view.in_process_board;
     if let (true, Some(keep)) = (service, view.keep_running) {
-        println!("  keep_running  {keep}");
+        println!("  keep_running   {keep}");
     }
     if let (true, Some(manager)) = (service, view.manager) {
-        println!("  manager       {}", manager_name(manager));
+        println!("  manager        {}", manager_name(manager));
     }
     if let Some(environment) = &view.environment {
-        println!("  environment   {environment}");
+        println!("  environment    {environment}");
     }
     if let Some(unit) = &view.unit {
-        println!("  login unit    {}", unit.display());
+        println!("  login unit     {}", unit.display());
     }
     if let Some(boards) = view.boards {
-        println!("  boards        {boards}");
+        println!("  boards         {boards}");
     }
     if let Some(in_flight) = view.in_flight {
-        println!("  in flight     {in_flight}");
+        println!("  in flight      {in_flight}");
     }
     if let Some(stopping) = view.stopping {
-        println!("  stopping      {}", stopping.describe());
+        println!("  stopping       {}", stopping.describe());
     }
     let same_build = view.build.as_deref() == Some(wt_app_core::build_info::build_id());
     if let (true, Some(matches)) = (service && same_build, view.config_matches) {
         println!(
-            "  config        {}",
+            "  config         {}",
             if matches {
                 "same as this invocation's"
             } else {
@@ -2765,7 +2765,7 @@ fn print_status(view: &StatusView) {
         );
     }
     println!(
-        "  boards use it {}",
+        "  boards use it  {}",
         match (view.enabled, view.configured_enabled) {
             (true, true) => "yes ([service] enabled)",
             (true, false) => "yes (WT_SERVICE=on overrides [service] enabled = false)",
@@ -2773,8 +2773,8 @@ fn print_status(view: &StatusView) {
             (false, false) => "no (in-process boards; [service] enabled = false)",
         }
     );
-    println!("  socket        {}", view.socket.display());
-    println!("  log           {}", view.log.display());
+    println!("  socket         {}", view.socket.display());
+    println!("  log            {}", view.log.display());
 }
 
 #[cfg(test)]

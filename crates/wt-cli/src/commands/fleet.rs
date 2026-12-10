@@ -275,7 +275,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
         Ok(selected) => selected,
         Err(unknown) => {
             eprintln!(
-                "no such worktree: {} (see `wt fleet` for the live slugs)",
+                "no such worktree: {}; `wt fleet` lists them",
                 unknown.join(", ")
             );
             return Ok(Err(1));
@@ -602,29 +602,36 @@ pub async fn run(ctx: &AppContext, args: &FleetArgs) -> Result<i32> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&reports)?);
     } else {
-        println!(
-            "ID  SLUG                 BRANCH                         WORK          AGENT   DIRTY    PR"
-        );
-        for row in &reports {
-            println!(
-                "{:<3} {:<20} {:<30} {:<13} {:<7} {:<8} {}",
-                row["id"].as_str().unwrap_or_default(),
-                row["slug"].as_str().unwrap_or("?"),
-                row["branch"].as_str().unwrap_or("?"),
-                work_label(row),
-                row["session"]["alive"]
-                    .as_bool()
-                    .map(|v| if v { "live" } else { "—" })
-                    .unwrap_or("unknown"),
-                row["dirty"]
-                    .as_bool()
-                    .map(|v| if v { "dirty" } else { "clean" })
-                    .unwrap_or("unknown"),
-                pr_cell(row)
-            );
-        }
         if reports.is_empty() {
             println!("no live worktrees");
+        } else {
+            let mut table = vec![
+                ["ID", "SLUG", "BRANCH", "WORK", "AGENT", "DIRTY", "PR"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ];
+            for row in &reports {
+                table.push(vec![
+                    row["id"].as_str().unwrap_or_default().to_owned(),
+                    row["slug"].as_str().unwrap_or("?").to_owned(),
+                    row["branch"].as_str().unwrap_or("?").to_owned(),
+                    work_label(row),
+                    row["session"]["alive"]
+                        .as_bool()
+                        .map(|v| if v { "live" } else { "—" })
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                    row["dirty"]
+                        .as_bool()
+                        .map(|v| if v { "dirty" } else { "clean" })
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                    pr_cell(row),
+                ]);
+            }
+            for line in super::table::lines(&table) {
+                println!("{line}");
+            }
         }
         // Report failed sources even when no live row carries them.
         if let Some(note) = &pr_note {

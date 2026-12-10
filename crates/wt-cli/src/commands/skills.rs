@@ -76,27 +76,49 @@ pub async fn run(context: &AppContext, args: &SkillsArgs) -> Result<i32> {
                 );
             }
             let reports = build_reports(&targets, &memory.load()?);
+            // One table, so the state, unit and path columns line up; a
+            // unit's detail goes on its own indented line below it.
+            let mut rows = Vec::new();
+            let mut details = Vec::new();
             for r in reports {
-                println!(
-                    "{}  {}  {}{}",
-                    label(r.state),
-                    r.unit.name,
-                    r.path.display(),
-                    if r.declined { " (declined)" } else { "" }
-                );
-                if let Some(detail) = r.detail {
-                    println!("  {detail}")
-                }
+                rows.push(vec![
+                    label(r.state).to_owned(),
+                    r.unit.name.to_owned(),
+                    format!(
+                        "{}{}",
+                        r.path.display(),
+                        if r.declined { " (declined)" } else { "" }
+                    ),
+                ]);
+                details.push(r.detail);
             }
             match retired(&targets) {
-                Some((path, RetiredInstructions::Pending)) => println!(
-                    "remove  instructions  {}  (wt block; `wt skills sync` removes it)",
-                    path.display()
-                ),
+                Some((path, RetiredInstructions::Pending)) => {
+                    rows.push(vec![
+                        "remove".to_owned(),
+                        "instructions".to_owned(),
+                        format!(
+                            "{}  (wt block; `wt skills sync` removes it)",
+                            path.display()
+                        ),
+                    ]);
+                    details.push(None);
+                }
                 Some((path, RetiredInstructions::Blocked(detail))) => {
-                    println!("blocked  instructions  {}\n  {detail}", path.display())
+                    rows.push(vec![
+                        "blocked".to_owned(),
+                        "instructions".to_owned(),
+                        path.display().to_string(),
+                    ]);
+                    details.push(Some(detail));
                 }
                 _ => {}
+            }
+            for (line, detail) in super::table::lines(&rows).into_iter().zip(details) {
+                println!("{line}");
+                if let Some(detail) = detail {
+                    println!("  {detail}");
+                }
             }
             Ok(0)
         }
