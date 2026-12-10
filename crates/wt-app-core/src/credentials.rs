@@ -346,10 +346,15 @@ fn lines(dir: &Path, configured: &BTreeSet<String>, now_ms: i64) -> Vec<String> 
                     format!(" since {}", wt_core::clock_time(hour, minute))
                 })
                 .unwrap_or_default();
+            // A held automation backs off from RETRY_MS up to an hour.
+            let again = if name.starts_with("automation ") {
+                "after up to an hour".to_owned()
+            } else {
+                format!("every {} minutes", RETRY_MS / 60_000)
+            };
             format!(
-                "warning credential: {name} refused{since}: {}. wt tries it again every {} minutes, and at once on a refresh (r)",
-                refusal.detail,
-                RETRY_MS / 60_000
+                "warning credential: {name} refused{since}: {}. wt tries it again {again}, and at once on a refresh (r)",
+                refusal.detail
             )
         })
         .collect()
@@ -436,7 +441,7 @@ mod tests {
     fn processes_keep_each_others_refusals_and_stale_or_removed_ones_go() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("credentials");
-        let server = mcp_server("cozee");
+        let server = mcp_server("acme");
         let configured = names(&[ISSUE_TRACKER, &server]);
         let now = 1_000_000;
         let one = Credentials::at(dir.clone(), &configured);

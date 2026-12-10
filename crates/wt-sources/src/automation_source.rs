@@ -997,10 +997,6 @@ async fn settle(
     Ok(())
 }
 
-/// Only a shell command that ran to its end and exited non-zero is a
-/// definite failure. One whose worker died before recording an exit code
-/// may have succeeded: its outcome is unknown. A killed run and an agent
-/// run (which may have acted before it exited) are neither.
 /// What a run that exited 77 said last, where a helper says how to sign
 /// in again; its action's name when it said nothing.
 async fn refusal_detail(context: &AppContext, meta: &wt_actions::ActionMeta) -> String {
@@ -1024,6 +1020,10 @@ async fn refusal_detail(context: &AppContext, meta: &wt_actions::ActionMeta) -> 
     })
 }
 
+/// Only a shell command that ran to its end and exited non-zero is a
+/// definite failure. One whose worker died before recording an exit code
+/// may have succeeded: its outcome is unknown. A killed run and an agent
+/// run (which may have acted before it exited) are neither.
 fn run_end(meta: &wt_actions::ActionMeta) -> wt_app_core::automation_engine::RunEnd {
     use wt_app_core::automation_engine::RunEnd;
     match (meta.kind, meta.status, meta.exit_code) {

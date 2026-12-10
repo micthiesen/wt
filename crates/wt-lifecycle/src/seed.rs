@@ -92,8 +92,10 @@ pub(crate) fn seed_pnpm_modules(
 /// lockfile byte for byte, so its last install finished against the lockfile
 /// it has now. An install run there by hand after a lockfile change fails
 /// this until it is done. Compared before and after a copy, with the
-/// modification times of pnpm's state files, so one that started or finished
-/// during the copy discards it.
+/// modification times of pnpm's state files, so one that finished during the
+/// copy discards it. One still running at the second read is not seen: wt's
+/// own main-clone install is excluded by its lock, leaving only a hand-run
+/// install that rewrites packages under an unchanged lockfile.
 #[derive(Debug, PartialEq, Eq)]
 struct Settled {
     lockfile: Vec<u8>,
