@@ -1958,6 +1958,8 @@ enum HelpItem {
     Key {
         key: String,
         label: String,
+        /// Search words the entry does not draw.
+        also: String,
     },
     Glyph {
         glyph: String,
@@ -1988,6 +1990,7 @@ fn keymap_blocks() -> Vec<HelpBlock> {
     };
     let mut blocks: Vec<HelpBlock> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
+        let (line, also) = crate::help::split_aliases(line);
         if line.trim().is_empty() {
             continue;
         }
@@ -2000,7 +2003,11 @@ fn keymap_blocks() -> Vec<HelpBlock> {
                 });
             }
             if let Some(block) = blocks.last_mut() {
-                block.items.push(HelpItem::Key { key, label });
+                block.items.push(HelpItem::Key {
+                    key,
+                    label,
+                    also: also.to_owned(),
+                });
             }
             continue;
         }
@@ -2500,7 +2507,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
 
 fn item_text(item: &HelpItem) -> String {
     match item {
-        HelpItem::Key { key, label } => format!("{key} {label}"),
+        HelpItem::Key { key, label, also } => format!("{key} {label} {also}"),
         HelpItem::Glyph { label, search, .. } => format!("{label} {search}"),
         HelpItem::Note(note) => note.clone(),
     }
@@ -2563,7 +2570,7 @@ fn help_item_lines(
     query: &str,
 ) -> Vec<Line<'static>> {
     match item {
-        HelpItem::Key { key, label } => {
+        HelpItem::Key { key, label, .. } => {
             let key_width = key_width.min((width * 2 / 5).max(1));
             let wrapped = wrap(label, width.saturating_sub(key_width).max(1));
             wrapped
@@ -3010,10 +3017,12 @@ mod tests {
                 HelpItem::Key {
                     key: "l".into(),
                     label: "left description continues onto another line".into(),
+                    also: String::new(),
                 },
                 HelpItem::Key {
                     key: "r".into(),
                     label: "right description continues onto another line".into(),
+                    also: String::new(),
                 },
             ],
         }];
@@ -3626,6 +3635,39 @@ mod tests {
             path.contains("…") && path.contains("/the-slug-at-the-end"),
             "{path}"
         );
+    }
+
+    #[test]
+    fn help_search_finds_what_a_person_types_for_a_task() {
+        for (query, found) in [
+            ("cleanup", "Clean landed worktrees"),
+            ("cleanup", "Remove worktree"),
+            ("remove", "Remove worktree"),
+            ("delete", "Remove worktree"),
+            ("merge", "Toggle merge when ready"),
+            ("restack", "Restack (rebase)"),
+            ("rename", "Rename the worktree title"),
+            ("logs", "Failed check logs"),
+            ("logs", "Output picker"),
+            ("undo", "Removed-worktree history"),
+            ("slow", "Performance overlay"),
+            ("exit", "Quit"),
+        ] {
+            let mut model = Model {
+                help: true,
+                help_query: crate::LineEditor::new(query),
+                ..Model::default()
+            };
+            let text = rows(&draw(&mut model, 160, 50)).join("\n");
+            assert!(
+                text.contains(found),
+                "/{query} should find {found:?}: {text}"
+            );
+            assert!(
+                !text.contains(" // "),
+                "search words are never drawn: {text}"
+            );
+        }
     }
 
     #[test]

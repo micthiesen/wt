@@ -1477,7 +1477,9 @@ Several behaviors are intentional rather than incidental:
   meters, a per-category breakdown, and the heaviest processes inside and
   outside wt's process tree.
 - Help adds selection, sync notation, and create-prompt flag sections, and
-  its search finds keys by their aliases (`/rebase` finds `R` and `b`).
+  its search finds keys by their aliases (`/rebase` finds `R` and `b`) and by
+  words kept beside each entry that it does not draw (`/cleanup` finds `c`,
+  `d` and `C`).
 - The create prompt reads `New worktree name:` rather than `new:`, so an
   empty field says what it expects.
 - A key with nothing to act on, such as `e` without a PR, shows a yellow
