@@ -184,11 +184,9 @@ build() {
 main_clone    = "$FX/main-clone"
 worktree_root = "$FX/wts"
 cache_db      = "$FX/cache/cache.sqlite"
-cache_root    = "$FX/cache"
 state_db      = "$FX/cache/wt.sqlite"
 lock_dir      = "$FX/cache/locks"
 log_dir       = "$FX/cache/logs"
-app_log_dir   = "$FX/cache/app-logs"
 
 [branch]
 prefix = "$PREFIX"
