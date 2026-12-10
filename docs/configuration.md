@@ -1260,13 +1260,16 @@ Named remote MCP servers (Streamable HTTP) that [`mcp.event` automations](automa
 [mcp_servers.artifacts]
 url           = "https://acme.example.com/mcp"
 token_command = ["security", "find-generic-password", "-s", "wt-artifacts-token", "-w"]
+delivery      = "auto"
+max_streams   = 10
 ```
 
 | key | required | default | meaning |
 |---|---|---|---|
 | `url` | **yes** | — | The server's MCP endpoint. Must be `https://`; plain `http://` only for `localhost`, `127.0.0.1` or `[::1]`. |
 | `token_command` | no | *(none: no `Authorization` header)* | Argv whose stdout is the bearer token. Its output is never logged, stored or included in an error, and it runs again once when the server answers 401. An exit of 77, an OAuth refusal on its stderr, or a 401 to a token fetched afresh is a [refused credential](automations.md#refused-credentials): the server's rules wait 5 minutes (or until a refresh) and the feed says so once. A 403 is an ordinary error. Store the token with `security add-generic-password -U -s wt-artifacts-token -a "$USER" -w`. |
-| `delivery` | no | `"poll"` | How this server's `mcp.event` rules receive events: `"poll"` (`events/poll` on a timer), `"stream"` (one long-lived `events/stream` request; when the server does not offer push for the rule's event, wt says so on the attention feed and polls), or `"auto"` (stream when the server's `events/list` offers push for the event, else poll, quietly). A server gets at most one stream: the first rule in configuration order whose event it offers over push. See [automations.md](automations.md#mcp-events). |
+| `delivery` | no | `"poll"` | How this server's `mcp.event` rules receive events: `"poll"` (`events/poll` on a timer), `"stream"` (one long-lived `events/stream` request; when the server does not offer push for the rule's event, wt says so on the attention feed and polls), or `"auto"` (stream when the server's `events/list` offers push for the event, else poll, quietly). Each rule streams on its own, up to `max_streams`. See [automations.md](automations.md#mcp-events). |
+| `max_streams` | no | `1` | The most `events/stream` requests wt holds open to this server at once, from 1 to 50: one per rule, given to the first rules in configuration order whose event the server offers over push. The rest poll. Set it at or under the streams the server lets your account hold (a server that allows 5, and 10 for admins, takes `max_streams = 10` from an admin); a stream the server refuses at its limit polls and asks again every 10 minutes. |
 
 ## `[[automations]]` — optional, strictly opt-in
 

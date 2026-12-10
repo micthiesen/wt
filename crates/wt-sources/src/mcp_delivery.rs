@@ -29,6 +29,8 @@ pub struct RuleDelivery {
     pub last_event_ms: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_ms: Option<i64>,
+    /// When the stream started failing, while it reconnects.
+    pub down_since_ms: Option<i64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -117,9 +119,9 @@ fn write(path: &std::path::Path, report: &DeliveryReport) -> std::io::Result<()>
     std::fs::rename(&temp, path)
 }
 
-/// One line per configured server with `mcp.event` rules: the delivery in
-/// use (stream, or poll and why), how long since the server was last heard
-/// from, and the last error.
+/// One line per `mcp.event` rule, grouped by server: the delivery in use
+/// (stream, reconnecting and for how long, or poll and why), how long since
+/// the server was last heard from for it, and its last error.
 pub fn doctor_lines(
     rules: &[wt_config::AutomationDef],
     raw: Option<&str>,
@@ -138,65 +140,55 @@ pub fn doctor_lines(
     let report = raw
         .and_then(|raw| serde_json::from_str::<DeliveryReport>(raw).ok())
         .filter(|report| alive(report.pid));
-    servers
-        .into_iter()
-        .map(|(server, rules)| {
-            let label = format!("mcp {server:<10}");
-            let Some(report) = &report else {
-                return format!(
-                    "{label} not delivering: no running wt engine has reported (the wt service runs it)"
-                );
+    let ago = |ms: Option<i64>| ms.map(|ms| wt_core::age(now_ms.saturating_sub(ms)));
+    let mut lines = Vec::new();
+    for (server, rules) in servers {
+        let label = format!("mcp {server:<10}");
+        let Some(report) = &report else {
+            lines.push(format!(
+                "{label} not delivering: no running wt engine has reported (the wt service runs it)"
+            ));
+            continue;
+        };
+        for rule in rules {
+            let Some(entry) = report.rules.get(&rule.id) else {
+                lines.push(format!("{label} rule {} not started yet", rule.id));
+                continue;
             };
-            let entries = rules
-                .iter()
-                .filter_map(|rule| Some((rule.id.as_str(), report.rules.get(&rule.id)?)))
-                .collect::<Vec<_>>();
-            let ago = |ms: Option<i64>| ms.map(|ms| wt_core::age(now_ms.saturating_sub(ms)));
-            // The rule that holds or wants the stream speaks for the server.
-            let lead = entries
-                .iter()
-                .find(|(_, entry)| entry.mode != "poll")
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .find(|(_, entry)| entry.reason.as_deref() != Some("delivery = \"poll\""))
-                })
-                .or_else(|| entries.first());
-            let Some((rule, entry)) = lead else {
-                return format!("{label} not started yet");
-            };
-            let mut line = match entry.mode.as_str() {
-                "stream" => format!("{label} stream for rule {rule}"),
-                "reconnecting" => format!(
-                    "{label} stream reconnecting for rule {rule} ({})",
-                    entry.reason.as_deref().unwrap_or("after an error")
-                ),
-                _ => format!(
-                    "{label} poll ({})",
-                    entry.reason.as_deref().unwrap_or("delivery = \"poll\"")
-                ),
-            };
+            let reason = entry.reason.as_deref();
+            let mut line = format!("{label} rule {} ", rule.id);
+            match entry.mode.as_str() {
+                "stream" => line.push_str("stream"),
+                "reconnecting" => {
+                    line.push_str("stream down");
+                    if let Some(down) = ago(entry.down_since_ms) {
+                        line.push_str(&format!(" for {down}"));
+                    }
+                    line.push_str(&format!(
+                        ", reconnecting ({})",
+                        reason.unwrap_or("after an error")
+                    ));
+                }
+                _ => line.push_str(&format!(
+                    "poll ({})",
+                    reason.unwrap_or("delivery = \"poll\"")
+                )),
+            }
             if let Some(heard) = ago(entry.last_ok_ms) {
                 line.push_str(&format!(", last heard from {heard} ago"));
             }
             if let Some(event) = ago(entry.last_event_ms) {
                 line.push_str(&format!(", last event {event} ago"));
             }
-            let others = entries.len() - 1;
-            if others > 0 {
-                line.push_str(&format!("; {others} other rule(s) poll"));
-            }
-            if let Some((error, at)) = entries
-                .iter()
-                .filter_map(|(_, entry)| Some((entry.last_error.as_deref()?, entry.last_error_ms)))
-                .max_by_key(|(_, at)| *at)
-            {
-                let when = ago(at).map_or_else(String::new, |ago| format!(" {ago} ago"));
+            if let Some(error) = &entry.last_error {
+                let when =
+                    ago(entry.last_error_ms).map_or_else(String::new, |ago| format!(" {ago} ago"));
                 line.push_str(&format!("; last error{when}: {error}"));
             }
-            line
-        })
-        .collect()
+            lines.push(line);
+        }
+    }
+    lines
 }
 
 /// One line per `mcp.event` rule with a `where` or `exclude` filter: the
@@ -249,6 +241,8 @@ mod tests {
         [
             ("qa-chat", "orbit"),
             ("feedback", "orbit"),
+            ("dms", "orbit"),
+            ("mentions", "orbit"),
             ("guides", "boo"),
         ]
         .into_iter()
@@ -262,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn doctor_names_the_delivery_in_use_per_server() {
+    fn doctor_names_each_rules_delivery() {
         let report = DeliveryReport {
             pid: 7,
             updated_at_ms: 100_000,
@@ -287,6 +281,17 @@ mod tests {
                     },
                 ),
                 (
+                    "dms".into(),
+                    RuleDelivery {
+                        mode: "reconnecting".into(),
+                        reason: Some("retrying the stream in 30s".into()),
+                        last_error: Some("the event stream from orbit went silent for 90s".into()),
+                        last_error_ms: Some(70_000),
+                        down_since_ms: Some(40_000),
+                        ..RuleDelivery::default()
+                    },
+                ),
+                (
                     "guides".into(),
                     RuleDelivery {
                         mode: "poll".into(),
@@ -303,8 +308,11 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "mcp boo        poll (delivery = \"poll\"); last error 1m ago: events/poll to https://boo failed".to_owned(),
-                "mcp orbit      stream for rule qa-chat, last heard from 12s ago, last event 1m ago; 1 other rule(s) poll".to_owned(),
+                "mcp boo        rule guides poll (delivery = \"poll\"); last error 1m ago: events/poll to https://boo failed",
+                "mcp orbit      rule qa-chat stream, last heard from 12s ago, last event 1m ago",
+                "mcp orbit      rule feedback poll (orbit does not offer feedback.submitted over events/stream)",
+                "mcp orbit      rule dms stream down for 1m, reconnecting (retrying the stream in 30s); last error 30s ago: the event stream from orbit went silent for 90s",
+                "mcp orbit      rule mentions not started yet",
             ]
         );
         assert!(

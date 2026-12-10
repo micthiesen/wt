@@ -1198,6 +1198,13 @@ fn parse_mcp_servers(
             errors.push(format!("{tag}.token_command must be a non-empty argv list whose first entry names the helper program"));
             continue;
         }
+        if !(1..=McpServerConfig::MAX_STREAMS).contains(&server.max_streams) {
+            errors.push(format!(
+                "{tag}.max_streams must be from 1 to {}",
+                McpServerConfig::MAX_STREAMS
+            ));
+            continue;
+        }
         servers.insert(name.clone(), server);
     }
     servers

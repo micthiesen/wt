@@ -420,7 +420,7 @@ impl Default for AutomationDef {
 }
 
 /// A remote MCP server (Streamable HTTP) that wt polls for MCP Events.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpServerConfig {
     pub url: String,
@@ -429,6 +429,25 @@ pub struct McpServerConfig {
     pub token_command: Option<Vec<String>>,
     /// How this server's `mcp.event` rules receive events.
     pub delivery: McpDelivery,
+    /// The most `events/stream` requests wt holds open to this server at
+    /// once, one per rule in configuration order; the rest poll. Servers cap
+    /// the streams a user holds, so this stays at or under that cap.
+    pub max_streams: u32,
+}
+
+impl McpServerConfig {
+    pub const MAX_STREAMS: u32 = 50;
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            token_command: None,
+            delivery: McpDelivery::default(),
+            max_streams: 1,
+        }
+    }
 }
 
 /// `events/poll` on a timer, or one long-lived `events/stream` request the

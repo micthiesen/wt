@@ -107,6 +107,17 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
             println!("    {}", fire.detail);
         }
     }
+    let delivery = tokio::fs::read_to_string(wt_sources::mcp_delivery::report_path(&ctx.config))
+        .await
+        .ok();
+    for line in wt_sources::mcp_delivery::doctor_lines(
+        &ctx.config.automations,
+        delivery.as_deref(),
+        now,
+        wt_ops::events::pid_alive,
+    ) {
+        println!("{line}");
+    }
     if ctx
         .config
         .automations

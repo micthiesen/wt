@@ -1167,6 +1167,16 @@ delivery='auto'
         config.mcp_servers["chat"].delivery,
         wt_config::McpDelivery::Auto
     );
+    assert_eq!(
+        config.mcp_servers["chat"].max_streams, 1,
+        "a server holds one stream until max_streams is raised"
+    );
+    let mut many = minimal_config(root.path());
+    many.push_str(
+        "\n[mcp_servers.chat]\nurl='https://example.com/mcp'\ndelivery='auto'\nmax_streams=10\n",
+    );
+    let config = Config::from_raw(toml_value(&many), &options(root.path(), &home, &[])).unwrap();
+    assert_eq!(config.mcp_servers["chat"].max_streams, 10);
 
     let mut bad = minimal_config(root.path());
     bad.push_str(
@@ -1177,6 +1187,7 @@ delivery='auto'
          [[automations]]\nid='c'\non='pr.conflict'\nrun='builtin:notify'\nevent='x'\n\
          [mcp_servers.sneaky]\nurl='http://localhost:80@evil.example/mcp'\n\
          [mcp_servers.pushy]\nurl='https://example.com/mcp'\ndelivery='webhook'\n\
+         [mcp_servers.greedy]\nurl='https://example.com/mcp'\nmax_streams=0\n\
          [[actions]]\nid='auto'\nname='Auto'\nprompt='Go'\n\
          [[automations]]\nid='d'\non='mcp.event'\nrun='auto'\nserver='plain'\nevent='x'\n",
     );
@@ -1206,6 +1217,10 @@ delivery='auto'
     assert!(error.contains("automations[3]"), "{error}");
     assert!(
         error.contains("mcp_servers.pushy: unknown variant"),
+        "{error}"
+    );
+    assert!(
+        error.contains("mcp_servers.greedy.max_streams must be from 1 to 50"),
         "{error}"
     );
 }

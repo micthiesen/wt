@@ -1,11 +1,12 @@
 //! MCP Events (SEP-3415, extension `io.modelcontextprotocol/events`): one
 //! subscription per `mcp.event` automation rule, delivered by `events/poll` or,
 //! when the server's `delivery` allows and it offers push for the event, by
-//! one `events/stream` per server. The stream is only another way to obtain
-//! the same events: every poll result and every streamed event is written to
-//! wt state in one mutation, the new cursor beside the events it carried, so
-//! a crash replays undispatched events instead of losing them, and either
-//! mode resumes from the cursor the other left. The automation engine fires
+//! an `events/stream` of its own, up to the server's `max_streams`. A stream
+//! is only another way to obtain the same events: every poll result and every
+//! streamed event is written to wt state in one mutation, the new cursor
+//! beside the events it carried, so a crash replays undispatched events
+//! instead of losing them, and either mode resumes from the cursor the other
+//! left. The automation engine fires
 //! from those pending events; dedupe is the ledger's fire key (rule and
 //! `eventId`), never the cursor.
 
@@ -129,7 +130,7 @@ pub fn start(
         };
         let shared = servers
             .entry(name.clone())
-            .or_insert_with(|| Arc::new(ServerShared::new(name, &rules)))
+            .or_insert_with(|| Arc::new(ServerShared::new(name, server.max_streams, &rules)))
             .clone();
         let poller = match Poller::new(
             ctx.clone(),
@@ -154,14 +155,18 @@ pub fn start(
 struct ServerShared {
     name: String,
     /// Each rule on this server with its event, in configuration order: the
-    /// first whose event the server offers over push holds the stream.
+    /// first `max_streams` whose event the server offers over push stream.
     rules: Vec<(String, String)>,
+    max_streams: usize,
     /// Each event type's delivery modes, from `events/list`, read once.
     offers: tokio::sync::OnceCell<BTreeMap<String, Vec<String>>>,
+    /// The server's stream limit was reported, so another rule refused at
+    /// it polls without a second notice.
+    limit_told: std::sync::atomic::AtomicBool,
 }
 
 impl ServerShared {
-    fn new(name: &str, rules: &[&AutomationDef]) -> Self {
+    fn new(name: &str, max_streams: u32, rules: &[&AutomationDef]) -> Self {
         Self {
             name: name.to_owned(),
             rules: rules
@@ -169,7 +174,9 @@ impl ServerShared {
                 .filter(|rule| rule.server.as_deref() == Some(name))
                 .map(|rule| (rule.id.clone(), rule.event.clone().unwrap_or_default()))
                 .collect(),
+            max_streams: usize::try_from(max_streams).unwrap_or(usize::MAX),
             offers: tokio::sync::OnceCell::new(),
+            limit_told: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -205,14 +212,25 @@ fn decide(
         return (Plan::Poll(reason), notice);
     }
     // One subscription is one stream, and servers cap the streams a user
-    // holds (Acme: 5), so a server gets one.
-    match server.rules.iter().find(|(_, event)| pushes(event)) {
-        Some((holder, _)) if *holder != rule.id => (
-            Plan::Poll(format!("rule {holder} holds this server's one stream")),
-            None,
-        ),
-        _ => (Plan::Stream, None),
+    // holds (Acme: 5, 10 for admins), so a server gets `max_streams`.
+    let holders = server
+        .rules
+        .iter()
+        .filter(|(_, event)| pushes(event))
+        .map(|(id, _)| id.as_str())
+        .take(server.max_streams)
+        .collect::<Vec<_>>();
+    if holders.contains(&rule.id.as_str()) {
+        return (Plan::Stream, None);
     }
+    let held = match holders.as_slice() {
+        [one] => format!("rule {one} holds {}'s stream", server.name),
+        many => format!("rules {} hold {}'s streams", many.join(", "), server.name),
+    };
+    (
+        Plan::Poll(format!("past max_streams = {}: {held}", server.max_streams)),
+        None,
+    )
 }
 
 /// How one `events/stream` request ended.
@@ -482,15 +500,23 @@ impl Poller {
             }
             StreamEnd::Refused { code, message } if code == STREAM_LIMITED => {
                 let minutes = self.timing.refused_retry.as_secs().div_ceil(60);
+                // Rules past the server's limit are all refused alike: one
+                // notice for the server, not one per rule.
                 if !self.stream.refused_told {
                     self.stream.refused_told = true;
-                    attention_warn(
-                        &self.rule,
-                        &format!(
-                            "{} refused an event stream: {message}. Polling instead, and trying the stream again every {minutes} minutes",
-                            self.shared.name
-                        ),
-                    );
+                    if !self
+                        .shared
+                        .limit_told
+                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        attention_warn(
+                            &self.rule,
+                            &format!(
+                                "{} refused an event stream at its stream limit: {message}. Rules past the limit poll instead and try their stream again every {minutes} minutes; set max_streams on {} to the server's limit to stop asking",
+                                self.shared.name, self.shared.name
+                            ),
+                        );
+                    }
                 }
                 self.stream.next_at = Some(now + self.timing.refused_retry);
                 self.board.update(&self.rule.id, |entry| {
@@ -540,6 +566,7 @@ impl Poller {
         let message = format!("{error:#}");
         let now = Instant::now();
         let since = *self.stream.failing_since.get_or_insert(now);
+        let down_since_ms = now_ms() - i64::try_from((now - since).as_millis()).unwrap_or(0);
         if let Some(down) = error.downcast_ref::<CredentialDown>() {
             self.refused(down);
         } else if !self.stream.failing_told && now - since >= self.timing.failing_notice {
@@ -559,6 +586,7 @@ impl Poller {
         self.board.update(&self.rule.id, |entry| {
             entry.mode = "reconnecting".into();
             entry.reason = Some(format!("retrying the stream in {}s", wait.as_secs().max(1)));
+            entry.down_since_ms = Some(down_since_ms);
             entry.last_error = Some(message.clone());
             entry.last_error_ms = Some(now_ms());
         });
@@ -702,10 +730,15 @@ impl Poller {
                         * SILENCE_HEARTBEATS;
                     if active_at.is_none() {
                         active_at = Some(Instant::now());
-                        self.stream.refused_told = false;
+                        if std::mem::take(&mut self.stream.refused_told) {
+                            self.shared
+                                .limit_told
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
                         self.board.update(&self.rule.id, |entry| {
                             entry.mode = "stream".into();
                             entry.reason = None;
+                            entry.down_since_ms = None;
                             entry.last_ok_ms = Some(now_ms());
                         });
                     }
@@ -940,10 +973,12 @@ fn now_ms() -> i64 {
 /// Half to all of `wait`, so clients one server restart dropped do not
 /// all come back at the same moment.
 fn jitter(wait: Duration) -> Duration {
-    let nanos = std::time::SystemTime::now()
+    // Microseconds: macOS's clock has no finer grain, so the nanosecond
+    // remainder there is always 0, which would make every wait exactly half.
+    let micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.subsec_nanos());
-    wait.mul_f64(0.5 + f64::from(nanos % 1000) / 2000.0)
+        .map_or(0, |elapsed| elapsed.subsec_micros());
+    wait.mul_f64(0.5 + f64::from(micros % 1000) / 2000.0)
 }
 
 #[derive(Debug, PartialEq)]
@@ -1977,15 +2012,8 @@ mod tests {
         let board = Arc::new(DeliveryBoard::new(crate::mcp_delivery::report_path(
             &fixture.ctx.config,
         )));
-        Poller::new(
-            fixture.ctx.clone(),
-            rule,
-            server,
-            Arc::new(ServerShared::new(&name, &rules)),
-            board,
-            timing,
-        )
-        .unwrap()
+        let shared = Arc::new(ServerShared::new(&name, server.max_streams, &rules));
+        Poller::new(fixture.ctx.clone(), rule, server, shared, board, timing).unwrap()
     }
 
     /// One step of a scripted `events/stream` response.
@@ -2245,17 +2273,25 @@ mod tests {
         fixture: &wt_app_core::test_support::CommandFixture,
         want: (&str, &[&str]),
     ) -> (Option<String>, Vec<String>) {
+        settles_for(fixture, "qa", want).await
+    }
+
+    async fn settles_for(
+        fixture: &wt_app_core::test_support::CommandFixture,
+        rule: &str,
+        want: (&str, &[&str]),
+    ) -> (Option<String>, Vec<String>) {
         let want = (
             Some(want.0.to_owned()),
             want.1.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
         );
-        let mut seen = pending_for(fixture, "qa").await;
+        let mut seen = pending_for(fixture, rule).await;
         for _ in 0..200 {
             if seen == want {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
-            seen = pending_for(fixture, "qa").await;
+            seen = pending_for(fixture, rule).await;
         }
         seen
     }
@@ -2563,7 +2599,7 @@ mod tests {
     }
 
     #[test]
-    fn one_rule_per_server_holds_the_stream_and_the_rest_say_why_they_poll() {
+    fn rules_stream_in_configuration_order_up_to_max_streams_and_the_rest_say_why_they_poll() {
         let rule = |id: &str, event: &str| AutomationDef {
             id: id.into(),
             on: AutomationTrigger::McpEvent,
@@ -2575,8 +2611,9 @@ mod tests {
             rule("feedback", "feedback.submitted"),
             rule("qa", "chat.activity"),
             rule("dms", "chat.activity"),
+            rule("mentions", "chat.activity"),
         ];
-        let shared = ServerShared::new("acme", &rules.iter().collect::<Vec<_>>());
+        let all = rules.iter().collect::<Vec<_>>();
         let offers = BTreeMap::from([
             (
                 "chat.activity".to_owned(),
@@ -2584,23 +2621,34 @@ mod tests {
             ),
             ("feedback.submitted".to_owned(), vec!["poll".to_owned()]),
         ]);
+        let one = ServerShared::new("acme", 1, &all);
         assert_eq!(
-            decide(&rules[1], McpDelivery::Auto, &shared, &offers),
+            decide(&rules[1], McpDelivery::Auto, &one, &offers),
             (Plan::Stream, None)
         );
         assert_eq!(
-            decide(&rules[2], McpDelivery::Auto, &shared, &offers).0,
-            Plan::Poll("rule qa holds this server's one stream".into())
+            decide(&rules[2], McpDelivery::Auto, &one, &offers).0,
+            Plan::Poll("past max_streams = 1: rule qa holds acme's stream".into())
+        );
+        let two = ServerShared::new("acme", 2, &all);
+        assert_eq!(
+            [1, 2, 3].map(|at| decide(&rules[at], McpDelivery::Auto, &two, &offers).0),
+            [
+                Plan::Stream,
+                Plan::Stream,
+                Plan::Poll("past max_streams = 2: rules qa, dms hold acme's streams".into()),
+            ],
+            "a rule the server cannot stream takes no slot"
         );
         assert_eq!(
-            decide(&rules[0], McpDelivery::Auto, &shared, &offers),
+            decide(&rules[0], McpDelivery::Auto, &two, &offers),
             (
                 Plan::Poll("acme does not offer feedback.submitted over events/stream".into()),
                 None
             )
         );
         assert_eq!(
-            decide(&rules[0], McpDelivery::Stream, &shared, &offers)
+            decide(&rules[0], McpDelivery::Stream, &two, &offers)
                 .1
                 .as_deref(),
             Some(
@@ -2608,9 +2656,359 @@ mod tests {
             )
         );
         assert_eq!(
-            decide(&rules[1], McpDelivery::Poll, &shared, &offers).0,
+            decide(&rules[1], McpDelivery::Poll, &two, &offers).0,
             Plan::Poll(POLL_CONFIGURED.into())
         );
+    }
+
+    fn acme_rule(id: &str, channel: &str) -> AutomationDef {
+        AutomationDef {
+            id: id.into(),
+            on: AutomationTrigger::McpEvent,
+            run: "builtin:notify".into(),
+            server: Some("acme".into()),
+            event: Some("chat.activity".into()),
+            arguments: BTreeMap::from([("channel_ids".into(), json!([channel]))]),
+            ..AutomationDef::default()
+        }
+    }
+
+    /// A fixture whose config has `rules` on the server `acme`, each with
+    /// cursor `c0` stored, so nothing starts from first sight.
+    async fn acme(
+        url: &str,
+        rules: Vec<AutomationDef>,
+    ) -> wt_app_core::test_support::CommandFixture {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let mut config = (*fixture.ctx.config).clone();
+        config.mcp_servers.insert(
+            "acme".into(),
+            McpServerConfig {
+                url: url.to_owned(),
+                delivery: McpDelivery::Auto,
+                ..McpServerConfig::default()
+            },
+        );
+        config.automations = rules.clone();
+        fixture.ctx.config = Arc::new(config);
+        for rule in rules {
+            let subscription = wt_automations::mcp_subscription(&rule);
+            fixture
+                .ctx
+                .database
+                .call(move |store| {
+                    Ok(store.record_mcp_poll(
+                        &rule.id,
+                        &subscription,
+                        Some("c0"),
+                        &[],
+                        &Default::default(),
+                        "",
+                        0,
+                    )?)
+                })
+                .await
+                .unwrap();
+        }
+        fixture
+    }
+
+    /// The engine's delivery for every rule on `acme` at `max_streams`, as
+    /// `start` builds it: one shared server and one report.
+    fn engine(
+        fixture: &wt_app_core::test_support::CommandFixture,
+        max_streams: u32,
+        timing: Timing,
+    ) -> (
+        tokio_util::sync::CancellationToken,
+        Arc<DeliveryBoard>,
+        Vec<tokio::task::JoinHandle<()>>,
+    ) {
+        let server = McpServerConfig {
+            max_streams,
+            ..fixture.ctx.config.mcp_servers["acme"].clone()
+        };
+        let rules = fixture.ctx.config.automations.iter().collect::<Vec<_>>();
+        let shared = Arc::new(ServerShared::new("acme", max_streams, &rules));
+        let board = Arc::new(DeliveryBoard::new(crate::mcp_delivery::report_path(
+            &fixture.ctx.config,
+        )));
+        let token = tokio_util::sync::CancellationToken::new();
+        let tasks = rules
+            .iter()
+            .map(|rule| {
+                let poller = Poller::new(
+                    fixture.ctx.clone(),
+                    (*rule).clone(),
+                    server.clone(),
+                    shared.clone(),
+                    board.clone(),
+                    timing,
+                )
+                .unwrap();
+                tokio::spawn(poller.run(token.clone()))
+            })
+            .collect();
+        (token, board, tasks)
+    }
+
+    async fn stop(
+        token: tokio_util::sync::CancellationToken,
+        tasks: Vec<tokio::task::JoinHandle<()>>,
+    ) {
+        token.cancel();
+        for task in tasks {
+            task.await.unwrap();
+        }
+    }
+
+    fn channel(request: &Value) -> String {
+        request["params"]["arguments"]["channel_ids"][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// Each request's channel and cursor, for one method.
+    fn calls(server: &Scripted, method: &str) -> Vec<(String, Value)> {
+        server
+            .requests(method)
+            .iter()
+            .map(|request| (channel(request), cursor_of(request)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn streams_go_to_the_first_rules_up_to_max_streams_and_filters_stay_per_rule() {
+        let server = scripted_server(Arc::new(|request, _| {
+            common(request, true).unwrap_or_else(|| match request["method"].as_str().unwrap() {
+                "events/stream" => Reply::Stream(vec![
+                    active("c0", 1000),
+                    pushed("e1", "c1"),
+                    pushed("e2", "c2"),
+                    Frame::Hang,
+                ]),
+                _ if cursor_of(request) == json!("c0") => Reply::Result(
+                    json!({"events": [chat("e1"), chat("e2")], "cursor": "c2", "nextPollMs": 60000}),
+                ),
+                _ => Reply::Result(json!({"events": [], "cursor": cursor_of(request)})),
+            })
+        }))
+        .await;
+        let mut dms = acme_rule("dms", "c-dm");
+        dms.filter
+            .require
+            .insert("messageId".into(), vec![json!("e2")]);
+        let mut mentions = acme_rule("mentions", "c-me");
+        mentions
+            .filter
+            .exclude
+            .insert("messageId".into(), vec![json!("e1")]);
+        let fixture = acme(&server.url, vec![acme_rule("qa", "c-qa"), dms, mentions]).await;
+        let (token, board, tasks) = engine(&fixture, 2, FAST);
+        let want = [
+            ("qa", vec!["e1", "e2"]),
+            ("dms", vec!["e2"]),
+            ("mentions", vec!["e2"]),
+        ];
+        for (rule, events) in &want {
+            assert_eq!(
+                settles_for(&fixture, rule, ("c2", events)).await,
+                (
+                    Some("c2".into()),
+                    events.iter().map(|id| (*id).to_owned()).collect()
+                ),
+                "{rule}"
+            );
+        }
+        let mut streamed = calls(&server, "events/stream");
+        streamed.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            streamed,
+            vec![("c-dm".into(), json!("c0")), ("c-qa".into(), json!("c0"))]
+        );
+        assert!(
+            calls(&server, "events/poll")
+                .iter()
+                .all(|(channel, _)| channel == "c-me"),
+            "only the rule past the cap polls"
+        );
+        assert_eq!(board.get("qa").unwrap().mode, "stream");
+        assert_eq!(board.get("dms").unwrap().mode, "stream");
+        let past = board.get("mentions").unwrap();
+        assert_eq!(
+            (past.mode.as_str(), past.reason.as_deref()),
+            (
+                "poll",
+                Some("past max_streams = 2: rules qa, dms hold acme's streams")
+            )
+        );
+        stop(token, tasks).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_failing_stream_leaves_the_other_streams_alone() {
+        let server = scripted_server(Arc::new(|request, _| {
+            if let Some(reply) = common(request, true) {
+                return reply;
+            }
+            match (
+                request["method"].as_str().unwrap(),
+                channel(request).as_str(),
+            ) {
+                ("events/stream", "c-qa") => {
+                    Reply::Stream(vec![active("c0", 1000), pushed("e1", "c1"), Frame::Hang])
+                }
+                ("events/stream", "c-dm") => Reply::Error(
+                    STREAM_LIMITED,
+                    "This account already has 1 Acme event stream open",
+                    json!({"limit": "streams", "max": 1}),
+                ),
+                // Ends before it ever confirms, every time.
+                ("events/stream", _) => Reply::Stream(vec![Frame::Final]),
+                _ if cursor_of(request) == json!("c0") => Reply::Result(
+                    json!({"events": [chat("e1")], "cursor": "c1", "nextPollMs": 60000}),
+                ),
+                _ => Reply::Result(json!({"events": [], "cursor": cursor_of(request)})),
+            }
+        }))
+        .await;
+        let fixture = acme(
+            &server.url,
+            vec![
+                acme_rule("qa", "c-qa"),
+                acme_rule("dms", "c-dm"),
+                acme_rule("mentions", "c-me"),
+            ],
+        )
+        .await;
+        // The limit is retried after a wait longer than this test, and the
+        // failing stream polls between every attempt.
+        let timing = Timing {
+            refused_retry: Duration::from_secs(60),
+            stream_soon: Duration::ZERO,
+            ..FAST
+        };
+        let (token, board, tasks) = engine(&fixture, 3, timing);
+        for rule in ["qa", "dms", "mentions"] {
+            assert_eq!(
+                settles_for(&fixture, rule, ("c1", &["e1"])).await,
+                (Some("c1".into()), vec!["e1".into()]),
+                "{rule}"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let streams = calls(&server, "events/stream");
+        let count = |name: &str| {
+            streams
+                .iter()
+                .filter(|(channel, _)| channel == name)
+                .count()
+        };
+        assert_eq!(count("c-qa"), 1, "the working stream was never disturbed");
+        assert_eq!(
+            count("c-dm"),
+            1,
+            "a limit refusal waits, it does not retry at once"
+        );
+        assert!(count("c-me") >= 2, "the failing stream keeps retrying");
+        assert_eq!(board.get("qa").unwrap().mode, "stream");
+        let refused = board.get("dms").unwrap();
+        assert_eq!(refused.mode, "poll");
+        assert!(
+            refused.reason.unwrap().contains("stream limit"),
+            "doctor says why it polls"
+        );
+        let failing = board.get("mentions").unwrap();
+        assert!(
+            failing.mode == "reconnecting" && failing.down_since_ms.is_some(),
+            "{failing:?}"
+        );
+        assert!(
+            server
+                .requests("events/poll")
+                .iter()
+                .all(|request| channel(request) != "c-qa"),
+            "the streaming rule never polled"
+        );
+        stop(token, tasks).await;
+    }
+
+    #[tokio::test]
+    async fn a_rule_moved_between_stream_and_poll_resumes_from_its_cursor() {
+        // Each channel's log: event eN has cursor cN, and `published` events
+        // exist so far.
+        let published = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let log = published.clone();
+        let server = scripted_server(Arc::new(move |request, _| {
+            if let Some(reply) = common(request, true) {
+                return reply;
+            }
+            let from = cursor_of(request)
+                .as_str()
+                .and_then(|cursor| cursor.strip_prefix('c')?.parse::<usize>().ok())
+                .unwrap_or(0);
+            let to = log.load(std::sync::atomic::Ordering::SeqCst);
+            let ids = (from + 1..=to).map(|n| format!("e{n}")).collect::<Vec<_>>();
+            if request["method"] == "events/stream" {
+                let mut frames = vec![active(&format!("c{from}"), 1000)];
+                frames.extend((from + 1..=to).map(|n| pushed(&format!("e{n}"), &format!("c{n}"))));
+                frames.push(Frame::Hang);
+                return Reply::Stream(frames);
+            }
+            Reply::Result(json!({
+                "events": ids.iter().map(|id| chat(id)).collect::<Vec<_>>(),
+                "cursor": format!("c{to}"),
+                "nextPollMs": 60000,
+            }))
+        }))
+        .await;
+        let fixture = acme(
+            &server.url,
+            vec![acme_rule("qa", "c-qa"), acme_rule("dms", "c-dm")],
+        )
+        .await;
+        let publish = |n| published.store(n, std::sync::atomic::Ordering::SeqCst);
+        // One stream: qa holds it and dms polls.
+        let (token, board, tasks) = engine(&fixture, 1, FAST);
+        assert_eq!(
+            settles_for(&fixture, "dms", ("c1", &["e1"])).await,
+            (Some("c1".into()), vec!["e1".into()])
+        );
+        assert_eq!(board.get("dms").unwrap().mode, "poll");
+        stop(token, tasks).await;
+        publish(2);
+        // Raised to two: dms streams from where its poll stopped.
+        let (token, board, tasks) = engine(&fixture, 2, FAST);
+        assert_eq!(
+            settles_for(&fixture, "dms", ("c2", &["e1", "e2"])).await,
+            (Some("c2".into()), vec!["e1".into(), "e2".into()])
+        );
+        assert_eq!(board.get("dms").unwrap().mode, "stream");
+        stop(token, tasks).await;
+        publish(3);
+        // Back to one: dms polls from where its stream stopped.
+        let (token, board, tasks) = engine(&fixture, 1, FAST);
+        assert_eq!(
+            settles_for(&fixture, "dms", ("c3", &["e1", "e2", "e3"])).await,
+            (
+                Some("c3".into()),
+                vec!["e1".into(), "e2".into(), "e3".into()]
+            )
+        );
+        assert_eq!(board.get("dms").unwrap().mode, "poll");
+        stop(token, tasks).await;
+        let dms_calls = |method| {
+            calls(&server, method)
+                .into_iter()
+                .filter(|(channel, _)| channel == "c-dm")
+                .map(|(_, cursor)| cursor)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(dms_calls("events/poll"), vec![json!("c0"), json!("c2")]);
+        assert_eq!(dms_calls("events/stream"), vec![json!("c1")]);
     }
 
     #[test]
@@ -2629,9 +3027,13 @@ mod tests {
             vec![json!({"a": 1}), json!({"b": 2})],
             "a cut-off frame is never returned"
         );
+        let mut waits = std::collections::BTreeSet::new();
         for _ in 0..10 {
             let wait = jitter(Duration::from_secs(2));
             assert!(wait >= Duration::from_secs(1) && wait <= Duration::from_secs(2));
+            waits.insert(wait);
+            std::thread::sleep(Duration::from_micros(1300));
         }
+        assert!(waits.len() > 1, "the waits vary: {waits:?}");
     }
 }
