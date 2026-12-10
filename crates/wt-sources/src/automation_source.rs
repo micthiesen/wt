@@ -115,7 +115,15 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         clippy::disallowed_methods,
         reason = "engine status signal folded into the derived automations board, not board data itself"
     )]
-    let (status_tx, status_rx) = watch::channel(EngineStatus::default());
+    // Until its first pass the engine is running with nothing to show, not
+    // switched off.
+    let (status_tx, status_rx) = watch::channel(EngineStatus {
+        view: wt_tui::AutomationsView {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     let board = overlay(scope, sources.board.clone(), status_rx);
     let token = scope.token();
     let accepted_context = ctx.clone();

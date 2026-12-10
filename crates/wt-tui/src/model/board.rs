@@ -1040,7 +1040,8 @@ pub struct DiffStat {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AutomationsView {
-    /// False when no engine runs here (no rules, or `WT_AUTOMATIONS=off`).
+    /// False only when the process that runs the engine (the wt service, or
+    /// an in-process board) started with `WT_AUTOMATIONS=off`.
     pub enabled: bool,
     pub running: Vec<AutomationRunView>,
     pub queued: Vec<AutomationQueueView>,

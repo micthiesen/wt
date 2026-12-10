@@ -1405,7 +1405,7 @@ that exit successfully close normally.
 
 | Key | Action |
 |---|---|
-| `Q` | Automations overlay: running, queued (with when each runs) and the last ten recorded fires, watch deliveries included; `A` pauses inside it. Toasts when no `[[automations]]` is configured and nothing waits |
+| `Q` | Automations overlay: running, queued (with when each runs) and the last ten recorded fires, watch deliveries included; `A` pauses inside it. Its first line reads `off` when the process that runs the engine (the wt service, or an in-process board) started with `WT_AUTOMATIONS=off`. Toasts when no `[[automations]]` is configured and nothing waits |
 | `A` | Pause / resume all automations |
 | `Ctrl+A` | Pause / resume automations for the selected worktree |
 | `Ctrl+Shift+A` | Cancel queued automations |

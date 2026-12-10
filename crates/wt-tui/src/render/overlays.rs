@@ -1286,7 +1286,7 @@ fn automation_lines(board: &crate::Board, now: u64) -> Vec<Line<'static>> {
     let state = if board.automations_paused {
         Span::styled("paused · A resumes", theme::fg(theme::WARN))
     } else if !view.enabled {
-        Span::styled("not running in this process", theme::dim())
+        Span::styled("off · started with WT_AUTOMATIONS=off", theme::dim())
     } else {
         Span::styled("running · A pauses", theme::fg(theme::OK))
     };
@@ -3871,6 +3871,13 @@ mod tests {
         assert!(short.ends_with("1h ago"), "no padding past the last cell");
         assert!(long.ends_with("1h ago  paused"), "{long}");
         assert_eq!(lines.len(), automation_line_count(&board));
+    }
+
+    #[test]
+    fn automations_overlay_names_why_the_engine_is_off() {
+        let board = crate::Board::default();
+        let engine = automation_lines(&board, 0)[0].to_string();
+        assert_eq!(engine, "Engine off · started with WT_AUTOMATIONS=off");
     }
 
     #[test]
