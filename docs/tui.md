@@ -920,7 +920,8 @@ green trash glyphs, each with why removing it is safe (`PR #123 merged`,
 `landed on main`, `in production`, `nothing to land`, `finishes a failed removal`); they are
 never collapsed, because the confirmation shows everything it removes. Kept
 worktrees follow, grouped by the reason that holds them first, each group
-with its count: `Still owed` (what is due first), `Local changes`, `Another
+with its count: `Waiting on you` (its work is `needs-human`, the Landed
+block's `human` count), `Still owed` (what is due first), `Local changes`, `Another
 branch has a PR`, `Never landed · N · remove with d`, `Landing not proven`,
 `In progress` (an operation, an agent or a read under way, which clears on
 its own) and `Cannot be read` (the host, checkout or Git state, which needs
@@ -1497,7 +1498,10 @@ names the terminal the board showed by its tmux id and creation time; a
 terminal replaced since is not stopped, and the confirmation reopens.
 
 The `d` delete menu opens from cached worktree data, including dirty and remote
-rows. It shows current cached warnings. After confirmation, the host checks
+rows. It shows current cached warnings: changed and untracked files, and
+commits ahead of the upstream, or ahead of the base when the branch has no
+upstream and has not landed (what removal counts as unpushed). After
+confirmation, the host checks
 identity and removal hazards. Any hazards require a fresh
 confirmation before removal. That confirmation waits until any open menu,
 overlay or prompt closes. A missing HEAD shows an information menu only.

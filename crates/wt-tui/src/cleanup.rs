@@ -19,6 +19,7 @@ const OPERATION_IN_PROGRESS: &str = "operation in progress";
 const GIT_UNAVAILABLE: &str = "Git state is unavailable";
 const CHANGES_LOADING: &str = "checkout changes are still loading";
 const WORK_IN_PROGRESS: &str = "work is still in progress";
+const WAITING_ON_YOU: &str = "work is waiting on you";
 const AGENT_UNKNOWN: &str = "its agent state is unknown";
 const REBASING: &str = "rebase or merge is in progress";
 const UNCOMMITTED: &str = "uncommitted changes";
@@ -104,6 +105,9 @@ impl<'a> CleanupPreview<'a> {
 /// lists kept rows in this order, under these headings.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum KeptGroup {
+    /// Its work asks for a person (needs-human), as the Landed block's
+    /// `human` count says.
+    WaitingOnYou,
     /// It still owes a check or a step.
     Owed,
     /// Its checkout has work Git would lose.
@@ -128,6 +132,7 @@ impl KeptGroup {
     /// advice after the count where there is one.
     pub(crate) fn heading(self, count: usize) -> String {
         let title = match self {
+            Self::WaitingOnYou => "Waiting on you",
             Self::Owed => "Still owed",
             Self::Changes => "Local changes",
             Self::OtherPr => "Another branch has a PR",
@@ -145,6 +150,7 @@ impl KeptGroup {
     /// How the summary line counts the group.
     fn counted(self, count: usize) -> String {
         match self {
+            Self::WaitingOnYou => format!("{count} waiting on you"),
             Self::Owed => format!("{count} still owed"),
             Self::Changes => format!("{count} with changes"),
             Self::OtherPr => format!("{count} with another PR"),
@@ -511,8 +517,9 @@ impl Hold<'_> {
             Self::OtherPr(_) => KeptGroup::OtherPr,
             Self::Unlanded { never: true, .. } => KeptGroup::NeverLands,
             Self::Unlanded { never: false, .. } => KeptGroup::Unproven,
+            Self::WorkInProgress { needs_human: true } => KeptGroup::WaitingOnYou,
             Self::Busy(_)
-            | Self::WorkInProgress { .. }
+            | Self::WorkInProgress { needs_human: false }
             | Self::AgentActive(_)
             | Self::ChangesLoading => KeptGroup::InProgress,
             Self::HostUnavailable | Self::CheckoutUnavailable | Self::GitUnavailable => {
@@ -559,7 +566,8 @@ impl Hold<'_> {
             Self::Busy(_) => OPERATION_IN_PROGRESS.into(),
             Self::GitUnavailable => GIT_UNAVAILABLE.into(),
             Self::Unlanded { reason, .. } => reason.clone(),
-            Self::WorkInProgress { .. } => WORK_IN_PROGRESS.into(),
+            Self::WorkInProgress { needs_human: true } => WAITING_ON_YOU.into(),
+            Self::WorkInProgress { needs_human: false } => WORK_IN_PROGRESS.into(),
             Self::AgentActive(KeptReason::Attached) => {
                 "a terminal is attached to its agent session".into()
             }
@@ -1283,13 +1291,16 @@ mod tests {
 
     #[test]
     fn work_in_progress_is_never_offered_for_cleanup() {
-        for state in [WorkState::Working, WorkState::NeedsHuman] {
+        for (state, reason) in [
+            (WorkState::Working, WORK_IN_PROGRESS),
+            (WorkState::NeedsHuman, WAITING_ON_YOU),
+        ] {
             let mut row = landed("busy");
             row.work = Some(WorkPresentation {
                 effective_state: Some(state),
                 ..Default::default()
             });
-            assert_eq!(keep_reason(&row).as_deref(), Some(WORK_IN_PROGRESS));
+            assert_eq!(keep_reason(&row).as_deref(), Some(reason));
         }
         let mut ready = landed("done");
         ready.work = Some(WorkPresentation {
@@ -1297,6 +1308,59 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(keep_reason(&ready), None);
+    }
+
+    /// The Landed block counts a row that asks for a person on its own;
+    /// the review lists it too, so the two agree, and still keeps it.
+    #[test]
+    fn a_landed_row_waiting_on_you_is_listed_and_kept() {
+        let mut asking = landed("asking");
+        asking.work = Some(WorkPresentation {
+            effective_state: Some(WorkState::NeedsHuman),
+            ..Default::default()
+        });
+        let mut working = landed("working");
+        working.work = Some(WorkPresentation {
+            effective_state: Some(WorkState::Working),
+            ..Default::default()
+        });
+        let board = sessions_read(Board {
+            rows: vec![landed("done"), asking, working],
+            ..Default::default()
+        });
+        let (modal, review) = open(&board);
+        let UiModal::Confirm {
+            action: ConfirmAction::CleanupTargets { targets },
+            ..
+        } = modal
+        else {
+            panic!("the landed row is removable");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.key.as_str())
+                .collect::<Vec<_>>(),
+            ["done"]
+        );
+        assert_eq!(
+            review.lines(),
+            [
+                "1 to remove · 1 kept: 1 waiting on you",
+                "",
+                "Remove · 1",
+                "  done: landed on its base",
+                "",
+                "Waiting on you · 1",
+                "  asking: waiting on you",
+                "",
+                RECHECKED,
+            ]
+        );
+        assert_eq!(
+            CleanupPreview::new(["done"]).mark(&board, &board.rows[1]),
+            Some(CleanupMark::Held)
+        );
     }
 
     #[test]
