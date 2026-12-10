@@ -492,7 +492,7 @@ pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
                 surface: surface.clone(),
                 sessions: None,
             },
-            title: format!("{slug} actions"),
+            title: format!("Actions · {slug}"),
             options,
             selected: 0,
         }),
@@ -965,7 +965,7 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let (title, options) = picker(&board, &row_surface());
-        assert_eq!(title, "one actions");
+        assert_eq!(title, "Actions · one");
         let labels: Vec<_> = options.iter().map(|option| option.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -1192,7 +1192,7 @@ pub(crate) mod tests {
             },
         );
         let (title, options) = picker(&board, &surface);
-        assert_eq!(title, "far actions");
+        assert_eq!(title, "Actions · far");
         let ids: Vec<_> = options.iter().filter_map(|o| o.value.as_deref()).collect();
         assert_eq!(
             ids,

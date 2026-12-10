@@ -802,8 +802,7 @@ fn yank(frame: &mut Frame<'_>, model: &Model, area: Rect, selected: usize) {
         "Yank · pick what to copy",
         vec![
             hint("j/k", "move"),
-            hint("letter", "direct"),
-            hint("1-9", "quick pick"),
+            hint("letter / 1-9", "quick pick"),
             hint("y / enter", "copy"),
             hint("esc / q", "cancel"),
         ],
@@ -890,7 +889,7 @@ fn yank(frame: &mut Frame<'_>, model: &Model, area: Rect, selected: usize) {
 
 fn confirm_verb(action: &ConfirmAction) -> &'static str {
     match action {
-        ConfirmAction::CopyDetails { .. } => "Copy details",
+        ConfirmAction::CopyDetails { .. } => "copy details",
         ConfirmAction::HardRefresh => "clear caches",
         ConfirmAction::StopTerminal { .. } => "stop",
         ConfirmAction::KillAction { .. } => "kill",
@@ -1016,7 +1015,7 @@ fn confirmation(
         return;
     }
     let mut hints = if matches!(confirm.action, ConfirmAction::CopyDetails { .. }) {
-        vec![hint("enter / esc", "Dismiss"), hint("c", "Copy details")]
+        vec![hint("c", "copy details"), hint("enter / esc", "dismiss")]
     } else if confirm.action == ConfirmAction::Finished {
         vec![hint("enter / esc", "close")]
     } else {
@@ -1052,7 +1051,7 @@ fn confirmation(
         .sum();
     let max_body = probe.place(area, widest, usize::MAX / 4, false).height as usize;
     if total + 6 > max_body {
-        hints.push(hint("j/k", "scroll"));
+        hints.insert(0, hint("j/k", "scroll"));
     }
     let modal = Modal::new(confirm.title.clone(), hints).border(if destructive(&confirm.action) {
         theme::WARN
@@ -1451,7 +1450,7 @@ fn perf(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
                 },
             ),
             hint("i", "investigate"),
-            hint("P / esc / q", "close"),
+            hint(close_keys(Some('P')), "close"),
         ],
     );
     // Size the frame to the report, as the other modals are, measuring at
@@ -2693,7 +2692,7 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         hints.extend([
             hint("/", "search"),
             hint("esc", "clear"),
-            hint("? / q", "close"),
+            hint("q / ?", "close"),
         ]);
         hints
     } else {
@@ -2701,7 +2700,7 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             hint("j/k", "scroll"),
             hint("g/G", "top / bottom"),
             hint("/", "search"),
-            hint("? / esc / q", "close"),
+            hint(close_keys(Some('?')), "close"),
         ]
     };
     let title = if model.board.versions.is_empty() {
@@ -2862,8 +2861,8 @@ mod tests {
         let buffer = draw(&mut model, 100, 25);
         for text in [
             "Cannot open remote session",
-            "Dismiss",
-            "Copy details",
+            "enter / esc dismiss",
+            "c copy details",
             "matching Linux build",
         ] {
             assert!(find(&buffer, text).is_some(), "dialog omitted {text}");

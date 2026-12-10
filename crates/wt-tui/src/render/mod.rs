@@ -440,26 +440,33 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
         _ => None,
     };
     if let Some((label, editor)) = prompt {
-        let hint = if area.width >= 80 {
-            " (enter submit, esc cancel)"
+        // The same key chips every modal draws along its bottom edge.
+        let hint: Vec<Span<'static>> = if area.width >= 80 {
+            vec![
+                Span::styled("enter", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(" submit · ", base.fg(theme::FG_DIM)),
+                Span::styled("esc", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(" cancel ", base.fg(theme::FG_DIM)),
+            ]
         } else {
-            ""
+            Vec::new()
         };
+        let hint_width: usize = hint.iter().map(|span| span.content.width()).sum();
         let label = truncate_end(&label, (area.width as usize * 45 / 100).max(4));
         let label_width = (label.width() + 2) as u16;
         let room = area
             .width
-            .saturating_sub(label_width + hint.width() as u16 + 1) as usize;
+            .saturating_sub(label_width + hint_width as u16 + 1) as usize;
         let (text, cursor) = editor.viewport(room);
-        let spans = vec![
+        let mut spans = vec![
             Span::raw(" "),
             Span::styled(label, base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
             Span::raw(" "),
             // Pad by cells, not chars: a wide character would otherwise push
             // the hint off the row.
             Span::styled(text::fit(&text, room), base.fg(theme::FG_BRIGHT)),
-            Span::styled(hint, base.fg(theme::FG_DIM)),
         ];
+        spans.extend(hint);
         frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
         if room > 0 {
             frame.set_cursor_position((area.x + label_width + cursor, area.y));
@@ -510,14 +517,14 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     } else {
         let mut spans = vec![
             Span::raw(" "),
-            Span::styled("?", base.fg(theme::ACCENT)),
+            Span::styled("?", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(" help", base.fg(theme::FG_DIM)),
         ];
         // `t` titles the selected worktree, which history does not have.
         if area.width >= 80 && !model.history.active {
             spans.extend([
                 Span::styled(" · ", base.fg(theme::FG_DIM)),
-                Span::styled("t", base.fg(theme::ACCENT)),
+                Span::styled("t", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
                 Span::styled(" title", base.fg(theme::FG_DIM)),
             ]);
         }

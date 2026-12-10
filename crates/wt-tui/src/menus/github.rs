@@ -20,7 +20,7 @@ const ROW_GONE: &str = "worktree is no longer on the board";
 
 /// What every pull-request key and palette entry says on a host whose
 /// GitHub reads are switched off.
-pub(crate) const GITHUB_OFF: &str = "GitHub is off (WT_GITHUB=off)";
+pub(crate) const GITHUB_OFF: &str = "GitHub is switched off by WT_GITHUB=off";
 
 /// The pull request the board shows for a row, with its number.
 fn shown_pr(row: &BoardRow) -> Option<(&PrPresentation, u64)> {
@@ -89,7 +89,7 @@ pub(super) fn menu(board: &Board, key: &str, ship: bool) -> LocalMenu {
             title,
             lines: vec![format!(
                 "{}: {}",
-                row.branch,
+                row.name(),
                 pr.title.as_deref().unwrap_or_default()
             )],
             cancel_key: Some(if ship { 'E' } else { 'e' }),
@@ -102,7 +102,7 @@ pub(super) fn menu(board: &Board, key: &str, ship: bool) -> LocalMenu {
 fn github_prompt(pr: &PrPresentation, number: u64, ship: bool) -> GithubPrompt {
     if !ship {
         return if pr.draft {
-            GithubPrompt::Confirm(format!("Mark #{number} ready for review?"))
+            GithubPrompt::Confirm(format!("Mark PR #{number} ready for review?"))
         } else {
             GithubPrompt::Done(format!("PR #{number} is already ready"))
         };
@@ -117,7 +117,7 @@ fn github_prompt(pr: &PrPresentation, number: u64, ship: bool) -> GithubPrompt {
     if steps.is_empty() {
         GithubPrompt::Done(format!("#{number} already shipped"))
     } else {
-        GithubPrompt::Confirm(format!("Ship #{number}? ({})", steps.join(", ")))
+        GithubPrompt::Confirm(format!("Ship PR #{number}: {}?", steps.join(", ")))
     }
 }
 
@@ -321,16 +321,16 @@ mod tests {
         );
         assert_eq!(
             github_prompt(&pr(true, &[], false), 7, false),
-            GithubPrompt::Confirm("Mark #7 ready for review?".into())
+            GithubPrompt::Confirm("Mark PR #7 ready for review?".into())
         );
         assert_eq!(
             github_prompt(&pr(true, &[], false), 7, true),
-            GithubPrompt::Confirm("Ship #7? (mark ready, arm auto-merge)".into())
+            GithubPrompt::Confirm("Ship PR #7: mark ready, arm auto-merge?".into())
         );
         // Ship never requests a reviewer, whoever is already requested.
         assert_eq!(
             github_prompt(&pr(false, &[], false), 7, true),
-            GithubPrompt::Confirm("Ship #7? (arm auto-merge)".into())
+            GithubPrompt::Confirm("Ship PR #7: arm auto-merge?".into())
         );
         assert_eq!(
             github_prompt(&pr(false, &[], true), 7, true),
@@ -353,8 +353,8 @@ mod tests {
         else {
             panic!("expected a confirmation");
         };
-        assert_eq!(title, "Ship #7? (mark ready, arm auto-merge)");
-        assert_eq!(lines, vec!["feature/one: Title".to_owned()]);
+        assert_eq!(title, "Ship PR #7: mark ready, arm auto-merge?");
+        assert_eq!(lines, vec![format!("{}: Title", board.rows[0].name())]);
         assert_eq!(cancel_key, Some('E'));
         assert_eq!(
             action,

@@ -459,16 +459,20 @@ pub(super) fn stop_terminal_menu(board: &Board, key: &str, target: SessionTarget
         return host_unknown(board, row, "terminal list", Some(wt_core::Domain::Sessions));
     };
     match terminals.iter().find(|terminal| terminal.target == target) {
-        Some(terminal) => LocalMenu::modal(stop_terminal_confirm(key, terminal)),
+        Some(terminal) => LocalMenu::modal(stop_terminal_confirm(row, terminal)),
         None => LocalMenu::Notice(format!("No {} session is running", terminal_label(target))),
     }
 }
 
 /// The stop confirmation for one exact shell or diff terminal.
-fn stop_terminal_confirm(key: &str, terminal: &crate::TerminalSlotView) -> UiModal {
+fn stop_terminal_confirm(row: &crate::BoardRow, terminal: &crate::TerminalSlotView) -> UiModal {
     let target = terminal.target;
     UiModal::Confirm {
-        title: format!("Stop {} session?", terminal_label(target)),
+        title: format!(
+            "Stop the {} session of {}?",
+            terminal_label(target),
+            row.name()
+        ),
         lines: vec![
             terminal.name.clone(),
             if terminal.retained {
@@ -481,7 +485,7 @@ fn stop_terminal_confirm(key: &str, terminal: &crate::TerminalSlotView) -> UiMod
             .into(),
         ],
         action: ConfirmAction::StopTerminal {
-            key: key.to_owned(),
+            key: row.key.clone(),
             target,
             session_id: terminal.id.clone(),
             created_at: terminal.created_at,
@@ -1196,7 +1200,7 @@ mod tests {
             (title, lines, action)
         };
         let (title, lines, action) = confirm(&board);
-        assert_eq!(title, "Stop shell session?");
+        assert_eq!(title, "Stop the shell session of one?");
         assert_eq!(lines[0], "one-shell");
         assert_eq!(lines[1], "Processes running in this shell will stop.");
         let stop = ConfirmAction::StopTerminal {

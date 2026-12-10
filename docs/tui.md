@@ -1264,7 +1264,7 @@ connection does not block entry to a local session.
 
 When a matching remote build is unavailable, session entry stops without waiting
 for the connection timeout. A “Cannot open remote session” dialog offers
-Dismiss (Enter or Esc) and Copy details (`c`). Dismiss returns control to the
+Copy details (`c`) and Dismiss (Enter or Esc). Dismiss returns control to the
 board. The copied details include the local build, remote platform, and release
 lookup error, including GitHub 404 when that is the cause.
 
@@ -1293,7 +1293,7 @@ request reads `GitHub data is unavailable: <error>` when the row's GitHub
 read failed, `no PR for this branch` when the read covered the branch, and
 `GitHub data is still loading for this branch` otherwise. With
 `WT_GITHUB=off` these keys, and every pull-request entry of a palette, read
-`GitHub is off (WT_GITHUB=off)` and nothing is asked or waited for. `v` reads
+`GitHub is switched off by WT_GITHUB=off` and nothing is asked or waited for. `v` reads
 `reviewer list is still loading` until the reviewer list has been read once;
 it is read again about once a day and on a hard refresh. A remote row reads
 `session list not loaded yet` before its host's lists arrive, and `session
@@ -1386,9 +1386,12 @@ one scroll keymap: `j`/`k`, arrows, and `Ctrl+E`/`Ctrl+Y` move three lines;
 `PgUp`/`PgDn` and `Ctrl+U`/`Ctrl+D` move half a page; `g`/`G` or `Home`/`End`
 jump to the edges. `Esc`, `q`, and `Ctrl+C` close them, and so does the
 overlay's own key: `?` for help, `P` for the performance view, `f` for failed
-checks, `l` for dev logs. Each overlay's hint line names its keys; Return
-is spelled `enter` there, as Escape is `esc`, so no key depends on a
-symbol the terminal font may lack.
+checks, `l` for dev logs. Each overlay's hint line names its keys, key
+before verb, in one order: moving, quick picks, the main action, then the
+keys that close or cancel, ending with the overlay's own key (`esc / q / P
+close`). The footer's text prompts use the same chips (`enter submit · esc
+cancel`). Return is spelled `enter` there, as Escape is `esc`, so no key
+depends on a symbol the terminal font may lack.
 
 Use `j`/`k`, arrows, page keys, and `g`/`G` to move through lists. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with

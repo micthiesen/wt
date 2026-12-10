@@ -65,7 +65,7 @@ pub(super) fn draw(
         .sum();
     let max_body = probe.place(area, desired, usize::MAX / 4, false).height as usize;
     if total + 6 > max_body {
-        hints.insert(1.min(hints.len()), hint("j/k", "scroll"));
+        hints.insert(0, hint("j/k", "scroll"));
     }
     let modal = Modal::new(title, hints).border(border);
     let placed = modal.place(area, desired, total.max(1), false);

@@ -28,7 +28,8 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
     {
         return dismiss(row, removal, error, key);
     }
-    let mut lines = vec![format!("{} ({})", row.name(), row.branch)];
+    let title = format!("Remove {}?", row.name());
+    let mut lines = vec![format!("Branch {}", row.branch)];
     if let Some(error) = row
         .removal
         .as_ref()
@@ -63,7 +64,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
             "Checkout identity is not available yet. Reopen after the background refresh.".into(),
         );
         return Menu::Local(LocalMenu::modal(UiModal::Log {
-            title: "Remove worktree?".into(),
+            title,
             lines,
             close_key: Some('d'),
             refresh: None,
@@ -73,7 +74,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
         "Current safety checks run after confirmation. Any hazards need a separate review.".into(),
     );
     Menu::Local(LocalMenu::modal(UiModal::Confirm {
-        title: "Remove worktree?".into(),
+        title,
         lines,
         action: ConfirmAction::Remove {
             key: key.into(),
@@ -93,7 +94,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
 /// Dismissal forgets only that record; files and branches stay as they are.
 fn dismiss(row: &crate::BoardRow, removal: &crate::RemovalView, error: &str, key: &str) -> Menu {
     let mut lines = vec![
-        format!("{} ({})", row.name(), row.branch),
+        format!("Branch {}", row.branch),
         format!("Removal failed: {error}"),
         format!("Checkout {} is no longer in Git inventory.", row.path),
     ];
@@ -107,7 +108,7 @@ fn dismiss(row: &crate::BoardRow, removal: &crate::RemovalView, error: &str, key
             .into(),
     );
     Menu::Local(LocalMenu::modal(UiModal::Confirm {
-        title: "Dismiss failed removal?".into(),
+        title: format!("Dismiss the failed removal of {}?", row.name()),
         lines,
         action: ConfirmAction::DismissFailedRemoval {
             key: key.into(),
@@ -168,7 +169,7 @@ mod tests {
             ..Board::default()
         };
         let (title, lines, action) = confirm(menu(&board, "one"));
-        assert_eq!(title, "Dismiss failed removal?");
+        assert_eq!(title, "Dismiss the failed removal of one?");
         assert!(
             lines
                 .iter()
@@ -247,8 +248,8 @@ mod tests {
             ..Default::default()
         };
         let (title, lines, action) = confirm(menu(&board, "one"));
-        assert_eq!(title, "Remove worktree?");
-        assert_eq!(lines[0], "one (feature/one)");
+        assert_eq!(title, "Remove one?");
+        assert_eq!(lines[0], "Branch feature/one");
         assert_eq!(
             action,
             ConfirmAction::Remove {

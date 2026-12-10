@@ -399,11 +399,9 @@ pub async fn execute_with_shutdown(
                 .next()
                 .context("worktree disappeared")?;
             let force = !plan.hazards.is_empty();
-            let mut lines = vec![format!(
-                "{} ({})",
-                wt_ops::commands::resolve::worktree_label(ctx, plan.row.target.slug()).await,
-                plan.row.target.branch
-            )];
+            let label =
+                wt_ops::commands::resolve::worktree_label(ctx, plan.row.target.slug()).await;
+            let mut lines = vec![format!("Branch {}", plan.row.target.branch)];
             if force {
                 lines.extend(removal_hazard_lines(
                     &plan.hazards,
@@ -423,11 +421,10 @@ pub async fn execute_with_shutdown(
                     seen: None,
                 },
                 title: if force {
-                    "Force remove worktree?"
+                    format!("Force remove {label}?")
                 } else {
-                    "Remove worktree?"
-                }
-                .into(),
+                    format!("Remove {label}?")
+                },
                 lines,
                 cancel_key: Some('d'),
             }))
