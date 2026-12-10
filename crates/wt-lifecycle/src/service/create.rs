@@ -1259,11 +1259,78 @@ impl LifecycleService {
         if let Some(queued) = queued {
             queued.lifecycle(&slot);
         }
+        let slot = slot?;
+        let mut spec = plan.spec;
+        if self
+            .seed_dependencies(path, &plan.gate_lockfiles, cancellation)
+            .await
+        {
+            // A branch that changes pnpm's layout settings makes pnpm empty
+            // the seeded `node_modules` first, which without a terminal it
+            // refuses to do unless told it may.
+            spec.args
+                .push("--config.confirm-modules-purge=false".into());
+        }
         Ok(Some(PreparedInstall {
-            spec: plan.spec,
-            _slot: slot?,
+            spec,
+            _slot: slot,
             phase: crate::creation_trace::CreationPhase::new(path, "dependency-install"),
         }))
+    }
+
+    /// Seed a new checkout's packages from the main clone's before its
+    /// install ([`crate::seed`]), for a detected pnpm install only: a
+    /// configured command may not be pnpm's. Waits out the main clone's own
+    /// install, whose tree is half written while it runs; that install takes
+    /// its slot before this lock too, so the wait cannot close a cycle.
+    /// Whether it seeded anything; any failure leaves the checkout as it
+    /// was, for the full install.
+    async fn seed_dependencies(
+        &self,
+        path: &Path,
+        lockfiles: &[&'static str],
+        cancellation: &CancellationToken,
+    ) -> bool {
+        if self.config.install_command.is_some() || lockfiles != ["pnpm-lock.yaml"] {
+            return false;
+        }
+        let (Ok(main), Ok(checkout)) = (
+            fs::canonicalize(&self.config.main_clone).await,
+            fs::canonicalize(path).await,
+        ) else {
+            return false;
+        };
+        if main == checkout {
+            return false;
+        }
+        let Ok(_main_install) = self
+            .repository
+            .lock_main_dependency_sync(cancellation)
+            .await
+        else {
+            return false;
+        };
+        let phase = crate::creation_trace::CreationPhase::new(path, "dependency-seed");
+        let cancelled = cancellation.clone();
+        let seeded = tokio::task::spawn_blocking(move || {
+            crate::seed::seed_pnpm_modules(&main, &checkout, || cancelled.is_cancelled())
+        })
+        .await
+        .unwrap_or_else(|join| Err(io::Error::other(join)))
+        .map_err(|source| LifecycleError::Io {
+            operation: "seed packages from the main clone",
+            path: path.to_path_buf(),
+            source,
+        });
+        phase.lifecycle(&seeded);
+        match seeded {
+            Ok(dirs) => dirs > 0,
+            Err(error) => {
+                tracing::warn!(target: "wt::creation", path = %path.display(), %error,
+                    "seeding packages from the main clone failed; installing them in full");
+                false
+            }
+        }
     }
 
     /// Why Git holds the worktree at `path` locked: `None` when it is not

@@ -1278,6 +1278,60 @@ async fn an_install_queues_for_a_slot_and_says_it_is_waiting() {
     assert!(!pool.is_waiting(&lock_dir, "queued").await);
 }
 
+/// A detected pnpm install starts from the main clone's packages, once the
+/// main clone's own install has finished writing them.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_pnpm_install_is_seeded_from_the_main_clones_packages_after_its_install() {
+    let (scratch, service, _runner, main, _root) = setup().await;
+    let checkout = scratch.path().join("seeded");
+    fs::create_dir_all(&checkout).await.unwrap();
+    fs::write(checkout.join("pnpm-lock.yaml"), "")
+        .await
+        .unwrap();
+    let main_install = service
+        .repository
+        .lock_main_dependency_sync(&CancellationToken::new())
+        .await
+        .unwrap();
+    let install = tokio::spawn({
+        let (service, checkout) = (service.clone(), checkout.clone());
+        async move {
+            let install = service
+                .prepare_install(&checkout, &CancellationToken::new(), || {})
+                .await
+                .unwrap()
+                .unwrap();
+            let purge = install
+                .spec
+                .args
+                .contains(&OsString::from("--config.confirm-modules-purge=false"));
+            install.finished(Some(0));
+            purge
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !install.is_finished(),
+        "the seed waits for the main clone's install"
+    );
+    fs::create_dir_all(main.join("node_modules/.pnpm/dep@1"))
+        .await
+        .unwrap();
+    fs::write(main.join("node_modules/.modules.yaml"), "{}")
+        .await
+        .unwrap();
+    drop(main_install);
+
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), install)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(checkout.join("node_modules/.pnpm/dep@1").is_dir());
+}
+
 /// The reused fetch skipped origin, so a branch pushed there a moment
 /// ago is unknown locally. Recreated from the base it would diverge from
 /// origin's branch of the same name.
