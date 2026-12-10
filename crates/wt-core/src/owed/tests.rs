@@ -505,7 +505,7 @@ fn an_item_and_a_landed_row_are_filed_by_what_they_wait_for() {
     // The fewest words that name each condition.
     let labels: Vec<String> = watches
         .iter()
-        .map(|watch| watch.when[0].label(UTC))
+        .map(|watch| watch.when[0].label(UTC, |_| None))
         .collect();
     assert_eq!(
         labels,
@@ -517,7 +517,7 @@ fn an_item_and_a_landed_row_are_filed_by_what_they_wait_for() {
             "0123456 production +1h",
             "staging release",
             "#12 merged",
-            "a-rather-lo… merged",
+            "a-rather-long-worktree-slug merged",
             "check vault",
         ]
     );

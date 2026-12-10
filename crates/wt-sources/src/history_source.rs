@@ -484,7 +484,9 @@ fn present(
         wt_core::owed_items(record.as_ref(), &landing, &[], &entry.owed(), now)
             .iter()
             .filter(|item| item.kind != wt_core::OwedKind::Gate)
-            .map(|item| crate::watch_board::owed_view(item, &[], clock, None, false))
+            .map(|item| {
+                crate::watch_board::owed_view(item, &[], clock, None, false, &Default::default())
+            })
             .collect()
     };
     let day_label = removal_day_label(&entry.removed_at);

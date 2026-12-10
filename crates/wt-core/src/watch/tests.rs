@@ -326,7 +326,17 @@ fn what_cannot_be_meant_is_refused_with_the_reason() {
     assert!(problem("other:mergd").contains("is not a state"));
     assert!(problem("gone").contains("<slug>:gone"));
     assert!(problem(":merged").contains("is not a worktree"));
-    for pr in ["#", "#0", "#12a", "#-3", "#:merged", "pr:0", "pr:12a"] {
+    // Whatever follows `#` is a pull request, never a worktree.
+    for pr in [
+        "#",
+        "#0",
+        "#12a",
+        "#-3",
+        "#:merged",
+        "#fix:merged",
+        "pr:0",
+        "pr:12a",
+    ] {
         assert!(problem(pr).contains("is not a pull request number"), "{pr}");
     }
     assert!(problem("#12:ready").contains("a pull request can be"));
@@ -543,15 +553,17 @@ fn a_time_shown_now_says_its_utc_and_kept_text_does_not() {
         "07:00PM tomorrow (12:00AM UTC)"
     );
     assert_eq!(late.describe(WEST), "07:00PM tomorrow");
-    assert_eq!(late.label(WEST), "Wed 07:00PM");
-    // Another worktree's slug is cut only past twelve characters.
+    assert_eq!(late.label(WEST, |_| None), "Wed 07:00PM");
+    // Another worktree is named in full, after its ID where it is known.
+    let b4 =
+        |slug: &str| (slug == "fix-the-login-redirect").then(|| WorktreeId::parse("B4").unwrap());
     assert_eq!(
-        cond("abcdefghijkl:merged").label(UTC),
-        "abcdefghijkl merged"
+        cond("fix-the-login-redirect:merged").label(UTC, b4),
+        "B4 fix-the-login-redirect merged"
     );
     assert_eq!(
-        cond("abcdefghijklm:gone").label(UTC),
-        "abcdefghijk… removed"
+        cond("an-unknown-worktree-slug:gone").label(UTC, b4),
+        "an-unknown-worktree-slug removed"
     );
     let mut set_west = watch(&[]);
     set_west.utc_offset_minutes = WEST.utc_offset_minutes;

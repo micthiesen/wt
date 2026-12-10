@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::{
-    VerifyStage,
+    VerifyStage, WorktreeId,
     time::{days_from_civil, days_in_month},
 };
 
@@ -368,7 +368,11 @@ impl WatchCondition {
 
     /// The condition in as few words as name it, for a narrow column:
     /// `production`, `production +7d`, `#3889 merged`, `Fri 06:12PM`.
-    pub fn label(&self, clock: LocalClock) -> String {
+    /// Another worktree is named in full, after its ID where `id_of` knows
+    /// it: `B4 fix-login merged`.
+    pub fn label(&self, clock: LocalClock, id_of: impl Fn(&str) -> Option<WorktreeId>) -> String {
+        let named =
+            |slug: &str| id_of(slug).map_or_else(|| slug.to_owned(), |id| format!("{id} {slug}"));
         let stage_of = |stage: VerifyStage| stage.as_str();
         let label = match &self.cond {
             Condition::At { at_ms } => terse_instant(*at_ms, clock),
@@ -377,9 +381,9 @@ impl WatchCondition {
             Condition::Own(state) => state.as_str().into(),
             Condition::Pr { number, goal } => format!("#{number} {}", goal.as_str()),
             Condition::Worktree { slug, state } => {
-                format!("{} {}", clipped(slug, LABEL_SLUG_CHARS), state.as_str())
+                format!("{} {}", named(slug), state.as_str())
             }
-            Condition::Gone { slug } => format!("{} removed", clipped(slug, LABEL_SLUG_CHARS)),
+            Condition::Gone { slug } => format!("{} removed", named(slug)),
             Condition::Release(stage) => format!("{} release", stage_of(*stage)),
             Condition::Check { id, .. } => format!("check {id}"),
             Condition::Commit { oid, stage } => format!("{} {}", short(oid), stage_of(*stage)),
@@ -1080,7 +1084,6 @@ enum Spelling {
 /// could be taken for one.
 fn grammar_word(slug: &str) -> bool {
     ["release", "check", "commit", "pr", "wt", "at"].contains(&slug)
-        || slug.starts_with(['#', '+'])
         || slug.contains('+')
         || Delay::parse(slug).is_some()
         || !matches!(clock_of_day(slug), Ok(None))
@@ -1300,17 +1303,6 @@ impl Local {
             Some(now_ms) if civil_from_days(day(now_ms)).0 == year => dated,
             _ => format!("{dated}, {year}"),
         }
-    }
-}
-
-/// Most characters of another worktree's slug in a condition's label.
-const LABEL_SLUG_CHARS: usize = 12;
-
-fn clipped(text: &str, max: usize) -> String {
-    if text.chars().count() > max {
-        format!("{}…", text.chars().take(max - 1).collect::<String>())
-    } else {
-        text.to_owned()
     }
 }
 

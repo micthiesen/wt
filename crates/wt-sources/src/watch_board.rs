@@ -14,11 +14,11 @@
 //! across the removal) has no row to sit on and is not shown; `wt watch
 //! --all` lists it.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use wt_app_core::watch_view::{Shown, headline, shown};
 use wt_core::{
-    OwedItem, OwedKind, OwedWhen, sanitize_terminal_text,
+    OwedItem, OwedKind, OwedWhen, WorktreeId, sanitize_terminal_text,
     watch::{Condition, LocalClock, Watch, WatchAction, WatchCondition},
 };
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
@@ -27,6 +27,9 @@ use wt_tui::{
 };
 
 use crate::local_source::Metadata;
+
+/// Every worktree's ID by slug, a removed one's while it is held.
+pub(crate) type Ids = BTreeMap<String, WorktreeId>;
 
 /// How often waiting rows are prepared again when nothing else changes.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -108,6 +111,7 @@ fn attach(
     let state = &**state;
     let watches = wt_store::stored_watches(state);
     let due_steps = wt_store::stored_owed(state);
+    let ids = wt_store::last_worktree_ids(state);
     let mut board = board.as_ref().clone();
     let mut next = None::<Duration>;
     let paused_everywhere = board.automations_paused;
@@ -119,7 +123,7 @@ fn attach(
             .iter()
             .map(|watch| WatchView {
                 held,
-                ..view(watch, clock, idle)
+                ..view(watch, clock, idle, &ids)
             })
             .collect();
         // The stored record, read as every other reader of the owed list
@@ -161,7 +165,7 @@ fn attach(
             .any(|item| item.state == wt_core::OwedState::Due);
         row.owes = items
             .iter()
-            .map(|item| owed_view(item, &own, clock, idle, held))
+            .map(|item| owed_view(item, &own, clock, idle, held, &ids))
             .collect();
         // A check put off to a time comes back when that time does.
         for at_ms in items.iter().filter_map(|item| match item.when {
@@ -217,7 +221,7 @@ fn instant(cond: &Condition) -> Option<i64> {
     }
 }
 
-fn view(watch: &Watch, clock: LocalClock, idle: Option<&str>) -> WatchView {
+fn view(watch: &Watch, clock: LocalClock, idle: Option<&str>, ids: &Ids) -> WatchView {
     let actions: Vec<WatchActionKind> = watch
         .then
         .remaining()
@@ -242,7 +246,7 @@ fn view(watch: &Watch, clock: LocalClock, idle: Option<&str>) -> WatchView {
         conditions: watch
             .when
             .iter()
-            .map(|cond| condition(watch, cond, clock, idle))
+            .map(|cond| condition(watch, cond, clock, idle, ids))
             .collect(),
         actions,
         headline: text,
@@ -259,6 +263,7 @@ pub(crate) fn owed_view(
     clock: LocalClock,
     idle: Option<&str>,
     paused: bool,
+    ids: &Ids,
 ) -> OwedView {
     let watch = match item.when {
         OwedWhen::Conditions { .. } => item
@@ -280,7 +285,7 @@ pub(crate) fn owed_view(
                 watch
                     .when
                     .iter()
-                    .map(|cond| condition(watch, cond, clock, idle))
+                    .map(|cond| condition(watch, cond, clock, idle, ids))
                     .collect()
             })
             .unwrap_or_default(),
@@ -317,6 +322,7 @@ fn condition(
     cond: &WatchCondition,
     clock: LocalClock,
     idle: Option<&str>,
+    ids: &Ids,
 ) -> WatchConditionView {
     let (state, reason) = match shown(watch, cond, clock.now_ms, idle) {
         Shown::Holds => (WatchTruth::Holds, None),
@@ -329,7 +335,7 @@ fn condition(
     let at_ms = instant(&cond.cond);
     WatchConditionView {
         key: sanitize_terminal_text(&cond.cond.to_string()),
-        label: sanitize_terminal_text(&cond.label(clock)),
+        label: sanitize_terminal_text(&cond.label(clock, |slug| ids.get(slug).copied())),
         text: sanitize_terminal_text(&cond.describe(clock)),
         state,
         reason: reason.map(|reason| sanitize_terminal_text(&reason)),
@@ -453,6 +459,34 @@ mod tests {
             .iter()
             .map(|item| (item.kind, item.state, item.when.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn a_condition_on_another_worktree_names_it_in_full_with_its_id() {
+        let state = json!({
+            "slugs": { "one": { "createdAt": CREATED } },
+            "worktreeIds": { "bySlug": { "fix-the-login-redirect": "B4" } },
+            "watches": [watch(
+                "wake55",
+                "one",
+                "one",
+                &["fix-the-login-redirect:merged", "an-unknown-worktree-slug:gone"],
+                wake("Rebase."),
+            )],
+        });
+        let (board, _) = prepared_state(vec![row("one")], state, true);
+        let labels: Vec<&str> = board.rows[0].watches[0]
+            .conditions
+            .iter()
+            .map(|cond| cond.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "B4 fix-the-login-redirect merged",
+                "an-unknown-worktree-slug removed"
+            ]
+        );
     }
 
     #[test]
