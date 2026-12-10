@@ -17,23 +17,33 @@ pub struct ClaudeArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ClaudeCommand {
-    /// Deprecated compatibility alias; selection remains harness-neutral.
+    /// Deprecated: runs `wt agent send`, which picks the live harness.
     Send {
+        /// A worktree (by slug, branch or ID) or a special session.
         target: String,
+        /// The message, joined with spaces.
         #[arg(trailing_var_arg = true)]
         text: Vec<String>,
     },
     /// List live Claude sessions.
     Ls {
+        /// Print machine-readable JSON with each session's details.
         #[arg(long)]
         json: bool,
     },
     /// Check how wt delivers messages to live Claude sessions: its mod, then
     /// the private Inspector transport.
-    Selftest { slug: Option<String> },
+    Selftest {
+        /// Check only this worktree's sessions, by slug or branch (default:
+        /// every live one).
+        slug: Option<String>,
+    },
     /// Stop the primary Claude session for a target.
     #[command(alias = "kill")]
-    Stop { target: String },
+    Stop {
+        /// The worktree, by slug, branch or ID.
+        target: String,
+    },
 }
 
 pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {

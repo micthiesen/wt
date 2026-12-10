@@ -11,9 +11,9 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct LogsArgs {
-    /// Show this worktree's latest destroy log, by slug or number, including
-    /// retained removed worktrees (default: the newest destroy log of any
-    /// worktree).
+    /// Show this worktree's latest destroy log, by slug or ID; a removed
+    /// worktree by its slug or the ID it held last (default: the newest
+    /// destroy log of any worktree).
     pub slug: Option<String>,
     /// Print the last 200 lines and exit instead of following the log. This
     /// is the default when stdout is not a terminal.

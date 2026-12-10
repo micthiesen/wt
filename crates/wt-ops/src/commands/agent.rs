@@ -37,12 +37,16 @@ pub enum AgentCommand {
     },
     /// Send text to the active harness, or the configured primary if none is live.
     ///
-    /// TARGET is a worktree slug or branch, or a special session: `manager`,
+    /// TARGET is a worktree (by slug, branch or ID), or a special session: `manager`,
     /// `main`, `wt` (with `paths.wt_source`) or `dotfiles`; `wt agent ls`
     /// lists the ones available. With no TEXT the message is read from stdin
     /// (up to 1 MiB), or prompted for on a terminal.
+    #[command(after_help = "Examples:
+  wt agent send B4 \"rebase on main: the API moved\"
+  wt agent send manager \"B4 and NH both rewrite the schema; which merges first?\"
+  wt agent send feature/auth-ui < review.md")]
     Send {
-        /// Worktree slug or branch, or `manager`, `main`, `wt`, `dotfiles`.
+        /// A worktree (by slug, branch or ID), or `manager`, `main`, `wt`, `dotfiles`.
         target: String,
         /// Attach this maintenance hold's ID, so the receiver can check it
         /// with `wt hold check`.
@@ -56,9 +60,9 @@ pub enum AgentCommand {
         #[arg(trailing_var_arg = true)]
         text: Vec<String>,
     },
-    /// Start an agent using the bundled start skill prompt.
+    /// Start a worktree's agent on its brief, with the bundled start skill.
     Start {
-        /// Worktree slug or branch.
+        /// The worktree, by slug, branch or ID.
         target: String,
         /// Start the Claude Code session on this model family, such as
         /// `fable` or `opus` (its latest version). Only for a session that

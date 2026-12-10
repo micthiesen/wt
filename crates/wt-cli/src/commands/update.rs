@@ -19,7 +19,7 @@ impl From<UpdateChannel> for Channel {
 
 #[derive(Clone, Debug, Args)]
 pub struct UpdateArgs {
-    /// Print the durable update/rollback journal.
+    /// `log` prints the update and rollback journal instead of updating.
     #[arg(value_name = "ACTION")]
     pub action: Option<String>,
     /// Check release metadata without downloading or installing.

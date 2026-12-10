@@ -10,7 +10,7 @@ pub struct TitleArgs {
     /// The new title. Omit it to show the current title and who set it.
     #[arg(value_name = "TITLE", num_args = 0.., allow_hyphen_values = true)]
     pub words: Vec<String>,
-    /// Worktree slug or branch (default: current worktree).
+    /// The worktree, by slug, branch or ID (default: the current one).
     #[arg(long, short = 'w', value_name = "SLUG")]
     pub worktree: Option<String>,
 }

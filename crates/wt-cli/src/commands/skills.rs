@@ -20,19 +20,29 @@ pub enum SkillsCommand {
     /// Install or update bundled skills.
     #[command(alias = "install")]
     Sync {
+        /// Only these units (default: every one); naming a unit overrides
+        /// a remembered decline.
         #[arg(value_name = "NAME", num_args = 0..)]
         units: Vec<String>,
+        /// Install every missing or outdated unit without asking; a copy
+        /// someone modified is left alone.
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Also overwrite modified copies.
         #[arg(long)]
         force: bool,
     },
     /// Show the bundled content for one unit.
-    Diff { unit: String },
+    Diff {
+        /// The unit, as `wt skills status` names it.
+        unit: String,
+    },
     /// Forget saved template answers and decline decisions.
     Reset {
+        /// Forget only the saved template answers.
         #[arg(long)]
         answers: bool,
+        /// Forget only the declined updates.
         #[arg(long)]
         declines: bool,
     },

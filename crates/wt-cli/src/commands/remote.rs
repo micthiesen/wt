@@ -13,6 +13,8 @@ pub struct RemoteArgs {
     /// SSH host or configured label (required when more than one is configured).
     #[arg(long)]
     pub host: Option<String>,
+    /// The wt command to run there, as typed after `wt`; none opens that
+    /// host's board over SSH.
     #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
     pub args: Vec<String>,
 }

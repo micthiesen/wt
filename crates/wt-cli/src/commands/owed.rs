@@ -363,14 +363,15 @@ pub struct OwedArgs {
     /// staging, production, a time, other work.
     #[arg(long)]
     pub all: bool,
-    /// Print JSON: the worktree (slug, number, kind, landing, owed_phase, owes),
+    /// Print JSON: the worktree (slug, id, kind, landing, owed_phase, owes),
     /// whose owes is an array of items (id, kind, state, stage, when, what,
     /// before_release, overdue, due_at), or with --all an array of
-    /// worktrees (slug, number, kind, landing, owed_phase, owes).
+    /// worktrees (slug, id, kind, landing, owed_phase, owes).
     #[arg(long)]
     pub json: bool,
-    /// The worktree whose list to show (default: the current one). A
-    /// removed worktree's slug shows what its record still owes.
+    /// The worktree whose list to show, by slug, branch or ID (default: the
+    /// current one). A removed worktree's slug or last ID shows what its
+    /// record still owes.
     #[arg(long, value_name = "SLUG", conflicts_with = "all")]
     pub slug: Option<String>,
 }
@@ -600,8 +601,9 @@ pub struct DoneArgs {
     /// it stays owed and is not due before then.
     #[arg(long, value_name = "CONDITION", num_args = 1..)]
     pub again: Vec<String>,
-    /// The worktree that owes it (default: the current one). A removed
-    /// worktree's slug closes what its record still owes.
+    /// The worktree that owes it, by slug, branch or ID (default: the current
+    /// one). A removed worktree's slug or last ID closes what its record
+    /// still owes.
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
 }

@@ -15,7 +15,7 @@ use super::{mark::target_for, watch::agent};
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct BabysitArgs {
-    /// The worktree (default: the current one, then WT_AGENT).
+    /// The worktree, by slug, branch or ID (default: the current one, then WT_AGENT).
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
     /// Hand the merge back: clear the record.

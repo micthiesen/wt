@@ -23,21 +23,41 @@ pub struct ManagerArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ManagerCommand {
+    /// Send the manager session a cross-owner fact or question.
+    #[command(
+        after_help = "Starts the session if it is not running. Nothing comes back.
+
+Example:
+  wt manager send \"B4 and NH both rewrite the schema; which merges first?\""
+    )]
     Send {
+        /// Attach this maintenance hold's ID, so the manager can check it
+        /// with `wt hold check`.
         #[arg(long)]
         hold: Option<String>,
+        /// The message, joined with spaces; may be omitted with `--hold`.
         #[arg(trailing_var_arg = true)]
         text: Vec<String>,
     },
+    /// Post a one-line result to the attention feed of every running board.
+    #[command(after_help = "A board that starts later does not see it.
+
+Example:
+  wt manager report --ok \"merged B4 and NH; the stack is clear\"")]
     Report {
+        /// Show it as a success.
         #[arg(long, conflicts_with_all = ["warn", "err", "info"])]
         ok: bool,
+        /// Show it as a warning.
         #[arg(long, conflicts_with_all = ["err", "info"])]
         warn: bool,
+        /// Show it as an error.
         #[arg(long, conflicts_with = "info")]
         err: bool,
+        /// Show it as information (the default).
         #[arg(long)]
         info: bool,
+        /// The line to show, joined with spaces.
         #[arg(trailing_var_arg = true, required = true)]
         text: Vec<String>,
     },

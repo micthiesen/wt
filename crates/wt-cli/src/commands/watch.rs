@@ -39,7 +39,7 @@ pub struct WakeArgs {
         allow_hyphen_values = true
     )]
     pub message: Option<String>,
-    /// The worktree whose session to wake (default: the current one).
+    /// The worktree whose session to wake, by slug, branch or ID (default: the current one).
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
     /// Mark the step as one that must happen before the next production
@@ -60,7 +60,7 @@ pub struct NotifyArgs {
         allow_hyphen_values = true
     )]
     pub message: Option<String>,
-    /// The worktree the watch belongs to (default: the current one).
+    /// The worktree the watch belongs to, by slug, branch or ID (default: the current one).
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
 }
@@ -78,7 +78,7 @@ pub struct WatchArgs {
     /// then, met_at, last_error, evaluated_at, owner_gone, evaluating.
     #[arg(long)]
     pub json: bool,
-    /// The worktree whose watches to list (default: the current one).
+    /// The worktree whose watches to list, by slug, branch or ID (default: the current one).
     #[arg(long, value_name = "SLUG", conflicts_with = "all")]
     pub slug: Option<String>,
 }
@@ -94,7 +94,7 @@ pub enum WatchCommand {
         /// Every watch set on the worktree by whoever runs this.
         #[arg(long, conflicts_with = "ids")]
         mine: bool,
-        /// The worktree for --mine (default: the current one).
+        /// The worktree for --mine, by slug, branch or ID (default: the current one).
         #[arg(long, value_name = "SLUG")]
         slug: Option<String>,
     },

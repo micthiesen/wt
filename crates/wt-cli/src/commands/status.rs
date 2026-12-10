@@ -27,9 +27,9 @@ const VOCAB: &str = "states: todo, working, review, needs-testing, needs-human, 
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct StatusArgs {
-    /// Optional worktree slug or branch (default: current worktree) and/or a
-    /// state; a unique prefix works, `nh` and `nt` are aliases. Bare shows the
-    /// status or, outside a worktree, the vocabulary.
+    /// A worktree (by slug, branch or ID; default: the current one) and/or a state to
+    /// assert. A state's unique prefix works, and `nh` and `nt` are aliases.
+    /// Bare shows the status or, outside a worktree, the vocabulary.
     #[arg(value_name = "TARGET_OR_STATE", num_args = 0..=2)]
     pub positionals: Vec<String>,
     /// Note for the assertion; replaces the existing note (the old one is echoed back).

@@ -36,7 +36,7 @@ pub struct MarkArgs {
     /// tool that hangs. Kept for `wt doctor`, and it needs no worktree.
     #[arg(long, conflicts_with_all = ["claude_hook", "stamp"])]
     pub problem: bool,
-    /// The worktree to mark (default: the current one, then WT_AGENT).
+    /// The worktree to mark, by slug, branch or ID (default: the current one, then WT_AGENT).
     #[arg(long, value_name = "SLUG", conflicts_with = "claude_hook")]
     pub slug: Option<String>,
     /// Read one Claude Code hook event on stdin and record the skill use it

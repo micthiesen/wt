@@ -13,8 +13,10 @@ pub struct GuideArgs {
     /// current worktree.
     #[arg(value_name = "SLUG_OR_URL", num_args = 0..=2)]
     pub positionals: Vec<String>,
+    /// Forget the recorded guide.
     #[arg(long, conflicts_with = "json")]
     pub clear: bool,
+    /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
 }

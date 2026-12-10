@@ -9,7 +9,8 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct RemoveArgs {
-    /// Worktree slug or branch; omit to pick interactively (needs a TTY).
+    /// The worktree's exact slug, branch or ID (a prefix is refused); omit to
+    /// pick interactively (needs a TTY).
     #[arg(value_name = "SLUG")]
     pub slug: Option<String>,
     /// Skip confirmations.

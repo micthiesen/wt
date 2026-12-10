@@ -32,9 +32,17 @@ pub struct ControllerArgs {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ControllerCommand {
+    /// Run the controller daemon and supervise managed hosts' SSH forwards
+    /// (for the host's service manager).
     Serve,
+    /// Check the daemon answers with this configuration and build.
     Status,
-    Exec { service: String },
+    /// Run one allowed controller service on JSON from stdin.
+    #[command(after_help = "Exit 75 means the service was not executed.")]
+    Exec {
+        /// A service named in `[managed.services]`.
+        service: String,
+    },
 }
 
 const INPUT_LIMIT: usize = 2 * 1024 * 1024;

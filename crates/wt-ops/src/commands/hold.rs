@@ -62,6 +62,12 @@ pub enum HoldCommand {
         reason: Vec<String>,
     },
     /// Report whether a hold is active; honor it only on `active: true`.
+    #[command(
+        after_help = "Prints JSON (`active`, `reason`, `hold`). Exit 0 means the check completed, not that the hold is active; an unknown or released hold asks for no pause.
+
+Example:
+  wt hold check <id>          the ID wt hold set printed, or a message carried"
+    )]
     Check {
         /// The hold ID printed by `wt hold set`.
         id: String,

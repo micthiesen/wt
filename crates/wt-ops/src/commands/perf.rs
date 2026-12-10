@@ -15,6 +15,7 @@ pub mod vnode_cache;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct PerfArgs {
+    /// Print the raw snapshot as JSON instead of the report.
     #[arg(long)]
     pub json: bool,
 }

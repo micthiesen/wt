@@ -12,6 +12,7 @@ use wt_app_core::context::AppContext;
 const INBOX: &str = "\0inbox";
 #[derive(Debug, Clone, Args, Default)]
 pub struct SectionArgs {
+    /// Print the sections as JSON: [{name, folded, slugs}], the inbox last.
     #[arg(long)]
     pub json: bool,
     #[command(subcommand)]
@@ -20,8 +21,10 @@ pub struct SectionArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum SectionCommand {
+    /// List the sections in board order with the worktrees filed in each.
     #[command(alias = "ls")]
     List {
+        /// Print the sections as JSON: [{name, folded, slugs}], the inbox last.
         #[arg(long)]
         json: bool,
     },
@@ -31,7 +34,7 @@ pub enum SectionCommand {
         override_usage = "wt section mv [OPTIONS] <SLUG>... <SECTION>"
     )]
     Mv {
-        /// One or more worktree slugs, then the target section last (matched
+        /// One or more worktrees (by slug, branch or ID), then the target section last (matched
         /// case-insensitively); `-` means the inbox.
         #[arg(required = true, num_args = 2.., value_names = ["SLUG", "SECTION"])]
         positionals: Vec<String>,
@@ -39,12 +42,17 @@ pub enum SectionCommand {
         #[arg(long)]
         only: bool,
     },
+    /// Rename a section, keeping its worktrees.
     Rename {
+        /// The section's current name.
         old: String,
+        /// Its new name.
         new: String,
     },
+    /// Delete a section; its worktrees move to the inbox.
     #[command(alias = "remove")]
     Rm {
+        /// The section to delete.
         name: String,
     },
 }

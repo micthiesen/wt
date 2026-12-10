@@ -14,9 +14,13 @@ use wt_ops::commands::{
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct DoctorArgs {
+    /// The worktree, by slug, branch, ID or unique slug prefix (default:
+    /// the current one).
     pub target: Option<String>,
+    /// Report every worktree (the default outside a worktree).
     #[arg(short, long)]
     pub all: bool,
+    /// Print machine-readable JSON, without the machine-level banners.
     #[arg(long)]
     pub json: bool,
     /// Remove what the daily maintenance pass would, now.

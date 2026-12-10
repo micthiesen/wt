@@ -12,9 +12,8 @@ use wt_ops::commands::resolve::resolve_worktree;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct HistoryArgs {
-    /// Worktree slug or branch; defaults to the worktree of the current
-    /// directory, then WT_AGENT. A removed worktree is named by its slug or
-    /// the ID it held last.
+    /// The worktree, by slug, branch or ID (default: the current one, then WT_AGENT). A
+    /// removed worktree is named by its slug or the ID it held last.
     #[arg(value_name = "SLUG")]
     pub slug: Option<String>,
     /// Print the events as a JSON array of {at_ms, event}, oldest first.

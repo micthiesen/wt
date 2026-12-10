@@ -20,13 +20,13 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct FleetArgs {
-    /// Report only these worktrees, by slug, branch or number (default: every
+    /// Report only these worktrees, by slug, branch or ID (default: every
     /// worktree, plus recently removed ones). The output is still a table or
     /// an array, and an unknown name exits 1.
     #[arg(value_name = "SLUG")]
     pub slugs: Vec<String>,
     /// Print one object per worktree: kind (live, merged, removed), slug,
-    /// number, branch, path, base, section, work (state, risk, note, blocked_on,
+    /// id, branch, path, base, section, work (state, risk, note, blocked_on,
     /// verify_after_merge, verify_in), watches (id, by, when, then, met_at),
     /// edges, dirty, session, merge_queue, and pr (number,
     /// state, draft, checks, auto_merge, mergeable, merge_state, review_bot {state, unresolved,

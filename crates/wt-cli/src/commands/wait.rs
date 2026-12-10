@@ -42,10 +42,10 @@ pub struct WaitArgs {
     /// Give up after this long with exit 124: 45s, 20m, 2h, at most 24h.
     #[arg(long, value_name = "DURATION", default_value = TIMEOUT_DEFAULT)]
     pub timeout: String,
-    /// The worktree the conditions are about (default: the current one).
+    /// The worktree the conditions are about, by slug, branch or ID (default: the current one).
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
-    /// Print one object: result (held, timed_out, unknown or interrupted),
+    /// Print one object: result (held, timed_out, unknown, cannot_hold or interrupted),
     /// any, held (the arguments that hold), waited_seconds, conditions
     /// (arg, description, state: holds, not_yet or unknown, and reason).
     #[arg(long)]

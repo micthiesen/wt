@@ -11,7 +11,11 @@ use wt_platform::process::{CommandSpec, ProcessRunner};
 
 #[derive(Debug, Args)]
 pub struct InitArgs {
+    /// A directory inside the repository to configure (default: the
+    /// current one).
     pub directory: Option<PathBuf>,
+    /// The coding agent to record as `[harness] primary` (default: the
+    /// user config's).
     #[arg(long, value_parser = ["claude", "codex", "opencode", "pi"])]
     pub primary: Option<String>,
     /// Branch namespace, required when the user config does not provide one.

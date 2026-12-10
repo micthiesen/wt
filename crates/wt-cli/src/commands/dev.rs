@@ -18,45 +18,77 @@ pub struct DevArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum DevCommand {
     /// Start (or join) this worktree's supervised dev server.
+    #[command(
+        after_help = "Also restarts a running server; a launch still starting is joined, not restarted. Exit 75 means every slot (`[dev_server] max_concurrent`) is taken: queue with `--wait` instead of stopping another worktree's server.
+
+Examples:
+  wt dev start --wait
+  wt dev status --all"
+    )]
     Start {
+        /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
+        /// When every slot is taken, queue for one instead of exiting 75.
         #[arg(long)]
         wait: bool,
+        /// With --wait: give up after this many seconds, with exit 75
+        /// (default: 1800).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// Reset the project state first, as `reset` does.
         #[arg(long)]
         rebuild: bool,
     },
     /// Stop, reset project state, then start the server.
+    #[command(
+        after_help = "Exit 75 as for `start`. Exit 1, with nothing reset, when the stop hook fails."
+    )]
     Reset {
+        /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
+        /// When every slot is taken, queue for one instead of exiting 75.
         #[arg(long)]
         wait: bool,
+        /// With --wait: give up after this many seconds, with exit 75
+        /// (default: 1800).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
     },
-    /// Stop this worktree's dev server.
-    Stop { slug: Option<String> },
+    /// Stop this worktree's dev server, keeping its port reserved.
+    Stop {
+        /// The worktree, by slug, branch or ID (default: the current one).
+        slug: Option<String>,
+    },
     /// Show server state, optionally for the fleet.
     Status {
+        /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
+        /// The fleet: slots in use, every server, the wait queue and the
+        /// machine's load. Works from anywhere.
         #[arg(long)]
         all: bool,
+        /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
     /// Inspect or reprioritize the fleet wait queue.
     Queue {
+        /// The queued worktree to move, by slug, branch or ID.
         slug: Option<String>,
+        /// Move it ahead of every ordinary waiter, for this wait only. Not
+        /// for your own worktree: ask the manager instead.
         #[arg(long, conflicts_with = "normal")]
         first: bool,
+        /// Give its place back: an ordinary waiter again.
         #[arg(long)]
         normal: bool,
+        /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
     /// Show recent supervisor output.
     Logs {
+        /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
         /// How many trailing lines to show.
         #[arg(long, short = 'n', visible_alias = "tail", default_value_t = 200)]

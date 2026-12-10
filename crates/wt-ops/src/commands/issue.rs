@@ -9,7 +9,7 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct IssueArgs {
-    /// Worktree slug or branch; defaults to the current worktree for reads.
+    /// The worktree, by slug, branch or ID (default for reads: the current one).
     #[arg(value_name = "SLUG_OR_BRANCH")]
     pub target: Option<String>,
     /// Override the primary tracker id parsed from the slug.

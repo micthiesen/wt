@@ -91,69 +91,6 @@ mod cli_tests {
         assert_eq!(error_chain(&plain), "outer: inner");
     }
 
-    /// Visible arguments and subcommands that still have no help text, as
-    /// `wt <path> <arg>`. Agents are told to read `--help` before guessing a
-    /// flag, so a new entry here needs a doc comment instead.
-    const UNDOCUMENTED: &[&str] = &[
-        "wt controller serve",
-        "wt controller status",
-        "wt controller exec",
-        "wt controller exec <service>",
-        "wt doctor <target>",
-        "wt doctor <all>",
-        "wt doctor <json>",
-        "wt perf <json>",
-        "wt dev start <slug>",
-        "wt dev start <wait>",
-        "wt dev start <timeout>",
-        "wt dev start <rebuild>",
-        "wt dev reset <slug>",
-        "wt dev reset <wait>",
-        "wt dev reset <timeout>",
-        "wt dev stop <slug>",
-        "wt dev status <slug>",
-        "wt dev status <all>",
-        "wt dev status <json>",
-        "wt dev queue <slug>",
-        "wt dev queue <first>",
-        "wt dev queue <normal>",
-        "wt dev queue <json>",
-        "wt dev logs <slug>",
-        "wt remote <args>",
-        "wt skills sync <units>",
-        "wt skills sync <yes>",
-        "wt skills sync <force>",
-        "wt skills diff <unit>",
-        "wt skills reset <answers>",
-        "wt skills reset <declines>",
-        "wt claude send <target>",
-        "wt claude send <text>",
-        "wt claude ls <json>",
-        "wt claude selftest <slug>",
-        "wt claude stop <target>",
-        "wt manager send",
-        "wt manager send <hold>",
-        "wt manager send <text>",
-        "wt manager report",
-        "wt manager report <ok>",
-        "wt manager report <warn>",
-        "wt manager report <err>",
-        "wt manager report <info>",
-        "wt manager report <text>",
-        "wt init <directory>",
-        "wt init <primary>",
-        "wt section <json>",
-        "wt section list",
-        "wt section list <json>",
-        "wt section rename",
-        "wt section rename <old>",
-        "wt section rename <new>",
-        "wt section rm",
-        "wt section rm <name>",
-        "wt guide <clear>",
-        "wt guide <json>",
-    ];
-
     #[test]
     fn every_visible_argument_and_subcommand_has_help() {
         use clap::CommandFactory;
@@ -179,23 +116,11 @@ mod cli_tests {
         command.build();
         let mut missing = Vec::new();
         walk(&command, "wt", &mut missing);
-        let unexpected = missing
-            .iter()
-            .filter(|entry| !UNDOCUMENTED.contains(&entry.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
+        // Agents are told to read `--help` before guessing a flag.
         assert!(
-            unexpected.is_empty(),
+            missing.is_empty(),
             "no --help text for:\n{}",
-            unexpected.join("\n")
-        );
-        let documented = UNDOCUMENTED
-            .iter()
-            .filter(|entry| !missing.iter().any(|found| found == *entry))
-            .collect::<Vec<_>>();
-        assert!(
-            documented.is_empty(),
-            "now documented; remove from UNDOCUMENTED: {documented:?}"
+            missing.join("\n")
         );
     }
 
@@ -242,8 +167,10 @@ enum Command {
     Auth(commands::auth::AuthArgs),
     /// Serve explicitly configured controller capabilities to managed workers.
     Controller(commands::controller_bridge::ControllerArgs),
-    /// This repository's wt service: the engine in a process of its own,
-    /// which boards use unless [service] enabled = false (or WT_SERVICE=off).
+    /// Run or manage this repository's wt service, the engine boards connect to.
+    #[command(
+        after_help = "The service is the engine in a process of its own. Boards use it unless `[service] enabled = false` (or WT_SERVICE=off)."
+    )]
     Service(commands::service::ServiceArgs),
     /// Execute one acknowledged, durable action job.
     #[command(name = "_action-worker", hide = true)]
@@ -255,6 +182,7 @@ enum Command {
     /// Inspect or change the task attached to a worktree.
     Issue(wt_ops::commands::issue::IssueArgs),
     /// Diagnose repository and coding-agent session health.
+    #[command(after_help = "Exit 1 when any check is an error.")]
     Doctor(commands::doctor::DoctorArgs),
     /// Show a compact fleet report, for every worktree or the ones named.
     Fleet(commands::fleet::FleetArgs),
@@ -273,6 +201,14 @@ enum Command {
     /// Forward a command to the configured native SSH worker.
     Remote(commands::remote::RemoteArgs),
     /// Replay a stack onto updated parents without replaying squash-merged work.
+    #[command(
+        after_help = "Exit 0 restacked; 3 stopped on a merge conflict (resolve it in the worktree named, then run it again or use the restack skill); 1 another restack, create or removal holds a lock on the stack (wait, then run the same command again), or the restack was refused; 2 usage.
+
+Examples:
+  wt restack                       restack the current worktree's stack
+  wt restack feature/auth-ui       restack the stack holding that branch
+  wt restack prune-backups --days 14"
+    )]
     Restack(commands::restack::RestackArgs),
     #[command(name = "_hello", hide = true)]
     Hello { args: Vec<String> },
@@ -305,9 +241,9 @@ enum Command {
     Claude(commands::claude::ClaudeArgs),
     /// Diagnose Codex message transport and session readiness.
     Codex(commands::codex::CodexArgs),
-    /// Coordinate the manager session and its report spool.
+    /// Attach the manager session (no subcommand), message it, or report to the boards.
     Manager(wt_ops::commands::manager::ManagerArgs),
-    /// Inspect or assert a bounded maintenance hold.
+    /// Set, release or check a short-lived maintenance hold on a resource.
     Hold(wt_ops::commands::hold::HoldArgs),
     /// Show whether automations are running and what is queued.
     Automations(commands::automations::AutomationsArgs),
@@ -328,40 +264,69 @@ enum Command {
     #[command(name = "_delete-removed-checkouts", hide = true)]
     DeleteRemovedCheckouts,
     /// Create a worktree from an issue, branch or slug.
+    #[command(after_help = "Examples:
+  wt new ENG-123 fix login redirect     new branch for tracker issue ENG-123
+  wt new feature/auth-ui                check out an existing branch
+  wt new ENG-124 --base feature/auth-ui --brief prompt.txt --start")]
     New(commands::new::NewCommandArgs),
     /// Keep a worktree whose PR landed and start its next PR on a fresh branch.
+    #[command(after_help = "Examples:
+  wt next --title \"Retry declined cards once\"
+  wt next --issue ENG-124")]
     Next(commands::next::NextArgs),
     /// Remove a worktree after checking for work that would be lost.
     #[command(name = "rm", alias = "remove")]
     Remove(wt_ops::commands::remove::RemoveArgs),
-    /// Clean worktrees whose work has landed.
+    /// Remove worktrees whose work has landed.
     #[command(name = "clean", alias = "cleanup")]
     Cleanup(commands::cleanup::CleanupArgs),
     /// List worktrees and retained removal records.
     #[command(name = "ls", alias = "list")]
     List(commands::list::ListArgs),
     /// Show or assert a worktree's work status.
+    #[command(
+        after_help = "Bare `wt status` shows the status; naming a state asserts it: todo, working, review, needs-testing, needs-human, ready, verified, dropped. `ready` needs `--risk` (and `-m` above low risk); `needs-human`, `verified` and `dropped` need `-m`. Each assertion prints the expected next step.
+
+Examples:
+  wt status working
+  wt status ready --risk low -m \"Checkout retries a declined card once\"
+  wt status needs-human -m \"blocked on a staging API key; tried the vault and CI secrets\"
+  wt status ready --risk low --blocked-on \"needs #3806 live\" --until pr:3806:production
+  wt status B4 --json"
+    )]
     Status(commands::status::StatusArgs),
     /// Wake this worktree's session once conditions hold.
     ///
     /// The session gets a prompt saying what held, with your note. Use it
-    /// instead of sleeping or polling: `wt wake pr:3806:production -m "run
-    /// the smoke test"`, `wt wake 17:00 -m "check the nightly job"`.
+    /// instead of sleeping or polling, for what outlives this session: a
+    /// deploy, a release, a time hours away, another worktree's merge.
+    #[command(after_help = "Examples:
+  wt wake pr:3806:production -m \"run the smoke test\"
+  wt wake 5pm -m \"check the nightly job\"
+  wt wake release:production+24h -m \"compare error rates with last week\"")]
     Wake(commands::watch::WakeArgs),
     /// Tell the person once conditions hold.
     ///
     /// A desktop banner (and the `[notify]` command when configured) says
-    /// what held, or your text. Use it for news that needs no session:
-    /// `wt notify pr:3806:production`, `wt notify release:production+24h -m
-    /// "soak is over"`, `wt notify 5pm -m "stand-up"`.
+    /// what held, or your text. Use it for news that needs no session.
+    #[command(after_help = "Examples:
+  wt notify pr:3806:production
+  wt notify release:production+24h -m \"soak is over\"
+  wt notify 5pm -m \"stand-up\"")]
     Notify(commands::watch::NotifyArgs),
     /// Block until conditions hold, then say which.
     ///
     /// For what resolves while you are still working: CI, a review bot's
     /// pass, the merge queue. Nothing is stored and it works with the TUI
-    /// closed: `wt wait --any settled reviewed evicted merged closed`. Exit
-    /// 0 held, 124 timed out, 2 unreadable condition, 1 could not tell. A
-    /// wait that outlives the session is `wt wake`.
+    /// closed. A wait that outlives the session is `wt wake`.
+    ///
+    /// Exit 0 held; 124 timed out (run it again); 1 a condition can no longer
+    /// hold, or wt could not tell; 2 a condition it cannot read, or one that
+    /// cannot hold within the timeout; 130 interrupted.
+    #[command(after_help = "Examples:
+  wt wait --any settled reviewed evicted merged closed --timeout 9m
+  wt wait green+5m
+  wt wait 10m")]
     Wait(commands::wait::WaitArgs),
     /// List, cancel or check watches: what worktrees are waiting for.
     Watch(commands::watch::WatchArgs),
@@ -371,52 +336,77 @@ enum Command {
     /// One list per worktree; `--all` groups the fleet's by what each item
     /// waits for: due, staging, production, a time, other work. Watches
     /// that only tell the person are not owed and stay under `wt watch`.
+    #[command(after_help = "Examples:
+  wt owed
+  wt owed --all
+  wt owed --slug B4 --json")]
     Owed(commands::owed::OwedArgs),
     /// Close something the worktree owes, with the evidence for it.
     ///
     /// A wake delivered after the worktree's work landed stays owed until
-    /// it is closed: `wt done <id> -m "what you did and what you saw"`. A
-    /// check is closed by its stage: `wt done staging -m "..."`. To put
-    /// either off instead: `wt done <id> --again tomorrow`.
+    /// it is closed with what you did and saw. A check is closed by its
+    /// stage. Either can be put off instead with `--again`.
+    #[command(after_help = "Examples:
+  wt done -m \"ran the smoke test on production: 12/12 passed\"
+  wt done staging -m \"signed in as a guest on staging; the join link works\"
+  wt done <id> --again \"tomorrow 09:00\"")]
     Done(commands::owed::DoneArgs),
     /// Show, set or clear a recorded fork base.
     Base(commands::base::BaseArgs),
     /// Organize worktrees into named sections.
     Section(wt_ops::commands::section::SectionArgs),
     /// Record dependencies and conflicts that expire when branches move.
+    #[command(after_help = "Examples:
+  wt edge auth-token before auth-ui --blocks -m \"auth-ui reads the token column\"
+  wt edge B4 conflicts NH -m \"both rewrite the schema\"
+  wt edge                          list edges
+  wt edge rm B4 NH")]
     Edge(commands::edge::EdgeArgs),
     /// Show or record the worktree's change guide (`[guides] enabled`).
     Guide(commands::guide::GuideArgs),
     /// Record that this worktree's agent holds the merge of its branch
     /// until it lands.
     ///
-    /// The board draws a baby in the row's PR slot meanwhile. It ends by
+    /// The board draws a baby carriage as the row's status marker meanwhile. It ends by
     /// itself when the pull request merges or closes, the branch lands,
     /// `wt next` moves the worktree on, or the work is dropped. It is not a
     /// status and leaves the status alone. Refused in the manager session.
+    #[command(after_help = "Examples:
+  wt babysit
+  wt babysit --stop                 hand the merge back to the person")]
     Babysit(commands::babysit::BabysitArgs),
     /// Show a worktree's recorded history: statuses, PR, checks, reviews,
     /// messages and automation fires, newest first.
     History(commands::history::HistoryArgs),
     /// Add a one-line note to a worktree's history.
     ///
-    /// `wt mark "handed to QA"`. With `--claude-hook` it instead reads a
-    /// Claude Code hook event on stdin and records a skill or slash command
-    /// that `[history] skills` lists.
+    /// With `--problem` it reports a problem with the tools instead. With
+    /// `--claude-hook` it reads a Claude Code hook event on stdin and records
+    /// a skill or slash command that `[history] skills` lists.
+    #[command(after_help = "Examples:
+  wt mark \"handed to QA\"
+  wt mark --problem \"wt fleet hung for 2m on a GitHub read\"")]
     Mark(commands::mark::MarkArgs),
     /// Show or set the worktree's title.
     ///
     /// Titles rank user > agent > issue > fallback; a lower source never
     /// replaces a higher one. An agent may replace any title but a person's,
     /// as often as the outcome changes; a person's rename is final.
+    #[command(after_help = "Example:
+  wt title \"Checkout retries a declined card once\"")]
     Title(commands::title::TitleArgs),
     /// Arm merge-when-ready or cancel the PR's actual merge state.
     ///
     /// Chooses the merge queue or classic auto-merge from the PR's base
     /// branch, so pending checks are fine. Armed is not landed: a queue can
     /// evict the PR and GitHub can drop auto-merge, so watch until the PR is
-    /// merged, and re-arm only after fixing what disarmed it. Exit 75 means a
-    /// required check has not reported yet: wait and re-run.
+    /// merged, and re-arm only after fixing what disarmed it.
+    ///
+    /// Exit 0 armed (or cancelled); 75 a required check has not reported
+    /// yet (wait and run it again); 2 usage; 1 anything else.
+    #[command(after_help = "Examples:
+  wt merge
+  wt merge B4 --cancel")]
     Merge(commands::merge::MergeArgs),
     /// Open a worktree in the configured editor.
     Open(commands::open::OpenArgs),

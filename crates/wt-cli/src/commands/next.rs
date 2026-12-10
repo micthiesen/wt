@@ -27,7 +27,7 @@ pub struct NextArgs {
     /// Defaults to `<prefix>/<slug>-<n>`, the first unused name.
     #[arg(value_name = "BRANCH")]
     pub branch: Option<String>,
-    /// Worktree to continue; defaults to the one containing the current directory.
+    /// The worktree to continue, by slug, branch or ID (default: the current one).
     #[arg(long, value_name = "SLUG")]
     pub slug: Option<String>,
     /// What the next PR delivers. Required unless `--issue` names a tracker

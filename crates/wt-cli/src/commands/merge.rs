@@ -6,7 +6,7 @@ use wt_ops::commands::resolve::resolve_worktree;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct MergeArgs {
-    /// Worktree slug or branch; defaults to WT_AGENT, then the current checkout.
+    /// The worktree, by slug, branch or ID (default: WT_AGENT, then the current one).
     pub slug: Option<String>,
     /// Cancel the actual merge-queue entry or classic auto-merge request.
     #[arg(long)]
