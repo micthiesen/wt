@@ -478,7 +478,15 @@ pub(crate) async fn set(
 
 async fn report_set(ctx: &AppContext, set: &SetWatch, does: &str, read: &ReadConditions) {
     let watch = &set.watch;
-    println!("{}", set_text(watch, does, set.already));
+    let ids = reader_ids(ctx).await;
+    println!(
+        "{}",
+        set_text(
+            &watch.for_reader(&|slug: &str| ids.get(slug).copied()),
+            does,
+            set.already
+        )
+    );
     read.print();
     println!("  cancel: wt watch cancel {}", watch.id);
     if !super::automations::engine_running(ctx).await {
@@ -513,6 +521,16 @@ fn sleep_hint(watch: &Watch, config: &wt_config::Config, now_ms: i64) -> Option<
     (config.service.keep_awake.is_none() && due.saturating_sub(now_ms) > SLEEP_HINT_AFTER_MS).then_some(
         "if this machine is asleep at that time, it fires when the machine wakes, saying how late it is; [service] keep_awake = \"<duration>\" holds off idle sleep for that long before a timed watch (not a closed lid)",
     )
+}
+
+/// Every worktree's ID, a removed one's while it is held, for naming them
+/// `B4 <slug>` in what a command prints. None when the state cannot be read:
+/// the line then names the slug alone.
+pub(crate) async fn reader_ids(ctx: &AppContext) -> WorktreeIds {
+    ctx.database
+        .read(|store| Ok(wt_store::last_worktree_ids(&store.read_wt_state()?)))
+        .await
+        .unwrap_or_default()
 }
 
 /// `✓ watch abc234: wakes one at 01:01 tomorrow (00:01 UTC)`.
@@ -810,7 +828,8 @@ fn listing_text(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
         out.push_str(&format!(
             "\n  {:<8} {}{}",
             state.word(),
-            cond.describe_with_utc(clock),
+            cond.for_reader(&|slug: &str| ids.get(slug).copied())
+                .describe_with_utc(clock),
             state
                 .reason()
                 .map(|reason| format!(" ({reason})"))
@@ -1242,6 +1261,36 @@ mod tests {
         assert_eq!(row[0]["then"]["wake"], "Run the smoke test.\nThen report.");
         assert_eq!(row[0]["met_at"], Value::Null);
         assert_eq!(watches_json(&[watch], "two", clock), json!([]));
+    }
+
+    #[test]
+    fn another_worktree_is_named_by_its_id_where_the_id_is_known() {
+        let watch = stored(&["wt:two:merged", "wt:two:gone", "wt:three:merged"]);
+        let ids =
+            WorktreeIds::from([("two".to_owned(), wt_core::WorktreeId::parse("FN").unwrap())]);
+        let listed = listing_text(&watch, &ids, clock_at_noon(), true);
+        assert!(listed.contains("FN two merged"), "{listed}");
+        assert!(listed.contains("FN two removed"), "{listed}");
+        // No ID known: the slug alone, as before.
+        assert!(listed.contains(" three merged"), "{listed}");
+        let set = set_text(
+            &watch.for_reader(&|slug: &str| ids.get(slug).copied()),
+            "wakes one",
+            false,
+        );
+        assert!(
+            set.contains("when FN two merged and FN two removed"),
+            "{set}"
+        );
+        // What is stored still names the slug, which the engine evaluates.
+        assert_eq!(watch.when[0].cond.to_string(), "wt:two:merged");
+    }
+
+    fn clock_at_noon() -> LocalClock {
+        LocalClock {
+            now_ms: NOON,
+            utc_offset_minutes: 60,
+        }
     }
 
     #[test]

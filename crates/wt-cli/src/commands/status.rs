@@ -1466,7 +1466,9 @@ async fn gate_watch(
                     watch.id
                 );
             }
-            Ok(Ok(Some(clears_text(&watch, set.already))))
+            let ids = super::watch::reader_ids(ctx).await;
+            let named = watch.for_reader(&|slug: &str| ids.get(slug).copied());
+            Ok(Ok(Some(clears_text(&named, set.already))))
         }
         // The status is written; only its self-clearing is missing.
         Err(message) => {

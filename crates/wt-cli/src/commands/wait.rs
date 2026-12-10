@@ -14,6 +14,7 @@ use wt_core::watch::{
     Condition, Delay, LocalClock, RowState, Truth, Watch, WatchActions, WatchCondition, evaluate,
     needs,
 };
+use wt_ops::commands::resolve::WorktreeIds;
 use wt_sources::{
     wait_facts::{Changed, RowReader, RowsRead, Signals},
     watch_facts::{Externals, GIT_INTERVAL, facts},
@@ -204,14 +205,23 @@ impl Outcome {
             .collect()
     }
 
+    #[cfg(test)]
     fn text(&self, args: &WaitArgs, clock: LocalClock) -> String {
+        self.text_naming(args, clock, &WorktreeIds::new())
+    }
+
+    /// [`Self::text`], naming another worktree `B4 <slug>` where `ids`
+    /// holds its ID.
+    fn text_naming(&self, args: &WaitArgs, clock: LocalClock, ids: &WorktreeIds) -> String {
         let mut lines = vec![self.headline(args)];
         for (index, arg) in args.conditions.iter().enumerate() {
             let (state, reason) = self.state(index, clock.now_ms);
             let state = state.replace('_', " ");
             // The argument is named beside its reading only where the
             // reading says more than the argument did.
-            let described = self.when[index].describe_with_utc(clock);
+            let described = self.when[index]
+                .for_reader(&|slug: &str| ids.get(slug).copied())
+                .describe_with_utc(clock);
             let named = if *arg == described {
                 described
             } else {
@@ -568,7 +578,8 @@ pub async fn run(ctx: &AppContext, args: &WaitArgs) -> Result<i32> {
                 serde_json::to_string_pretty(&outcome.json(args, clock))?
             );
         } else {
-            println!("{}", outcome.text(args, clock));
+            let ids = super::watch::reader_ids(ctx).await;
+            println!("{}", outcome.text_naming(args, clock, &ids));
         }
     }
     Ok(code)
@@ -633,6 +644,18 @@ mod tests {
             code(Ended::Interrupted, vec![Truth::NotYet, Truth::NotYet]),
             130
         );
+    }
+
+    #[test]
+    fn another_worktree_is_named_by_its_id_beside_the_argument() {
+        let conditions = ["wt:two:merged"];
+        let ended = outcome(Ended::TimedOut, &conditions, vec![Truth::NotYet]);
+        let ids =
+            WorktreeIds::from([("two".to_owned(), wt_core::WorktreeId::parse("FN").unwrap())]);
+        let text = ended.text_naming(&args(&conditions, false, "30m"), clock(), &ids);
+        assert!(text.contains("wt:two:merged: FN two merged"), "{text}");
+        let text = ended.text(&args(&conditions, false, "30m"), clock());
+        assert!(text.contains("wt:two:merged: two merged"), "{text}");
     }
 
     /// A condition whose reading is its own word is printed once.

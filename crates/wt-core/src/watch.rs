@@ -366,24 +366,39 @@ impl WatchCondition {
         self.describe_in(Local::reading(clock, true))
     }
 
+    /// This condition for text a reader sees now: another worktree is
+    /// named `B4 slug` where `id_of` knows its ID. Never stored or judged,
+    /// since its slug no longer names a worktree.
+    pub fn for_reader(&self, id_of: &impl Fn(&str) -> Option<WorktreeId>) -> Self {
+        let named = |slug: &str| crate::worktree_display_name(id_of(slug), slug);
+        let cond = match &self.cond {
+            Condition::Worktree { slug, state } => Condition::Worktree {
+                slug: named(slug),
+                state: *state,
+            },
+            Condition::Gone { slug } => Condition::Gone { slug: named(slug) },
+            other => other.clone(),
+        };
+        Self {
+            cond,
+            ..self.clone()
+        }
+    }
+
     /// The condition in as few words as name it, for a narrow column:
     /// `production`, `production +7d`, `#3889 merged`, `Fri 06:12PM`.
     /// Another worktree is named in full, after its ID where `id_of` knows
     /// it: `B4 fix-login merged`.
     pub fn label(&self, clock: LocalClock, id_of: impl Fn(&str) -> Option<WorktreeId>) -> String {
-        let named =
-            |slug: &str| id_of(slug).map_or_else(|| slug.to_owned(), |id| format!("{id} {slug}"));
         let stage_of = |stage: VerifyStage| stage.as_str();
-        let label = match &self.cond {
+        let label = match &self.for_reader(&id_of).cond {
             Condition::At { at_ms } => terse_instant(*at_ms, clock),
             Condition::Own(RowState::Green) => "checks green".into(),
             Condition::Own(RowState::Closed) => "PR closed".into(),
             Condition::Own(state) => state.as_str().into(),
             Condition::Pr { number, goal } => format!("#{number} {}", goal.as_str()),
-            Condition::Worktree { slug, state } => {
-                format!("{} {}", named(slug), state.as_str())
-            }
-            Condition::Gone { slug } => format!("{} removed", named(slug)),
+            Condition::Worktree { slug, state } => format!("{slug} {}", state.as_str()),
+            Condition::Gone { slug } => format!("{slug} removed"),
             Condition::Release(stage) => format!("{} release", stage_of(*stage)),
             Condition::Check { id, .. } => format!("check {id}"),
             Condition::Commit { oid, stage } => format!("{} {}", short(oid), stage_of(*stage)),
@@ -578,6 +593,18 @@ pub struct OwnerRemoval<'a> {
 }
 
 impl Watch {
+    /// [`WatchCondition::for_reader`] of every condition: for text only.
+    pub fn for_reader(&self, id_of: &impl Fn(&str) -> Option<WorktreeId>) -> Self {
+        Self {
+            when: self
+                .when
+                .iter()
+                .map(|cond| cond.for_reader(id_of))
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     pub fn is_met(&self) -> bool {
         self.met_at_ms.is_some()
     }

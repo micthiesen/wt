@@ -9,7 +9,13 @@ fn an_owed_prompt_leads_with_its_first_sentence_and_underlines_links() {
         OwedState::Waiting,
         "Publish the report. Read the brief at https://example.com/brief, then post it.",
     );
-    let lines = owed_item_lines(&item, "eng-12-fix", &Times::new(), 120);
+    let lines = owed_item_lines(
+        &item,
+        "eng-12-fix",
+        &Times::new(),
+        120,
+        &mut Said::default(),
+    );
     assert_eq!(color_of(&lines, "Publish the report."), Some(theme::FG_MID));
     assert_eq!(color_of(&lines, "Read the brief"), Some(theme::FG_DIM));
     let link = lines
@@ -24,7 +30,13 @@ fn an_owed_prompt_leads_with_its_first_sentence_and_underlines_links() {
         OwedState::Due,
         "Logins survive a deploy\nOnly staging restarts the workers.",
     );
-    let lines = owed_item_lines(&check, "eng-12-fix", &Times::new(), 120);
+    let lines = owed_item_lines(
+        &check,
+        "eng-12-fix",
+        &Times::new(),
+        120,
+        &mut Said::default(),
+    );
     assert_eq!(color_of(&lines, "Logins survive"), Some(theme::FG));
     assert_eq!(color_of(&lines, "Only staging"), Some(theme::FG_MID));
 }
@@ -348,4 +360,43 @@ fn notifications_are_dim_lines_after_the_block_and_six_are_listed() {
         narrow[2].starts_with(&hang) && !narrow[2][hang.len()..].starts_with(' '),
         "{narrow:?}"
     );
+}
+
+#[test]
+fn a_reason_every_condition_shares_is_said_once_per_pane() {
+    let off = "automations are off (WT_AUTOMATIONS=off), so nothing evaluates it";
+    let unread = |key: &str| WatchConditionView {
+        reason: Some(off.into()),
+        ..waits(key, key, WatchTruth::Unknown)
+    };
+    let mut first = step(OwedState::Waiting, "rebase");
+    first.conditions = vec![unread("merged")];
+    let mut second = step(OwedState::Waiting, "report");
+    second.conditions = vec![unread("production")];
+    let mut gated = gate("QA sign-off");
+    gated.conditions = vec![unread("green")];
+    let mut row = row();
+    row.owes = vec![first, second, gated];
+    row.watches = vec![WatchView {
+        id: "tell55".into(),
+        conditions: vec![unread("released")],
+        actions: vec![WatchActionKind::Notify],
+        ..Default::default()
+    }];
+    let text = plain(&owes_block(&row, &Times::new(), 200)).join("\n");
+    assert_eq!(text.matches(off).count(), 1, "{text}");
+    // Each condition is still listed, marked as unreadable.
+    for key in ["merged", "production", "green", "released"] {
+        assert!(text.contains(key), "{text}");
+    }
+    // A reason of its own is still given beside the condition it explains.
+    let mut sealed = step(OwedState::Waiting, "rotate the key");
+    sealed.conditions = vec![WatchConditionView {
+        reason: Some("exited 2: vault sealed".into()),
+        ..waits("check:vault=X", "check vault=X", WatchTruth::Unknown)
+    }];
+    row.owes.push(sealed);
+    let text = plain(&owes_block(&row, &Times::new(), 200)).join("\n");
+    assert_eq!(text.matches(off).count(), 1, "{text}");
+    assert!(text.contains("vault sealed"), "{text}");
 }

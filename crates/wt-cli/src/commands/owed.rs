@@ -13,7 +13,7 @@ use wt_core::{
     Landing, OwedItem, OwedKind, OwedPhase, OwedState, VerifyStage, WorkState, WorkStatusRecord,
     watch::{Condition, LocalClock},
 };
-use wt_ops::commands::resolve::Inventory;
+use wt_ops::commands::resolve::{Inventory, WorktreeIds};
 use wt_store::{CheckTargets, ChecksClosed, RemovedChecksClosed, RemovedWorktree};
 use wt_vcs::WorktreeRecord;
 
@@ -32,6 +32,9 @@ pub(crate) struct RowOwed {
     pub tells: usize,
     /// The landing the list was derived under.
     pub landing: RowLanding,
+    /// Each worktree's ID, a removed one's while held: the list names
+    /// another worktree a condition waits on `B4 <slug>`.
+    pub names: WorktreeIds,
 }
 
 /// What the live worktree `slug` owes under `landing`, from one state
@@ -61,6 +64,7 @@ pub(crate) fn derive(state: &Value, slug: &str, read: RowLanding, now_ms: i64) -
             })
             .count(),
         items,
+        names: wt_store::last_worktree_ids(state),
     }
 }
 
@@ -79,6 +83,7 @@ pub(crate) fn derive_removed(
         tells: 0,
         landing: RowLanding::known(landing),
         items,
+        names: WorktreeIds::new(),
     }
 }
 
@@ -179,7 +184,7 @@ const OWN: &str = "This worktree";
 /// One line of the list as its own worktree reads it.
 #[cfg(test)]
 fn item_line(item: &OwedItem, slug: &str, clock: LocalClock) -> String {
-    item_line_from(item, slug, clock, false, false, 0)
+    item_line_from(item, slug, clock, false, false, 0, &WorktreeIds::new())
 }
 
 /// One item of the list: state, headline and when, then each command that
@@ -194,6 +199,7 @@ fn item_line_from(
     away: bool,
     removed: bool,
     indent: usize,
+    names: &WorktreeIds,
 ) -> String {
     // Under the headline, past the state column.
     let under = format!("\n{:indent$}         ", "");
@@ -201,7 +207,8 @@ fn item_line_from(
         "{:<8} {} ({})",
         state_word(item),
         wt_core::sanitize_terminal_text(&item.headline()),
-        item.when_words(clock)
+        item.for_reader(&|slug: &str| names.get(slug).copied())
+            .when_words(clock)
     );
     if item.before_release {
         line.push_str(" · before release");
@@ -246,7 +253,7 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
         format!("{who} owes:")
     };
     for item in &owed.items {
-        let line = item_line_from(item, slug, clock, who != OWN, false, 2);
+        let line = item_line_from(item, slug, clock, who != OWN, false, 2, &owed.names);
         text.push_str(&format!("\n  {line}"));
     }
     if owed.landing.is_unknown() {
@@ -565,8 +572,15 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalCloc
                     .iter()
                     .filter(move |item| wt_core::OwedBlock::of_item(item) == block)
                     .map(move |item| {
-                        let line =
-                            item_line_from(item, slug, clock, true, *kind == "removed", width + 4);
+                        let line = item_line_from(
+                            item,
+                            slug,
+                            clock,
+                            true,
+                            *kind == "removed",
+                            width + 4,
+                            &owed.names,
+                        );
                         let label = &labels[slug.as_str()];
                         format!("  {label:<width$}  {line}")
                     })
@@ -1929,12 +1943,48 @@ mod tests {
     }
 
     #[test]
+    fn the_list_names_another_worktree_by_its_id() {
+        let clock = clock();
+        let watch = wt_core::watch::Watch {
+            id: "abc234".into(),
+            slug: "one".into(),
+            incarnation: None,
+            by: "one".into(),
+            created_at_ms: clock.now_ms,
+            utc_offset_minutes: clock.utc_offset_minutes,
+            when: vec![wt_core::watch::parse("wt:two:merged", clock).unwrap()],
+            then: wt_core::watch::WatchActions {
+                wake: Some("rebase".into()),
+                ..Default::default()
+            },
+            met_at_ms: None,
+            last_error: None,
+            owner_gone: false,
+            extra: Default::default(),
+        };
+        let state = json!({
+            "slugs": {"one": {}},
+            "watches": [watch],
+            "worktreeIds": {"bySlug": {"two": "FN"}},
+        });
+        let owed = derive(
+            &state,
+            "one",
+            RowLanding::known(Landing::NONE),
+            clock.now_ms,
+        );
+        let text = owed_text(OWN, "one", &owed, clock);
+        assert!(text.contains("rebase (when FN two merged)"), "{text}");
+    }
+
+    #[test]
     fn one_worktree_and_the_fleet_print_the_same_json_object() {
         let owed = RowOwed {
             items: Vec::new(),
             phase: Some(OwedPhase::Done),
             tells: 0,
             landing: RowLanding::known(Landing::new(true, false, true)),
+            names: WorktreeIds::new(),
         };
         assert_eq!(
             row_json(

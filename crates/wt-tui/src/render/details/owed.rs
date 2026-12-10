@@ -37,8 +37,9 @@ pub(super) fn owes_block_with(
     width: usize,
     all: bool,
 ) -> Vec<Line<'static>> {
-    let mut lines = owes_lines(row, times, width);
-    let notify = notify_lines_with(row, times, width, all);
+    let mut said = Said::default();
+    let mut lines = owes_lines(row, times, width, &mut said);
+    let notify = notify_lines_said(row, times, width, all, &mut said).0;
     // A spaced list keeps the watches that only tell apart from it too.
     if !notify.is_empty() && lines.iter().any(|line| line.spans.is_empty()) {
         lines.push(Line::default());
@@ -67,13 +68,32 @@ fn stamp_text(at_ms: u64, times: &Times) -> Option<String> {
 }
 
 /// One condition: a mark for whether it holds, its words, how far off a
-/// time is, and dimly why it cannot be read. A lone time needs no mark.
-fn condition_spans(cond: &WatchConditionView, times: &Times, marked: bool) -> Spans {
+/// time is, and dimly why it cannot be read, unless the pane said that
+/// already (`said`). A lone time needs no mark.
+fn condition_spans(
+    cond: &WatchConditionView,
+    times: &Times,
+    marked: bool,
+    said: &mut Said,
+) -> Spans {
     let mut spans = condition_words(cond, times, marked);
-    if let Some(reason) = cond.reason.as_deref().filter(|reason| !reason.is_empty()) {
+    if let Some(reason) = cond.reason.as_deref().filter(|reason| said.first(reason)) {
         spans.push(Span::styled(format!(" ({reason})"), theme::dim()));
     }
     spans
+}
+
+/// The reasons a pane has given. One cause (automations off, the facts
+/// unread) leaves every condition unreadable, and a pane that repeated it
+/// under each would bury the conditions.
+#[derive(Default)]
+pub(super) struct Said(std::collections::BTreeSet<String>);
+
+impl Said {
+    /// Whether `reason` is worth saying: not empty, and not yet said.
+    fn first(&mut self, reason: &str) -> bool {
+        !reason.is_empty() && self.0.insert(reason.to_owned())
+    }
 }
 
 /// [`condition_spans`] without the reason, for a line that says it elsewhere.
@@ -103,13 +123,18 @@ fn condition_words(cond: &WatchConditionView, times: &Times, marked: bool) -> Sp
     spans
 }
 
-fn conditions_spans(conditions: &[WatchConditionView], times: &Times, marked: bool) -> Spans {
+fn conditions_spans(
+    conditions: &[WatchConditionView],
+    times: &Times,
+    marked: bool,
+    said: &mut Said,
+) -> Spans {
     let mut spans = Vec::new();
     for (index, cond) in conditions.iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled(" and ", theme::dim()));
         }
-        spans.extend(condition_spans(cond, times, marked));
+        spans.extend(condition_spans(cond, times, marked, said));
     }
     spans
 }
@@ -253,7 +278,7 @@ const BEFORE_RELEASE: &str = "before release";
 /// What else is worth a few dim words after an item's "when": who set it
 /// when not the row itself, and how its delivery stands. `detail` is what
 /// the right edge already says.
-fn owed_tails(item: &OwedView, own: &str, detail: Option<&str>) -> Spans {
+fn owed_tails(item: &OwedView, own: &str, detail: Option<&str>, said: &mut Said) -> Spans {
     let mut tails = Vec::new();
     if item.kind != wt_core::OwedKind::Step {
         return tails;
@@ -281,8 +306,10 @@ fn owed_tails(item: &OwedView, own: &str, detail: Option<&str>) -> Spans {
         .iter()
         .filter(|cond| cond.state == WatchTruth::Unknown)
         .filter_map(|cond| cond.reason.as_deref())
-        .filter(|reason| !reason.is_empty())
     {
+        if !said.first(reason) {
+            continue;
+        }
         tails.push(Span::styled(format!(" · {reason}"), theme::dim()));
     }
     tails.extend(delivery_tail(item.met, item.held));
@@ -290,7 +317,7 @@ fn owed_tails(item: &OwedView, own: &str, detail: Option<&str>) -> Spans {
 }
 
 /// What clears a gate, as its own line under the gate's text.
-fn gate_clears(item: &OwedView, times: &Times) -> Spans {
+fn gate_clears(item: &OwedView, times: &Times, said: &mut Said) -> Spans {
     let mut spans = Vec::new();
     if item.conditions.is_empty() {
         spans.push(Span::styled("a person clears it", theme::dim()));
@@ -301,7 +328,7 @@ fn gate_clears(item: &OwedView, times: &Times) -> Spans {
         if lone { "clears at " } else { "clears when " },
         theme::dim(),
     ));
-    spans.extend(conditions_spans(&item.conditions, times, !lone));
+    spans.extend(conditions_spans(&item.conditions, times, !lone, said));
     if item.wakes {
         spans.push(Span::styled(", then wakes the session", theme::dim()));
     }
@@ -375,7 +402,13 @@ fn owed_rank(item: &OwedView) -> (u8, u64) {
 /// One owed item, everything in one column after its mark: its "when" with
 /// its one detail at the right edge, all of its text, its numbered steps,
 /// and for a gate what clears it.
-fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> Vec<Line<'static>> {
+fn owed_item_lines(
+    item: &OwedView,
+    own: &str,
+    times: &Times,
+    width: usize,
+    said: &mut Said,
+) -> Vec<Line<'static>> {
     let (glyph, mark_color) = owed_mark(item);
     let gate = item.kind == wt_core::OwedKind::Gate;
     let label_color = if item.due() || gate {
@@ -394,6 +427,7 @@ fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> V
         item,
         own,
         detail.as_ref().map(|(text, _)| text.as_str()),
+        said,
     ));
     keep_apart(&mut detail, &mut head, inner);
     let mut lines = wrap_under(
@@ -424,7 +458,7 @@ fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> V
     lines.extend(part_lines(sections, &indent(), mark_color, lead, width));
     lines.extend(step_lines(&steps, item.due(), OWED_LEAD_CELLS, width));
     if gate {
-        for line in wrap_at_hyphens(gate_clears(item, times), inner) {
+        for line in wrap_at_hyphens(gate_clears(item, times, said), inner) {
             let mut spans = vec![indent()];
             spans.extend(line.spans);
             lines.push(Line::from(spans));
@@ -436,12 +470,12 @@ fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> V
 /// The one list of what the row owes, in [`owed_rank`] order, each item in
 /// full. Nothing owed is nothing to list; a landed row's header says it is
 /// done.
-fn owes_lines(row: &BoardRow, times: &Times, width: usize) -> Vec<Line<'static>> {
+fn owes_lines(row: &BoardRow, times: &Times, width: usize, said: &mut Said) -> Vec<Line<'static>> {
     let mut items: Vec<&OwedView> = row.owes.iter().collect();
     items.sort_by_key(|item| owed_rank(item));
     let items: Vec<Vec<Line<'static>>> = items
         .into_iter()
-        .map(|item| owed_item_lines(item, &row.slug, times, width))
+        .map(|item| owed_item_lines(item, &row.slug, times, width, said))
         .collect();
     // Items that say more than their one line are kept apart by a blank
     // line, so one item's steps never run into the next item's mark. A
@@ -579,6 +613,7 @@ fn told_watches(row: &BoardRow) -> Vec<&WatchView> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn notify_lines_with(
     row: &BoardRow,
     times: &Times,
@@ -595,6 +630,18 @@ pub(super) fn notify_lines_cut(
     times: &Times,
     width: usize,
     all: bool,
+) -> (Vec<Line<'static>>, bool) {
+    notify_lines_said(row, times, width, all, &mut Said::default())
+}
+
+/// [`notify_lines_cut`] after the owed list, giving only the reasons it
+/// did not.
+fn notify_lines_said(
+    row: &BoardRow,
+    times: &Times,
+    width: usize,
+    all: bool,
+    said: &mut Said,
 ) -> (Vec<Line<'static>>, bool) {
     let told = told_watches(row);
     let shown = if all { told.len() } else { WATCH_LINES_MAX };
@@ -630,7 +677,7 @@ pub(super) fn notify_lines_cut(
                 theme::fg(theme::FG_MID),
             ));
         } else {
-            spans.extend(conditions_spans(&watch.conditions, times, !lone));
+            spans.extend(conditions_spans(&watch.conditions, times, !lone, said));
         }
         let mut suffix = Vec::new();
         if !watch.by.is_empty() && watch.by != row.slug && watch.by != "human" {

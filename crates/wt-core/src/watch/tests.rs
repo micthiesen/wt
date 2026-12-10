@@ -565,6 +565,23 @@ fn a_time_shown_now_says_its_utc_and_kept_text_does_not() {
         cond("an-unknown-worktree-slug:gone").label(UTC, b4),
         "an-unknown-worktree-slug removed"
     );
+    // Every reading of it names it so, and what is kept still names the
+    // slug alone.
+    let named = cond("fix-the-login-redirect:merged").for_reader(&b4);
+    assert_eq!(named.describe(UTC), "B4 fix-the-login-redirect merged");
+    let mut both = watch(&[]);
+    both.when = vec![
+        cond("fix-the-login-redirect:gone"),
+        cond("an-unknown-worktree-slug:merged"),
+    ];
+    assert_eq!(
+        both.for_reader(&b4).when_summary(),
+        "when B4 fix-the-login-redirect removed and an-unknown-worktree-slug merged"
+    );
+    assert_eq!(
+        both.when[0].cond.to_string(),
+        "wt:fix-the-login-redirect:gone"
+    );
     let mut set_west = watch(&[]);
     set_west.utc_offset_minutes = WEST.utc_offset_minutes;
     set_west.when = vec![late];

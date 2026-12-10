@@ -230,6 +230,21 @@ pub struct OwedItem {
 }
 
 impl OwedItem {
+    /// [`crate::watch::WatchCondition::for_reader`] of the item's
+    /// conditions: for text only.
+    pub fn for_reader(&self, id_of: &impl Fn(&str) -> Option<crate::WorktreeId>) -> Self {
+        let when = match &self.when {
+            OwedWhen::Conditions { when } => OwedWhen::Conditions {
+                when: when.iter().map(|cond| cond.for_reader(id_of)).collect(),
+            },
+            other => other.clone(),
+        };
+        Self {
+            when,
+            ..self.clone()
+        }
+    }
+
     /// One line naming the item: the first line of a gate or a step, and
     /// `check: <first line of the steps>`.
     pub fn headline(&self) -> String {
