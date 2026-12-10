@@ -23,10 +23,7 @@ pub use events::{
     WORKTREE_EVENT_CHECKS_MAX, WORKTREE_EVENT_MAX_AGE_MS, WORKTREE_EVENTS_PER_SLUG,
     bound_worktree_event,
 };
-pub use ids::{
-    WORKTREE_ID_HOLD_MS, last_worktree_id, last_worktree_ids, stored_worktree_id,
-    stored_worktree_ids,
-};
+pub use ids::{last_worktree_id, last_worktree_ids, stored_worktree_id, stored_worktree_ids};
 pub use maintenance::{RedatedCheck, SLUG_RECORD_MAX_AGE_MS, prunable_slug_records};
 pub use migrations::{
     CURRENT_WT_STATE_VERSION, MigrationOutcome, migrate_wt_state, raw_wt_state_version,

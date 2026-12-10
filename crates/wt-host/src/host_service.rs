@@ -105,24 +105,43 @@ impl HostService {
         // Give an ID to each worktree that has none (an existing fleet on
         // the first run of a build with IDs, or one made outside wt), then
         // redraw with them. Commands only read IDs, so this is the backfill.
+        // It runs when a live listing names a slug the one before it did not,
+        // so a worktree made outside wt is named within a refresh; the store
+        // decides inside the write whether anything is issued.
         let backfilling = context.clone();
+        let git = sources.git.clone();
         let metadata = sources.metadata.clone();
+        let token = scope.token();
         scope.spawn(async move {
-            let backfilled = match backfilling
-                .repository
-                .inventory(&backfilling.cancellation)
-                .await
-            {
-                Ok(records) => {
-                    wt_ops::commands::resolve::backfill_worktree_ids(&backfilling, &records).await
+            let mut listings = git.subscribe();
+            listings.mark_changed();
+            let mut known = std::collections::BTreeSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => return,
+                    changed = listings.changed() => if changed.is_err() { return },
                 }
-                Err(error) => Err(error.into()),
-            };
-            match backfilled {
-                Ok(_) => {
-                    metadata.refresh();
+                let snapshot = listings.borrow_and_update().clone();
+                let Some(listing) = git.confirm(&snapshot) else {
+                    continue;
+                };
+                let listed = wt_ops::commands::resolve::listed_slugs(
+                    listing.iter().map(|snapshot| &snapshot.worktree),
+                );
+                if listed.is_subset(&known) {
+                    known = listed;
+                    continue;
                 }
-                Err(error) => tracing::warn!(%error, "could not give the worktrees IDs"),
+                match wt_ops::commands::resolve::backfill_worktree_ids(&backfilling, listed.clone())
+                    .await
+                {
+                    Ok(_) => {
+                        known = listed;
+                        metadata.refresh();
+                    }
+                    Err(error) => tracing::warn!(%error, "could not give the worktrees IDs"),
+                }
             }
         });
         // wt no longer generates titles or summaries; drop their cache.
@@ -599,6 +618,54 @@ async fn wait_for_confirmed_github(
 mod tests {
     use super::*;
     use wt_runtime::{Persistence, RefreshPolicy, SourceSpec, TaskScope, leaf_channel};
+
+    #[tokio::test]
+    async fn the_engine_gives_a_worktree_made_outside_wt_an_id_when_it_lists_it() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let scope = TaskScope::new();
+        let host = HostService::start(&scope, ctx.clone(), CancellationToken::new());
+        // Made after the engine has listed the worktrees once.
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while host.sources.git.confirmed().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let added = std::process::Command::new("git")
+            .current_dir(&ctx.config.paths.main_clone)
+            .args(["worktree", "add", "-b", "feature/three"])
+            .arg(ctx.config.paths.worktree_root.join("three"))
+            .arg("main")
+            .output()
+            .unwrap();
+        assert!(added.status.success(), "{added:?}");
+        host.sources.git.refresh();
+        let id = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if let Some(id) = wt_ops::commands::resolve::stored_worktree_ids(ctx)
+                    .await
+                    .get("three")
+                {
+                    return *id;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the engine never gave the new worktree an ID");
+        let ids = wt_ops::commands::resolve::stored_worktree_ids(ctx).await;
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(ids["one"] != id && ids["two"] != id, "{ids:?}");
+        scope
+            .shutdown(std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        fixture.close().await.unwrap();
+    }
 
     #[tokio::test]
     async fn board_menus_never_reach_the_host() {

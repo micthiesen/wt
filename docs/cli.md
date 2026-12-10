@@ -62,9 +62,9 @@ share no character in either position (`NH` then `3Q`, not `B4` then
 is live, or that belonged to a worktree removed within the last 30 days, is
 skipped; if every ID is taken, the one retired longest ago is reused (and
 logged). A worktree that has no ID (one made before this build, or outside
-wt) gets one when the wt service, or an in-process board, next starts: an
-existing fleet gets its IDs oldest creation first, in one write. Until
-then it shows none (`id: null` in JSON): creation and removal are the
+wt) gets one from the running wt service, or an in-process board, the
+first time it lists that worktree (within a refresh); an existing fleet
+gets its IDs oldest creation first, in one write. Until then it shows none (`id: null` in JSON): creation and removal are the
 only commands that write IDs, so `wt ls` and the like never issue one.
 Only a removal gives an ID back (the 30 days run from then); a worktree a
 listing misses keeps its ID, and a listing read before a removal never gives

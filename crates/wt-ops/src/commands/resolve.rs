@@ -129,33 +129,38 @@ pub async fn resolve_exact_worktree(ctx: &AppContext, input: &str) -> Result<Wor
 }
 
 /// The IDs the live worktrees hold, as stored. Commands only read them: a
-/// worktree is given its ID by its creation, or by the backfill the engine
-/// runs when it starts ([`backfill_worktree_ids`]), and shows none until
-/// then.
+/// worktree is given its ID by its creation, or by the engine's backfill
+/// once it lists the worktree ([`backfill_worktree_ids`]), and shows none
+/// until then.
 pub async fn worktree_ids(ctx: &AppContext) -> Result<WorktreeIds> {
     ctx.database
         .read(|store| Ok(wt_store::stored_worktree_ids(&store.read_wt_state()?)))
         .await
 }
 
-/// Give an ID to each local worktree in `records` (a listing that
-/// succeeded) that has none, oldest creation first, in one write: an
-/// existing fleet on the first run of a build with IDs, or a worktree made
-/// outside wt. Only the engine runs this, as it starts.
-pub async fn backfill_worktree_ids(
-    ctx: &AppContext,
-    records: &[WorktreeRecord],
-) -> Result<WorktreeIds> {
-    let live = records
-        .iter()
+/// The slugs of the local worktrees in a listing, the main clone excluded:
+/// what [`backfill_worktree_ids`] looks at.
+pub fn listed_slugs<'a>(records: impl IntoIterator<Item = &'a WorktreeRecord>) -> BTreeSet<String> {
+    records
+        .into_iter()
         .filter(|record| {
             !record.is_main && matches!(record.target.location(), WorktreeLocation::Local)
         })
         .map(|record| record.target.slug().to_owned())
-        .collect::<BTreeSet<_>>();
+        .collect()
+}
+
+/// Give an ID to each worktree in `listed` (from a listing that succeeded)
+/// that has none, oldest creation first, in one write: an existing fleet on
+/// the first run of a build with IDs, or a worktree made outside wt. Only
+/// the engine runs this, when its listing names a slug it had not.
+pub async fn backfill_worktree_ids(
+    ctx: &AppContext,
+    listed: BTreeSet<String>,
+) -> Result<WorktreeIds> {
     let now = crate::host_facts::now_ms();
     ctx.database
-        .call(move |store| Ok(store.backfill_worktree_ids(&live, now)?))
+        .call(move |store| Ok(store.backfill_worktree_ids(&listed, now)?))
         .await
 }
 
@@ -471,7 +476,9 @@ mod tests {
         );
         assert_eq!(state().await.unwrap(), before, "a read writes nothing");
         let records = ctx.repository.inventory(&ctx.cancellation).await.unwrap();
-        let issued = backfill_worktree_ids(ctx, &records).await.unwrap()["three"];
+        let issued = backfill_worktree_ids(ctx, listed_slugs(&records))
+            .await
+            .unwrap()["three"];
         assert_eq!(
             Inventory::read(ctx).await.unwrap().id("three"),
             Some(issued)

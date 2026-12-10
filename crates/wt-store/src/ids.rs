@@ -1,8 +1,7 @@
 //! Worktree IDs: the two-character alias (`B4`) each
 //! live worktree carries beside its slug. Durable state, not a cache: an ID
-//! is issued once at creation (or by the backfill the engine runs when it
-//! starts, for a worktree without one), kept for the worktree's life, and
-//! held for
+//! is issued once at creation (or by the engine's backfill, for a worktree
+//! it lists without one), kept for the worktree's life, and held for
 //! [`WORKTREE_ID_HOLD_MS`] after the worktree goes so that an ID someone
 //! wrote down never names a different worktree soon after.
 //!
@@ -20,7 +19,7 @@ use wt_core::{WORKTREE_ID_COUNT, WorktreeId};
 use crate::{Store, StoreError, WtState};
 
 /// How long a removed worktree's ID is held before it is issued again.
-pub const WORKTREE_ID_HOLD_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const WORKTREE_ID_HOLD_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 const KEY: &str = "worktreeIds";
 
