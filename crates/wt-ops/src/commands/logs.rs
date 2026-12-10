@@ -34,7 +34,7 @@ pub async fn run(context: &AppContext, args: &LogsArgs) -> Result<i32> {
     // A removed worktree's logs are kept: its last number names it too.
     let slug = match args.slug.as_deref() {
         Some(slug) => Some(
-            super::resolve::slug_of_last_number(context, slug)
+            super::resolve::slug_of_last_id(context, slug)
                 .await
                 .unwrap_or_else(|| slug.to_owned()),
         ),

@@ -305,7 +305,7 @@ async fn run_status(
     let service = dev::service(context)?;
     if all {
         let records = context.repository.inventory(&context.cancellation).await?;
-        let numbers = worktree_ids(context, &records).await?;
+        let numbers = worktree_ids(context).await?;
         let records = records
             .into_iter()
             .filter(|record| !record.is_main)

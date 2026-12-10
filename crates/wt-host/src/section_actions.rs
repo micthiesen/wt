@@ -1465,6 +1465,7 @@ mod tests {
             row.key = (*key).into();
             row.slug = (*key).into();
             row.branch = format!("feature/{key}");
+            row.number = None;
             if let Some(reference) = wt_core::parse_worktree_ledger_key(key)
                 && let wt_core::WorktreeRef::Remote { host, .. } = reference
             {
@@ -1649,7 +1650,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(is_stale(&error), "{error:#}");
-        assert_eq!(error.to_string(), "three and two have changed places");
+        assert_eq!(error.to_string(), "three and ZR two have changed places");
         // The list then shows the true order, and a press from it goes through.
         let truth = relaid(&fixture, &behind).await;
         assert_eq!(drawn(&truth, inbox), ["one", "four", "two", "three"]);
@@ -1864,7 +1865,7 @@ mod tests {
         };
         let error = cross(crossing(&["two"], &["one"])).await.unwrap_err();
         assert!(is_stale(&error), "{error:#}");
-        assert_eq!(error.to_string(), "one is filed elsewhere now");
+        assert_eq!(error.to_string(), "NH one is filed elsewhere now");
         assert!(!fixture.ctx.section_writes.consume("two", Some("Third")));
         // Rows that are not one stack do not move as one unit.
         let error = cross(crossing(&["two", "one"], &[])).await.unwrap_err();

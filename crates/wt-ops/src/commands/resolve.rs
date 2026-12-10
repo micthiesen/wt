@@ -28,7 +28,7 @@ pub async fn resolve_worktree(ctx: &AppContext, input: Option<&str>) -> Result<W
 #[derive(Clone, Debug)]
 pub struct Inventory {
     records: Vec<WorktreeRecord>,
-    numbers: WorktreeIds,
+    ids: WorktreeIds,
     cwd: PathBuf,
 }
 
@@ -38,33 +38,33 @@ pub type WorktreeIds = BTreeMap<String, WorktreeId>;
 impl Inventory {
     pub async fn read(ctx: &AppContext) -> Result<Self> {
         let records = ctx.repository.inventory(&ctx.cancellation).await?;
-        let numbers = worktree_ids(ctx, &records).await?;
-        Ok(Self::of(records, &ctx.cwd).numbered(numbers))
+        let ids = worktree_ids(ctx).await?;
+        Ok(Self::of(records, &ctx.cwd).with_ids(ids))
     }
 
     pub fn of(records: Vec<WorktreeRecord>, cwd: &Path) -> Self {
         Self {
             records,
-            numbers: WorktreeIds::new(),
+            ids: WorktreeIds::new(),
             cwd: cwd.to_path_buf(),
         }
     }
 
     /// This listing with the worktrees' IDs, which the resolver accepts for
     /// their slugs.
-    pub fn numbered(self, numbers: WorktreeIds) -> Self {
-        Self { numbers, ..self }
+    pub fn with_ids(self, ids: WorktreeIds) -> Self {
+        Self { ids, ..self }
     }
 
     /// The ID of the worktree with this slug.
-    pub fn number(&self, slug: &str) -> Option<WorktreeId> {
-        self.numbers.get(slug).copied()
+    pub fn id(&self, slug: &str) -> Option<WorktreeId> {
+        self.ids.get(slug).copied()
     }
 
     /// How a command names the worktree with this slug to a person:
     /// [`id_label`] with its ID.
     pub fn label(&self, slug: &str) -> String {
-        id_label(self.number(slug), slug)
+        id_label(self.id(slug), slug)
     }
 
     /// Every row, the main clone first.
@@ -86,7 +86,7 @@ impl Inventory {
             ensure_local(&record.target)?;
             return Ok(record.clone());
         };
-        resolve_from_inventory(&self.records, &self.numbers, input, true)
+        resolve_from_inventory(&self.records, &self.ids, input, true)
     }
 
     /// The row the command runs in, the main clone included.
@@ -114,25 +114,38 @@ pub fn may_be_inside_a_worktree(ctx: &AppContext) -> bool {
 /// commands use `resolve_exact_worktree` instead.
 pub async fn resolve_named_worktree(ctx: &AppContext, input: &str) -> Result<WorktreeRecord> {
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = worktree_ids(ctx, &records).await?;
-    resolve_from_inventory(&records, &numbers, input, false)
+    let ids = worktree_ids(ctx).await?;
+    resolve_from_inventory(&records, &ids, input, false)
 }
 
 /// Resolve an explicit slug or branch for a destructive command. A prefix
 /// is never enough: `eng-19` must not select `eng-1953-...`. A worktree
-/// number is: it is exact, and a removed worktree's number is held for a
-/// month before it names another one.
+/// ID is: it is exact, and a removed worktree's ID is held for a month
+/// before it names another one.
 pub async fn resolve_exact_worktree(ctx: &AppContext, input: &str) -> Result<WorktreeRecord> {
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = worktree_ids(ctx, &records).await?;
-    resolve_exact_from_inventory(&records, &numbers, input)
+    let ids = worktree_ids(ctx).await?;
+    resolve_exact_from_inventory(&records, &ids, input)
 }
 
-/// The numbers of the local worktrees in `records`, a listing that
-/// succeeded. Numbers missing from the store are issued (and numbers of
-/// worktrees no longer listed retired) here, in one write, so the first
-/// command of a build with numbers numbers the existing fleet.
-pub async fn worktree_ids(ctx: &AppContext, records: &[WorktreeRecord]) -> Result<WorktreeIds> {
+/// The IDs the live worktrees hold, as stored. Commands only read them: a
+/// worktree is given its ID by its creation, or by the backfill the engine
+/// runs when it starts ([`backfill_worktree_ids`]), and shows none until
+/// then.
+pub async fn worktree_ids(ctx: &AppContext) -> Result<WorktreeIds> {
+    ctx.database
+        .read(|store| Ok(wt_store::stored_worktree_ids(&store.read_wt_state()?)))
+        .await
+}
+
+/// Give an ID to each local worktree in `records` (a listing that
+/// succeeded) that has none, oldest creation first, in one write: an
+/// existing fleet on the first run of a build with IDs, or a worktree made
+/// outside wt. Only the engine runs this, as it starts.
+pub async fn backfill_worktree_ids(
+    ctx: &AppContext,
+    records: &[WorktreeRecord],
+) -> Result<WorktreeIds> {
     let live = records
         .iter()
         .filter(|record| {
@@ -142,7 +155,7 @@ pub async fn worktree_ids(ctx: &AppContext, records: &[WorktreeRecord]) -> Resul
         .collect::<BTreeSet<_>>();
     let now = crate::host_facts::now_ms();
     ctx.database
-        .call(move |store| Ok(store.worktree_ids(&live, now)?))
+        .call(move |store| Ok(store.backfill_worktree_ids(&live, now)?))
         .await
 }
 
@@ -175,13 +188,10 @@ async fn stored_worktree_id(ctx: &AppContext, slug: &str) -> Option<WorktreeId> 
         .flatten()
 }
 
-/// The IDs the live worktrees hold, as stored; nothing is issued, and a
-/// state that cannot be read gives none.
+/// [`worktree_ids`], or none when the state cannot be read, for a line
+/// that names worktrees and is still worth printing without their IDs.
 pub async fn stored_worktree_ids(ctx: &AppContext) -> WorktreeIds {
-    ctx.database
-        .call(|store| Ok(wt_store::stored_worktree_ids(&store.read_wt_state()?)))
-        .await
-        .unwrap_or_default()
+    worktree_ids(ctx).await.unwrap_or_default()
 }
 
 /// [`worktree_label`] of a worktree that may have been removed: a removed
@@ -205,13 +215,13 @@ pub async fn last_worktree_id(ctx: &AppContext, slug: &str) -> Option<WorktreeId
 /// ID `input` names (`b4`, `B4`), for a command that also reads what a
 /// removed worktree left behind. `None` when `input` is no ID or none
 /// holds it.
-pub async fn slug_of_last_number(ctx: &AppContext, input: &str) -> Option<String> {
-    let number = wt_core::parse_worktree_id(input)?;
+pub async fn slug_of_last_id(ctx: &AppContext, input: &str) -> Option<String> {
+    let id = wt_core::parse_worktree_id(input)?;
     ctx.database
         .call(move |store| {
             Ok(wt_store::last_worktree_ids(&store.read_wt_state()?)
                 .into_iter()
-                .find_map(|(slug, held)| (held == number).then_some(slug)))
+                .find_map(|(slug, held)| (held == id).then_some(slug)))
         })
         .await
         .ok()
@@ -225,7 +235,7 @@ pub fn id_label(id: Option<WorktreeId>, slug: &str) -> String {
 
 pub fn resolve_exact_from_inventory(
     records: &[WorktreeRecord],
-    numbers: &WorktreeIds,
+    ids: &WorktreeIds,
     input: &str,
 ) -> Result<WorktreeRecord> {
     let exact = records
@@ -233,8 +243,8 @@ pub fn resolve_exact_from_inventory(
         .filter(|record| matches_exact(&record.target, input))
         .collect::<Vec<_>>();
     if exact.is_empty() {
-        if let Some(numbered) = by_number(records, numbers, input) {
-            let record = numbered?;
+        if let Some(by_id) = by_id(records, ids, input) {
+            let record = by_id?;
             ensure_local(&record.target)?;
             return Ok(record.clone());
         }
@@ -246,22 +256,22 @@ pub fn resolve_exact_from_inventory(
             [] => unknown(input),
             [_] => anyhow!(
                 "no worktree named {input}; did you mean {}?",
-                labels(numbers, &near)
+                labels(ids, &near)
             ),
             many => anyhow!(
                 "no worktree named {input}; did you mean one of {}?",
-                labels(numbers, many)
+                labels(ids, many)
             ),
         });
     }
-    let record = choose(numbers, input, exact)?;
+    let record = choose(ids, input, exact)?;
     ensure_local(&record.target)?;
     Ok(record.clone())
 }
 
 pub fn resolve_from_inventory(
     records: &[WorktreeRecord],
-    numbers: &WorktreeIds,
+    ids: &WorktreeIds,
     input: &str,
     exclude_main: bool,
 ) -> Result<WorktreeRecord> {
@@ -270,9 +280,9 @@ pub fn resolve_from_inventory(
         .filter(|record| (!exclude_main || !record.is_main) && matches_exact(&record.target, input))
         .collect::<Vec<_>>();
     if exact.is_empty()
-        && let Some(numbered) = by_number(records, numbers, input)
+        && let Some(by_id) = by_id(records, ids, input)
     {
-        let record = numbered?;
+        let record = by_id?;
         ensure_local(&record.target)?;
         return Ok(record.clone());
     }
@@ -286,7 +296,7 @@ pub fn resolve_from_inventory(
     } else {
         exact
     };
-    let record = choose(numbers, input, matches)?;
+    let record = choose(ids, input, matches)?;
     ensure_local(&record.target)?;
     Ok(record.clone())
 }
@@ -294,19 +304,19 @@ pub fn resolve_from_inventory(
 /// The worktree `input` names when it is written as an ID. An ID that no
 /// live worktree holds is refused and never falls back to a slug prefix:
 /// `ab` must not select `ab-billing`.
-fn by_number<'a>(
+fn by_id<'a>(
     records: &'a [WorktreeRecord],
-    numbers: &WorktreeIds,
+    ids: &WorktreeIds,
     input: &str,
 ) -> Option<Result<&'a WorktreeRecord>> {
-    let number = wt_core::parse_worktree_id(input)?;
+    let id = wt_core::parse_worktree_id(input)?;
     Some(
         records
             .iter()
             .find(|record| {
                 !record.is_main
                     && matches!(record.target.location(), WorktreeLocation::Local)
-                    && numbers.get(record.target.slug()) == Some(&number)
+                    && ids.get(record.target.slug()) == Some(&id)
             })
             .ok_or_else(|| {
                 // `st` reads as an ID even with `st-*` slugs about, which
@@ -316,12 +326,12 @@ fn by_number<'a>(
                     .filter(|record| !record.is_main && record.target.slug().starts_with(input))
                     .collect::<Vec<_>>();
                 if prefixed.is_empty() {
-                    anyhow!("no live worktree is {number}; `wt ls` lists the IDs")
+                    anyhow!("no live worktree is {id}; `wt ls` lists the IDs")
                 } else {
                     anyhow!(
-                        "no live worktree is {number}, and two characters are read as an ID; \
+                        "no live worktree is {id}, and two characters are read as an ID; \
                          to name a slug, type more of it: {}",
-                        labels(numbers, &prefixed)
+                        labels(ids, &prefixed)
                     )
                 }
             }),
@@ -333,7 +343,7 @@ fn matches_exact(target: &WorktreeTarget, input: &str) -> bool {
 }
 
 fn choose<'a>(
-    numbers: &WorktreeIds,
+    ids: &WorktreeIds,
     input: &str,
     matches: Vec<&'a WorktreeRecord>,
 ) -> Result<&'a WorktreeRecord> {
@@ -342,7 +352,7 @@ fn choose<'a>(
         [record] => Ok(record),
         many => Err(anyhow!(
             "ambiguous worktree `{input}`: {}; type more of the slug, or its ID",
-            labels(numbers, many)
+            labels(ids, many)
         )),
     }
 }
@@ -352,12 +362,12 @@ fn unknown(input: &str) -> anyhow::Error {
 }
 
 /// The worktrees as a person reads them: `B4 <slug>`, comma-separated.
-fn labels(numbers: &WorktreeIds, records: &[&WorktreeRecord]) -> String {
+fn labels(ids: &WorktreeIds, records: &[&WorktreeRecord]) -> String {
     records
         .iter()
         .map(|record| {
             let slug = record.target.slug();
-            id_label(numbers.get(slug).copied(), slug)
+            id_label(ids.get(slug).copied(), slug)
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -433,6 +443,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_command_only_reads_ids_and_the_engine_backfill_issues_them() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        // Made outside wt, so it holds no ID.
+        let three = ctx.config.paths.worktree_root.join("three");
+        let added = std::process::Command::new("git")
+            .current_dir(&ctx.config.paths.main_clone)
+            .args(["worktree", "add", "-b", "feature/three"])
+            .arg(&three)
+            .arg("main")
+            .output()
+            .unwrap();
+        assert!(added.status.success(), "{added:?}");
+        let state = || ctx.database.call(|store| Ok(store.read_wt_state()?));
+        let before = state().await.unwrap();
+        let inventory = Inventory::read(ctx).await.unwrap();
+        assert!(inventory.id("one").is_some());
+        assert_eq!(inventory.id("three"), None);
+        assert_eq!(inventory.label("three"), "three");
+        assert_eq!(
+            inventory.resolve(Some("three")).unwrap().target.slug(),
+            "three"
+        );
+        assert_eq!(state().await.unwrap(), before, "a read writes nothing");
+        let records = ctx.repository.inventory(&ctx.cancellation).await.unwrap();
+        let issued = backfill_worktree_ids(ctx, &records).await.unwrap()["three"];
+        assert_eq!(
+            Inventory::read(ctx).await.unwrap().id("three"),
+            Some(issued)
+        );
+        fixture.close().await.unwrap();
+    }
+
     #[test]
     fn destructive_resolution_never_accepts_a_slug_prefix() {
         let records = [
@@ -487,7 +533,7 @@ mod tests {
             record("search", "michael/search"),
             record("204-old", "michael/204-old"),
         ];
-        let numbers: WorktreeIds = [
+        let ids: WorktreeIds = [
             ("eng-1953-billing", id("H7")),
             ("b4-launch", id("NC")),
             ("search", id("B4")),
@@ -497,7 +543,7 @@ mod tests {
         .collect();
         for input in ["b4", "B4"] {
             assert_eq!(
-                resolve_from_inventory(&records, &numbers, input, true)
+                resolve_from_inventory(&records, &ids, input, true)
                     .unwrap()
                     .target
                     .slug(),
@@ -506,7 +552,7 @@ mod tests {
             );
             // Exact, so a destructive command takes it too.
             assert_eq!(
-                resolve_exact_from_inventory(&records, &numbers, input)
+                resolve_exact_from_inventory(&records, &ids, input)
                     .unwrap()
                     .target
                     .slug(),
@@ -519,13 +565,13 @@ mod tests {
         for input in ["b5", "B5"] {
             let refused = "no live worktree is B5; `wt ls` lists the IDs";
             assert_eq!(
-                resolve_from_inventory(&records, &numbers, input, true)
+                resolve_from_inventory(&records, &ids, input, true)
                     .unwrap_err()
                     .to_string(),
                 refused
             );
             assert_eq!(
-                resolve_exact_from_inventory(&records, &numbers, input)
+                resolve_exact_from_inventory(&records, &ids, input)
                     .unwrap_err()
                     .to_string(),
                 refused
@@ -534,13 +580,13 @@ mod tests {
         // The old prefixed form is no ID: refused like any unknown name.
         for input in ["wt-b4", "WT-B4"] {
             assert_eq!(
-                resolve_from_inventory(&records, &numbers, input, true)
+                resolve_from_inventory(&records, &ids, input, true)
                     .unwrap_err()
                     .to_string(),
                 format!("no such worktree: {input}; `wt ls` lists them")
             );
             assert_eq!(
-                resolve_exact_from_inventory(&records, &numbers, input)
+                resolve_exact_from_inventory(&records, &ids, input)
                     .unwrap_err()
                     .to_string(),
                 format!("no such worktree: {input}; `wt ls` lists them")
@@ -549,7 +595,7 @@ mod tests {
         // A slug or branch spelled exactly still names its own worktree.
         for slug in ["b4-launch", "204-old"] {
             assert_eq!(
-                resolve_exact_from_inventory(&records, &numbers, slug)
+                resolve_exact_from_inventory(&records, &ids, slug)
                     .unwrap()
                     .target
                     .slug(),
@@ -557,7 +603,7 @@ mod tests {
             );
         }
         // Destructive commands still refuse a slug prefix.
-        assert!(resolve_exact_from_inventory(&records, &numbers, "b4-").is_err());
+        assert!(resolve_exact_from_inventory(&records, &ids, "b4-").is_err());
     }
 
     /// A refusal names the worktrees it could have meant as `B4 <slug>`
@@ -569,25 +615,25 @@ mod tests {
             record("st-review", "michael/st-review"),
             record("st-todo", "michael/st-todo"),
         ];
-        let numbers: WorktreeIds = [("st-review", id("9S")), ("st-todo", id("JB"))]
+        let ids: WorktreeIds = [("st-review", id("9S")), ("st-todo", id("JB"))]
             .into_iter()
             .map(|(slug, id)| (slug.to_owned(), id))
             .collect();
         assert_eq!(
-            resolve_from_inventory(&records, &numbers, "st-", true)
+            resolve_from_inventory(&records, &ids, "st-", true)
                 .unwrap_err()
                 .to_string(),
             "ambiguous worktree `st-`: 9S st-review, JB st-todo; type more of the slug, or its ID"
         );
         assert_eq!(
-            resolve_from_inventory(&records, &numbers, "st", true)
+            resolve_from_inventory(&records, &ids, "st", true)
                 .unwrap_err()
                 .to_string(),
             "no live worktree is ST, and two characters are read as an ID; \
              to name a slug, type more of it: 9S st-review, JB st-todo"
         );
         assert_eq!(
-            resolve_exact_from_inventory(&records, &numbers, "st-t")
+            resolve_exact_from_inventory(&records, &ids, "st-t")
                 .unwrap_err()
                 .to_string(),
             "no worktree named st-t; did you mean JB st-todo?"

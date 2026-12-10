@@ -71,7 +71,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         return Ok(2);
     }
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
+    let numbers = wt_ops::commands::resolve::worktree_ids(ctx).await?;
     let selected = select_rows(records, &numbers, args, &ctx.cwd)?;
     let branches = selected
         .iter()

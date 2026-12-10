@@ -55,9 +55,6 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             )
         })
         .unzip();
-    // Numbers missing from the store are issued before the state is read,
-    // so the rows below carry them.
-    wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
     let now = now_ms();
     // The PR column is the only network read of the table. It and the Git
     // statuses are the slow reads, and neither needs the other: they run

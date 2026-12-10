@@ -889,7 +889,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                         && matches!(work_state, WorkState::Verified | WorkState::Dropped)
                     {
                         // A removed row is named by its slug or its last number.
-                        let slug = wt_ops::commands::resolve::slug_of_last_number(ctx, slug)
+                        let slug = wt_ops::commands::resolve::slug_of_last_id(ctx, slug)
                             .await
                             .unwrap_or_else(|| slug.to_owned());
                         return settle_removed(ctx, &slug, work_state, note, e).await;
@@ -2792,7 +2792,7 @@ mod tests {
         let numbers = [("one".to_owned(), id("B4")), ("lead".to_owned(), id("H7"))]
             .into_iter()
             .collect();
-        let inventory = Inventory::of(Vec::new(), std::path::Path::new("/")).numbered(numbers);
+        let inventory = Inventory::of(Vec::new(), std::path::Path::new("/")).with_ids(numbers);
         let mut record = WorkStatusRecord::new(WorkState::Ready, "2026-10-09T00:00:00Z");
         record.by = Some("two".into());
         assert!(describe(&inventory, "one", Some(&record), None, 0).starts_with("B4 one  ready"));

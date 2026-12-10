@@ -58,9 +58,7 @@ async fn select_rows(
             .collect::<Heads>()
     };
     let mut records = ctx.repository.inventory(&ctx.cancellation).await?;
-    // Issued from the whole listing, before the state is read, so every
-    // row carries its number.
-    let numbers = wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
+    let numbers = wt_ops::commands::resolve::worktree_ids(ctx).await?;
     records.retain(|record| !record.is_main);
     let heads = heads(&mut records.iter());
     if wanted.is_empty() {
@@ -1244,7 +1242,7 @@ mod tests {
         let number = wt_ops::commands::resolve::Inventory::read(&fixture.ctx)
             .await
             .unwrap()
-            .number("one")
+            .id("one")
             .unwrap();
         let (by_number, _) = select_rows(&fixture.ctx, &[number.to_string()])
             .await

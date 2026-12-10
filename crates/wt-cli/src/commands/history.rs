@@ -65,7 +65,7 @@ async fn target(ctx: &AppContext, requested: Option<&str>) -> Result<String> {
     if let Some(requested) = requested {
         return Ok(match resolve_worktree(ctx, Some(requested)).await {
             Ok(record) => record.target.slug().to_owned(),
-            Err(_) => wt_ops::commands::resolve::slug_of_last_number(ctx, requested)
+            Err(_) => wt_ops::commands::resolve::slug_of_last_id(ctx, requested)
                 .await
                 .unwrap_or_else(|| requested.to_owned()),
         });

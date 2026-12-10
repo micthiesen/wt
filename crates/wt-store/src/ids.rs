@@ -1,7 +1,8 @@
 //! Worktree IDs: the two-character alias (`B4`) each
 //! live worktree carries beside its slug. Durable state, not a cache: an ID
-//! is issued once at creation (or by the first backfill that finds a
-//! worktree without one), kept for the worktree's life, and held for
+//! is issued once at creation (or by the backfill the engine runs when it
+//! starts, for a worktree without one), kept for the worktree's life, and
+//! held for
 //! [`WORKTREE_ID_HOLD_MS`] after the worktree goes so that an ID someone
 //! wrote down never names a different worktree soon after.
 //!
@@ -279,21 +280,20 @@ fn backfill(state: &mut WtState, listed: &BTreeSet<String>, now_ms: i64) -> bool
 }
 
 impl Store {
-    /// The stored IDs, after a [`backfill`] for the worktrees in
-    /// `listed` (local worktrees from an inventory read that succeeded, the
-    /// main clone excluded) when it would change anything. That is how an
-    /// existing fleet is given IDs on the first run of a build that has
-    /// IDs. The listing may be older than the write: the backfill
-    /// decides from the durable record inside it. A read-only store only
-    /// reads.
-    pub fn worktree_ids(
+    /// Run a [`backfill`] for the worktrees in `listed` (local worktrees
+    /// from an inventory read that succeeded, the main clone excluded) and
+    /// return the stored IDs after it. That is how an existing fleet, or a
+    /// worktree made outside wt, is given an ID. The listing may be older
+    /// than the write: the backfill decides from the durable record inside
+    /// it, and writes only when it would change something.
+    pub fn backfill_worktree_ids(
         &mut self,
         listed: &BTreeSet<String>,
         now_ms: i64,
     ) -> Result<BTreeMap<String, WorktreeId>, StoreError> {
         let state = self.read_wt_state()?;
         let (stale, missing) = backfill_plan(&state, listed);
-        if self.is_read_only() || (stale.is_empty() && missing.is_empty()) {
+        if stale.is_empty() && missing.is_empty() {
             return Ok(stored_worktree_ids(&state));
         }
         self.mutate_wt_state(|state| {
@@ -482,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_sync_numbers_a_fleet_by_creation_and_is_stable() {
+    fn the_first_backfill_gives_a_fleet_ids_by_creation_and_is_stable() {
         let fleet = || {
             let mut state = empty_state();
             state["slugs"] = json!({
@@ -507,8 +507,8 @@ mod tests {
         .map(|(slug, k)| (slug.to_owned(), nth(k)))
         .collect();
         assert_eq!(stored_worktree_ids(&state), expected);
-        // Idempotent: a second sync changes nothing, and a fresh run over
-        // the same fleet gives the same numbers.
+        // Idempotent: a second backfill changes nothing, and a fresh run over
+        // the same fleet gives the same IDs.
         let before = state.clone();
         assert!(!backfill(&mut state, &slugs, NOW + DAY));
         assert_eq!(state, before);
@@ -523,7 +523,7 @@ mod tests {
         backfill(&mut state, &live(&["a", "b"]), NOW);
         assert!(!backfill(&mut state, &live(&[]), NOW));
         assert!(backfill(&mut state, &live(&["a", "c"]), NOW));
-        // Only removal gives a number back; a listing that misses `b` is
+        // Only removal gives an ID back; a listing that misses `b` is
         // not evidence that it is gone.
         assert_eq!(stored_worktree_id(&state, "b"), Some(nth(2)));
         assert_eq!(stored_worktree_id(&state, "c"), Some(nth(3)));
@@ -561,32 +561,32 @@ mod tests {
     const DAY_AFTER_ISO: &str = "2027-01-16T08:00:00Z";
 
     #[test]
-    fn a_listing_read_before_a_removal_does_not_number_the_removed_worktree() {
+    fn a_listing_read_before_a_removal_gives_the_removed_worktree_no_id() {
         let (_temp, mut store) = store_with(json!({
             "x": {"createdAt": "2027-01-01T00:00:00Z"},
             "y": {"createdAt": "2027-01-02T00:00:00Z"},
         }));
         let listing = live(&["x", "y"]);
-        assert_eq!(store.worktree_ids(&listing, NOW).unwrap().len(), 2);
+        assert_eq!(store.backfill_worktree_ids(&listing, NOW).unwrap().len(), 2);
         // Another command listed x, then x was removed before its write.
         store
             .record_removed_worktrees(&[removal("x", NOW_ISO)], NOW)
             .unwrap();
         store.retire_worktree_id("x", NOW).unwrap();
-        let numbers = store.worktree_ids(&listing, NOW + 1).unwrap();
-        assert_eq!(numbers.get("x"), None, "no phantom live number");
+        let ids = store.backfill_worktree_ids(&listing, NOW + 1).unwrap();
+        assert_eq!(ids.get("x"), None, "no phantom live ID");
         let state = store.read_wt_state().unwrap();
         assert_eq!(last_worktree_id(&state, "x"), Some(nth(1)));
         assert_eq!(state["removed"][0]["id"], json!(nth(1)));
     }
 
     #[test]
-    fn a_listing_read_before_a_creation_does_not_take_the_new_worktrees_number() {
+    fn a_listing_read_before_a_creation_does_not_take_the_new_worktrees_id() {
         let (_temp, mut store) = store_with(json!({"x": {"createdAt": "2027-01-01T00:00:00Z"}}));
         let listing = live(&["x"]);
-        store.worktree_ids(&listing, NOW).unwrap();
+        store.backfill_worktree_ids(&listing, NOW).unwrap();
         // y is created after the listing was read: its slug is reset, its
-        // creation recorded, and it is numbered.
+        // creation recorded, and it is given an ID.
         store.retire_worktree_id("y", NOW).unwrap();
         store
             .mutate_wt_state(|state| {
@@ -598,15 +598,15 @@ mod tests {
             store.ensure_worktree_id("y", NOW + 1).unwrap(),
             Some(nth(2))
         );
-        let numbers = store.worktree_ids(&listing, NOW + 2).unwrap();
+        let ids = store.backfill_worktree_ids(&listing, NOW + 2).unwrap();
         assert_eq!(
-            numbers.get("y"),
+            ids.get("y"),
             Some(&nth(2)),
             "WT_ID stays what creation issued"
         );
         assert_eq!(
             store
-                .worktree_ids(&live(&["x", "y"]), NOW + 3)
+                .backfill_worktree_ids(&live(&["x", "y"]), NOW + 3)
                 .unwrap()
                 .get("y"),
             Some(&nth(2))
@@ -614,10 +614,10 @@ mod tests {
     }
 
     #[test]
-    fn a_number_backfilled_during_creation_is_kept_by_it() {
+    fn an_id_backfilled_during_creation_is_kept_by_it() {
         let (_temp, mut store) = store_with(json!({}));
-        // A backfill numbers a new checkout before its creation is recorded.
-        store.worktree_ids(&live(&["y"]), NOW).unwrap();
+        // A backfill gives a new checkout an ID before its creation is recorded.
+        store.backfill_worktree_ids(&live(&["y"]), NOW).unwrap();
         store
             .mutate_wt_state(|state| {
                 state["slugs"]["y"] = json!({"createdAt": DAY_AFTER_ISO});
@@ -630,20 +630,20 @@ mod tests {
         );
         assert_eq!(
             store
-                .worktree_ids(&live(&["y"]), NOW + 2 * DAY)
+                .backfill_worktree_ids(&live(&["y"]), NOW + 2 * DAY)
                 .unwrap()
                 .get("y"),
             Some(&nth(1))
         );
     }
 
-    /// The shape of a fleet upgraded from a build without numbers: slug
+    /// The shape of a fleet upgraded from a build without IDs: slug
     /// records outlive their worktrees, and the worktrees that build removed
-    /// left removal records with no number. Removed history shows those
+    /// left removal records with no ID. Removed history shows those
     /// rows beside the live ones, but only the listed live worktrees are
-    /// numbered, once.
+    /// given IDs, once.
     #[test]
-    fn an_upgraded_fleet_numbers_its_live_worktrees_and_not_its_history() {
+    fn an_upgraded_fleet_gives_ids_to_its_live_worktrees_and_not_its_history() {
         let (_temp, mut store) = store_with(json!({
             "live-a": {"createdAt": "2027-01-01T00:00:00Z"},
             "live-b": {"createdAt": "2027-01-02T00:00:00Z"},
@@ -653,19 +653,19 @@ mod tests {
             .record_removed_worktrees(&[removal("gone", NOW_ISO)], NOW)
             .unwrap();
         // A listing read just before `gone` was removed still names it.
-        let numbers = store
-            .worktree_ids(&live(&["live-a", "live-b", "gone"]), NOW + 1)
+        let ids = store
+            .backfill_worktree_ids(&live(&["live-a", "live-b", "gone"]), NOW + 1)
             .unwrap();
         let expected: BTreeMap<String, WorktreeId> =
             [("live-a".to_owned(), nth(1)), ("live-b".to_owned(), nth(2))]
                 .into_iter()
                 .collect();
-        assert_eq!(numbers, expected);
+        assert_eq!(ids, expected);
         let state = store.read_wt_state().unwrap();
         assert_eq!(last_worktree_id(&state, "gone"), None);
         assert_eq!(
             store
-                .worktree_ids(&live(&["live-a", "live-b"]), NOW + 2)
+                .backfill_worktree_ids(&live(&["live-a", "live-b"]), NOW + 2)
                 .unwrap(),
             expected
         );
@@ -677,14 +677,16 @@ mod tests {
     }
 
     #[test]
-    fn a_slug_reused_or_removed_by_an_older_build_gives_its_number_back() {
+    fn a_slug_reused_or_removed_by_an_older_build_gives_its_id_back() {
         let (_temp, mut store) = store_with(json!({
             "x": {"createdAt": "2027-01-01T00:00:00Z"},
             "z": {"createdAt": "2027-01-01T00:00:00Z"},
         }));
-        store.worktree_ids(&live(&["x", "z"]), NOW).unwrap();
+        store
+            .backfill_worktree_ids(&live(&["x", "z"]), NOW)
+            .unwrap();
         // An older build removes x and makes a new worktree with its slug,
-        // and removes z; neither retires a number.
+        // and removes z; neither retires an ID.
         store
             .mutate_wt_state(|state| {
                 state["slugs"]["x"]["createdAt"] = json!(DAY_AFTER_ISO);
@@ -694,25 +696,29 @@ mod tests {
         store
             .record_removed_worktrees(&[removal("z", DAY_AFTER_ISO)], NOW + DAY)
             .unwrap();
-        let numbers = store.worktree_ids(&live(&["x"]), NOW + 2 * DAY).unwrap();
+        let ids = store
+            .backfill_worktree_ids(&live(&["x"]), NOW + 2 * DAY)
+            .unwrap();
         assert_eq!(
-            numbers.get("x"),
+            ids.get("x"),
             Some(&nth(3)),
             "the new x does not keep the old ID"
         );
-        assert_eq!(numbers.get("z"), None);
+        assert_eq!(ids.get("z"), None);
         let state = store.read_wt_state().unwrap();
         assert_eq!(last_worktree_id(&state, "z"), Some(nth(2)));
     }
 
     #[test]
-    fn store_numbers_survive_reopen_and_a_reused_slug_gets_a_fresh_number() {
+    fn store_ids_survive_reopen_and_a_reused_slug_gets_a_fresh_id() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("wt.sqlite");
         let identity = || crate::RepositoryIdentity::new("repo", "/repo");
         let mut store = Store::open(&path, identity()).unwrap();
-        let numbers = store.worktree_ids(&live(&["a", "b"]), NOW).unwrap();
-        assert_eq!(numbers.get("a"), Some(&nth(1)));
+        let ids = store
+            .backfill_worktree_ids(&live(&["a", "b"]), NOW)
+            .unwrap();
+        assert_eq!(ids.get("a"), Some(&nth(1)));
         drop(store);
         let mut store = Store::open(&path, identity()).unwrap();
         assert_eq!(store.ensure_worktree_id("a", NOW).unwrap(), Some(nth(1)));
@@ -720,19 +726,20 @@ mod tests {
         assert_eq!(store.retire_worktree_id("a", NOW).unwrap(), Some(nth(1)));
         assert_eq!(store.ensure_worktree_id("a", NOW).unwrap(), Some(nth(4)));
         let mut read_only = Store::open_read_only(&path, identity()).unwrap();
-        // A read-only store reports what is stored and writes nothing.
-        let numbers = read_only.worktree_ids(&live(&["a", "z"]), NOW).unwrap();
-        assert_eq!(numbers.get("z"), None);
-        assert_eq!(numbers.get("b"), Some(&nth(2)));
+        let ids = stored_worktree_ids(&read_only.read_wt_state().unwrap());
+        assert_eq!(ids.get("a"), Some(&nth(4)));
+        assert_eq!(ids.get("b"), Some(&nth(2)));
     }
 
     #[test]
-    fn a_removed_worktree_is_still_named_by_the_number_it_held_last() {
+    fn a_removed_worktree_is_still_named_by_the_id_it_held_last() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("wt.sqlite");
         let mut store =
             Store::open(&path, crate::RepositoryIdentity::new("repo", "/repo")).unwrap();
-        store.worktree_ids(&live(&["a", "b"]), NOW).unwrap();
+        store
+            .backfill_worktree_ids(&live(&["a", "b"]), NOW)
+            .unwrap();
         store
             .record_removed_worktrees(
                 &[crate::RemovedWorktree {

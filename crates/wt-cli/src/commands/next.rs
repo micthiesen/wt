@@ -1152,15 +1152,15 @@ mod tests {
             .unwrap();
         let ctx = &fixture.ctx;
         let Merged { trunk, after, .. } = merged_then_committed(&fixture, false, true).await;
-        let number = Inventory::read(ctx).await.unwrap().number("one").unwrap();
+        let number = Inventory::read(ctx).await.unwrap().id("one").unwrap();
         assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 0);
         assert_eq!(
             out(ctx, &["symbolic-ref", "--short", "HEAD"]).await,
             "feature/one-2"
         );
-        // The worktree keeps its number on its next branch.
+        // The worktree keeps its ID on its next branch.
         let inventory = Inventory::read(ctx).await.unwrap();
-        assert_eq!(inventory.number("one"), Some(number));
+        assert_eq!(inventory.id("one"), Some(number));
         let label = number.to_string();
         assert_eq!(
             inventory.resolve(Some(&label)).unwrap().target.branch,

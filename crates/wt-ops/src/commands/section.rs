@@ -184,7 +184,7 @@ async fn move_members(
         Some(resolve_section(state, section_arg).unwrap_or_else(|| section_arg.trim().to_owned()))
     };
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = crate::commands::resolve::worktree_ids(ctx, &records).await?;
+    let numbers = crate::commands::resolve::worktree_ids(ctx).await?;
     let worktrees = records.iter().filter(|w| !w.is_main).collect::<Vec<_>>();
     // The stacks as the board draws them, so a move here and one in the TUI
     // take the same rows along: a row being removed is in no stack, and a

@@ -84,6 +84,20 @@ impl CommandFixture {
             ProcessRunner::default(),
         ));
         let database = Database::open(&config).await?;
+        // Its worktrees stand for ones wt created, which hold IDs.
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis(),
+        )?;
+        database
+            .call(move |store| {
+                for slug in ["one", "two"] {
+                    store.ensure_worktree_id(slug, now)?;
+                }
+                Ok(())
+            })
+            .await?;
         let caches = crate::query_cache::store(&config);
         let processes = ProcessRunner::default();
         let ctx = AppContext {

@@ -267,15 +267,6 @@ mod tests {
         assert_eq!(stored(&fixture).await, None);
         // The worktree's own session records it and names the row it marked,
         // which is how the skill's agent learns its slug.
-        let records = fixture
-            .ctx
-            .repository
-            .inventory(&fixture.ctx.cancellation)
-            .await
-            .unwrap();
-        wt_ops::commands::resolve::worktree_ids(&fixture.ctx, &records)
-            .await
-            .unwrap();
         let label = worktree_label(&fixture.ctx, "one").await;
         assert_ne!(label, "one", "the fixture's worktree has an ID");
         assert_eq!(

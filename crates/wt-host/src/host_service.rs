@@ -102,25 +102,27 @@ impl HostService {
                 Err(error) => tracing::warn!(%error, "could not adopt explicit sections"),
             }
         });
-        // Number the worktrees that have none (an existing fleet on the
-        // first run of a build with numbers, or one made outside wt) and
-        // retire the numbers of those gone, then redraw with them.
-        let numbering = context.clone();
+        // Give an ID to each worktree that has none (an existing fleet on
+        // the first run of a build with IDs, or one made outside wt), then
+        // redraw with them. Commands only read IDs, so this is the backfill.
+        let backfilling = context.clone();
         let metadata = sources.metadata.clone();
         scope.spawn(async move {
-            let numbered = match numbering
+            let backfilled = match backfilling
                 .repository
-                .inventory(&numbering.cancellation)
+                .inventory(&backfilling.cancellation)
                 .await
             {
-                Ok(records) => wt_ops::commands::resolve::worktree_ids(&numbering, &records).await,
+                Ok(records) => {
+                    wt_ops::commands::resolve::backfill_worktree_ids(&backfilling, &records).await
+                }
                 Err(error) => Err(error.into()),
             };
-            match numbered {
+            match backfilled {
                 Ok(_) => {
                     metadata.refresh();
                 }
-                Err(error) => tracing::warn!(%error, "could not number the worktrees"),
+                Err(error) => tracing::warn!(%error, "could not give the worktrees IDs"),
             }
         });
         // wt no longer generates titles or summaries; drop their cache.

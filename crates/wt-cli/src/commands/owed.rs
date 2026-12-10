@@ -388,7 +388,7 @@ async fn removed_entries(ctx: &AppContext, live: BTreeSet<String>) -> Result<Vec
 /// The slug a removed worktree's `--slug` names: its slug, or the number
 /// it held last.
 async fn removed_slug(ctx: &AppContext, input: &str) -> String {
-    wt_ops::commands::resolve::slug_of_last_number(ctx, input)
+    wt_ops::commands::resolve::slug_of_last_id(ctx, input)
         .await
         .unwrap_or_else(|| input.to_owned())
 }
@@ -457,7 +457,7 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
             let number = inventory
                 .as_ref()
                 .ok()
-                .and_then(|inventory| inventory.number(slug));
+                .and_then(|inventory| inventory.id(slug));
             println!(
                 "{}",
                 serde_json::to_string_pretty(&row_json(slug, number, "live", &owed, clock))?
