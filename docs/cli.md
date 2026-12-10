@@ -779,6 +779,8 @@ Bare `wt issue <slug>` prints both, and marks the primary `(set)` or `(from slug
 
 Rebase the stack containing `<branch>` (default: the current worktree's branch) onto its updated parents — see [stacked-prs.md](stacked-prs.md). Fetches, reconciles each member's fork-base record against landed PRs (a merged parent reparents its children, anchors preserved), then squash-safe-replays every member onto its parent, force-pushes (skipped for branches with no origin counterpart), and retargets PR bases. A standalone worktree is just a one-member chain: it rebases onto its recorded base, or plain trunk when there's no record — so this (and the TUI's `R`) works on every worktree, not only stacks. `--onto <ref>` overrides the trunk the roots land on.
 
+While another restack, create or removal holds a lock on one of the stack's worktrees it exits 1 having changed nothing, and says to wait (`wt wait 1m`) and run the same `wt restack` again.
+
 On a merge conflict it exits 3 and names the failing branch + backup branch — `wt` never auto-resolves conflicts; the `/restack` skill (or you) does. The one exception is a resolution Git itself recorded: with `rerere.enabled` set, a stop whose every conflicted path Git settled from a recording is continued ([stacked-prs.md](stacked-prs.md#restacking)).
 
 ### `wt restack prune-backups [--days <n>]`

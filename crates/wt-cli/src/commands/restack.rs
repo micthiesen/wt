@@ -3,7 +3,7 @@ use clap::Args;
 use wt_github::{GithubClient, GithubOptions};
 use wt_platform::process::CommandSpec;
 use wt_stack::{
-    RestackOptions, RestackOutcome, StackConfig, StackEvent, StackService, StateConfig,
+    RestackOptions, RestackOutcome, StackConfig, StackError, StackEvent, StackService, StateConfig,
 };
 use wt_store::RepositoryIdentity;
 
@@ -84,7 +84,7 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
         },
     };
     let mut event = |event| print_event(event);
-    let outcome = service
+    let outcome = match service
         .restack(
             &branch,
             RestackOptions {
@@ -94,7 +94,15 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
             &ctx.cancellation,
             &mut event,
         )
-        .await?;
+        .await
+    {
+        Err(StackError::Busy) => {
+            eprintln!("{}", StackError::Busy);
+            eprintln!("  {}", busy_advice(args));
+            return Ok(1);
+        }
+        outcome => outcome?,
+    };
     wt_ops::restack_action::record_outcome(ctx, &branch, args.onto.as_deref(), &outcome).await;
     match outcome {
         RestackOutcome::Complete { replayed, total } => {
@@ -117,6 +125,21 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
             Ok(1)
         }
     }
+}
+
+/// The lock is held for one restack, create or removal, so it frees within
+/// minutes; nothing was changed, so the same command is safe to run again.
+fn busy_advice(args: &RestackArgs) -> String {
+    let mut again = String::from("wt restack");
+    if let Some(branch) = &args.branch {
+        again.push(' ');
+        again.push_str(branch);
+    }
+    if let Some(onto) = &args.onto {
+        again.push_str(" --onto ");
+        again.push_str(onto);
+    }
+    format!("nothing was changed; wait for it (`wt wait 1m`), then run `{again}` again")
 }
 
 fn print_event(event: StackEvent) {
@@ -167,6 +190,17 @@ mod tests {
         let parsed = TestCli::try_parse_from(["wt", "prune-backups", "--days", "3"]).unwrap();
         assert_eq!(parsed.args.branch.as_deref(), Some("prune-backups"));
         assert_eq!(parsed.args.days, Some(3));
+    }
+
+    #[test]
+    fn busy_names_the_wait_and_the_same_restack() {
+        let parsed = TestCli::try_parse_from(["wt", "feature/a", "--onto", "origin/main"]).unwrap();
+        assert_eq!(
+            busy_advice(&parsed.args),
+            "nothing was changed; wait for it (`wt wait 1m`), then run `wt restack feature/a --onto origin/main` again"
+        );
+        let bare = TestCli::try_parse_from(["wt"]).unwrap();
+        assert!(busy_advice(&bare.args).ends_with("run `wt restack` again"));
     }
 
     #[test]
