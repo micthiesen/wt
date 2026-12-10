@@ -1760,7 +1760,8 @@ impl ClaudeSessionManager {
         command.push(format!("PATH={shim_path}"));
         command.push(format!("HOME={}", self.paths.home.to_string_lossy()));
         command.push(format!("WT_AGENT={}", target.slug));
-        if let Some(id) = self.ids.label(&target.slug) {
+        let worktree_id = self.ids.label(&target.slug);
+        if let Some(id) = &worktree_id {
             command.push(format!("WT_ID={id}"));
         }
         command.extend(
@@ -1803,6 +1804,21 @@ impl ClaudeSessionManager {
         }
         command.push(spawn.program.to_string_lossy().into_owned());
         command.extend(spawn.args);
+        // Only a worktree's session owns a status and a pull request, so only
+        // it gets the worker protocol. Claude Code records a conversation's
+        // prompt on its first request and keeps it through a resume until the
+        // conversation compacts, which rebuilds it from this flag.
+        if worktree_id.is_some() {
+            match crate::protocol::protocol_file(&self.paths.cache_dir) {
+                Ok(path) => command.extend([
+                    "--append-system-prompt-file".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ]),
+                Err(error) => {
+                    tracing::warn!(%error, "Claude session starts without wt's worker protocol")
+                }
+            }
+        }
         // `--plugin-dir` adds to the plugins the person loads through
         // `CLAUDE_CODE_PLUGIN_DIRS`; it does not replace them.
         if let Some(dir) = &mod_dir {
@@ -2606,6 +2622,59 @@ exec /bin/sleep 30
         assert!(!args(false).contains("bypassPermissions"));
     }
 
+    /// A worktree's `claude` gets the worker protocol on a new conversation
+    /// and a resumed one; a special slot, which has no worktree ID, does not.
+    #[test]
+    fn a_worktree_session_carries_the_worker_protocol_new_or_resumed() {
+        let tmp = tempdir().unwrap();
+        let cwd = tmp.path().join("one");
+        fs::create_dir_all(&cwd).unwrap();
+        let (manager, _tmux, paths) = fixture_manager(tmp.path());
+        let manager = manager.with_worktree_ids(crate::WorktreeIds::new(|slug| {
+            (slug == "one").then(|| "B4".to_owned())
+        }));
+        let target = |slug: &str| ClaudeSessionTarget {
+            slug: slug.into(),
+            cwd: cwd.clone(),
+            managed_name: None,
+            generation: 0,
+            full_permissions: false,
+        };
+        let launch = |slug| {
+            manager
+                .launch(&target(slug), slug, None, &[])
+                .unwrap()
+                .command
+        };
+        let protocol = |command: &[String]| {
+            command
+                .windows(2)
+                .find(|pair| pair[0] == "--append-system-prompt-file")
+                .map(|pair| fs::read_to_string(&pair[1]).unwrap())
+        };
+        let new = launch("one");
+        assert!(new.contains(&"--session-id".to_owned()), "{new:?}");
+        assert_eq!(
+            protocol(&new).as_deref(),
+            Some(crate::protocol::WORKER_PROTOCOL)
+        );
+        assert_eq!(protocol(&launch("manager")), None);
+        let cwd = canonical(&cwd);
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(&cwd))
+            .join(format!("{}.jsonl", target("one").conversation_id(&cwd)));
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        fs::write(&transcript, "{}\n").unwrap();
+        let resumed = launch("one");
+        assert!(resumed.contains(&"--resume".to_owned()), "{resumed:?}");
+        assert_eq!(
+            protocol(&resumed).as_deref(),
+            Some(crate::protocol::WORKER_PROTOCOL)
+        );
+    }
+
     /// Changing a live slot's mode ends the process the request saw and
     /// starts the committed target on the same conversation; a stale
     /// witness changes nothing; a slot that is not live is only recorded.
@@ -2634,7 +2703,10 @@ exec /bin/sleep 30
         let (manager, tmux, paths) = fixture_manager(tmp.path());
         let manager = manager
             .with_start_timeout(Duration::from_secs(3))
-            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()));
+            .with_spawn_path(format!("{}:/usr/bin:/bin", bin.display()))
+            .with_worktree_ids(crate::WorktreeIds::new(|slug| {
+                (slug == "repo-test").then(|| "B4".to_owned())
+            }));
         let cancel = CancellationToken::new();
         let normal = ClaudeSessionTarget {
             slug: "repo-test".into(),
@@ -2731,6 +2803,11 @@ exec /bin/sleep 30
             assert!(all[1].contains(&format!("--resume {id}")), "{all:?}");
             assert!(
                 all[1].ends_with(&FULL_PERMISSIONS_ARGS.join(" ")),
+                "{all:?}"
+            );
+            assert!(
+                all.iter()
+                    .all(|launch| launch.contains(" --append-system-prompt-file ")),
                 "{all:?}"
             );
 
@@ -3673,6 +3750,9 @@ done
         let tmp = tempdir().unwrap();
         let (manager, tmux, paths, _) =
             update_fixture(tmp.path(), &[("2.1.1", "2.1.1"), ("2.1.2", "2.1.2")]);
+        let manager = manager.with_worktree_ids(crate::WorktreeIds::new(|slug| {
+            (slug == "repo").then(|| "B4".to_owned())
+        }));
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
@@ -3728,6 +3808,13 @@ done
         );
         assert!(
             launched[1].ends_with(" --permission-mode plan --model fake-model"),
+            "{launched:?}"
+        );
+        // The restarted process is given the worker protocol again.
+        assert!(
+            launched
+                .iter()
+                .all(|launch| launch.contains(" --append-system-prompt-file ")),
             "{launched:?}"
         );
         assert_eq!(

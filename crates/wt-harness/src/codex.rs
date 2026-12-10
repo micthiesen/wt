@@ -237,6 +237,18 @@ impl CodexHarness {
         }
     }
 
+    /// The spawn command with, for a worktree's session, the worker protocol
+    /// as a root option, so a resumed thread compacts back onto it too.
+    fn launch_command(&self, request: &HarnessSpawnRequest, worktree: bool) -> SpawnCommand {
+        let mut command = self.build_spawn_command(request);
+        if worktree {
+            command
+                .args
+                .splice(0..0, crate::protocol::codex_config_override());
+        }
+        command
+    }
+
     /// Synchronous file discovery, intended to run on a dedicated blocking
     /// worker. Exact live ids get a full historical lookup because resumed
     /// Codex threads continue appending under their creation-day directory.
@@ -381,7 +393,8 @@ impl CodexHarness {
         if self.tmux.session_exists(&name, cancellation).await? {
             return Ok(false);
         }
-        let command = self.build_spawn_command(request);
+        let worktree_id = self.ids.label(&request.slug);
+        let command = self.launch_command(request, worktree_id.is_some());
         // A resumed slot left unstamped refuses every later send.
         let stamp = request
             .resume_session_id
@@ -396,7 +409,7 @@ impl CodexHarness {
                         &self.paths.cache_dir,
                         &self.tmux,
                         &request.slug,
-                        self.ids.label(&request.slug).as_deref(),
+                        worktree_id.as_deref(),
                         std::iter::once(command.program.to_string_lossy().into_owned())
                             .chain(command.args),
                     ),
@@ -1537,5 +1550,49 @@ mod tests {
         );
         assert!(args(None, false).is_empty());
         assert_eq!(args(Some("thread-1"), false), ["resume", "thread-1"]);
+    }
+
+    /// A worktree's session carries the worker protocol as a root option, on
+    /// a new thread and on `resume <id>`; other sessions launch as before.
+    #[test]
+    fn a_worktree_session_carries_the_worker_protocol_new_or_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = CodexHarness::new(
+            CodexPaths::new(dir.path(), dir.path().join("cache")),
+            ProcessRunner::new(NonZeroUsize::new(1).unwrap()),
+            TmuxClient::new(
+                ProcessRunner::new(NonZeroUsize::new(1).unwrap()),
+                TmuxServer::at(dir.path().join("tmux.sock")),
+            ),
+        );
+        let request = |resume: Option<&str>| HarnessSpawnRequest {
+            generation: 0,
+            worktree_path: dir.path().into(),
+            slug: "one".into(),
+            managed_name: None,
+            resume_session_id: resume.map(str::to_owned),
+            display_label: None,
+            full_permissions: true,
+        };
+        let args = |resume, worktree| harness.launch_command(&request(resume), worktree).args;
+        let [flag, value] = crate::protocol::codex_config_override();
+        assert_eq!(
+            args(None, true),
+            [&flag, &value, CODEX_FULL_PERMISSIONS_ARG]
+        );
+        assert_eq!(
+            args(Some("thread-1"), true),
+            [
+                &flag,
+                &value,
+                CODEX_FULL_PERMISSIONS_ARG,
+                "resume",
+                "thread-1"
+            ]
+        );
+        assert_eq!(
+            args(Some("thread-1"), false),
+            [CODEX_FULL_PERMISSIONS_ARG, "resume", "thread-1"]
+        );
     }
 }

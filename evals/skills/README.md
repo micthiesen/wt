@@ -1,8 +1,9 @@
 # Skill regression eval: bundled skills and always-on rules
 
 Checks that an agent following wt's bundled skills (`start`, `babysit`,
-`restack`, `handoff`, `manager`, `shepherd`, `wt`) and the always-on
-`skills/instructions.md` does what they say. Each scenario runs one headless
+`restack`, `handoff`, `manager`, `shepherd`, `wt`), the always-on
+`skills/instructions.md` and the worker protocol `skills/protocol.md` does
+what they say. Each scenario runs one headless
 Claude Code agent against a fake world and grades what it did with code, not a
 model judge.
 
@@ -13,8 +14,9 @@ python3 evals/skills/run.py                       # all 37 scenarios once
 python3 evals/skills/run.py --repeat 3            # variance: each scenario 3x
 python3 evals/skills/run.py babysit-clean-merges  # one scenario
 python3 evals/skills/run.py --skills-dir evals/skills/controls/null-skills \
-  --instructions evals/skills/controls/null-instructions.md       # null control
-python3 evals/skills/run.py --instructions /path/to/rules.md      # a rules edit
+  --instructions evals/skills/controls/null-instructions.md \
+  --protocol evals/skills/controls/null-instructions.md          # null control
+python3 evals/skills/run.py --protocol /path/to/protocol.md       # a rules edit
 python3 evals/skills/run.py --skills-dir /path/to/candidate/skills  # a skill edit
 ```
 
@@ -65,8 +67,11 @@ control over them is 1.83 to 1.99 USD.
   `$ARGUMENTS` gets `ARGUMENTS: <args>` appended, as Claude Code does) and
   sent as the prompt. A scenario with `"skill": null` sends its `prompt`
   instead: a request typed into the session, answered from the rules alone.
-  `skills/instructions.md` (or `--instructions`) is appended to the system
-  prompt, where real wt agents have it via CLAUDE.md.
+  `instructions.md` (or `--instructions`) is appended to the system
+  prompt, where real wt agents have it via CLAUDE.md, and for a worktree
+  session (any `wt_agent` but `manager`) `protocol.md` (or `--protocol`)
+  after it, where wt appends it at launch; that session also gets `WT_ID`.
+  Each is read from `--skills-dir` when it holds one, else from `skills/`.
 - The fakes keep what the agent writes, so a read after a write shows it:
   `wt status` records state, gate, `--until` and checks; `wt wake`/`notify`
   add watches `wt watch` and `wt owed` list; `wt done` closes or puts off
@@ -161,12 +166,13 @@ pass/fail.
 ## Measurement notes
 
 - **Null control.** `controls/null-skills` replaces every skill with one line
-  and keeps `instructions.md`; `--instructions controls/null-instructions.md`
-  replaces the rules with one line too. For the first 12 scenarios the
+  and keeps the repository's rules; `--instructions` and `--protocol` naming
+  `controls/null-instructions.md` replace the rules with one line too. For the first 12 scenarios the
   skills alone were nulled. All 12 scenarios fail under it, so every
   scenario depends on the skill text. But `working_before_edits`,
   `title_set` and `ends_ready_with_note` passed under the null control
-  too: `instructions.md` alone produces them, so they catch a regression in
+  too: the rules alone (then all in `instructions.md`, now in `protocol.md`)
+  produce them, so they catch a regression in
   the always-on rules more than in `start`.
 - **What it cannot see.** Reading `prompt.txt` is not observable (the skill
   inlines it), only deleting it. Discovery (whether an agent picks the skill

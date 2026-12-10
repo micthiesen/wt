@@ -14,6 +14,7 @@ mod output;
 mod persist;
 mod pi;
 pub mod process_tree;
+pub mod protocol;
 mod service;
 mod shims;
 pub mod slots;

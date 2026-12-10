@@ -46,11 +46,11 @@ That last point has a cost: protocol weight. Every rule agents must know is
 context they carry. wt therefore prefers to put rules in the CLI, where they
 cost nothing until they apply: errors that name the fix (a second-branch
 `gh pr create` is refused with the two sanctioned routes), and next steps
-printed at the point of use (`wt status`, `wt owed`). Today the worker
-protocol (`skills/instructions.md`) still loads in every session on the
-machine, because it lives in the global instructions files
-([skills.md](skills.md)). Loading it only into sessions wt launches, as the
-Claude Code mod already is, is the intended direction.
+printed at the point of use (`wt status`, `wt owed`). The worker protocol
+(`skills/protocol.md`) loads only into the worktree sessions wt launches,
+through each harness's own launch-time instructions, and versions with the
+binary; the global instructions files carry a short pointer to it
+([skills.md](skills.md#the-worker-protocol)).
 
 ## What wt is not
 
@@ -75,7 +75,7 @@ Claude Code mod already is, is the intended direction.
 | idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate ([automations.md](automations.md)) | turn-state events the harness publishes |
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
 | restart onto updates | `[harness] restart_idle_on_update` ([configuration.md](configuration.md)) | harnesses that update in place between turns |
-| skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block ([skills.md](skills.md)) | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
+| skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch ([skills.md](skills.md)) | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
 
 What stays wt's even then: which session belongs to which worktree, and the
 record of what was sent to it.
@@ -97,14 +97,15 @@ week from the `worktree_events` table in the state database, read-only.
 
 ## Review every few releases
 
-1. Always-loaded size: lines and bytes of `skills/instructions.md` against
-   the last review. Its budget test (`crates/wt-skills/src/bundle.rs`) is a
-   ceiling, not a target.
+1. Always-loaded size: lines and bytes of `skills/instructions.md` and
+   `skills/protocol.md` against the last review. Their budget tests
+   (`crates/wt-skills/src/bundle.rs`, `crates/wt-harness/src/protocol.rs`)
+   are ceilings, not targets.
 2. Bundled skill sizes: `wc -c skills/*/SKILL.md`, and which grew.
 3. Interventions per worktree over the last 30 days, as above.
 4. Each row of the duplicates table: can every supported harness do it
    natively now? If so, delete wt's copy and the docs and instructions that
    explain it in one change.
-5. Each rule in the instructions block or a skill that exists to stop agents
-   misusing wt: can the CLI refuse the misuse, or print the fix where it
-   happens, instead? Move it there and delete the rule.
+5. Each rule in the worker protocol, the instructions block or a skill that
+   exists to stop agents misusing wt: can the CLI refuse the misuse, or print
+   the fix where it happens, instead? Move it there and delete the rule.

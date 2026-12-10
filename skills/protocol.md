@@ -1,4 +1,4 @@
-## wt worktrees: status and testing ownership
+## wt worker protocol: status and testing ownership
 
 In a wt-managed worktree you own the task's status, testing, and dev server.
 
@@ -24,9 +24,9 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
 
 - wt owns long-running dev servers: never start one with the repository's own
   dev command, even where its docs say to. Check `wt dev status`, start with
-  `wt dev start --wait`, read output with `wt dev logs`. Short-lived preview
-  or watch runners may run directly. If wt reports `[dev_server] is not
-  configured`, follow the project's own server instructions.
+  `wt dev start --wait [-- <args>]`, logs with `wt dev logs`. Short-lived
+  preview or watch runners may run directly. If wt reports `[dev_server] is
+  not configured`, follow the project's own server instructions.
 - Exit 75 means every server slot is taken (`wt dev status --all` shows
   holders): queue with `--wait`. Never stop or restart another worktree's
   server; in a production emergency, notify the manager once and stay queued.
@@ -55,9 +55,9 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
   worktree's merge) is `wt wake <condition>... -m "<what to do then>"`, then
   end the turn; "tell me when X" is `wt notify`. Never sleep or poll. A wake
   fires while wt's engine (service or board) runs, and says when it is late.
-- Conditions (all must hold; `wt watch` lists them): a time (`3h`); `merged`,
-  `production`, `green`, `settled`, `reviewed`, `evicted` (says why GitHub
-  dropped the merge); `pr:3806:merged`; `wt:<slug>:merged`; `check:<id>=<arg>`;
+- Conditions (one argument each, all must hold): a time (`3h`); `merged`,
+  `production`, `green`, `settled`, `reviewed`, `evicted` (why GitHub dropped
+  the merge); `pr:3806:production`; `wt:<slug>:merged`; `check:<id>=<arg>`;
   `release:production`. All but a time take a delay (`release:production+24h`).
 
 ### What you still owe
@@ -75,8 +75,8 @@ nothing is finished; the note never holds owed work:
   never blocks merging; the row returns as `needs-testing` once the change is
   there. Prefer staging; owe production only what staging cannot exercise
   (real users' devices, data or traffic), and nothing a job fails loudly on.
-  While a follow-up fix is unmerged, stay `ready --verify-in-<stage>`:
-  a carried check never shows an earlier one passed. Write it as:
+  A failed check stays owed, never closed: fix it after `wt next` and stay
+  `ready --verify-in-<stage>` until it passes with the fix. Write it as:
 
       <one line: what only the deployed environment can prove>
       <why a local run cannot, when that is not obvious>
@@ -137,4 +137,3 @@ The ready note is about 400 characters of fragments:
   `wt edge <from> <before|conflicts|enables> <to> [-m why]` (`--blocks` for a
   hard dependency). Edges expire when either branch moves; reassert them after
   a material change. A missing edge is not evidence of safety.
-- Invoke tools by name through PATH, even in scripts, so wt's shims apply.

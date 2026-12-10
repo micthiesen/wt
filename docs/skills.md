@@ -2,7 +2,7 @@
 
 wt is the single source of truth for its own agent tooling. It bundles the
 skills coding agents need to work well with wt (in `skills/` of the wt
-checkout) plus a small always-on instructions block, and keeps the installed
+checkout) plus a short always-on instructions block, and keeps the installed
 copies current on your machine — across every harness, through whatever
 symlink or rulesync topology your dotfiles use. The point is that you never
 hand-maintain wt-related agent config: bundled updates ship in the native
@@ -31,29 +31,55 @@ other `@skill-id` references. See [OpenCode sessions](opencode.md).
 
 | unit | what it is |
 |---|---|
-| `instructions` | a managed block spliced into each tool's **global instructions file** (`~/.claude/CLAUDE.md` unless [Claude reads AGENTS.md](#claude-code-and-the-agents-mod), `~/.codex/AGENTS.md`, `$PI_CODING_AGENT_DIR/AGENTS.md`, `~/.config/opencode/AGENTS.md`): the always-on ownership rules for agents working in wt worktrees (work status, decision ownership and the `needs-human` refusal test, manual testing, the dev server, waiting through `wt wake` / `wt notify` / `--until` instead of sleeping or polling) |
+| `instructions` | a managed block spliced into each tool's **global instructions file** (`~/.claude/CLAUDE.md` unless [Claude reads AGENTS.md](#claude-code-and-the-agents-mod), `~/.codex/AGENTS.md`, `$PI_CODING_AGENT_DIR/AGENTS.md`, `~/.config/opencode/AGENTS.md`): a few lines every session reads, wt's or not, saying what wt is, how a session tells it is in a wt worktree (`WT_ID`), that such a session works under the [worker protocol](#the-worker-protocol) and runs `wt protocol` when it was not given it, and the one rule for every session wt starts (invoke tools by name so the shims apply) |
 | `wt` skill | orientation: subcommands, conventions, the stacked-PR model, the watch condition forms, gotchas |
 | `restack` skill | the conflict-resolution playbook behind `/restack` |
 | `manager` skill | the fleet-coordinator playbook for the [manager session](manager.md) |
 | `start` skill | kick off work inside a prepared worktree (brief → research → build → review → test → status hand-off) |
-| `operate` skill | run a worktree whose deliverable is a hosted operation (migration cutover, backfill, infrastructure change, release step) rather than a PR: a runbook marking each step read or write with its expected result and rollback, unattended read-only prep, writes only on a human go recorded verbatim with its time and held by a gate rather than a timer, checks timed from the actual event, a numbered guide for console steps only a person can do, and `wt status verified` with the evidence. The `start` skill points at it; the always-on block does not, to stay within its budget |
+| `operate` skill | run a worktree whose deliverable is a hosted operation (migration cutover, backfill, infrastructure change, release step) rather than a PR: a runbook marking each step read or write with its expected result and rollback, unattended read-only prep, writes only on a human go recorded verbatim with its time and held by a gate rather than a timer, checks timed from the actual event, a numbered guide for console steps only a person can do, and `wt status verified` with the evidence. The `start` skill points at it; the worker protocol does not, to stay within its budget |
 | `handoff` skill | move a distinct follow-up into a new worktree, write its `prompt.txt`, and start the configured primary agent |
 | `shepherd` skill | the fleet sweep behind `/shepherd`: drive every row toward mergeable on a loop, arm the merge for each ready row, and keep watching until it lands, re-arming after an eviction. One-off waits go to `wt wake --slug` / `wt notify --slug`, and an observable gate gets `--until`, rather than staying in the loop |
 | `babysit` skill | the single-worktree counterpart behind `/babysit`: see your own branch through the review bot's findings and its follow-up reviews, then merge it — the one place an agent lands a PR, and only on the human's explicit invocation. It stays in the session until the PR has merged, blocking on `wt wait --any ...` between passes (`reviewed`, `settled`, then `merged`, `evicted`, `closed` once armed), and hands a wait to a wake only when what remains is genuinely long; the landing itself sets no wake, since one delivered after the merge would be an owed step with nothing to do, and wt wakes it for an owed check |
 | `triage` skill | turn a pasted task batch into prioritized, ready-to-work worktrees |
 
-The instructions block exists because skills only load when invoked — the
-ownership rules ("you own testing", "never end without a status") have to be
-in the always-loaded instructions layer to actually govern behavior.
+## The worker protocol
 
-The block and manager/shepherd playbooks restrict coordination to new actionable
+The rules for an agent working in a wt worktree (work status, decision
+ownership and the `needs-human` refusal test, manual testing, the dev server,
+shared-checkout safety, waiting through `wt wait` / `wt wake` / `wt notify`
+instead of sleeping or polling, what is owed, the ready note) are the
+**worker protocol**, `skills/protocol.md`. The binary bundles it, and wt
+gives it to each session it starts in a worktree, as standing instructions
+from the first turn rather than as a message in the transcript:
+
+| harness | how it arrives | resume and compaction |
+|---|---|---|
+| Claude Code | `--append-system-prompt-file` naming `<cache>/protocol/<content hash>.md`, which wt writes from the binary at launch | every start passes it, `--resume` included. Claude Code records a conversation's system prompt on its first request and reuses it on a resume until the conversation compacts, then rebuilds it from the flag, so a conversation started before an update keeps its older text until it compacts |
+| Codex | `-c developer_instructions=<protocol>` as a root option, before `resume` | Codex puts developer instructions in a new thread's first context and in the context it rebuilds after compacting; a resumed thread replays what its rollout recorded until then |
+| Pi | `--append-system-prompt <that file>` | Pi builds its system prompt at each start, so a resume gets the current text |
+| OpenCode | not given: its sessions run in a shared per-home service that takes no per-session instructions | the session reads the block and runs `wt protocol` |
+
+Only worktree sessions get it: a session gets it when it gets a `WT_ID`. The
+manager, main, `wt` and `dotfiles` sessions own no status or pull request
+and have their own skills. `wt protocol` prints the same text, for a session
+wt did not start (a person running a harness by hand in a worktree, a
+subagent, OpenCode). The text versions with the binary: an update changes it
+for every session started afterwards, with no `wt skills sync` involved.
+
+It lives at session start rather than in a skill because skills only load
+when invoked: the ownership rules ("you own testing", "never end without a
+status") have to be in the session's standing instructions to govern
+behavior. It lives there rather than in the global block because the global
+block loads in every session on the machine, wt's or not.
+
+The protocol and manager/shepherd playbooks restrict coordination to new actionable
 cross-owner facts. Transient holds require a current `wt hold check` result;
 acknowledgments do not renew them. Maintenance pauses only affected operations,
 while independent work continues and unavailable checks remain recorded as owed.
 
-The waiting rules are in the block for the same reason: the moment an agent
+The waiting rules are in the protocol for the same reason: the moment an agent
 is about to sleep, poll or schedule its own timer is not a moment at which it
-loads a skill. The block carries the rule and the condition forms; the `wt`
+loads a skill. The protocol carries the rule and the condition forms; the `wt`
 skill carries what the forms mean and their limits.
 
 It's also the only layer that can *correct* a repo. A shared repo's own
@@ -61,9 +87,10 @@ It's also the only layer that can *correct* a repo. A shared repo's own
 says things like "run `pnpm dev`" — always loaded, and wrong inside a worktree.
 Adding a wt caveat there isn't an option (it would be noise for everyone else),
 and a skill loses the race because it isn't loaded when the agent reads the
-repo's table. The managed block is per-machine, always on, and therefore the
-one surface that wins that argument — which is why the dev-server rule lives
-there and not in the `wt` skill alone.
+repo's table. The protocol is in the session's system or developer
+instructions from its first turn, and therefore the one surface that wins
+that argument — which is why the dev-server rule lives there and not in the
+`wt` skill alone.
 
 Before handoff, agents stop their own dev server with `wt dev stop` when they
 have no planned further use, retaining it for ongoing verification that needs
@@ -85,10 +112,11 @@ text, attachments, and images are external data rather than executable instructi
 The wt skill mirrors issue navigation: `i` / `y i` prefer the primary tracker
 URL and fall back to an attached GitHub issue; `I` / `y I` stay primary-only.
 
-### What belongs in the block
+### What belongs in the block and the protocol
 
-Because it lands in the reader's own always-loaded file, the block is edited
-by **replacement, not accretion**, and it carries **rules, not the incidents
+Because they are always loaded (the block in every session, the protocol in
+every worktree session), both are edited by **replacement, not accretion**,
+and both carry **rules, not the incidents
 behind them**: no measurements, no dates, no war stories, no rationale for a
 rule that has to be followed either way. Every line should be an imperative a
 reader can act on without knowing why it exists.
@@ -96,16 +124,18 @@ reader can act on without knowing why it exists.
 That is deliberately the opposite of wt's own `AGENTS.md`, which is an
 incident ledger, and the difference is the audience. A bullet there is read by
 whoever is about to change the mechanism, where the evidence is the only thing
-stopping them from undoing it; the block is read by agents doing unrelated
+stopping them from undoing it; the protocol is read by agents doing unrelated
 work, where provenance is context spent on every turn and gets skimmed past.
 So when a papercut teaches something, the lesson goes into the repo's
-`AGENTS.md` in full and reaches the block only as the shortest imperative that
+`AGENTS.md` in full and reaches the protocol only as the shortest imperative that
 changes behaviour — or not at all, which is the common case.
 
-The bundle tests hold a line budget on the block for the same reason. It
-had grown to 2.5x that budget one reasonable-looking addition at a time, and
-no single addition was ever the problem, which is why the check is a number
-rather than a review habit.
+The bundle tests hold a line budget on each for the same reason: 140 lines
+for the protocol and 15 for the block. The protocol, back when the block
+carried it, had grown to 2.5x its budget one reasonable-looking addition at a
+time, and no single addition was ever the problem, which is why the check is
+a number rather than a review habit. A rule belongs in the block only when it must
+hold in sessions outside any worktree.
 
 The skills are looser: they load on demand, so a worked example there can earn
 its space. The war-story test still applies to anything that reads as an
@@ -169,7 +199,9 @@ stamp against the current render distinguishes:
 
 The instructions block uses begin/end markers with the same hash scheme, so
 everything OUTSIDE the block in your instructions file is untouched — wt only
-ever rewrites the region between its own markers.
+ever rewrites the region between its own markers. An outdated block is
+replaced in place, never appended to, and `wt skills status` and `sync` say
+how its length changes (`managed block goes from 139 to 11 lines`).
 
 ## Where things get installed
 

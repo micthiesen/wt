@@ -25,7 +25,7 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   status, manager, or automation agency, and `docs/philosophy.md` before
   adding anything that re-implements a harness mechanic (delivery, session
   lifecycle, idle detection, skills distribution) or grows the always-loaded
-  instructions block.
+  instructions block or worker protocol.
 - Keep the source of truth current: `docs/configuration.md` mirrors
   `wt-config`; `docs/tui.md` mirrors keybindings and panes; `docs/cli.md`
   mirrors Clap commands and flags; `cargo xtask docs-check` (in the gate)
@@ -37,8 +37,9 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   `docs/backends.md`, or `docs/discord.md`, respectively. Bundled skills are
   brand-neutral because wt is OSS. Edit bundled sources in this repository and
   distribute them with `wt skills sync`; do not edit installed copies. Replace
-  the managed `instructions.md` block instead of appending, and keep its
-  enforced line budget.
+  the managed `instructions.md` block instead of appending; worktree rules go
+  in `skills/protocol.md`, which wt gives each worktree session at launch.
+  Both keep their enforced line budgets.
 - CI speed rests on invariants in `docs/ci.md`: only `main` saves caches,
   tags restore the release cache `main` warms, files are dated by commit so
   cached workspace crates stay fresh, and only the `wt-app` binary shim

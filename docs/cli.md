@@ -800,10 +800,10 @@ Delete the engine's `backup/restack-*` branches older than `--days` (default all
 
 ### `wt skills [status|sync|diff|reset]`
 
-Keep wt's bundled agent skills (`wt`, `restack`, `manager`, `shepherd`, `babysit`, `start`, `handoff`, `triage`) and the managed instructions block installed and current across every harness on the machine — following symlinks, deduping shared directories, and writing through rulesync pipelines (durable source + regenerate) where one manages the target. See [skills.md](skills.md) for the full model.
+Keep wt's bundled agent skills (`wt`, `restack`, `manager`, `shepherd`, `babysit`, `start`, `handoff`, `triage`) and the short managed instructions block installed and current across every harness on the machine — following symlinks, deduping shared directories, and writing through rulesync pipelines (durable source + regenerate) where one manages the target. See [skills.md](skills.md) for the full model.
 
 - `wt skills` / `status` — freshness of every unit at every target, marking declined updates.
-- `sync [<name>...]` — interactive install/update; the same flow the TUI runs at startup. `--yes` accepts all missing/outdated units without prompting (never touches modified copies); `--force` additionally allows overwriting modified copies. Naming a unit explicitly overrides a remembered decline. `install` is a legacy alias.
+- `sync [<name>...]` — interactive install/update; the same flow the TUI runs at startup. An instructions block it replaces is named with how its length changes. `--yes` accepts all missing/outdated units without prompting (never touches modified copies); `--force` additionally allows overwriting modified copies. Naming a unit explicitly overrides a remembered decline. `install` is a legacy alias.
 - `diff <name>` — what a sync would write for each target: the installed body prefixed `-`, the bundled body prefixed `+`. It is a whole-body comparison, not a unified diff with hunks.
 - `reset [--answers|--declines]` — forget remembered template answers and/or declined updates.
 
@@ -836,6 +836,10 @@ Activate a previously installed native version, defaulting to the last known goo
 ### `wt version`
 
 Print the native version and build identity. Also available as `wt --version` / `-v`.
+
+### `wt protocol`
+
+Print the worker protocol, the rules for an agent working in a wt worktree, exactly as wt gives it to each worktree session it starts (see [skills.md](skills.md#the-worker-protocol)). It is for a session wt did not start: a harness run by hand in a worktree, a subagent, or OpenCode. It reads no configuration and runs anywhere.
 
 ## Integrations
 

@@ -202,9 +202,14 @@ pub fn build_reports(targets: &Targets, memory: &SkillsMemory) -> Vec<UnitReport
                             ),
                             None => (UnitState::Missing, None),
                             Some(b) if b.body == expected => (UnitState::Fresh, None),
-                            Some(b) if b.hash == content_hash(&b.body) => {
-                                (UnitState::Outdated, None)
-                            }
+                            Some(b) if b.hash == content_hash(&b.body) => (
+                                UnitState::Outdated,
+                                Some(format!(
+                                    "managed block goes from {} to {} lines",
+                                    b.body.lines().count(),
+                                    expected.lines().count()
+                                )),
+                            ),
                             Some(_) => (
                                 UnitState::Modified,
                                 Some("instructions block edited after install".into()),
@@ -294,6 +299,48 @@ mod tests {
         assert_eq!(reports[0].state, UnitState::Blocked);
         crate::sync(&reports, crate::SyncMode::Force).unwrap();
         assert_eq!(fs::read_to_string(file).unwrap(), damaged);
+    }
+
+    /// The block an older wt installed, the whole worker protocol, shrinks
+    /// to the current one in place: the reader's text around it is kept,
+    /// and the report says how far the block shrinks.
+    #[test]
+    fn an_older_block_shrinks_in_place_and_says_by_how_much() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("AGENTS.md");
+        let older = (0..139)
+            .map(|line| format!("rule {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let installed = crate::splice_instructions_block("# Mine\n\nabove\n", &older) + "\nbelow\n";
+        fs::write(&file, &installed).unwrap();
+        let targets = Targets {
+            instructions: vec![InstructionsTarget::Native {
+                harnesses: vec![],
+                file: file.clone(),
+            }],
+            ..Default::default()
+        };
+        let reports = build_reports(&targets, &SkillsMemory::default());
+        assert_eq!(reports[0].state, UnitState::Outdated);
+        let bundled = crate::bundled_instructions()
+            .unwrap()
+            .trim_end()
+            .lines()
+            .count();
+        assert_eq!(
+            reports[0].detail.as_deref(),
+            Some(format!("managed block goes from 139 to {bundled} lines").as_str())
+        );
+        crate::sync(&reports, crate::SyncMode::Safe).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# Mine\n\nabove\n"), "{text}");
+        assert!(text.ends_with("\nbelow\n"), "{text}");
+        assert_eq!(crate::count_instructions_blocks(&text), 1);
+        assert_eq!(
+            crate::extract_instructions_block(&text).unwrap().body,
+            crate::bundled_instructions().unwrap().trim_end()
+        );
     }
 
     #[test]

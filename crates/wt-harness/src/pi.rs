@@ -474,7 +474,7 @@ impl PiHarness {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
         }
-        let mut command = self.build_spawn_command(request);
+        let mut command = self.launch_command(request);
         let id = request.resume_session_id.clone().unwrap_or_else(|| {
             command
                 .args
@@ -501,6 +501,25 @@ impl PiHarness {
             )
             .await?;
         Ok(true)
+    }
+
+    /// The spawn command with, for a worktree's session, the worker
+    /// protocol appended to Pi's system prompt. Pi builds that prompt at
+    /// each start, so a resumed session gets it too.
+    fn launch_command(&self, request: &HarnessSpawnRequest) -> SpawnCommand {
+        let mut command = self.build_spawn_command(request);
+        if self.ids.label(&request.slug).is_some() {
+            match crate::protocol::protocol_file(&self.paths.cache_dir) {
+                Ok(path) => command.args.extend([
+                    "--append-system-prompt".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ]),
+                Err(error) => {
+                    tracing::warn!(%error, "Pi session starts without wt's worker protocol")
+                }
+            }
+        }
+        command
     }
 
     fn pane(&self, name: String, cwd: &Path, agent: &str, args: Vec<String>) -> CreateSession {
@@ -1660,6 +1679,43 @@ mod tests {
                 .windows(2)
                 .any(|pair| pair == ["--name", "named"])
         );
+    }
+
+    /// A worktree's session gets the worker protocol on a new session and a
+    /// resumed one; a special slot, which has no worktree ID, does not.
+    #[test]
+    fn a_worktree_session_appends_the_worker_protocol_new_or_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = ProcessRunner::default();
+        let harness = PiHarness::new(
+            PiPaths::new(dir.path(), dir.path().join("cache")),
+            runner.clone(),
+            TmuxClient::new(runner, wt_tmux::TmuxServer::at(dir.path().join("missing"))),
+        )
+        .with_worktree_ids(crate::WorktreeIds::new(|slug| {
+            (slug == "fixture").then(|| "B4".to_owned())
+        }));
+        let request = |slug: &str, resume: Option<&str>| HarnessSpawnRequest {
+            full_permissions: false,
+            generation: 0,
+            worktree_path: "/fixture".into(),
+            slug: slug.into(),
+            managed_name: None,
+            resume_session_id: resume.map(str::to_owned),
+            display_label: None,
+        };
+        let appended = |slug, resume| {
+            harness
+                .launch_command(&request(slug, resume))
+                .args
+                .windows(2)
+                .find(|pair| pair[0] == "--append-system-prompt")
+                .map(|pair| fs::read_to_string(&pair[1]).unwrap())
+        };
+        let protocol = Some(crate::protocol::WORKER_PROTOCOL.to_owned());
+        assert_eq!(appended("fixture", None), protocol);
+        assert_eq!(appended("fixture", Some("exact-id")), protocol);
+        assert_eq!(appended("manager", None), None);
     }
 
     #[test]

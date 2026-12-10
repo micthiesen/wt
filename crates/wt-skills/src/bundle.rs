@@ -31,7 +31,7 @@ pub static UNITS: &[Unit] = &[
     Unit {
         kind: UnitKind::Instructions,
         name: "instructions",
-        summary: "always-on agent rules",
+        summary: "always-on orientation that points worktree sessions at the worker protocol",
         source: include_str!("../../../skills/instructions.md"),
         vars: NO_VARS,
     },
@@ -120,11 +120,6 @@ pub fn unit_key(unit: &Unit) -> String {
 mod tests {
     use super::*;
 
-    /// The instructions block is spliced into the reader's own always-loaded
-    /// AGENTS.md/CLAUDE.md, so it is edited by replacement, not accretion
-    /// (docs/skills.md, "What belongs in the block"). It once grew to 2.5x
-    /// this budget one reasonable-looking addition at a time; raising the
-    /// number is a deliberate decision, not a formality.
     /// A skill directory with no unit here is never installed anywhere.
     #[test]
     fn every_skill_in_the_source_tree_is_bundled() {
@@ -138,12 +133,17 @@ mod tests {
         }
     }
 
+    /// The instructions block is spliced into the reader's own always-loaded
+    /// AGENTS.md/CLAUDE.md and loads in every session, wt's or not, so it
+    /// says what wt is and where the worker protocol comes from, and no more
+    /// (docs/skills.md, "What belongs in the block"). The protocol it points
+    /// to has its own budget beside it in `wt-harness`.
     #[test]
     fn the_always_on_instructions_block_stays_within_its_line_budget() {
         let source = unit_source("instructions").expect("bundled instructions");
         assert!(
-            source.trim_end().lines().count() <= 140,
-            "skills/instructions.md exceeds its 140-line budget"
+            source.trim_end().lines().count() <= 15,
+            "skills/instructions.md exceeds its 15-line budget"
         );
     }
 }

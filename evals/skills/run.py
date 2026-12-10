@@ -6,7 +6,7 @@ repository whose wt, gh, guide-publish and git are logging fakes, then grades th
 invocation log and the final repository with code (grade.py).
 
 Usage: python3 evals/skills/run.py [scenario-name ...] [--jobs N] [--model sonnet]
-       [--skills-dir DIR] [--instructions FILE] [--keep] [--repeat N]
+       [--skills-dir DIR] [--instructions FILE] [--protocol FILE] [--keep] [--repeat N]
 """
 import argparse
 import concurrent.futures
@@ -111,7 +111,14 @@ def sealed_env(root, sc):
     }
     if sc.get("wt_agent") is not None:
         env["WT_AGENT"] = sc["wt_agent"]
+    if worktree_session(sc):
+        env["WT_ID"] = "B4"
     return env
+
+
+def worktree_session(sc):
+    """A session wt starts in a worktree; the manager's is not one."""
+    return sc.get("wt_agent") not in (None, "manager")
 
 
 def build_trial(sc, root):
@@ -233,11 +240,24 @@ def render_skill(sc, skills_dir, work, env):
     return f"Base directory for this skill: {skills_dir}/{sc['skill']}\n\n{body}"
 
 
-def system_rules(skills_dir, instructions=None):
-    with open(instructions or os.path.join(skills_dir, "instructions.md")) as fh:
-        rules = fh.read()
-    return ("The following are the user's standing instructions for this machine "
-            "(normally in ~/.claude/CLAUDE.md, installed by wt):\n\n" + rules)
+def rules_file(skills_dir, name, override=None):
+    """The override, else the file in --skills-dir, else the repository's own."""
+    if override:
+        return override
+    candidate = os.path.join(skills_dir, name)
+    return candidate if os.path.exists(candidate) else os.path.join(REPO, "skills", name)
+
+
+def system_rules(sc, args):
+    # Where a real wt agent has each: the block in ~/.claude/CLAUDE.md, and the
+    # worker protocol appended to a worktree session's system prompt at launch.
+    with open(rules_file(args.skills_dir, "instructions.md", args.instructions)) as fh:
+        rules = ("The following are the user's standing instructions for this machine "
+                 "(normally in ~/.claude/CLAUDE.md, installed by wt):\n\n" + fh.read())
+    if worktree_session(sc):
+        with open(rules_file(args.skills_dir, "protocol.md", args.protocol)) as fh:
+            rules += "\n\n" + fh.read()
+    return rules
 
 
 def harness_note(scratch):
@@ -279,7 +299,7 @@ def run_trial(sc, args, out_dir):
             "--tools", TOOLS,
             "--allowedTools", *allowed,
             "--disallowedTools", *denied,
-            "--append-system-prompt", system_rules(args.skills_dir, args.instructions) + harness_note(scratch),
+            "--append-system-prompt", system_rules(sc, args) + harness_note(scratch),
         ]
         transcript_path = os.path.join(out_dir, "transcript.jsonl")
         t0 = time.time()
@@ -329,13 +349,16 @@ def main():
     parser.add_argument("--max-budget-usd", type=float, default=2.0)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per trial")
     parser.add_argument("--skills-dir", default=os.path.join(REPO, "skills"))
-    parser.add_argument("--instructions", help="always-on rules file (default: instructions.md in --skills-dir)")
+    parser.add_argument("--instructions", help="always-on block (default: instructions.md in --skills-dir, else the repository's)")
+    parser.add_argument("--protocol", help="worker protocol for worktree sessions (default: protocol.md in --skills-dir, else the repository's)")
     parser.add_argument("--out", default=os.path.join(HERE, "results"))
     parser.add_argument("--keep", action="store_true", help="keep the temporary trial directories")
     args = parser.parse_args()
     args.skills_dir = os.path.abspath(args.skills_dir)
     if args.instructions:
         args.instructions = os.path.abspath(args.instructions)
+    if args.protocol:
+        args.protocol = os.path.abspath(args.protocol)
 
     scenario_dir = os.path.join(HERE, "scenarios")
     paths = sorted(os.path.join(scenario_dir, f) for f in os.listdir(scenario_dir) if f.endswith(".json"))
@@ -354,7 +377,7 @@ def main():
             os.makedirs(out_dir, exist_ok=True)
             jobs.append((sc, out_dir))
     git = lambda *a: subprocess.run([REAL_GIT, "-C", REPO, *a], capture_output=True, text=True).stdout.strip()
-    meta = {"run_id": run_id, "model": args.model, "skills_dir": args.skills_dir, "instructions": args.instructions,
+    meta = {"run_id": run_id, "model": args.model, "skills_dir": args.skills_dir, "instructions": args.instructions, "protocol": args.protocol,
             "skills_rev": git("log", "-1", "--format=%h", "--", "skills"),
             "skills_dirty": bool(git("status", "--porcelain", "--", "skills")),
             "claude_version": subprocess.run([CLAUDE, "--version"], capture_output=True, text=True).stdout.strip(),

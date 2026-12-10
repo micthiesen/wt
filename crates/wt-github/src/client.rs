@@ -2323,6 +2323,7 @@ pub const ROLES: &[&str] = &[
     "orphans",
     "owed",
     "perf",
+    "protocol",
     "remote",
     "remove",
     "restack",

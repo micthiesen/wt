@@ -238,6 +238,9 @@ pub async fn run(context: &AppContext, args: &SkillsArgs) -> Result<i32> {
                 );
                 for report in pending {
                     println!("  {} — {:?}", report.unit.name, report.state);
+                    if let Some(detail) = &report.detail {
+                        println!("    {detail}");
+                    }
                 }
                 println!(
                     "re-run interactively, or pass --yes (add --force to replace modified copies)"
@@ -400,6 +403,13 @@ pub async fn run(context: &AppContext, args: &SkillsArgs) -> Result<i32> {
                     Ok(out) if out.status.success() => {}
                     Ok(out) => eprintln!("rulesync generation failed: {}", out.stderr_text()),
                     Err(e) => eprintln!("rulesync generation failed: {e}"),
+                }
+            }
+            for report in &approved {
+                if report.unit.kind == wt_skills::UnitKind::Instructions
+                    && let Some(detail) = &report.detail
+                {
+                    println!("{}: {detail}", report.path.display());
                 }
             }
             println!(

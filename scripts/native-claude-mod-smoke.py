@@ -15,11 +15,17 @@ mod switched off (WT_INSPECT=off), a steering message taken into a
 running turn between its tool calls, and a restart onto an installed update
 (`restart_if_outdated`): refused while a terminal is attached or text sits
 unsent in the prompt box, then carrying a permission mode switched with
-Shift+Tab onto the new process. The project allows `sleep` in Bash so the steering
+Shift+Tab onto the new process and the worker protocol with it. The project allows `sleep` in Bash so the steering
 turn has a tool call to wait on. The restart case runs the two newest builds
 in ~/.local/share/claude/versions from clonefile copies in the scratch
 directory, put first on PATH, so the person's install is never changed.
 `--restart-only` runs that case alone.
+
+The session is a worktree's, so wt gives it the worker protocol; Claude Code
+loads none of the person's CLAUDE.md files in it. The protocol case asks
+questions only the protocol answers on the new conversation, after a stop
+and resume, and after /compact, and asks the first once more in a
+`claude -p` without it as a control. `--protocol-only` runs that case alone.
 """
 
 from __future__ import annotations
@@ -174,8 +180,13 @@ def main() -> None:
         wait_for("an idle session", idle, 60, screen)
         check("the session loaded wt's mod and its inbox is private", oct((inbox).stat().st_mode & 0o777) == "0o700")
 
+        if "--protocol-only" in sys.argv:
+            protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
+            print("All cases passed against a real Claude Code session.")
+            return
         if "--restart-only" not in sys.argv:
             six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
+            protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
         restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket)
         print("All cases passed against a real Claude Code session.")
     finally:
@@ -283,8 +294,69 @@ def six_cases(send, step, tmux, screen, check, idle, registry, records, user_tex
     check("no message is left in the inbox", not leftovers, leftovers)
 
 
+def protocol_case(send, step, tmux, screen, check, idle, records, env, cwd) -> None:
+    print("Case 7: the worker protocol, new, resumed and compacted")
+    check(
+        "the pane starts claude with the protocol file",
+        "--append-system-prompt-file" in tmux("list-panes", "-t", "=smoke:", "-F", "#{pane_start_command}"),
+    )
+
+    def reply_to(question: str) -> str:
+        start = len(records())
+
+        def texts() -> str:
+            return " ".join(
+                block.get("text", "")
+                for record in records()[start:]
+                if record.get("type") == "assistant"
+                for block in record.get("message", {}).get("content", [])
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+
+        send(question)
+        # The registry can still read idle from before the turn started.
+        wait_for("the reply", lambda: texts().strip() and idle(), 120, screen)
+        return texts()
+
+    escalation = (
+        "Your system prompt has the wt worker protocol. Which three labels start the lines of "
+        "an escalation note in it? Reply with only the three labels."
+    )
+    answer = reply_to(escalation)
+    check("new conversation: the escalation labels", all(label in answer for label in ("ASK", "RECOMMEND", "WHY")), answer)
+
+    step("stop")
+    step("start")
+    wait_for("the resumed session to be idle", idle, 90, screen)
+    started = tmux("list-panes", "-t", "=smoke:", "-F", "#{pane_start_command}")
+    check("the slot came back on --resume, with the protocol file", "--resume" in started and "--append-system-prompt-file" in started, started)
+    answer = reply_to(
+        "In the wt worker protocol, which exit code of a dev server start means every server slot "
+        "is taken? Reply with only the number."
+    )
+    check("after a resume: the dev slot exit code", "75" in answer, answer)
+
+    send("/compact")
+    wait_for("the compaction to end", idle, 180, screen)
+    answer = reply_to(
+        "In the wt worker protocol, what --timeout value does it give for wt wait where Claude Code "
+        "caps foreground commands? Reply with only the value."
+    )
+    check("after /compact: the wait timeout", "9m" in answer, answer)
+
+    control = subprocess.run(
+        ["claude", "-p", "--model", "haiku", "--no-session-persistence", escalation],
+        env={**env, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"},
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    ).stdout
+    check("control: without the protocol the labels are not known", "RECOMMEND" not in control, control)
+
+
 def restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket) -> None:
-    print("Case 7: restart onto an installed update")
+    print("Case 8: restart onto an installed update")
     versions = home / ".local" / "share" / "claude" / "versions"
     builds = sorted(
         (path.name for path in versions.iterdir() if re.fullmatch(r"\d+(\.\d+)+", path.name)),
@@ -366,6 +438,7 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
     after = registry()
     check("same conversation, a new process on the new build", after.get("pid") != before["pid"] and after.get("version") == new, after)
     args = run(["ps", "-o", "args=", "-p", str(after["pid"])], env=env)
+    check("the restarted process has the worker protocol", "--append-system-prompt-file" in args, args)
     check(
         "resumed in the mode switched to in the session, after the launch flags",
         f"--resume {after['sessionId']}" in args and re.search(r"--permission-mode acceptEdits --model \S+$", args.strip()) is not None,

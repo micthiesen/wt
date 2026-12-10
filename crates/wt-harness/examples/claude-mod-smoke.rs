@@ -41,7 +41,16 @@ impl Setup {
                     .map(str::to_owned)
                     .to_vec(),
             )))
-            .with_launch_env([("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned())])
+            // A worktree's slot, so it is given the worker protocol; the
+            // person's own CLAUDE.md, which may hold the same rules, is not
+            // loaded, so an answer from them comes from the protocol.
+            .with_worktree_ids(wt_harness::WorktreeIds::new(|slug| {
+                (slug == SLUG).then(|| "B4".to_owned())
+            }))
+            .with_launch_env([
+                ("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()),
+                ("CLAUDE_CODE_DISABLE_CLAUDE_MDS".to_owned(), "1".to_owned()),
+            ])
     }
 
     fn target(&self) -> ClaudeSessionTarget {

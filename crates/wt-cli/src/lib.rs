@@ -414,6 +414,9 @@ Examples:
     Logs(wt_ops::commands::logs::LogsArgs),
     /// Print the running native version.
     Version,
+    /// Print the worker protocol, the rules for an agent in a wt worktree,
+    /// as wt gives it to each worktree session it starts.
+    Protocol,
     /// Inspect the native inventory source during conversion.
     #[command(name = "_inventory", hide = true)]
     Inventory,
@@ -446,6 +449,10 @@ pub fn main(info: BuildInfo) {
     // Recovery and informational commands never load repository configuration.
     if matches!(cli.command, Some(Command::Version)) {
         println!("wt {}", wt_app_core::build_info::native_version());
+        return;
+    }
+    if matches!(cli.command, Some(Command::Protocol)) {
+        print!("{}", wt_harness::protocol::WORKER_PROTOCOL);
         return;
     }
     let hook = matches!(&cli.command, Some(Command::Mark(args)) if args.claude_hook);
@@ -1040,6 +1047,10 @@ async fn dispatch_command(
         Command::Host => wt_host::host_server::run(context).await,
         Command::Version => {
             println!("wt {}", wt_app_core::build_info::native_version());
+            Ok(0)
+        }
+        Command::Protocol => {
+            print!("{}", wt_harness::protocol::WORKER_PROTOCOL);
             Ok(0)
         }
         Command::Inventory => {
