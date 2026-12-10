@@ -8,6 +8,7 @@ log_dir = "/tmp/wt-config-fixture/logs"
 lock_dir = "/tmp/wt-config-fixture/locks"
 cache_db = "/tmp/wt-config-fixture/cache/cache.sqlite"
 state_db = "/tmp/wt-config-fixture/state.sqlite"
+dotfiles = "/tmp/wt-config-fixture/dotfiles"
 
 [tmux]
 socket = "fixture-socket"

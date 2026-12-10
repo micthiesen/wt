@@ -656,9 +656,13 @@ impl Model {
                         ..
                     } => KeyCode::Char('M'),
                     PickerAction::Actions {
-                        surface: crate::ActionSurface::Slot { .. },
+                        surface: crate::ActionSurface::Slot { target },
                         ..
-                    } => KeyCode::Char('<'),
+                    } => KeyCode::Char(if *target == crate::SessionTarget::Dotfiles {
+                        '>'
+                    } else {
+                        '<'
+                    }),
                     PickerAction::Harness { .. } => KeyCode::F(12),
                     PickerAction::ActionArg { .. } => KeyCode::Enter,
                     PickerAction::Status { .. } => KeyCode::Char('u'),

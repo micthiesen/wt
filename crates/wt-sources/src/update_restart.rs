@@ -7,11 +7,11 @@
 //! nothing pending, queued or running) without a break for `SETTLE_MS`, on a
 //! row no automation, action, restack or removal is about and that is not in
 //! the Landed block: those are left to `close_idle_landed_after` or the
-//! person. The manager and the `wt` session are covered too. One session is
-//! tried at a time, at most one a minute, and the host checks everything
-//! again under the session's locks before it ends the process. A session
-//! whose restart did not come back verified is not tried again until a
-//! later build is installed.
+//! person. The manager, `wt` and `dotfiles` sessions are covered too. One
+//! session is tried at a time, at most one a minute, and the host checks
+//! everything again under the session's locks before it ends the process. A
+//! session whose restart did not come back verified is not tried again until
+//! a later build is installed.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -199,8 +199,8 @@ impl UpdateRestarts {
 /// The live Claude Code sessions on `board` idle by `C`'s rule, each with
 /// its feed source: worktree rows' (not in the Landed block, not being
 /// created or removed, with no lock-holding operation, action or automation
-/// about them, automations not paused there) and the manager's and the
-/// `wt` session's.
+/// about them, automations not paused there) and the manager's, the `wt`
+/// session's and the `dotfiles` session's.
 fn idle_sessions<'a>(
     board: &'a Board,
     occupied: &BTreeSet<String>,
@@ -227,6 +227,7 @@ fn idle_sessions<'a>(
     let slots = [
         (SessionTarget::Manager, "manager"),
         (SessionTarget::WtSource, "wt"),
+        (SessionTarget::Dotfiles, "dotfiles"),
     ]
     .map(|(target, slug)| (wt_board::session_menu_key(None, target), slug));
     rows.chain(slots)
@@ -367,6 +368,33 @@ mod tests {
 
     fn tried(sweep: &mut UpdateRestarts, board: &Board, at: i64) -> Option<String> {
         try_at(sweep, board, at).map(|due| due.source)
+    }
+
+    #[test]
+    fn every_special_slot_is_covered() {
+        let board = Board {
+            session_menus: [
+                (SessionTarget::Manager, "$2"),
+                (SessionTarget::WtSource, "$3"),
+                (SessionTarget::Dotfiles, "$4"),
+            ]
+            .map(|(target, slot)| {
+                (
+                    wt_board::session_menu_key(None, target),
+                    vec![entry(None, target, slot, "Waiting")],
+                )
+            })
+            .into(),
+            ..Default::default()
+        };
+        let sources: BTreeSet<_> = idle_sessions(&board, &BTreeSet::new())
+            .into_iter()
+            .map(|(_, source, _)| source)
+            .collect();
+        assert_eq!(
+            sources,
+            ["dotfiles", "manager", "wt"].map(str::to_owned).into()
+        );
     }
 
     #[test]

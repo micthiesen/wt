@@ -198,14 +198,41 @@ pub async fn read_target_sessions(
         .context("read stored session choices")
 }
 
+/// The full-permissions default of a target: configured for the
+/// `dotfiles` slot (`harness.dotfiles_session_full_permissions`), off
+/// everywhere else.
+pub fn default_full_permissions(
+    config: &wt_config::HarnessConfig,
+    slug: &str,
+    kind: AgentTargetKind,
+) -> bool {
+    kind == AgentTargetKind::Special
+        && slug == "dotfiles"
+        && config.dotfiles_session_full_permissions
+}
+
+/// A target's stored session choices, its default applied where no choice
+/// is recorded. Every reader of a target's sessions takes them from here.
+pub fn target_sessions(
+    config: &wt_config::HarnessConfig,
+    stored: &std::collections::BTreeMap<String, wt_store::TargetSessions>,
+    target: &AgentTarget,
+) -> wt_store::TargetSessions {
+    let mut sessions = stored.get(&target.slug).cloned().unwrap_or_default();
+    if default_full_permissions(config, &target.slug, target.kind) {
+        sessions.full_permissions_choice.get_or_insert(true);
+    }
+    sessions
+}
+
 /// Fill in the stored session choices of targets this host owns.
 pub async fn load_target_sessions(context: &AppContext, targets: &mut [AgentTarget]) -> Result<()> {
     if targets.iter().all(|target| target.remote) {
         return Ok(());
     }
-    let mut stored = read_target_sessions(context).await?;
+    let stored = read_target_sessions(context).await?;
     for target in targets.iter_mut().filter(|target| !target.remote) {
-        target.sessions = stored.remove(&target.slug).unwrap_or_default();
+        target.sessions = target_sessions(&context.config.harness, &stored, target);
     }
     Ok(())
 }
@@ -396,6 +423,7 @@ impl<'a> SessionNavigation<'a> {
             SessionTarget::Diff => "diff",
             SessionTarget::Manager => "manager",
             SessionTarget::WtSource => "wt source",
+            SessionTarget::Dotfiles => "dotfiles",
         };
         let slug = match (&self.worktree, &self.key) {
             (Some(worktree), _) => Some(worktree.slug.clone()),
@@ -765,6 +793,7 @@ pub struct AppHarness {
     harness_config: wt_config::HarnessConfig,
     codex_config: PathBuf,
     main_clone: PathBuf,
+    dotfiles: PathBuf,
     wt_source: Option<PathBuf>,
 }
 
@@ -855,6 +884,7 @@ impl AppHarness {
             harness_config: context.config.harness.clone(),
             codex_config,
             main_clone: context.config.paths.main_clone.clone(),
+            dotfiles: context.config.paths.dotfiles.clone(),
             wt_source: context.config.paths.wt_source.clone(),
         }
     }
@@ -1016,7 +1046,7 @@ impl AppHarness {
     ) -> Vec<AgentRoute> {
         let mut targets = self.targets_from_records(records.iter());
         for target in targets.iter_mut().filter(|target| !target.remote) {
-            target.sessions = stored.get(&target.slug).cloned().unwrap_or_default();
+            target.sessions = target_sessions(&self.harness_config, stored, target);
         }
         let names = sessions.map(|sessions| {
             sessions
@@ -1062,6 +1092,7 @@ impl AppHarness {
         [
             wt_board::SessionTarget::Manager,
             wt_board::SessionTarget::WtSource,
+            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| Some((target, self.slot_agent(target)?)))
@@ -1070,7 +1101,12 @@ impl AppHarness {
 
     /// The agent for one slot target, or `None` when its checkout is absent.
     pub fn slot_agent(&self, target: wt_board::SessionTarget) -> Option<AgentTarget> {
-        slot_agent_at(&self.main_clone, self.wt_source.as_deref(), target)
+        slot_agent_at(
+            &self.main_clone,
+            &self.dotfiles,
+            self.wt_source.as_deref(),
+            target,
+        )
     }
 
     pub fn targets(&self, snapshots: &[wt_vcs::WorktreeSnapshot]) -> Vec<AgentTarget> {
@@ -1084,6 +1120,9 @@ impl AppHarness {
         let mut targets = Vec::new();
         if let Some(path) = self.wt_source.as_ref().filter(|path| path.is_dir()) {
             targets.push(special_target("wt", path.clone(), None));
+        }
+        if self.dotfiles.is_dir() {
+            targets.push(special_target("dotfiles", self.dotfiles.clone(), None));
         }
         targets.push(special_target(
             "manager",
@@ -1248,7 +1287,7 @@ impl AppHarness {
                     sender,
                     message: message.clone(),
                     steer,
-                    full_permissions: target.sessions.full_permissions,
+                    full_permissions: target.sessions.full_permissions(),
                 },
                 &context.cancellation,
             )
@@ -1275,7 +1314,7 @@ impl AppHarness {
                     managed_name: route.target.managed_name.clone(),
                     resume_session_id: None,
                     display_label: None,
-                    full_permissions: route.target.sessions.full_permissions,
+                    full_permissions: route.target.sessions.full_permissions(),
                 },
                 &context.cancellation,
             )
@@ -1314,6 +1353,7 @@ impl AppHarness {
         let authorized = match slug {
             "manager" => Some(self.main_clone.clone()),
             "wt" => self.wt_source.clone(),
+            "dotfiles" => Some(self.dotfiles.clone()),
             _ => context
                 .repository
                 .inventory(&context.cancellation)
@@ -1439,6 +1479,7 @@ fn special_target(slug: &str, cwd: PathBuf, managed_name: Option<String>) -> Age
 }
 fn slot_agent_at(
     main_clone: &Path,
+    dotfiles: &Path,
     wt_source: Option<&Path>,
     target: SessionTarget,
 ) -> Option<AgentTarget> {
@@ -1452,6 +1493,9 @@ fn slot_agent_at(
         Slot::WtSource => wt_source
             .filter(|path| path.is_dir())
             .map(|path| special_target("wt", path.to_owned(), None)),
+        Slot::Dotfiles => dotfiles
+            .is_dir()
+            .then(|| special_target("dotfiles", dotfiles.to_owned(), None)),
         Slot::Harness | Slot::Shell | Slot::Diff => None,
     }
 }
@@ -1603,6 +1647,16 @@ async fn enter(
                 .filter(|path| path.is_dir())
                 .context(unavailable_source_message())?;
             (special_target("wt", path.clone(), None), None)
+        }
+        SessionTarget::Dotfiles => {
+            let path = &context.config.paths.dotfiles;
+            if !path.is_dir() {
+                bail!(
+                    "dotfiles session is unavailable: configured path {} does not exist",
+                    path.display()
+                );
+            }
+            (special_target("dotfiles", path.clone(), None), None)
         }
     };
     let mut agent = agent;
@@ -1776,7 +1830,7 @@ async fn agent_slot_session(
         managed_name: agent.managed_name.clone(),
         resume_session_id: None,
         display_label: None,
-        full_permissions: agent.sessions.full_permissions,
+        full_permissions: agent.sessions.full_permissions(),
     };
     let tmux_name = slot_name(&agent.slug, agent.managed_name.as_deref(), harness_id);
     let prepared = app.attach_command(&tmux_name, &agent.cwd);
@@ -1985,8 +2039,9 @@ pub fn unavailable_source_message() -> &'static str {
 /// What a command naming a removed special session is told: scripts and
 /// skills written before the removal still send to them.
 pub fn retired_slot_message(target: &str) -> Option<String> {
-    matches!(target, "main" | "dotfiles").then(|| {
-        format!("the {target} session was removed; the special sessions are `manager` and `wt`")
+    (target == "main").then(|| {
+        "the main session was removed; the special sessions are `manager`, `wt` and `dotfiles`"
+            .to_owned()
     })
 }
 
@@ -2092,6 +2147,31 @@ mod tests {
         assert_eq!(target.sticky_harness(&BTreeSet::new()), Some(Codex));
         // A hidden harness is no longer offered, so it is not used either.
         assert_eq!(target.sticky_harness(&BTreeSet::from([Codex])), None);
+    }
+
+    #[test]
+    fn dotfiles_full_permissions_follow_the_config_until_a_person_chooses() {
+        let mut config = wt_config::HarnessConfig::default();
+        let dotfiles = special_target("dotfiles", PathBuf::from("/d"), None);
+        let mut worktree = special_target("dotfiles", PathBuf::from("/w"), None);
+        worktree.kind = AgentTargetKind::Worktree;
+        let mut stored = std::collections::BTreeMap::new();
+        let effective = |config: &wt_config::HarnessConfig, stored: &_, target: &_| {
+            target_sessions(config, stored, target).full_permissions()
+        };
+        assert!(!effective(&config, &stored, &dotfiles));
+        config.dotfiles_session_full_permissions = true;
+        assert!(effective(&config, &stored, &dotfiles));
+        assert!(!effective(&config, &stored, &worktree), "only the slot");
+        // A person's `p` off is recorded against the default and wins.
+        stored.insert(
+            "dotfiles".to_owned(),
+            wt_store::TargetSessions {
+                full_permissions_choice: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!effective(&config, &stored, &dotfiles));
     }
 
     #[test]

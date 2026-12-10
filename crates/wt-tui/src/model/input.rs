@@ -581,9 +581,13 @@ impl Model {
                         .map(|row| row.key.clone()),
                 },
             }),
-            KeyCode::Char('<') if !control => InputResult::Action(UiAction::PrepareActions {
+            KeyCode::Char('<' | '>') if !control => InputResult::Action(UiAction::PrepareActions {
                 surface: crate::ActionSurface::Slot {
-                    target: SessionTarget::WtSource,
+                    target: if key.code == KeyCode::Char('<') {
+                        SessionTarget::WtSource
+                    } else {
+                        SessionTarget::Dotfiles
+                    },
                 },
             }),
             KeyCode::Char('d') if control => self.jump_section(true),
@@ -876,6 +880,10 @@ impl Model {
             KeyCode::Char(',') => InputResult::Action(UiAction::Session {
                 key: None,
                 target: SessionTarget::WtSource,
+            }),
+            KeyCode::Char('.') => InputResult::Action(UiAction::Session {
+                key: None,
+                target: SessionTarget::Dotfiles,
             }),
             KeyCode::Char('y') if !control => {
                 if !self.yank_choices().is_empty() {

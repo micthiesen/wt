@@ -441,6 +441,7 @@ pub struct PathsConfig {
     pub cache_db: PathBuf,
     pub state_db: PathBuf,
     pub cache_root: PathBuf,
+    pub dotfiles: PathBuf,
     /// Optional source checkout behind the developer's `wt` session slot.
     pub wt_source: Option<PathBuf>,
 }
@@ -660,6 +661,9 @@ pub struct HarnessConfig {
     /// Extra arguments appended to each `claude` wt creates for the `wt`
     /// special session, such as `--permission-mode`. Empty by default.
     pub wt_session_claude_args: Vec<String>,
+    /// Start the `dotfiles` special session's agents in full permissions
+    /// until a person switches that slot off (`p` in its palette).
+    pub dotfiles_session_full_permissions: bool,
     /// Environment set on every interactive `claude` wt starts, in any
     /// slot, such as Claude Code feature switches. Names that select an
     /// account or that wt sets itself are refused at load.
@@ -679,6 +683,7 @@ impl Default for HarnessConfig {
             wt_session: None,
             wt_session_claude_token_command: None,
             wt_session_claude_args: Vec::new(),
+            dotfiles_session_full_permissions: false,
             claude_env: BTreeMap::new(),
             close_idle_landed_after: None,
             restart_idle_on_update: false,

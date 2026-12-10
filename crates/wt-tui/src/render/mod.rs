@@ -539,7 +539,7 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     draw_split(frame, area, left, slot_buttons(model, base, area.width));
 }
 
-const SLOTS: [(&str, char); 2] = [("manager", 'm'), ("wt", ',')];
+const SLOTS: [(&str, char); 3] = [("manager", 'm'), ("wt", ','), ("dotfiles", '.')];
 
 fn slot_buttons_width(model: &Model, width: u16) -> usize {
     spans_width(&slot_buttons(model, Style::new(), width))
@@ -556,9 +556,10 @@ const FOOTER_HINT: &str = " ? help · t title";
 /// such as `Returned from B4 Fix the login redirect`.
 const TOAST_CELLS: usize = 40;
 
-/// Each slot's key is followed by its name, as the dialogs' key chips are,
-/// whenever the footer has room for that beside its hint and a toast;
-/// narrower, the bare key sits in brackets.
+/// Each slot is its bracketed key and its name (`[m] manager`) whenever
+/// the footer has room for that beside its hint and a toast; narrower, the
+/// bracketed key alone. Punctuation keys between dot separators read as
+/// one run of symbols, so the brackets mark the key instead.
 fn slot_buttons(model: &Model, base: Style, width: u16) -> Vec<Span<'static>> {
     let named = spans_width(&slot_spans(model, base, true)) + FOOTER_HINT.width() + TOAST_CELLS
         <= usize::from(width);
@@ -582,7 +583,10 @@ fn slot_spans(model: &Model, base: Style, named: bool) -> Vec<Span<'static>> {
         };
         spans.push(Span::styled(format!("{percent}% "), base.fg(color)));
     }
-    for (index, (slot, key)) in SLOTS.into_iter().enumerate() {
+    let shown = SLOTS.into_iter().filter(|(slot, _)| {
+        *slot != "dotfiles" || !board.actions.slots_blocked.contains_key(*slot)
+    });
+    for (index, (slot, key)) in shown.enumerate() {
         let sessions = board.slot_sessions.get(slot);
         let physical = board.live_slots.get(slot);
         let state = badges::session_activity(
@@ -593,23 +597,18 @@ fn slot_spans(model: &Model, base: Style, named: bool) -> Vec<Span<'static>> {
         let key_style = base.fg(state.map_or(theme::FG_DIM, |(harness, state)| {
             badges::session_color(harness, &state)
         }));
-        if named {
-            if index > 0 {
-                spans.push(Span::styled(" · ", base.fg(theme::FG_DIM)));
-            }
-            spans.push(Span::styled(
-                key.to_string(),
-                key_style.add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(format!(" {slot}"), base.fg(theme::FG_DIM)));
-            continue;
-        }
         if index > 0 {
-            spans.push(Span::styled("  ", base));
+            spans.push(Span::styled(if named { "  " } else { " " }, base));
         }
         spans.push(Span::styled("[", base.fg(theme::FG_DIM)));
-        spans.push(Span::styled(key.to_string(), key_style));
+        spans.push(Span::styled(
+            key.to_string(),
+            key_style.add_modifier(Modifier::BOLD),
+        ));
         spans.push(Span::styled("]", base.fg(theme::FG_DIM)));
+        if named {
+            spans.push(Span::styled(format!(" {slot}"), base.fg(theme::FG_DIM)));
+        }
     }
     spans.push(Span::styled(" ", base));
     spans
@@ -978,16 +977,30 @@ mod tests {
         // Too narrow for names beside the hint and a toast.
         let spans = slot_buttons(&model, Style::new(), 70);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
-        assert_eq!(text, "87% [m]  [,] ");
+        assert_eq!(text, "87% [m] [,] [.] ");
         assert_eq!(spans[0].style.fg, Some(theme::ERR));
         assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
         // With room for them beside the hint and a toast, each key is
-        // named, in the dialogs' chip style.
+        // named.
         let spans = slot_buttons(&model, Style::new(), 100);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
-        assert_eq!(text, "87% m manager · , wt ");
-        assert_eq!(spans[1].style.fg, Some(theme::SESSION_NEEDS));
-        assert!(spans[1].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(text, "87% [m] manager  [,] wt  [.] dotfiles ");
+        assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
+        assert!(spans[2].style.add_modifier.contains(Modifier::BOLD));
+        // A slot with nothing running is shown all the same, dim.
+        assert_eq!(spans[7].content, ",");
+        assert_eq!(spans[7].style.fg, Some(theme::FG_DIM));
+        // Dotfiles is listed only while its checkout exists.
+        let mut model = model;
+        std::sync::Arc::make_mut(&mut model.board)
+            .actions
+            .slots_blocked
+            .insert("dotfiles".into(), "dotfiles checkout missing".into());
+        let text: String = slot_buttons(&model, Style::new(), 100)
+            .iter()
+            .map(|span| span.content.to_string())
+            .collect();
+        assert_eq!(text, "87% [m] manager  [,] wt ");
     }
 
     #[test]

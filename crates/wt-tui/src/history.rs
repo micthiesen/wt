@@ -42,8 +42,9 @@ pub(crate) fn is_global_key(key: KeyEvent) -> bool {
     }
     matches!(
         key.code,
-        KeyCode::Char('?' | 'P' | 'q' | 'r' | 'n' | 'c' | 'A' | 'm' | 'M' | 'O' | ',' | '<')
-            | KeyCode::BackTab
+        KeyCode::Char(
+            '?' | 'P' | 'q' | 'r' | 'n' | 'c' | 'A' | 'm' | 'M' | 'O' | ',' | '.' | '<' | '>'
+        ) | KeyCode::BackTab
     ) && !(shift && key.code == KeyCode::Char('n'))
 }
 

@@ -2,7 +2,7 @@
 //! which conversation each of its harness slots holds.
 //!
 //! Kept under the state's top-level `sessions` map, keyed by the target's
-//! slug (a worktree's, or a slot's: `wt`, `manager`). A target with no entry uses the primary harness and its
+//! slug (a worktree's, or a slot's: `wt`, `dotfiles`, `manager`). A target with no entry uses the primary harness and its
 //! slots' first conversations, which is what every target had before.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +16,7 @@ const SESSIONS: &str = "sessions";
 
 /// The slot targets that are not worktrees, whose entries outlive any
 /// worktree inventory (the names `wt_app_core::harness` gives them).
-pub const SLOT_SLUGS: [&str; 2] = ["wt", "manager"];
+pub const SLOT_SLUGS: [&str; 3] = ["wt", "dotfiles", "manager"];
 
 /// One target's recorded choices.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +31,18 @@ pub struct TargetSessions {
     /// Start this target's agent sessions without permission prompts
     /// (Claude Code's `bypassPermissions` mode, Codex's approval and
     /// sandbox bypass). Kept until turned off or the target is removed.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub full_permissions: bool,
+    /// Recorded only where it differs from the target's default, so
+    /// `None` follows the default: off, or a configured slot's.
+    #[serde(rename = "fullPermissions", skip_serializing_if = "Option::is_none")]
+    pub full_permissions_choice: Option<bool>,
+}
+
+impl TargetSessions {
+    /// Whether the target's sessions start in full permissions, once the
+    /// default has been applied to an unrecorded choice.
+    pub fn full_permissions(&self) -> bool {
+        self.full_permissions_choice.unwrap_or(false)
+    }
 }
 
 /// Which conversation a slot holds. A Claude slot's conversation id is
@@ -111,18 +121,20 @@ impl Store {
     }
 
     /// Record whether the target's agent sessions start without permission
-    /// prompts. Returns whether it changed.
+    /// prompts, against the target's `default`. Returns whether it changed.
     pub fn set_target_full_permissions(
         &mut self,
         slug: &str,
         on: bool,
+        default: bool,
     ) -> Result<bool, StoreError> {
         self.mutate_wt_state(|state| {
             let mut entry = read_all(state).remove(slug).unwrap_or_default();
-            if entry.full_permissions == on {
+            let choice = (on != default).then_some(on);
+            if entry.full_permissions_choice == choice {
                 return Ok((false, false));
             }
-            entry.full_permissions = on;
+            entry.full_permissions_choice = choice;
             write_one(state, slug, &entry)?;
             Ok((true, true))
         })
@@ -193,8 +205,8 @@ impl Store {
 }
 
 /// The generation of a slot's next fresh start and the count it is
-/// numbered from. The `wt` slot is one checkout for every repository whose
-/// configuration names it, each repository with its own
+/// numbered from. The `wt` and `dotfiles` slots are one checkout for every
+/// repository whose configuration names it, each repository with its own
 /// state, and a generation names a conversation id. Folding the repository
 /// into the number keeps one repository's fresh start off another's
 /// conversation. 0 is never returned: it is the id wt always used.
@@ -392,31 +404,82 @@ mod tests {
     /// Full permissions sits beside the harness choice: it survives other
     /// writes to the entry, is left out of the stored JSON when off, and
     /// goes with the worktree's record.
+    /// Against a default of on, turning it off is what is kept, and turning
+    /// it back on leaves nothing recorded, so the default rules again.
+    #[test]
+    fn full_permissions_records_only_a_departure_from_the_default() {
+        let (_dir, mut store) = store();
+        let choice = |store: &mut Store| {
+            read_all(&store.read_wt_state().unwrap())
+                .get("dotfiles")
+                .and_then(|entry| entry.full_permissions_choice)
+        };
+        assert!(
+            !store
+                .set_target_full_permissions("dotfiles", true, true)
+                .unwrap()
+        );
+        assert!(
+            store
+                .set_target_full_permissions("dotfiles", false, true)
+                .unwrap()
+        );
+        assert_eq!(choice(&mut store), Some(false));
+        assert!(
+            store
+                .set_target_full_permissions("dotfiles", true, true)
+                .unwrap()
+        );
+        assert_eq!(choice(&mut store), None);
+    }
+
     #[test]
     fn full_permissions_is_kept_until_turned_off_or_the_worktree_goes() {
         let (_dir, mut store) = store();
-        assert!(!store.set_target_full_permissions("one", false).unwrap());
-        assert!(store.set_target_full_permissions("one", true).unwrap());
-        assert!(!store.set_target_full_permissions("one", true).unwrap());
+        assert!(
+            !store
+                .set_target_full_permissions("one", false, false)
+                .unwrap()
+        );
+        assert!(
+            store
+                .set_target_full_permissions("one", true, false)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .set_target_full_permissions("one", true, false)
+                .unwrap()
+        );
         store.set_target_harness("one", "codex").unwrap();
         store
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
-        store.set_target_full_permissions("gone", true).unwrap();
-        store.set_target_full_permissions("wt", true).unwrap();
+        store
+            .set_target_full_permissions("gone", true, false)
+            .unwrap();
+        store
+            .set_target_full_permissions("wt", true, false)
+            .unwrap();
         let all = store.read_target_sessions().unwrap();
-        assert!(all["one"].full_permissions);
+        assert!(all["one"].full_permissions());
         assert_eq!(all["one"].harness.as_deref(), Some("codex"));
         store
             .reap_wt_state(&BTreeSet::from(["one".to_owned()]))
             .unwrap();
         let all = store.read_target_sessions().unwrap();
-        assert!(all["one"].full_permissions && all["wt"].full_permissions);
+        assert!(all["one"].full_permissions() && all["wt"].full_permissions());
         assert!(!all.contains_key("gone"));
-        assert!(store.set_target_full_permissions("one", false).unwrap());
+        assert!(
+            store
+                .set_target_full_permissions("one", false, false)
+                .unwrap()
+        );
         let off = serde_json::to_value(&store.read_target_sessions().unwrap()["one"]).unwrap();
         assert!(off.get("fullPermissions").is_none(), "{off}");
-        store.set_target_full_permissions("one", true).unwrap();
+        store
+            .set_target_full_permissions("one", true, false)
+            .unwrap();
         store.clear_slug_state("one").unwrap();
         assert!(!store.read_target_sessions().unwrap().contains_key("one"));
     }

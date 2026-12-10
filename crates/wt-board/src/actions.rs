@@ -454,6 +454,7 @@ pub enum SessionTarget {
     Diff,
     Manager,
     WtSource,
+    Dotfiles,
 }
 
 /// One choice of the notify menu.

@@ -690,8 +690,8 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// The tmux sessions of the removed `main` and `dotfiles` slots that still
-/// run on wt's server. wt neither lists nor opens them, and closing one is
+/// The tmux sessions of the removed `main` slot that still run on wt's
+/// server. wt neither lists nor opens them, and closing one is
 /// the person's call: it may hold work.
 async fn retired_slot_sessions(ctx: &AppContext) -> Option<String> {
     let socket = &ctx.config.tmux.socket;
@@ -707,19 +707,17 @@ async fn retired_slot_sessions(ctx: &AppContext) -> Option<String> {
         .collect();
     (!names.is_empty()).then(|| {
         format!(
-            "info leftover sessions: {} ran the removed main and dotfiles slots, which wt no longer opens; close each with `tmux -L {socket} kill-session -t <name>` when done with it",
+            "info leftover sessions: {} ran the removed main slot, which wt no longer opens; close each with `tmux -L {socket} kill-session -t <name>` when done with it",
             names.join(", ")
         )
     })
 }
 
 fn is_retired_slot_session(name: &str) -> bool {
-    ["main", "dotfiles"].into_iter().any(|slug| {
-        wt_harness::parse_claude_tmux_name(name, slug).is_some()
-            || name
-                .strip_prefix(slug)
-                .is_some_and(|rest| ["-codex", "-opencode", "-pi"].contains(&rest))
-    })
+    wt_harness::parse_claude_tmux_name(name, "main").is_some()
+        || name
+            .strip_prefix("main")
+            .is_some_and(|rest| ["-codex", "-opencode", "-pi"].contains(&rest))
 }
 
 /// What the maintenance pass would remove today, and the files from before
@@ -974,14 +972,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_removed_slots_sessions_are_leftovers() {
-        for name in [
-            "main",
-            "main~review",
-            "main-codex",
-            "dotfiles",
-            "dotfiles-pi",
-        ] {
+    fn only_the_removed_main_slots_sessions_are_leftovers() {
+        for name in ["main", "main~review", "main-codex", "main-pi"] {
             assert!(is_retired_slot_session(name), "{name}");
         }
         for name in [
@@ -990,7 +982,8 @@ mod tests {
             "main-fix",
             "maintenance",
             "one",
-            "dotfiles-shell",
+            "dotfiles",
+            "dotfiles-codex",
         ] {
             assert!(!is_retired_slot_session(name), "{name}");
         }

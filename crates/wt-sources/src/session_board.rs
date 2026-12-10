@@ -147,7 +147,7 @@ fn compose(
                 (slug, "Pi")
             } else if let Some(slug) = name.strip_suffix("-opencode") {
                 (slug, "OpenCode")
-            } else if ["manager", "wt"].contains(&name.as_str()) {
+            } else if ["manager", "wt", "dotfiles"].contains(&name.as_str()) {
                 (name.as_str(), "Claude")
             } else {
                 continue;
@@ -281,7 +281,7 @@ fn compose(
                 row.needs_attention |= shown == wt_core::session_state::ListState::AwaitingUser;
             }
             row.sessions.push(view);
-        } else if ["manager", "wt"].contains(&entry.key.slug.as_str()) {
+        } else if ["manager", "wt", "dotfiles"].contains(&entry.key.slug.as_str()) {
             board
                 .slot_sessions
                 .entry(entry.key.slug.clone())
@@ -326,7 +326,7 @@ fn compose(
             let menu_key = wt_board::session_menu_key(Some(&row.key), SessionTarget::Harness);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
-            if agent.sessions.full_permissions {
+            if agent.sessions.full_permissions() {
                 board.session_full_permissions.insert(menu_key.clone());
             }
             board.session_menus.insert(menu_key, entries);
@@ -336,18 +336,15 @@ fn compose(
         }
         for (target, agent) in slots {
             let mut agent = agent.clone();
-            agent.sessions = inventory
-                .stored
-                .get(&agent.slug)
-                .cloned()
-                .unwrap_or_default();
+            agent.sessions =
+                wt_app_core::harness::target_sessions(harness_config, &inventory.stored, &agent);
             let entries = wt_app_core::harness::picker_entries(
                 &visible, &agent, None, *target, discovered, &live,
             );
             let menu_key = wt_board::session_menu_key(None, *target);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
-            if agent.sessions.full_permissions {
+            if agent.sessions.full_permissions() {
                 board.session_full_permissions.insert(menu_key.clone());
             }
             board.session_menus.insert(menu_key, entries);

@@ -18,6 +18,7 @@ enum RemoteTarget {
     Harness,
     Manager,
     Wt,
+    Dotfiles,
 }
 
 pub async fn run(context: &AppContext, args: &[String]) -> Result<i32> {
@@ -42,7 +43,7 @@ async fn run_inner(context: &AppContext, args: &[String]) -> Result<i32> {
     }
     if !(2..=3).contains(&args.len()) {
         eprintln!(
-            "usage: wt _session <SessionSelection JSON> | <slug> <shell|diff|harness|manager|wt> [harness]"
+            "usage: wt _session <SessionSelection JSON> | <slug> <shell|diff|harness|manager|wt|dotfiles> [harness]"
         );
         return Ok(2);
     }
@@ -63,6 +64,7 @@ async fn run_inner(context: &AppContext, args: &[String]) -> Result<i32> {
         RemoteTarget::Harness => SessionTarget::Harness,
         RemoteTarget::Manager => SessionTarget::Manager,
         RemoteTarget::Wt => SessionTarget::WtSource,
+        RemoteTarget::Dotfiles => SessionTarget::Dotfiles,
     };
     let (prepared, navigation) = enter_session_by_slug(context, &args[0], target, harness).await?;
     attach_navigable(context, prepared, navigation).await

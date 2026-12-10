@@ -269,6 +269,7 @@ pub fn slot_name(target: SessionTarget) -> &'static str {
     match target {
         SessionTarget::WtSource => "wt",
         SessionTarget::Manager => "manager",
+        SessionTarget::Dotfiles => "dotfiles",
         _ => "slot",
     }
 }

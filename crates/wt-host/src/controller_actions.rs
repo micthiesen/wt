@@ -649,6 +649,9 @@ pub fn slot_path(ctx: &AppContext, target: wt_tui::SessionTarget) -> Result<std:
             .clone()
             .filter(|path| path.is_dir())
             .context("wt source checkout is unavailable"),
+        SessionTarget::Dotfiles => Some(ctx.config.paths.dotfiles.clone())
+            .filter(|path| path.is_dir())
+            .context("dotfiles checkout is unavailable"),
         SessionTarget::Harness | SessionTarget::Shell | SessionTarget::Diff => {
             bail!("worktree targets are not slots")
         }

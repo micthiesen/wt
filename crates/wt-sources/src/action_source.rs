@@ -104,6 +104,7 @@ pub fn slot_unavailable(
             None => return Some("paths.wt_source not set".into()),
             Some(path) => (path, "wt source checkout missing"),
         },
+        wt_board::SessionTarget::Dotfiles => (&paths.dotfiles, "dotfiles checkout missing"),
         wt_board::SessionTarget::Manager => (&paths.main_clone, "main clone missing"),
         _ => return None,
     };
@@ -146,6 +147,7 @@ async fn checkout_facts(
         [
             wt_board::SessionTarget::WtSource,
             wt_board::SessionTarget::Manager,
+            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| {

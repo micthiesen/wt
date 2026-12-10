@@ -487,6 +487,9 @@ fn picker(
             crate::ActionSurface::Row { .. } if sessions.is_some() => ";",
             crate::ActionSurface::Row { .. } => "!",
             crate::ActionSurface::Manager { .. } => "M",
+            crate::ActionSurface::Slot {
+                target: crate::SessionTarget::Dotfiles,
+            } => ">",
             crate::ActionSurface::Slot { .. } => "<",
         }),
         PickerAction::Harness { .. } => Some("F12"),

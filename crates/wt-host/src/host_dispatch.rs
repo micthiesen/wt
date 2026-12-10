@@ -318,6 +318,7 @@ pub async fn execute(
                     SessionTarget::Diff => "diff",
                     SessionTarget::Manager => "manager",
                     SessionTarget::WtSource => "wt",
+                    SessionTarget::Dotfiles => "dotfiles",
                 };
                 let prepared =
                     client.interactive_session(key.as_deref().unwrap_or(""), target_name, None);

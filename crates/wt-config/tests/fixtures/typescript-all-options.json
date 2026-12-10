@@ -18,7 +18,8 @@
     "lockDir": "/tmp/wt-config-fixture/locks",
     "cacheDb": "/tmp/wt-config-fixture/cache/cache.sqlite",
     "stateDb": "/tmp/wt-config-fixture/state.sqlite",
-    "cacheRoot": "/tmp/wt-config-fixture/cache"
+    "cacheRoot": "/tmp/wt-config-fixture/cache",
+    "dotfiles": "/tmp/wt-config-fixture/dotfiles"
   },
   "tmux": {
     "socket": "fixture-socket",

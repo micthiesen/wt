@@ -20,7 +20,10 @@ use crate::{
 fn ensure_picker_target(target: SessionTarget) -> Result<()> {
     if !matches!(
         target,
-        SessionTarget::Harness | SessionTarget::Manager | SessionTarget::WtSource
+        SessionTarget::Harness
+            | SessionTarget::Manager
+            | SessionTarget::WtSource
+            | SessionTarget::Dotfiles
     ) {
         bail!("session picker is only available for harness targets");
     }
@@ -183,7 +186,10 @@ pub(super) async fn prepare_live_session(
 pub(super) fn ensure_harness_selection(target: SessionTarget) -> Result<()> {
     if !matches!(
         target,
-        SessionTarget::Harness | SessionTarget::Manager | SessionTarget::WtSource
+        SessionTarget::Harness
+            | SessionTarget::Manager
+            | SessionTarget::WtSource
+            | SessionTarget::Dotfiles
     ) {
         bail!("selected target does not accept a harness session");
     }
@@ -475,7 +481,7 @@ pub(super) async fn prepare_selected(
         resume_session_id: (selection.mode == SessionMode::Resume)
             .then(|| wanted_id.unwrap().to_owned()),
         display_label: None,
-        full_permissions: agent.sessions.full_permissions,
+        full_permissions: agent.sessions.full_permissions(),
     };
     if let Err(error) = app
         .ensure_started(selection.harness, &request, context)
@@ -599,7 +605,7 @@ pub async fn stop_managed_session(
             .stop_exact(
                 &wt_harness::ClaudeSessionTarget {
                     generation,
-                    full_permissions: agent.sessions.full_permissions,
+                    full_permissions: agent.sessions.full_permissions(),
                     slug: agent.slug,
                     cwd: agent.cwd,
                     managed_name: claude_name,
@@ -833,7 +839,7 @@ pub async fn restart_outdated_session(
                 slug: agent.slug.clone(),
                 cwd: agent.cwd.clone(),
                 managed_name: agent.managed_name.clone(),
-                full_permissions: agent.sessions.full_permissions,
+                full_permissions: agent.sessions.full_permissions(),
             },
             &wt_harness::LiveWitness {
                 tmux_id: witness.id.clone(),
@@ -889,7 +895,7 @@ async fn close_idle_session_with(
                     slug: agent.slug.clone(),
                     cwd: agent.cwd.clone(),
                     managed_name: agent.managed_name.clone(),
-                    full_permissions: agent.sessions.full_permissions,
+                    full_permissions: agent.sessions.full_permissions(),
                 },
                 &wt_harness::LiveWitness {
                     tmux_id: witness.id.clone(),
@@ -1086,7 +1092,7 @@ async fn hold_idle_agents_with(
             slug: agent.slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name: managed_name.clone(),
-            full_permissions: agent.sessions.full_permissions,
+            full_permissions: agent.sessions.full_permissions(),
         };
         let slot = wt_harness::claude_tmux_name(&agent.slug, managed_name.as_deref());
         match app
@@ -1496,14 +1502,19 @@ pub(super) async fn resolve_target(
             let inventory = context.repository.inventory(&context.cancellation).await?;
             worktree_target(&inventory, key)
         }
-        SessionTarget::Manager | SessionTarget::WtSource => {
+        SessionTarget::Manager | SessionTarget::WtSource | SessionTarget::Dotfiles => {
             let paths = &context.config.paths;
-            super::slot_agent_at(&paths.main_clone, paths.wt_source.as_deref(), target).context(
-                match target {
-                    SessionTarget::WtSource => "wt source checkout is unavailable",
-                    _ => "session slot is unavailable",
-                },
+            super::slot_agent_at(
+                &paths.main_clone,
+                &paths.dotfiles,
+                paths.wt_source.as_deref(),
+                target,
             )
+            .context(match target {
+                SessionTarget::WtSource => "wt source checkout is unavailable",
+                SessionTarget::Dotfiles => "dotfiles checkout is unavailable",
+                _ => "session slot is unavailable",
+            })
         }
     }?;
     super::load_target_sessions(context, std::slice::from_mut(&mut agent)).await?;

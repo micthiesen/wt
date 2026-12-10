@@ -402,8 +402,24 @@ fn special_palettes_open_without_a_selected_worktree() {
             sessions: None,
         }
     );
-    // The removed main and dotfiles slots' keys are free.
-    for key in ['.', '/', '>', '\\'] {
+    assert_eq!(
+        opened('>'),
+        PickerAction::Actions {
+            surface: crate::ActionSurface::Slot {
+                target: SessionTarget::Dotfiles
+            },
+            sessions: None,
+        }
+    );
+    assert_eq!(
+        model.input(KeyEvent::from(KeyCode::Char('.')), 20),
+        InputResult::Action(UiAction::Session {
+            key: None,
+            target: SessionTarget::Dotfiles,
+        })
+    );
+    // `/` is kept free for search, and `\` opens nothing.
+    for key in ['/', '\\'] {
         assert_eq!(
             model.input(KeyEvent::from(KeyCode::Char(key)), 20),
             InputResult::Unchanged,

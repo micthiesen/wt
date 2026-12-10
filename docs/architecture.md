@@ -360,7 +360,7 @@ action's own validation.
 An open picker whose cursor the user has not moved follows the builder's
 newest default when it rebuilds; a moved cursor follows its option value and chord, since two options can share a value.
 
-Every action palette (`!`, `M`, `<`) is built from the board, for
+Every action palette (`!`, `M`, `<` `>`) is built from the board, for
 local and remote rows. The catalog is `DisplayPolicy.actions`; a remote row
 reads its own host's policy from `Board.host_display`. The action source
 publishes `BoardRow.action_facts` (pull request fact, tracker id, active

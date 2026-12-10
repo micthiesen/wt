@@ -875,7 +875,11 @@ fn spawn_discoveries(
 
             let mut targets = app.targets(&worktrees);
             for target in &mut targets {
-                target.sessions = inv.stored.get(&target.slug).cloned().unwrap_or_default();
+                target.sessions = wt_app_core::harness::target_sessions(
+                    app.harness_config(),
+                    &inv.stored,
+                    target,
+                );
             }
             let known_slugs = targets
                 .iter()

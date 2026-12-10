@@ -72,7 +72,7 @@ pub async fn swap_conversation(
             slug: slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name: managed_name.clone(),
-            full_permissions: agent.sessions.full_permissions,
+            full_permissions: agent.sessions.full_permissions(),
         };
         let witness = selection
             .live_slot
@@ -234,7 +234,7 @@ pub async fn swap_conversation(
                 managed_name: None,
                 resume_session_id: resume,
                 display_label: None,
-                full_permissions: agent.sessions.full_permissions,
+                full_permissions: agent.sessions.full_permissions(),
             },
             context,
         )
@@ -315,11 +315,13 @@ async fn full_permissions_with(
                 created_at: live.created_at,
             }),
     };
+    let default =
+        crate::harness::default_full_permissions(&context.config.harness, &agent.slug, agent.kind);
     let record = {
         let (database, slug) = (context.database.clone(), slug.clone());
         move || async move {
             database
-                .call(move |store| Ok(store.set_target_full_permissions(&slug, on)?))
+                .call(move |store| Ok(store.set_target_full_permissions(&slug, on, default)?))
                 .await
                 .context("record the target's permissions")
         }
@@ -332,7 +334,7 @@ async fn full_permissions_with(
             slug: slug.clone(),
             cwd: agent.cwd.clone(),
             managed_name,
-            full_permissions: agent.sessions.full_permissions,
+            full_permissions: agent.sessions.full_permissions(),
         };
         let witness = shown.as_ref().map(|live| wt_harness::LiveWitness {
             tmux_id: live.id.clone(),
@@ -611,7 +613,7 @@ mod tests {
                 .await
                 .unwrap()
                 .get("one")
-                .is_some_and(|entry| entry.full_permissions)
+                .is_some_and(|entry| entry.full_permissions())
         };
         let selection = |live_slot: Option<LiveSessionIdentity>| SessionSelection {
             key: Some("one".into()),

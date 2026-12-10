@@ -39,15 +39,15 @@ pub enum AgentCommand {
     /// Send text to the active harness, or the configured primary if none is live.
     ///
     /// TARGET is a worktree (by slug, branch or ID), or a special session:
-    /// `manager` or `wt` (with `paths.wt_source`); `wt agent ls` lists the
-    /// ones available. With no TEXT the message is read from stdin
+    /// `manager`, `wt` (with `paths.wt_source`) or `dotfiles`; `wt agent ls`
+    /// lists the ones available. With no TEXT the message is read from stdin
     /// (up to 1 MiB), or prompted for on a terminal.
     #[command(after_help = "Examples:
   wt agent send B4 \"rebase on main: the API moved\"
   wt agent send manager \"B4 and NH both rewrite the schema; which merges first?\"
   wt agent send feature/auth-ui < review.md")]
     Send {
-        /// A worktree (by slug, branch or ID), or `manager` or `wt`.
+        /// A worktree (by slug, branch or ID), or `manager`, `wt`, `dotfiles`.
         target: String,
         /// Attach this maintenance hold's ID, so the receiver can check it
         /// with `wt hold check`.

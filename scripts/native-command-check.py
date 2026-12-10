@@ -105,6 +105,7 @@ def main() -> int:
             f"cache_db = {json.dumps(str(cache_root / 'cache.sqlite'))}",
             f"lock_dir = {json.dumps(str(home / 'locks'))}",
             f"log_dir = {json.dumps(str(home / 'logs'))}",
+            f"dotfiles = {json.dumps(str(home / 'dotfiles'))}",
             "[branch]", 'prefix = "feature/"', 'base = "main"',
             "[issue_tracker]", 'url_template = "https://tracker.invalid/{id}"',
             "read_command = [" + ", ".join(map(json.dumps, [sys.executable, "-c", "import sys; print('reader:'+sys.argv[1]); print('partial-error', file=sys.stderr); sys.exit(7)", "{id}"])) + "]",

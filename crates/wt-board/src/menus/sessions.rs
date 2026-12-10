@@ -32,14 +32,14 @@ pub const OP_UNAVAILABLE: &str = "op:unavailable";
 pub const OTHER_SESSION: &str = "session:";
 
 /// `;`: a worktree row's session palette. A slot's sessions are its own
-/// palette's (`<` and `M`), so a slot target opens that.
+/// palette's (`<` `>` and `M`), so a slot target opens that.
 pub fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
     let key = match (target, key) {
         (SessionTarget::Harness, Some(key)) => key,
         (SessionTarget::Manager, _) => {
             return super::palette::local(board, &ActionSurface::Manager { key: None });
         }
-        (SessionTarget::WtSource, _) => {
+        (SessionTarget::WtSource | SessionTarget::Dotfiles, _) => {
             return super::palette::local(board, &ActionSurface::Slot { target });
         }
         _ => return LocalMenu::Notice("no session palette for this target".into()),
