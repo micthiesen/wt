@@ -1690,7 +1690,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        let title_at = |text: &str| text.find("Title").unwrap();
+        let title_at = |text: &str| {
+            unicode_width::UnicodeWidthStr::width(&text[..text.find("Title").unwrap()])
+        };
         for width in [NUMBER_MIN_WIDTH, 60] {
             let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
             // The glyph, the ID touching it, one space, the title.
@@ -1699,7 +1701,8 @@ mod tests {
                 assert_ne!(text[..at].chars().last(), Some(' '), "{width}: {text}");
             }
             assert!(
-                texts[2].contains("   Title three") && !texts[2].contains("    Title three"),
+                texts[2].contains("\u{a0}  Title three")
+                    && !texts[2].contains("\u{a0}   Title three"),
                 "{width}: {}",
                 texts[2]
             );

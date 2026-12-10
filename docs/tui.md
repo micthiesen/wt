@@ -22,7 +22,7 @@ touching it, dim, and one space before the title (`◆B4 Title`), so every
 title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
 its place; and left out on every
-row, the marker keeping two spaces, when the pane is narrower than 36 cells),
+row, the marker keeping two blanks, when the pane is narrower than 36 cells),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
@@ -243,7 +243,10 @@ with its two-character ID touching it, then one space (`◆B4 eng-12-fix`).
 The list, the history page and its record, the row history modal, section
 panes, the cleanup review and the details pane's border (`◆B4 eng-12-fix`)
 all draw it; a row with no ID keeps the ID's two cells blank so titles stay
-in one column, and a pane too narrow for IDs draws the glyph and two spaces.
+in one column, and a pane too narrow for IDs draws the glyph and two blanks.
+The blank touching a glyph is a no-break space, so Ghostty draws the glyph
+one cell wide, the size it has beside an ID, rather than widening it into
+the blank; copied text has a plain space there.
 Every menu, confirmation and toast that names a worktree in plain text says
 `B4 eng-12-fix` (`Status for B4 eng-12-fix`, `Removed B4 eng-12-fix`), and
 help's row badges explain the ID. A toast reporting a result is one
@@ -822,7 +825,8 @@ events appear at the top; a reader who has scrolled down stays on the line
 they were reading. In a terminal too short to keep the header pinned, the
 header scrolls with the timeline. A row with no events says that recording
 starts from now. Times are local clock times under `today`, `yesterday`
-and dated rules when the board carries prepared local labels for every
+and dated rules, each day starting at 04:00AM local time as in the `h`
+list, when the board carries prepared local labels for every
 event shown; otherwise each line shows its age under elapsed-day rules
 (`past 24 hours`, `2 days ago`). The `removal record` pane of `h` shows the
 same summary (less the removal it already states) and timeline, wrapped to

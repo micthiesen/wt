@@ -1205,7 +1205,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains(&format!(
-            "{}  A deliberately narrow title",
+            "{}\u{a0} A deliberately narrow title",
             glyphs::DOT_OUTLINE
         )));
         let details = details::work_status_lines(&model.board.rows[0])

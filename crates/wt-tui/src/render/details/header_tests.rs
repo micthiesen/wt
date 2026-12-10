@@ -554,7 +554,7 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
         assert_eq!(lines.iter().filter(|line| line.contains(&title)).count(), 1);
         assert!(
             line.starts_with(&format!(
-                "{}  ",
+                "{}\u{a0} ",
                 badges::marker(&row, &DisplayPolicy::default()).glyph
             )),
             "{line}"

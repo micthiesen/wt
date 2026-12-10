@@ -155,7 +155,13 @@ pub(crate) fn extract(buffer: &Buffer, selection: &Selection) -> String {
                     continue;
                 }
                 if let Some(cell) = buffer.cell((column, row)) {
-                    line.push_str(cell.symbol());
+                    // No-break spaces only shape the screen (they keep an
+                    // icon one cell wide); pasted, they are not spaces to a
+                    // shell or a search.
+                    match cell.symbol() {
+                        "\u{a0}" => line.push(' '),
+                        symbol => line.push_str(symbol),
+                    }
                     hidden = cell.symbol().width().saturating_sub(1);
                 }
             }
@@ -263,6 +269,20 @@ mod tests {
             finished: true,
         };
         assert_eq!(extract(&buffer, &selection), "界面 ok");
+    }
+
+    #[test]
+    fn copying_turns_no_break_spaces_into_spaces() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 1));
+        buffer.set_string(0, 0, "\u{f111}\u{a0}  title", ratatui::style::Style::new());
+        let selection = Selection {
+            anchor: (0, 0),
+            head: (9, 0),
+            bounds: buffer.area,
+            dragged: true,
+            finished: true,
+        };
+        assert_eq!(extract(&buffer, &selection), "\u{f111}   title");
     }
 
     #[test]

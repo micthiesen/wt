@@ -157,14 +157,6 @@ fn dim(words: impl Into<String>) -> Vec<Span<'static>> {
     vec![Span::styled(words.into(), theme::dim())]
 }
 
-fn risk_glyph(risk: WorkRisk) -> &'static str {
-    match risk {
-        WorkRisk::Low => glyphs::RISK_LOW,
-        WorkRisk::Medium => glyphs::RISK_MEDIUM,
-        WorkRisk::High => glyphs::RISK_HIGH,
-    }
-}
-
 /// The feed's own glyphs for the help legend, each drawn by `shown` from a
 /// sample of its kind so the legend cannot drift from the feed. Glyphs the
 /// list already explains (status dots, PR and check marks) are left out.
@@ -274,7 +266,7 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
     ] {
         items.push((
             Badge {
-                glyph: risk_glyph(risk),
+                glyph: badges::risk_glyph(risk),
                 color: badges::risk_color(risk),
             },
             label,
@@ -380,7 +372,7 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             };
             if let Some(risk) = risk {
                 facts.push(token(
-                    risk_glyph(*risk),
+                    badges::risk_glyph(*risk),
                     badges::risk_color(*risk),
                     risk.as_str(),
                 ));
@@ -1267,7 +1259,7 @@ mod tests {
             }
             assert_eq!(id(&shown[0]), "B2");
             // A system source leaves the ID blank and names itself.
-            assert_eq!(id(&shown[1]), "  ");
+            assert_eq!(id(&shown[1]), "\u{a0} ");
             if width > 60 {
                 assert!(shown[1].contains("mcp-feedback"), "{shown:#?}");
             }
@@ -1275,7 +1267,7 @@ mod tests {
             assert_eq!(id(&shown[2]), "K7");
             assert!(!shown[2].contains("a-removed"));
             // One that never had an ID is named in the message, dim.
-            assert_eq!(id(&shown[3]), "  ");
+            assert_eq!(id(&shown[3]), "\u{a0} ");
             if width > 60 {
                 assert!(
                     shown[3].contains("removed  an-old-worktree-with-no-id"),
@@ -1284,10 +1276,10 @@ mod tests {
             }
             // A tracker change is about the row working on its issue.
             assert_eq!(id(&shown[4]), "B2");
-            assert_eq!(id(&shown[5]), "  ");
+            assert_eq!(id(&shown[5]), "\u{a0} ");
         }
         // Where the list drops its IDs the feed drops them too, and the
-        // message follows the glyph after two spaces, as a row's title does.
+        // message follows the glyph after two blanks, as a row's title does.
         for width in [48, 80] {
             let lines = model.output_view_ids(10, width, false).1;
             for line in lines.iter().map(text) {
@@ -1295,7 +1287,7 @@ mod tests {
                 let chars: Vec<char> = line.chars().collect();
                 let time = "00:00Z ".width();
                 assert!(chars[time] as u32 >= 0xE000, "{line:?} at {width}");
-                assert_eq!(&chars[time + 1..time + 3], &[' ', ' '], "{line:?}");
+                assert_eq!(&chars[time + 1..time + 3], &['\u{a0}', ' '], "{line:?}");
                 assert_ne!(chars[time + 3], ' ', "{line:?} at {width}");
             }
         }
@@ -1608,7 +1600,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains(&format!(
-                "{}   MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
+                "{}\u{a0}  MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
                 glyphs::PLUG
             )),
             "{shown:#?}"
@@ -1658,7 +1650,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains(&format!(
-                "{}   issue tracker credential refused  ×2  run `make fix` to sign in again",
+                "{}\u{a0}  issue tracker credential refused  ×2  run `make fix` to sign in again",
                 glyphs::KEY
             )),
             "{shown:#?}"

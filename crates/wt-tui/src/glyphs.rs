@@ -9,6 +9,8 @@
 //! The one exception is a worktree's prefix (`badges::prefix`), where the ID
 //! touches the glyph by design: terminals that widen icons (Ghostty) draw an
 //! icon with no space after it in one cell, so it does not overlap the ID.
+//! Where a prefix has no ID, a no-break space follows the glyph, which
+//! Ghostty does not widen into, so the marker stays one cell there too.
 
 // Row status markers.
 pub(crate) const ROCKET: &str = "\u{F427}"; // busy, non-destructive op

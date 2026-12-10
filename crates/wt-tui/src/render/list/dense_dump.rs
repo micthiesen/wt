@@ -511,3 +511,66 @@ fn dense_board_dump() {
         }
     }
 }
+
+/// Renders the history page and the attention feed with rows that have
+/// IDs beside rows that do not, to ANSI in WT_GLYPH_DUMP, for a look in
+/// a real terminal: `cargo test -p wt-tui glyph_width_dump -- --ignored`.
+#[test]
+#[ignore = "writes renders for review"]
+fn glyph_width_dump() {
+    let dir = std::env::var("WT_GLYPH_DUMP").unwrap_or_else(|_| "/tmp/wt-glyph".into());
+    std::fs::create_dir_all(&dir).unwrap();
+    let removed = |slug: &str, id: Option<&str>, day: &str, git: &str| crate::RemovedHistoryRow {
+        key: slug.into(),
+        slug: slug.into(),
+        title: format!("Removed {slug}"),
+        number: id.and_then(wt_core::WorktreeId::parse),
+        day_label: Some(day.into()),
+        age: Some("2d".into()),
+        git_state: Some(git.into()),
+        work_state: Some("ready".into()),
+        ..Default::default()
+    };
+    let mut board = board();
+    board.removed_history.rows = vec![
+        removed("kept-its-id", Some("C4"), "today", "merged"),
+        removed("before-ids", None, "today", "merged"),
+        removed("another-id", Some("C5"), "today", "clean"),
+        removed("older-no-id", None, "yesterday", "clean"),
+        removed("dropped-id", Some("C6"), "yesterday", "dirty"),
+    ];
+    let attention = |at: u64, source: &str, id: Option<&str>, level: &str, text: &str| {
+        let mut line = crate::AttentionLine::from_text(at, source, level, text);
+        line.number = id.and_then(wt_core::WorktreeId::parse);
+        line
+    };
+    board.attention = vec![
+        attention(1_000, "a1", Some("A2"), "INFO", "ready: risk low"),
+        attention(
+            2_000,
+            "service",
+            None,
+            "WARN",
+            "service restarted after an update",
+        ),
+        attention(
+            3_000,
+            "b6",
+            Some("B6"),
+            "ERROR",
+            "action failed: restack conflict",
+        ),
+        attention(4_000, "nowhere", None, "INFO", "a line about no worktree"),
+    ];
+    let mut model = crate::Model::default();
+    model.apply(wt_runtime::SourceSnapshot::test_live(
+        Some(board),
+        wt_runtime::SourceState::Ready,
+        wt_core::Domain::Git,
+    ));
+    model.selected = Some(0);
+    std::fs::write(format!("{dir}/board.ans"), ansi(&mut model, 150, 45)).unwrap();
+    model.history.active = true;
+    model.history.selected = 1;
+    std::fs::write(format!("{dir}/history.ans"), ansi(&mut model, 150, 45)).unwrap();
+}

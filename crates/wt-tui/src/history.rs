@@ -771,7 +771,7 @@ mod tests {
             "{with}"
         );
         assert!(
-            without.starts_with(&format!(" {glyph}   before-ids title")),
+            without.starts_with(&format!(" {glyph}\u{a0}  before-ids title")),
             "{without}"
         );
         assert_eq!(
@@ -785,7 +785,7 @@ mod tests {
         let record = record_lines(&rows[0], Vec::new(), 60);
         assert_eq!(text(&record[0]), format!("{glyph}B4 kept-its-id title"));
         let record = record_lines(&rows[1], Vec::new(), 60);
-        assert_eq!(text(&record[0]), format!("{glyph}  before-ids title"));
+        assert_eq!(text(&record[0]), format!("{glyph}\u{a0} before-ids title"));
     }
 
     #[test]

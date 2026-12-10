@@ -531,8 +531,12 @@ pub(crate) const fn prefix_cells(ids: bool) -> usize {
 ///
 /// A row without an ID keeps the ID's cells blank, so every title in a
 /// column starts in the same place; a pane too narrow for IDs (`ids`
-/// false) draws the glyph and two spaces. Always two spans, the glyph and
+/// false) draws the glyph and two blanks. Always two spans, the glyph and
 /// the rest, so a caller can dim the words and keep the glyph's colour.
+///
+/// The cell after a glyph with no ID is a no-break space: Ghostty draws a
+/// Nerd Font icon followed by a plain space two cells wide, which would
+/// make the marker on a row without an ID larger than on its neighbours.
 pub(crate) fn prefix(
     glyph: &str,
     glyph_style: ratatui::style::Style,
@@ -542,9 +546,9 @@ pub(crate) fn prefix(
 ) -> [ratatui::text::Span<'static>; 2] {
     use ratatui::text::Span;
     let rest = match (ids, id) {
-        (false, _) => "  ".to_owned(),
+        (false, _) => "\u{a0} ".to_owned(),
         (true, Some(id)) => format!("{id} "),
-        (true, None) => "   ".to_owned(),
+        (true, None) => "\u{a0}  ".to_owned(),
     };
     [
         Span::styled(glyph.to_owned(), glyph_style),
@@ -1158,8 +1162,10 @@ mod tests {
     use crate::{GitPresentation, MergeQueueView, ReviewBotView};
 
     /// The one prefix: the glyph with the ID touching it and one space, a
-    /// blank ID the same width, and the glyph with two spaces where a pane
-    /// draws no IDs. Its glyph keeps its own style apart from the ID's.
+    /// blank ID the same width, and the glyph with two blanks where a pane
+    /// draws no IDs. A glyph with no ID beside it is followed by a no-break
+    /// space, so Ghostty draws it one cell wide like the rest of the column.
+    /// Its glyph keeps its own style apart from the ID's.
     #[test]
     fn a_prefix_is_the_glyph_touching_the_id_then_one_space() {
         use unicode_width::UnicodeWidthStr;
@@ -1171,9 +1177,9 @@ mod tests {
         };
         for (id, ids, said) in [
             (id, true, format!("{}B4 ", glyphs::DOT)),
-            (None, true, format!("{}   ", glyphs::DOT)),
-            (id, false, format!("{}  ", glyphs::DOT)),
-            (None, false, format!("{}  ", glyphs::DOT)),
+            (None, true, format!("{}\u{a0}  ", glyphs::DOT)),
+            (id, false, format!("{}\u{a0} ", glyphs::DOT)),
+            (None, false, format!("{}\u{a0} ", glyphs::DOT)),
         ] {
             let spans = prefix(glyphs::DOT, glyph, id, ids, dim);
             assert_eq!(text(&spans), said);
