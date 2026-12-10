@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -270,8 +270,15 @@ fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<
     paths.sort();
     let mut lines: Vec<ActivityLine> = Vec::new();
     for path in paths.iter().rev().take(7) {
-        let (contents, whole) = match read_tail(path, day_bytes) {
-            Ok(read) => read,
+        let mut day = Vec::new();
+        let whole = match read_tail(path, day_bytes, |line| {
+            if might_be_feed(line)
+                && let Some(event) = parse_app_log_line(line)
+            {
+                day.push(event);
+            }
+        }) {
+            Ok(whole) => whole,
             Err(error)
                 if error
                     .downcast_ref::<std::io::Error>()
@@ -281,11 +288,6 @@ fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<
             }
             Err(error) => return Err(error),
         };
-        let mut day: Vec<ActivityLine> = contents
-            .lines()
-            .filter(|line| might_be_feed(line))
-            .filter_map(parse_app_log_line)
-            .collect();
         day.sort_by_key(|event| event.at_ms);
         day.append(&mut lines);
         lines = day;
@@ -363,26 +365,31 @@ fn dedupe_repeats(events: &mut Vec<ActivityLine>) {
     });
 }
 
-/// The last `limit` bytes of a file from its first whole line, and whether
-/// that is the whole file.
-fn read_tail(path: &Path, limit: u64) -> anyhow::Result<(String, bool)> {
+/// Each line of the last `limit` bytes of a file from its first whole line,
+/// and whether that is the whole file. Read a line at a time: a day's log is
+/// megabytes, the feeds reread it on every append, and a buffer that size
+/// stays in the process's footprint after it is freed.
+fn read_tail(path: &Path, limit: u64, mut each: impl FnMut(&str)) -> anyhow::Result<bool> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let start = length.saturating_sub(limit);
-    let read_start = start.saturating_sub(1);
-    file.seek(SeekFrom::Start(read_start))?;
-    let mut contents = Vec::with_capacity(length.saturating_sub(read_start) as usize);
-    file.read_to_end(&mut contents)?;
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
     if start > 0 {
-        let previous_byte = contents.first().copied();
-        contents.drain(..1);
-        if previous_byte != Some(b'\n')
-            && let Some(newline) = contents.iter().position(|byte| *byte == b'\n')
-        {
-            contents.drain(..=newline);
+        let mut previous = [0];
+        if reader.read(&mut previous)? == 1 && previous[0] != b'\n' {
+            reader.read_until(b'\n', &mut line)?;
+            line.clear();
         }
     }
-    Ok((String::from_utf8_lossy(&contents).into_owned(), start == 0))
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let text = String::from_utf8_lossy(&line);
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        each(text.strip_suffix('\r').unwrap_or(text));
+        line.clear();
+    }
+    Ok(start == 0)
 }
 
 /// Parses one native log record into a feed line. The feeds show only
@@ -898,8 +905,34 @@ mod tests {
         let path = directory.path().join("wt-native.log");
         std::fs::write(&path, "12345678🙂discard\nretained\n").unwrap();
         let length = std::fs::metadata(&path).unwrap().len();
-        let (contents, whole) = read_tail(&path, length - 9).unwrap();
-        assert_eq!(contents, "retained\n");
+        let mut lines = Vec::new();
+        let whole = read_tail(&path, length - 9, |line| lines.push(line.to_owned())).unwrap();
+        assert_eq!(lines, ["retained"]);
         assert!(!whole);
+    }
+
+    /// A cut on a line boundary keeps that line; lines read as `str::lines`
+    /// splits them, a last line without its newline included.
+    #[test]
+    fn tail_cut_on_a_line_boundary_keeps_the_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wt-native.log");
+        std::fs::write(&path, "first\nsecond\r\nthird").unwrap();
+        let read = |limit| {
+            let mut lines = Vec::new();
+            let whole = read_tail(&path, limit, |line| lines.push(line.to_owned())).unwrap();
+            (lines, whole)
+        };
+        assert_eq!(
+            read(13),
+            (vec!["second".to_owned(), "third".to_owned()], false)
+        );
+        assert_eq!(
+            read(64),
+            (
+                vec!["first".to_owned(), "second".to_owned(), "third".to_owned()],
+                true
+            )
+        );
     }
 }
