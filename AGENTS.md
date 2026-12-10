@@ -213,6 +213,19 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   `com.wt.events` agent before binding (a foreign one is left alone); with
   it disabled the agent stays, reconcile moves it onto the installed build,
   and an in-process listener does not bind while it is loaded.
+- Creation, removal and the engine's backfill on a newly listed slug are the
+  only writers of worktree IDs. Reads, and commands other than creation and
+  removal, never issue one; a worktree without one shows none. A remote
+  host's ID is a `HostedWorktreeId` and never resolves as a local one.
+- A feed line is a `wt_core::feed::FeedEvent` recorded through
+  `feeds::record`. Add a kind with its facts rather than a sentence the board
+  parses back; lines without an event are read only through
+  `FeedEvent::classify`.
+- A refused credential is one fact (`wt_app_core::credentials`): readers wait
+  it out instead of failing on their own, and only exit 77, an OAuth refusal
+  code, or a 401 to a freshly fetched token count. A 403 is an ordinary error.
+- `R` always goes to the engine, which fetches and then decides. The board
+  never declares a stack current from cached data.
 - Hold state is self-expiring and resource-scoped. Recheck the exact hold ID
   immediately before honoring it; an unknown or stale copy creates no freeze.
 

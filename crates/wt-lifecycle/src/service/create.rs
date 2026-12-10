@@ -801,7 +801,7 @@ impl LifecycleService {
                 store.clear_slug_state(&slug)?;
                 store.clear_removed_worktree(&slug)?;
                 // A worktree that had this slug is gone: the new one gets a
-                // number of its own, and the old one is held.
+                // ID of its own, and the old one is held.
                 store.retire_worktree_id(&slug, now_ms())?;
                 Ok(prior)
             }
