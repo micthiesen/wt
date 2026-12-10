@@ -12,7 +12,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::text::{fit, truncate_end};
+use super::text::truncate_end;
 use crate::{
     BoardRow, BoardSection, Model, ReviewRequestRow, badges,
     cleanup::{CleanupMark, CleanupPreview},
@@ -238,6 +238,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         numbers: shows_ids(width) && board.rows.iter().any(|row| row.number.is_some()),
         cleanup: model.cleanup_preview(),
         margin: 1,
+        tail: badges::TailColumns::of(&board.rows, &board.display),
     };
     if board.sections.is_empty() {
         lines.push(blank());
@@ -298,6 +299,7 @@ struct RowContext<'a> {
     /// Cells of padding on each side of a row: one in the list, none where
     /// another pane draws the rows inside its own padding.
     margin: usize,
+    tail: badges::TailColumns,
 }
 
 impl RowContext<'_> {
@@ -402,12 +404,16 @@ impl RowContext<'_> {
         self.row_in(row, item, None)
     }
 
-    /// The cells a row's right-hand glyphs take, a pending mark included.
+    /// The cells a row's right-hand glyphs take, a pending mark included,
+    /// with its PR and checks in the list's columns.
     fn cluster_cells(&self, row: &BoardRow) -> usize {
         let pending =
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
-        badges::cluster_width(&badges::cluster(row, &self.model.board.display))
-            + if pending.is_some() { 3 } else { 0 }
+        badges::cluster_width(
+            &self
+                .tail
+                .align(&badges::cluster(row, &self.model.board.display)),
+        ) + if pending.is_some() { 3 } else { 0 }
     }
 
     /// `landed`: the row is drawn in the Landed block, where it says on the
@@ -425,30 +431,51 @@ impl RowContext<'_> {
             let style = Style::new().fg(color);
             background.map_or(style, |bg| style.bg(bg))
         };
-        let cluster = badges::cluster(row, policy);
         let pending =
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
         let pending_width = if pending.is_some() { 3 } else { 0 };
-        let cluster_width = badges::cluster_width(&cluster) + pending_width;
-        let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
         let remote = row.host.is_some();
-        let remote_cells = if remote { 2 } else { 0 };
+        // With IDs drawn, a remote row has none and its host glyph takes
+        // the ID's cells.
+        let remote_cells = if remote && !self.numbers { 3 } else { 0 };
         let number_cells = if self.numbers { NUMBER_CELLS } else { 0 };
         // The padding on each side, the rail gutter, the three-cell marker
         // slot and the number column.
-        let budget = self.width.saturating_sub(
-            2 * self.margin
-                + self.gutter
-                + badges::MARKER_CELLS
-                + number_cells
-                + remote_cells
-                + cluster_width
-                + column_pad,
-        );
+        let fixed = 2 * self.margin
+            + self.gutter
+            + badges::MARKER_CELLS
+            + number_cells
+            + remote_cells
+            + pending_width;
         let waits = landed
             .is_some()
             .then(|| waits_for(row, &self.model.board))
-            .flatten()
+            .flatten();
+        let waits_cells = waits
+            .as_ref()
+            .map_or(0, |(text, _)| text.width() + LABEL_GAP.len());
+        // The PR and checks columns line up only from room the row has
+        // spare: lining up never cuts a title.
+        let compact = badges::cluster(row, policy);
+        let aligned = self.tail.align(&compact);
+        let title_cells = row_label(row).width()
+            + row
+                .split_parent_section
+                .as_ref()
+                .map_or(0, |section| REF_ARROW.width() + section.width());
+        let cluster = if landed.is_some()
+            || fixed + waits_cells + title_cells + badges::cluster_width(&aligned) <= self.width
+        {
+            aligned
+        } else {
+            compact
+        };
+        let cluster_width = badges::cluster_width(&cluster) + pending_width;
+        let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
+        let budget = self
+            .width
+            .saturating_sub(fixed - pending_width + cluster_width + column_pad);
+        let waits = waits
             .filter(|(text, _)| budget >= text.width() + LABEL_GAP.len() + LANDED_TITLE_MIN_CELLS);
         let budget = budget.saturating_sub(
             waits
@@ -471,21 +498,33 @@ impl RowContext<'_> {
         let mut spans = vec![Span::styled(pad.clone(), style(theme::FG))];
         if self.gutter > 0 {
             spans.push(Span::styled(
-                fit(&rail(&row.stack_prefix, self.gutter), self.gutter),
+                rail(&row.stack_prefix, self.gutter),
                 style(theme::lane_color(row.stack_lane)),
             ));
         }
         let marker = badges::marker(row, policy);
-        spans.extend(badges::prefix(
-            marker.glyph,
-            style(marker.color),
-            row.number,
-            self.numbers,
-            style(theme::FG_DIM),
-        ));
-        if remote {
+        if remote && self.numbers {
+            spans.push(Span::styled(marker.glyph, style(marker.color)));
             spans.push(Span::styled(
-                format!("{} ", badges::REMOTE_HOST.glyph),
+                format!("{}  ", badges::REMOTE_HOST.glyph),
+                style(if being_removed(row) {
+                    theme::FG_DIM
+                } else {
+                    badges::REMOTE_HOST.color
+                }),
+            ));
+        } else {
+            spans.extend(badges::prefix(
+                marker.glyph,
+                style(marker.color),
+                row.number,
+                self.numbers,
+                style(theme::FG_DIM),
+            ));
+        }
+        if remote && !self.numbers {
+            spans.push(Span::styled(
+                format!("{}  ", badges::REMOTE_HOST.glyph),
                 style(if being_removed(row) {
                     theme::FG_DIM
                 } else {
@@ -560,6 +599,7 @@ pub(crate) fn landed_row_lines(
         numbers: shows_ids(width) && model.board.rows.iter().any(|row| row.number.is_some()),
         cleanup: model.cleanup_preview(),
         margin: 0,
+        tail: badges::TailColumns::of(&model.board.rows, &model.board.display),
     };
     let cells = rows
         .iter()
@@ -742,11 +782,19 @@ pub(crate) fn row_label(row: &BoardRow) -> String {
     row.title.clone()
 }
 
-/// Keep the trailing (deepest) columns of a rail that is wider than the
-/// shared gutter.
+/// The rail in the shared gutter: its trailing (deepest) columns when it
+/// is wider, and when narrower a branch carried on to the marker, so every
+/// connector meets its row.
 fn rail(prefix: &str, gutter: usize) -> String {
     let chars: Vec<char> = prefix.chars().collect();
-    chars[chars.len().saturating_sub(gutter)..].iter().collect()
+    let mut rail: String = chars[chars.len().saturating_sub(gutter)..].iter().collect();
+    let fill = if matches!(chars.last(), Some('┌' | '├' | '└')) {
+        "─"
+    } else {
+        " "
+    };
+    rail.push_str(&fill.repeat(gutter.saturating_sub(rail.chars().count())));
+    rail
 }
 
 fn blank() -> ListLine {
@@ -1059,6 +1107,9 @@ fn review_row(
 mod scroll_tests;
 
 #[cfg(test)]
+mod dense_dump;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1094,6 +1145,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         let text = |line: &ListLine| {
             line.line
@@ -1154,6 +1206,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         let mut lines = Vec::new();
         context.section(&mut lines, 0, &named, &positions, false);
@@ -1169,6 +1222,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         // A derived group without rows (the Inbox) is not drawn.
         let inbox = BoardSection {
@@ -1191,6 +1245,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         let mut row = BoardRow {
             title: "Pending deletion".into(),
@@ -1232,6 +1287,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         let marker = |row: &BoardRow| context.row(row, None).line.spans[1].clone();
         let creating = BoardRow {
@@ -1313,6 +1369,7 @@ mod tests {
             numbers: false,
             cleanup: Some(preview),
             margin: 1,
+            tail: Default::default(),
         };
         let title = |row: usize| {
             let line = context.row(&board.rows[row], None).line;
@@ -1340,6 +1397,7 @@ mod tests {
             numbers: false,
             cleanup: None,
             margin: 1,
+            tail: Default::default(),
         };
         assert_eq!(
             context.row(&board.rows[2], None).line,
@@ -1458,6 +1516,7 @@ mod tests {
                     numbers: false,
                     cleanup: None,
                     margin: 1,
+                    tail: Default::default(),
                 };
                 let rendered = context.row(&row, Some(0));
                 let text: String = rendered
@@ -2007,7 +2066,103 @@ mod tests {
     #[test]
     fn deep_rails_keep_their_trailing_columns() {
         assert_eq!(rail("││└", 2), "│└");
-        assert_eq!(rail("┌", 3), "┌");
+        // A shallower branch is carried on to the marker.
+        assert_eq!(rail("┌", 3), "┌──");
+        assert_eq!(rail("│└", 3), "│└─");
+        assert_eq!(rail("│", 2), "│ ");
+        assert_eq!(rail("", 2), "  ");
+    }
+
+    /// PR and checks glyphs stand in one column each on rows with room to
+    /// spare; a row whose title needs the room keeps its glyphs together,
+    /// so lining up never cuts a title.
+    #[test]
+    fn pr_and_checks_line_up_only_from_spare_room() {
+        let row = |key: &str, title: &str, pr: Option<(&str, crate::CheckState)>| BoardRow {
+            key: key.into(),
+            slug: key.into(),
+            title: title.into(),
+            number: wt_core::WorktreeId::parse("B4"),
+            git: crate::GitPresentation {
+                tracked_changes: Some(1),
+                untracked_files: Some(0),
+                ..Default::default()
+            },
+            pr: pr.map(|(state, checks)| crate::PrPresentation {
+                number: Some(7),
+                state: Some(state.into()),
+                checks,
+                ..Default::default()
+            }),
+            ..BoardRow::default()
+        };
+        let long = "A title long enough to need every cell of the pane";
+        let board = crate::Board {
+            rows: vec![
+                row("open", "Open", Some(("OPEN", crate::CheckState::Pass))),
+                row(
+                    "merged",
+                    "Merged",
+                    Some(("MERGED", crate::CheckState::None)),
+                ),
+                row("bare", "Bare", None),
+                row("long", long, None),
+            ],
+            ..Default::default()
+        };
+        let width = 50;
+        let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
+        let column = |text: &str, glyph: &str| text.find(glyph).map(|at| text[..at].width());
+        let pr = column(&texts[0], glyphs::PR_OPEN).unwrap();
+        assert_eq!(
+            column(&texts[1], glyphs::PR_MERGED),
+            Some(pr),
+            "{}",
+            texts[1]
+        );
+        // The dirty pencil sits left of the PR column, not in it.
+        assert!(
+            column(&texts[2], glyphs::PENCIL).unwrap() < pr,
+            "{}",
+            texts[2]
+        );
+        assert!(column(&texts[0], glyphs::PENCIL).unwrap() < pr);
+        // The long title keeps the cells lining up would have taken.
+        let pencil = column(&texts[3], glyphs::PENCIL).unwrap();
+        assert_eq!(pencil, width - 1 - 2, "{}", texts[3]);
+        assert!(texts[3].contains("every cell"), "{}", texts[3]);
+    }
+
+    /// A remote row has no ID: its host glyph takes the ID's cells, so its
+    /// title starts in the column every other title does.
+    #[test]
+    fn a_remote_rows_host_glyph_takes_the_id_cells() {
+        let board = crate::Board {
+            rows: vec![
+                BoardRow {
+                    key: "local".into(),
+                    title: "Title local".into(),
+                    number: wt_core::WorktreeId::parse("B4"),
+                    ..BoardRow::default()
+                },
+                BoardRow {
+                    key: "box/remote".into(),
+                    title: "Title remote".into(),
+                    host: Some("box".into()),
+                    ..BoardRow::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let texts: Vec<String> = drawn(&board, 60).iter().map(plain).collect();
+        let title = |text: &str| text[..text.find("Title").unwrap()].width();
+        assert_eq!(title(&texts[0]), title(&texts[1]));
+        let marker = badges::marker(&board.rows[1], &board.display).glyph;
+        assert!(
+            texts[1].contains(&format!("{marker}{}  Title", badges::REMOTE_HOST.glyph)),
+            "{}",
+            texts[1]
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ application and is the most current reference.
 
 ## Layout
 
-The list takes 44% of the width, clamped to 32..52 columns, and the right
+The list takes 44% of the width, clamped to 32..60 columns, and the right
 column holds details above the activity feed. Details get at most 20 rows; the
 feed gets the rest and at least 7. Below 60 columns the panes stack vertically.
 With `[ui].activity_pane = "full_width"`, list and details share the top region
@@ -17,10 +17,11 @@ glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 
 Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (tinted per
-stack lane), the work-status marker with the worktree's two-character ID
+stack lane, each branch carried on to the row's marker), the work-status marker with the worktree's two-character ID
 touching it, dim, and one space before the title (`◆B4 Title`), so every
 title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
-blank for a row being created or a remote host's row, and left out on every
+blank for a row being created; a remote host's row wears the server glyph in
+its place; and left out on every
 row, the marker keeping two spaces, when the pane is narrower than 36 cells),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
@@ -28,7 +29,11 @@ from its parent's section, and a right-aligned glyph cluster. The cluster's
 fixed order is what the row owes and its bell (see [What a row owes](#what-a-row-owes)), action
 running, dirty, rebase or conflict, deploy, AI session
 state, review bot, review decision, PR state or merge-queue position, and CI
-checks. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
+checks. The PR and checks glyphs stand in two columns at the right edge on
+every row that has room to spare for them, so a row without checks or
+without a PR leaves their cells blank rather than letting other glyphs slide
+into them; a row whose title needs the room keeps its glyphs together
+instead. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
 While the row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
 and its pull request is open or not opened yet, the row's work-status marker
@@ -516,7 +521,9 @@ The footer shows
 the active prompt, a toast (failures in red with a glyph), a source error,
 board-wide action progress, or a
 static key hint, and on the right the manager, main, wt, and dotfiles slot
-sessions as `[m] [.] [,] [/]` colored by session state. The manager Claude
+sessions colored by session state: from 120 columns as named key chips
+(`m manager · . main · , wt · / dotfiles`, the dialogs' style), narrower as
+`[m] [.] [,] [/]`. The manager Claude
 session also shows context occupancy after a transcript turn provides usage.
 These are status labels, not clickable buttons.
 Physical terminal presence is separate from conversation identity. A live Codex

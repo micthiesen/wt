@@ -42,7 +42,7 @@ pub(crate) struct Panes {
     pub footer: Rect,
 }
 
-/// List width tracks the terminal but stays within 32..=52 cells, so the
+/// List width tracks the terminal but stays within 32..=60 cells, so the
 /// details pane gets the space on wide terminals. Below 60 columns the panes
 /// stack vertically instead of squeezing both.
 pub(crate) fn panes(area: Rect, full_width_activity: bool) -> Panes {
@@ -69,7 +69,7 @@ fn panes_with_footer(area: Rect, full_width_activity: bool, footer_height: u16) 
             footer,
         };
     }
-    let list_width = ((u32::from(area.width) * 44 / 100) as u16).clamp(32, 52);
+    let list_width = ((u32::from(area.width) * 44 / 100) as u16).clamp(32, 60);
     let activity_height = body.height.saturating_sub(DETAILS_MAX).max(ACTIVITY_MIN);
     if full_width_activity {
         let activity_height = activity_height.min(FULL_WIDTH_ACTIVITY_MAX);
@@ -482,7 +482,7 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     let progress = status::board_progress(model);
     let left = if let Some((message, tone)) = toast {
         // Leave the slot buttons their cells; a long toast truncates.
-        let room = (area.width as usize).saturating_sub(slot_buttons_width(model) + 4);
+        let room = (area.width as usize).saturating_sub(slot_buttons_width(model, area.width) + 4);
         if *tone == crate::model::ToastTone::Failed {
             vec![
                 Span::raw(" "),
@@ -530,7 +530,7 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
         }
         spans
     };
-    draw_split(frame, area, left, slot_buttons(model, base));
+    draw_split(frame, area, left, slot_buttons(model, base, area.width));
 }
 
 const SLOTS: [(&str, char); 4] = [
@@ -540,14 +540,19 @@ const SLOTS: [(&str, char); 4] = [
     ("dotfiles", '/'),
 ];
 
-fn slot_buttons_width(model: &Model) -> usize {
-    slot_buttons(model, Style::new())
+fn slot_buttons_width(model: &Model, width: u16) -> usize {
+    slot_buttons(model, Style::new(), width)
         .iter()
         .map(|span| span.content.width())
         .sum()
 }
 
-fn slot_buttons(model: &Model, base: Style) -> Vec<Span<'static>> {
+/// Footer width from which each slot's key is followed by its name, as
+/// the dialogs' key chips are; narrower, the bare key sits in brackets.
+const SLOT_NAMES_MIN_WIDTH: u16 = 120;
+
+fn slot_buttons(model: &Model, base: Style, width: u16) -> Vec<Span<'static>> {
+    let named = width >= SLOT_NAMES_MIN_WIDTH;
     let board = &model.board;
     let primary = model.primary_harness();
     let mut spans = Vec::new();
@@ -575,16 +580,25 @@ fn slot_buttons(model: &Model, base: Style) -> Vec<Span<'static>> {
             sessions.map(Vec::as_slice).unwrap_or_default(),
             primary,
         );
+        let key_style = base.fg(state.map_or(theme::FG_DIM, |(harness, state)| {
+            badges::session_color(harness, &state)
+        }));
+        if named {
+            if index > 0 {
+                spans.push(Span::styled(" · ", base.fg(theme::FG_DIM)));
+            }
+            spans.push(Span::styled(
+                key.to_string(),
+                key_style.add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(format!(" {slot}"), base.fg(theme::FG_DIM)));
+            continue;
+        }
         if index > 0 {
             spans.push(Span::styled("  ", base));
         }
         spans.push(Span::styled("[", base.fg(theme::FG_DIM)));
-        spans.push(Span::styled(
-            key.to_string(),
-            base.fg(state.map_or(theme::FG_DIM, |(harness, state)| {
-                badges::session_color(harness, &state)
-            })),
-        ));
+        spans.push(Span::styled(key.to_string(), key_style));
         spans.push(Span::styled("]", base.fg(theme::FG_DIM)));
     }
     spans.push(Span::styled(" ", base));
@@ -908,7 +922,7 @@ mod tests {
                 ..Default::default()
             });
             assert!(model.board.slot_sessions.is_empty());
-            let spans = slot_buttons(&model, Style::default());
+            let spans = slot_buttons(&model, Style::default(), 100);
             assert_eq!(
                 spans
                     .iter()
@@ -921,7 +935,7 @@ mod tests {
         }
         model.board = Arc::new(Board::default());
         assert_eq!(
-            slot_buttons(&model, Style::default())
+            slot_buttons(&model, Style::default(), 100)
                 .iter()
                 .find(|span| span.content == "m")
                 .unwrap()
@@ -951,11 +965,17 @@ mod tests {
             }),
             ..Default::default()
         };
-        let spans = slot_buttons(&model, Style::new());
+        let spans = slot_buttons(&model, Style::new(), 100);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
         assert_eq!(text, "87% [m]  [.]  [,] ");
         assert_eq!(spans[0].style.fg, Some(theme::ERR));
         assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
+        // Wide enough, each key is named, in the dialogs' chip style.
+        let spans = slot_buttons(&model, Style::new(), SLOT_NAMES_MIN_WIDTH);
+        let text: String = spans.iter().map(|span| span.content.to_string()).collect();
+        assert_eq!(text, "87% m manager · . main · , wt ");
+        assert_eq!(spans[1].style.fg, Some(theme::SESSION_NEEDS));
+        assert!(spans[1].style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]

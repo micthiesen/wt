@@ -898,6 +898,7 @@ fn shows(policy: &DisplayPolicy, slot: &str) -> bool {
 }
 
 /// One fixed-width cell group in the right-hand cluster.
+#[derive(Clone)]
 pub(crate) struct ClusterSlot {
     /// The slot's place in the fixed order, so a view that lines slots up
     /// in columns can give each kind its own.
@@ -1043,6 +1044,71 @@ fn rebase_glyph(row: &BoardRow, policy: &DisplayPolicy) -> Option<&'static str> 
     }
     let session = row_session_activity(row, policy);
     rebase_badge(row, session.as_ref().map(|(_, state)| state)).map(|badge| badge.glyph)
+}
+
+/// The cells the PR slot and the checks slot take in a list, the widest
+/// any of its rows draws, so those glyphs stand in two columns at the
+/// right edge however many other glyphs a row wears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TailColumns {
+    pr: usize,
+    checks: usize,
+}
+
+impl TailColumns {
+    pub(crate) fn of<'a>(
+        rows: impl IntoIterator<Item = &'a BoardRow>,
+        policy: &DisplayPolicy,
+    ) -> Self {
+        let mut columns = Self::default();
+        for row in rows {
+            for slot in cluster(row, policy) {
+                match slot.kind {
+                    9 => columns.pr = columns.pr.max(slot.width),
+                    10 => columns.checks = columns.checks.max(slot.width),
+                    _ => {}
+                }
+            }
+        }
+        columns
+    }
+
+    /// `slots` with the PR and checks slots widened, or held blank, to the
+    /// list's columns. A row with no glyphs stays empty.
+    pub(crate) fn align(self, slots: &[ClusterSlot]) -> Vec<ClusterSlot> {
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        let mut aligned: Vec<ClusterSlot> =
+            slots.iter().filter(|slot| slot.kind < 9).cloned().collect();
+        for (kind, width) in [(9, self.pr), (10, self.checks)] {
+            let slot = slots.iter().find(|slot| slot.kind == kind);
+            if width == 0 {
+                aligned.extend(slot.cloned());
+                continue;
+            }
+            aligned.push(slot.map_or_else(
+                || ClusterSlot {
+                    kind,
+                    text: String::new(),
+                    color: theme::FG,
+                    width,
+                },
+                // Padded on the left, so a PR glyph stands beside its
+                // checks however wide a merge-queue position makes the column.
+                |slot| ClusterSlot {
+                    text: format!(
+                        "{}{}",
+                        " ".repeat(width.saturating_sub(slot.width)),
+                        slot.text
+                    ),
+                    width: width.max(slot.width),
+                    ..slot.clone()
+                },
+            ));
+        }
+        aligned
+    }
 }
 
 /// Cells the cluster occupies including its two-cell lead gap; zero when
