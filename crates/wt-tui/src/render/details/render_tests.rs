@@ -56,7 +56,9 @@ fn a_blank_row_comes_before_the_facts_with_or_without_a_status_line() {
 #[test]
 fn work_status_conflicts_and_comments_render_as_blocks() {
     let lines = screen(row(), 70, 40);
-    assert!(find(&lines, "● ready").contains(&format!("{}  low · 2h ago", glyphs::RISK_LOW)));
+    assert!(
+        find(&lines, "\u{f111} ready").contains(&format!("{}  low · 2h ago", glyphs::RISK_LOW))
+    );
     assert!(find(&lines, "│ Lead sentence.").starts_with("│ │ Lead"));
     assert!(find(&lines, "OPS").contains("OPS     none"));
     assert!(find(&lines, "Won't rebase cleanly onto main").contains("1 conflicting file"));
@@ -104,25 +106,25 @@ fn the_pane_reads_the_same_at_every_width_and_scrolls_to_its_end() {
         let order = [
             at("Fix the flaky login test"),
             at(&format!(
-                "⊘ blocked · ready · {}  low · 2h ago · owes 6",
+                "\u{f468} blocked · ready · {}  low · 2h ago · owes 6",
                 glyphs::RISK_LOW
             )),
             at("REVERT"),
             at(&format!("branch {}  feature/eng-12", glyphs::BRANCH)),
             at("   git "),
-            at("● since 11:36"),
-            at("○ staging"),
+            at("\u{f111} since 11:36"),
+            at("\u{f10c} staging"),
             at("3. the Worker log shows one sweep"),
-            at("○ production"),
-            at("○ 17:00"),
-            at("○ merged"),
-            at("⊘ before merge"),
+            at("\u{f10c} production"),
+            at("\u{f10c} 17:00"),
+            at("\u{f10c} merged"),
+            at("\u{f468} before merge"),
             at("clears when"),
             at("tells you when"),
             at("Won't rebase cleanly"),
         ];
         assert!(order.is_sorted(), "{order:?}\n{}", lines.join("\n"));
-        assert_eq!(at("   git ") + 2, at("● since 11:36"));
+        assert_eq!(at("   git ") + 2, at("\u{f111} since 11:36"));
         let blank = |line: &str| line.trim_matches(|c| c == '│' || c == ' ').is_empty();
         assert!(blank(&lines[at("   git ") + 1]));
         // Right-hand details end one cell inside the border.
@@ -219,12 +221,12 @@ fn the_pane_orders_header_note_facts_then_what_is_owed() {
     };
     let order = [
         at(&format!(
-            "● ready · {}  low · 2h ago · owes 1",
+            "\u{f111} ready · {}  low · 2h ago · owes 1",
             glyphs::RISK_LOW
         )),
         at("REVERT"),
         at("feature/eng-12"),
-        at("○ staging"),
+        at("\u{f10c} staging"),
         at("1. open /health"),
         at("tells you when"),
     ];

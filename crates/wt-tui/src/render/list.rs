@@ -58,6 +58,11 @@ pub(crate) fn shows_ids(width: usize) -> bool {
     width >= NUMBER_MIN_WIDTH
 }
 
+/// Whether a pane too narrow for IDs keeps their cells for remote rows.
+fn host_column(width: usize, rows: &[BoardRow]) -> bool {
+    !shows_ids(width) && rows.iter().any(|row| row.host.is_some())
+}
+
 /// What a folded header says about its hidden rows: their own markers,
 /// counted, plus the two alarms that live in a row's badge cluster.
 #[derive(Default)]
@@ -245,6 +250,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         width,
         gutter,
         ids: shows_ids(width) && board.rows.iter().any(|row| row.id.is_some()),
+        host_column: host_column(width, &board.rows),
         cleanup: model.cleanup_preview(),
         margin: 1,
         tail: badges::TailColumns::of(&board.rows, &board.display),
@@ -304,6 +310,10 @@ struct RowContext<'a> {
     /// Whether rows draw the ID column; a row with no ID leaves it
     /// blank so the titles stay aligned.
     ids: bool,
+    /// Without IDs, whether the ID's cells still stand blank for a remote
+    /// row's host glyph, which needs a blank on each side to draw full
+    /// size; every title then starts in one column.
+    host_column: bool,
     cleanup: Option<CleanupPreview<'a>>,
     /// Cells of padding on each side of a row: one in the list, none where
     /// another pane draws the rows inside its own padding.
@@ -444,7 +454,7 @@ impl RowContext<'_> {
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
         let pending_width = if pending.is_some() { 3 } else { 0 };
         let remote = row.host.is_some();
-        let id_cells = if self.ids || remote {
+        let id_cells = if self.ids || self.host_column {
             badges::ID_CELLS
         } else {
             0
@@ -509,10 +519,9 @@ impl RowContext<'_> {
         }
         let marker = badges::marker(row, policy);
         if remote {
-            // A remote row has no ID: its host glyph takes the ID's cells,
-            // so its title starts where every other title does. Without IDs
-            // it still takes them, so the glyph draws full size (see
-            // `badges::prefix`) and its title starts two cells later.
+            // A remote row has no ID: its host glyph takes the ID's cells
+            // (kept for it without IDs too, see `host_column`), so its
+            // title starts where every other title does.
             spans.push(Span::styled(
                 format!("{} ", marker.glyph),
                 style(marker.color),
@@ -533,6 +542,9 @@ impl RowContext<'_> {
                 self.ids,
                 style(theme::FG_DIM),
             ));
+            if self.host_column {
+                spans.push(Span::styled(" ".repeat(badges::ID_CELLS), style(theme::FG)));
+            }
         }
         let mut title_style = style(if selected {
             theme::FG_BRIGHT
@@ -599,6 +611,7 @@ pub(crate) fn landed_row_lines(
         width,
         gutter: 0,
         ids: shows_ids(width) && model.board.rows.iter().any(|row| row.id.is_some()),
+        host_column: host_column(width, &model.board.rows),
         cleanup: model.cleanup_preview(),
         margin: 0,
         tail: badges::TailColumns::of(&model.board.rows, &model.board.display),
@@ -1163,6 +1176,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1224,6 +1238,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1240,6 +1255,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1263,6 +1279,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1305,6 +1322,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1387,6 +1405,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: Some(preview),
             margin: 1,
             tail: Default::default(),
@@ -1415,6 +1434,7 @@ mod tests {
             width: 60,
             gutter: 0,
             ids: false,
+            host_column: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1534,6 +1554,7 @@ mod tests {
                     width,
                     gutter: 0,
                     ids: false,
+                    host_column: false,
                     cleanup: None,
                     margin: 1,
                     tail: Default::default(),
@@ -2179,10 +2200,12 @@ mod tests {
             "{}",
             texts[1]
         );
-        // Too narrow for IDs, the host glyph still takes their cells, so
-        // both glyphs draw full size and the title starts two cells later.
+        // Too narrow for IDs, the host glyph still takes their cells and
+        // local rows keep them blank, so both glyphs draw full size and
+        // every title starts in one column.
         let texts: Vec<String> = drawn(&board, 30).iter().map(plain).collect();
-        assert_eq!(title(&texts[0]) + 2, title(&texts[1]), "{texts:#?}");
+        assert_eq!(title(&texts[0]), title(&texts[1]), "{texts:#?}");
+        assert!(!texts[0].contains("B4"), "{}", texts[0]);
         assert!(
             texts[1].contains(&format!("{marker} {}  Title", badges::REMOTE_HOST.glyph)),
             "{}",

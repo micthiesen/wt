@@ -99,15 +99,15 @@ impl Said {
 /// [`condition_spans`] without the reason, for a line that says it elsewhere.
 fn condition_words(cond: &WatchConditionView, times: &Times, marked: bool) -> Spans {
     let (mark, color) = match cond.state {
-        WatchTruth::Holds => ("✓", theme::OK),
+        WatchTruth::Holds => (glyphs::OWED_DONE, theme::OK),
         WatchTruth::NotYet => (glyphs::OWED_WAITING, theme::FG_DIM),
         WatchTruth::Unknown => (glyphs::OWED_UNKNOWN, theme::WARN),
     };
     let mut spans = Vec::new();
     if marked {
-        // No-break, so a wrap never strands the mark. The words themselves
-        // wrap: a long condition kept whole would be cut instead.
-        spans.push(Span::styled(format!("{mark}\u{a0}"), theme::fg(color)));
+        // A plain space, so the mark draws full size; the words wrap, as a
+        // long condition kept whole would be cut instead.
+        spans.push(Span::styled(format!("{mark} "), theme::fg(color)));
     }
     spans.push(Span::styled(
         instant_text(cond, times),

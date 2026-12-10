@@ -24,7 +24,8 @@ blank for a row being created; a remote host's row wears the server glyph in
 its place, and its host's own ID shows in its details border, `B4 ▣ slug`,
 and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every
 row, the marker keeping two blanks, when the pane is narrower than 36 cells,
-where a remote row's server glyph still takes the ID's cells),
+where, if any row is remote, the ID's cells stay for its server glyph and
+stand blank on local rows, so titles still start in one column),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's

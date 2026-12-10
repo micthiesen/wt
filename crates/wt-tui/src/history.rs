@@ -370,6 +370,7 @@ fn history_row(
     row: &crate::RemovedHistoryRow,
     selected: bool,
     ids: bool,
+    host_column: bool,
     width: usize,
 ) -> Line<'static> {
     let background = selected.then_some(theme::SELECTED_BG);
@@ -393,35 +394,49 @@ fn history_row(
         + 4;
     let remote = row.host.is_some();
     // One cell of padding each side and the three-cell marker slot.
-    // The ID the worktree held, in the list's ID column.
-    let id_cells = if ids { badges::ID_CELLS } else { 0 };
-    let budget = width.saturating_sub(2 + 3 + id_cells + if remote { 3 } else { 0 } + right_width);
+    // The ID the worktree held, in the list's ID column; without IDs a
+    // remote row's host glyph takes those cells, as in the list.
+    let id_cells = if ids || host_column {
+        badges::ID_CELLS
+    } else {
+        0
+    };
+    let host_cells = if remote && ids { 3 } else { 0 };
+    let budget = width.saturating_sub(2 + 3 + id_cells + host_cells + right_width);
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
     let mut spans = vec![Span::styled(" ", style(theme::FG))];
-    spans.extend(if remote {
-        badges::hosted_prefix(
+    let host = Span::styled(
+        format!("{}  ", badges::REMOTE_HOST.glyph),
+        style(badges::REMOTE_HOST.color),
+    );
+    if remote && !ids {
+        spans.push(Span::styled(
+            format!("{} ", marker.glyph),
+            style(marker.color),
+        ));
+        spans.push(host);
+    } else if remote {
+        spans.extend(badges::hosted_prefix(
             marker.glyph,
             style(marker.color),
             row.hosted_id.as_ref(),
             ids,
             style(theme::FG_DIM),
-        )
+        ));
+        spans.push(host);
     } else {
-        badges::prefix(
+        spans.extend(badges::prefix(
             marker.glyph,
             style(marker.color),
             row.id,
             ids,
             style(theme::FG_DIM),
-        )
-    });
-    if remote {
-        spans.push(Span::styled(
-            format!("{}  ", badges::REMOTE_HOST.glyph),
-            style(badges::REMOTE_HOST.color),
         ));
+        if host_column {
+            spans.push(Span::styled(" ".repeat(badges::ID_CELLS), style(theme::FG)));
+        }
     }
     let mut title = style(if selected {
         theme::FG_BRIGHT
@@ -457,6 +472,7 @@ fn history_lines(
         && rows
             .iter()
             .any(|row| row.id.is_some() || row.hosted_id.is_some());
+    let host_column = !ids && rows.iter().any(|row| row.host.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
@@ -480,7 +496,7 @@ fn history_lines(
             }
             lines.push(day_rule(day, width));
         }
-        lines.push(history_row(row, index == selected, ids, width));
+        lines.push(history_row(row, index == selected, ids, host_column, width));
         row_count += 1;
         previous_day = day;
     }
@@ -787,6 +803,30 @@ mod tests {
         assert_eq!(text(&record[0]), "B4 kept-its-id title");
         let record = record_lines(&rows[1], Vec::new(), 60);
         assert_eq!(text(&record[0]), "before-ids title");
+    }
+
+    /// Too narrow for IDs, a remote record's host glyph takes the ID's
+    /// cells and local records keep them blank, so titles line up.
+    #[test]
+    fn a_narrow_history_lines_up_remote_and_local_titles() {
+        let row = |slug: &str, host: Option<&str>| RemovedHistoryRow {
+            key: slug.into(),
+            slug: slug.into(),
+            title: format!("{slug} title"),
+            host: host.map(Into::into),
+            day_label: Some("today".into()),
+            ..Default::default()
+        };
+        let rows = vec![row("local", None), row("remote", Some("box"))];
+        let (lines, _) = history_lines(&rows, 0, 0, 20, 30);
+        let at = |needle: &str| {
+            lines
+                .iter()
+                .map(|line| -> String { line.spans.iter().map(|s| s.content.as_ref()).collect() })
+                .find_map(|text| text.find(needle).map(|at| text[..at].width()))
+                .unwrap()
+        };
+        assert_eq!(at("local title"), at("remote title"));
     }
 
     #[test]

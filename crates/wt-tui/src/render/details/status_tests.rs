@@ -45,7 +45,7 @@ fn a_gated_row_that_is_still_being_worked_on_reads_blocked() {
         record.blocked_on = Some("mobile release".into());
         let header = block(&gated, 200)[0].clone();
         assert!(
-            header.starts_with(&format!("⊘ blocked · {}", state.as_str())),
+            header.starts_with(&format!("\u{f468} blocked · {}", state.as_str())),
             "{header}"
         );
         // The same row without a gate reads as its state alone.
@@ -80,7 +80,7 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
         lines[..2],
         [
             format!(
-                "⊘ blocked · ready · {}  low · 2h ago · owes 6",
+                "\u{f468} blocked · ready · {}  low · 2h ago · owes 6",
                 glyphs::RISK_LOW
             ),
             "│ Lead sentence.".to_owned()
@@ -88,18 +88,21 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     );
     assert_eq!(
         block(&row(), 200)[0],
-        format!("● ready · {}  low · 2h ago", glyphs::RISK_LOW)
+        format!("\u{f111} ready · {}  low · 2h ago", glyphs::RISK_LOW)
     );
     let mut live = row();
     live.work.as_mut().unwrap().derived = true;
-    assert!(block(&live, 200)[0].starts_with("● ready · live"));
+    assert!(block(&live, 200)[0].starts_with("\u{f111} ready · live"));
     // A row with no status at all still lists what it owes.
     let mut bare = row();
     bare.work = None;
     assert!(block(&bare, 200).is_empty());
     bare.owes = vec![step(OwedState::Waiting, "rebase onto main")];
     bare.owes[0].conditions = vec![waits("#12", "#12 merged", WatchTruth::NotYet)];
-    assert_eq!(block(&bare, 200), ["○ #12 merged", "  rebase onto main"]);
+    assert_eq!(
+        block(&bare, 200),
+        ["\u{f10c} #12 merged", "  rebase onto main"]
+    );
     // Landed: the phase and the counts. The claim's risk and age were
     // about a merge that has happened.
     let mut due = step(OwedState::Due, "confirm prod logs");
@@ -109,7 +112,7 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     let styled = banner(&row, &Times::new(), 120);
     assert_eq!(
         plain(&styled)[..2],
-        ["● due · 1 waiting", "│ Lead sentence."]
+        ["\u{f111} due · 1 waiting", "│ Lead sentence."]
     );
     assert_eq!(styled[0].spans[1].style.fg, Some(theme::WARN));
     // An overdue check turns the header red.
@@ -119,14 +122,14 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     );
     row.owes[0].overdue = true;
     let styled = banner(&row, &Times::new(), 120);
-    assert_eq!(plain(&styled)[0], "● 2 due · 1 waiting");
+    assert_eq!(plain(&styled)[0], "\u{f111} 2 due · 1 waiting");
     assert_eq!(styled[0].spans[1].style.fg, Some(theme::ERR));
     let done = landed(OwedPhase::Done, Vec::new());
     let styled = banner(&done, &Times::new(), 200);
     assert_eq!(
         plain(&styled),
         [
-            "✓ done",
+            "\u{f42e} done",
             "│ Lead sentence.",
             "│ OPS     none",
             "│ REVERT  safe"
@@ -138,16 +141,16 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     for (block, expected) in [
         (
             crate::OwedBlock::WaitingStaging,
-            "◷ waiting for staging · 1 owed",
+            "\u{f43a} waiting for staging · 1 owed",
         ),
         (
             crate::OwedBlock::WaitingProduction,
-            "◷ waiting for production · 1 owed",
+            "\u{f43a} waiting for production · 1 owed",
         ),
-        (crate::OwedBlock::Scheduled, "◷ scheduled · 1 owed"),
+        (crate::OwedBlock::Scheduled, "\u{f43a} scheduled · 1 owed"),
         (
             crate::OwedBlock::WaitingOther,
-            "◷ waiting on other work · 1 owed",
+            "\u{f43a} waiting on other work · 1 owed",
         ),
     ] {
         let mut row = landed(OwedPhase::Waiting, vec![timed.clone()]);
@@ -161,14 +164,14 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     // and a host that does not file its rows still says it waits.
     let mut busy = landed(OwedPhase::Waiting, vec![timed]);
     busy.work.as_mut().unwrap().effective_state = Some(WorkState::Working);
-    assert_eq!(block(&busy, 200)[0], "◷ waiting · 1 owed · working");
+    assert_eq!(block(&busy, 200)[0], "\u{f43a} waiting · 1 owed · working");
     // A row that asks for a person leads with the ask, in red, in
     // every phase: a green `done` is not the first thing read.
     let red = badges::LandedNeed::Human.color();
     let mut asks = landed(OwedPhase::Done, Vec::new());
     asks.work.as_mut().unwrap().effective_state = Some(WorkState::NeedsHuman);
     let styled = banner(&asks, &Times::new(), 200);
-    assert_eq!(plain(&styled)[0], "● needs-human · ✓ done");
+    assert_eq!(plain(&styled)[0], "\u{f111} needs-human · \u{f42e} done");
     assert_eq!(styled[0].spans[1].style.fg, Some(red));
     assert_eq!(color_of(&styled, "done"), Some(theme::OK));
     // The rail beside the note is the ask's colour too.
@@ -177,7 +180,7 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     busy.work.as_mut().unwrap().derived = true;
     assert_eq!(
         block(&busy, 200)[0],
-        "● needs-human · live · ◷ waiting · 1 owed"
+        "\u{f111} needs-human · live · \u{f43a} waiting · 1 owed"
     );
 }
 

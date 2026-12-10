@@ -107,16 +107,15 @@ pub const SKIP: &str = "\u{F517}"; // an action that had nothing to do
 pub const MANAGER: &str = "\u{F4FD}"; // people: the manager session
 pub const GEAR: &str = "\u{F423}"; // configuration
 
-// What a row owes, in the details pane. Base-font shapes: they center on
-// the line like the note rail beneath them, unlike the Nerd Font dots.
-pub const OWED_DUE: &str = "●";
-pub const OWED_WAITING: &str = "○";
-pub const OWED_UNKNOWN: &str = "?";
-// Base font, unlike SLASH: one cell, so the text after it starts in the
-// column the other marks' text does.
-pub const OWED_GATE: &str = "⊘"; // the merge gate
-pub const OWED_CLOCK: &str = "◷"; // a landed row with nothing due yet
-pub const OWED_DONE: &str = "✓"; // a landed row that owes nothing
+// What a row owes and its status banner, in the details pane and the
+// history record. Nerd Font shapes followed by a plain space, so they draw
+// the size of every other glyph.
+pub const OWED_DUE: &str = DOT;
+pub const OWED_WAITING: &str = DOT_OUTLINE;
+pub const OWED_UNKNOWN: &str = "\u{F420}"; // question: a condition wt cannot read
+pub const OWED_GATE: &str = SLASH; // the merge gate
+pub const OWED_CLOCK: &str = "\u{F43A}"; // a landed row with nothing due yet
+pub const OWED_DONE: &str = "\u{F42E}"; // check: a landed row that owes nothing
 
 /// Pause marker for automation state. Font Awesome's, as the dots are: the
 /// plain U+23F8 is missing from common terminal fonts, and a fallback to a

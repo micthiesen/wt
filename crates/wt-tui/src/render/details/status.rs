@@ -204,8 +204,7 @@ fn waiting_words(block: crate::OwedBlock) -> &'static str {
     }
 }
 
-/// Base-font circles center like the note rail's `│`, unlike the Nerd Font
-/// dot, so the banner glyph lines up with the rail beneath it.
+/// The banner's circle: hollow for todo, solid otherwise.
 fn banner_glyph(state: WorkState) -> &'static str {
     if state == WorkState::Todo {
         glyphs::OWED_WAITING

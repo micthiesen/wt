@@ -60,10 +60,10 @@ fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
         [
             // Due first, then staging, production, a known time, other
             // work and the gate; what only tells the person comes last.
-            edge("● since 11:36", "wt done 93co6q", 86),
+            edge("\u{f111} since 11:36", "wt done 93co6q", 86),
             "  confirm prod logs, then open the PR retiring the old path".to_owned(),
             String::new(),
-            edge("○ staging", "3 steps", 86),
+            edge("\u{f10c} staging", "3 steps", 86),
             "  Chat topic sweep and queue run on the Worker crons.".to_owned(),
             "  1. post three 50+ char messages in one channel of a brand with topics".to_owned(),
             "  2. after the next :07/:22/:37/:52, entity_topics rows exist for the brand and the"
@@ -71,34 +71,34 @@ fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
             "     queue table is empty again".to_owned(),
             "  3. the Worker log shows one sweep and no retries".to_owned(),
             String::new(),
-            edge("○ production", "2 steps", 86),
+            edge("\u{f10c} production", "2 steps", 86),
             "  1. curl the endpoint".to_owned(),
             "  2. read the Worker log".to_owned(),
             String::new(),
-            edge("○ 17:00 · by manager", "in 2h10m", 86),
+            edge("\u{f10c} 17:00 · by manager", "in 2h10m", 86),
             "  Run the smoke test against staging".to_owned(),
             String::new(),
-            edge("○ merged", "before release", 86),
+            edge("\u{f10c} merged", "before release", 86),
             "  Before the release carrying #3879: confirm api-prod's add-on route answers 200 for a"
                 .to_owned(),
             "  brand with the add-on, and 404 without it.".to_owned(),
             String::new(),
-            "⊘ before merge".to_owned(),
+            "\u{f468} before merge".to_owned(),
             "  prod secret missing from the vault the worker reads".to_owned(),
-            "  clears when ○ #3806 in production".to_owned(),
+            "  clears when \u{f10c} #3806 in production".to_owned(),
             String::new(),
-            format!("{bell} tells you when ○ in production"),
+            format!("{bell} tells you when \u{f10c} in production"),
         ]
     );
     // Due is the mark and the color of the "when", not a word.
-    assert_eq!(color_of(&styled[..1], "●"), Some(theme::WARN));
+    assert_eq!(color_of(&styled[..1], "\u{f111}"), Some(theme::WARN));
     assert_eq!(color_of(&styled[..1], "since 11:36"), Some(theme::WARN));
     assert_eq!(color_of(&styled[..1], "wt done"), Some(theme::FG_DIM));
     assert_eq!(color_of(&styled[1..2], "confirm"), Some(theme::FG));
-    assert_eq!(color_of(&styled[3..4], "○"), Some(theme::FG_DIM));
+    assert_eq!(color_of(&styled[3..4], "\u{f10c}"), Some(theme::FG_DIM));
     assert_eq!(color_of(&styled[3..4], "staging"), Some(theme::FG_MID));
     assert_eq!(color_of(&styled[4..5], "Chat"), Some(theme::FG_MID));
-    assert_eq!(color_of(&styled[21..22], "⊘"), Some(theme::WARN));
+    assert_eq!(color_of(&styled[21..22], "\u{f468}"), Some(theme::WARN));
     assert_eq!(
         color_of(&styled[23..24], "clears when"),
         Some(theme::FG_DIM)
@@ -117,12 +117,15 @@ fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
             );
         }
         if width >= 56 {
-            assert_eq!(lines[0], edge("● since 11:36", "wt done 93co6q", width));
+            assert_eq!(
+                lines[0],
+                edge("\u{f111} since 11:36", "wt done 93co6q", width)
+            );
         }
     }
     // Too narrow to set a detail apart, it follows the "when".
     let narrow = plain(&owes_block(&row, &Times::new(), 20));
-    assert_eq!(narrow[..2], ["● since 11:36 · wt", "  done 93co6q"]);
+    assert_eq!(narrow[..2], ["\u{f111} since 11:36 · wt", "  done 93co6q"]);
     // Nothing folds and nothing is left for wt owed to list.
     let mut many = owing_row();
     many.owes = (0..12)
@@ -193,33 +196,41 @@ fn owed_items_say_who_set_them_and_how_delivery_stands() {
     assert_eq!(
         plain(&styled),
         [
-            edge("● due · delivery not confirmed", "wt done abc234", 100),
+            edge(
+                "\u{f111} due · delivery not confirmed",
+                "wt done abc234",
+                100
+            ),
             "  confirm the dashboard".to_owned(),
             String::new(),
-            edge("● production", "overdue", 100),
+            edge("\u{f111} production", "overdue", 100),
             "  open /health".to_owned(),
             String::new(),
-            edge("○ staging", "awaiting deploy", 100),
+            edge("\u{f10c} staging", "awaiting deploy", 100),
             "  open /health".to_owned(),
             String::new(),
-            edge("? check vault · exited 2: vault sealed", "", 100)
+            edge("\u{f420} check vault · exited 2: vault sealed", "", 100)
                 .trim_end()
                 .to_owned(),
             "  rotate the key".to_owned(),
             String::new(),
             // A detail of its own leaves "before release" beside the
             // "when"; the author's lines are kept.
-            edge("○ #38 staging & merged · before release", "in 6d", 100),
+            edge(
+                "\u{f10c} #38 staging & merged · before release",
+                "in 6d",
+                100
+            ),
             "  retire the flag".to_owned(),
             "  then report".to_owned(),
             String::new(),
-            "⊘ before merge".to_owned(),
+            "\u{f468} before merge".to_owned(),
             "  QA sign-off".to_owned(),
             "  a person clears it".to_owned(),
             String::new(),
-            "⊘ before merge".to_owned(),
+            "\u{f468} before merge".to_owned(),
             "  QA sign-off".to_owned(),
-            "  clears when ✓ merged, then wakes the session · delivering".to_owned(),
+            "  clears when \u{f42e} merged, then wakes the session · delivering".to_owned(),
         ]
     );
     assert_eq!(color_of(&styled[3..4], "overdue"), Some(theme::ERR));
@@ -253,7 +264,7 @@ fn a_step_due_since_a_time_reads_the_controllers_clock() {
     due.due_at_ms = Some(at_ms);
     due.due_at = Some("11:36".into());
     let row = landed(OwedPhase::Due, vec![due]);
-    assert!(plain(&owes_block(&row, &Times::new(), 80))[0].starts_with("● since 11:36"));
+    assert!(plain(&owes_block(&row, &Times::new(), 80))[0].starts_with("\u{f111} since 11:36"));
     let times: Times = [(
         at_ms,
         LocalStamp {
@@ -263,7 +274,7 @@ fn a_step_due_since_a_time_reads_the_controllers_clock() {
         },
     )]
     .into();
-    assert!(plain(&owes_block(&row, &times, 80))[0].starts_with("● since 12:36"));
+    assert!(plain(&owes_block(&row, &times, 80))[0].starts_with("\u{f111} since 12:36"));
 }
 
 #[test]
@@ -303,7 +314,7 @@ fn notifications_are_dim_lines_after_the_block_and_six_are_listed() {
     assert_eq!(
         plain(&styled),
         [
-            format!("{bell} tells you when ○ merged"),
+            format!("{bell} tells you when \u{f10c} merged"),
             edge(
                 &format!("{bell} tells you at 17:00 · time to cut the release · by manager"),
                 "in 2h10m",
@@ -321,12 +332,12 @@ fn notifications_are_dim_lines_after_the_block_and_six_are_listed() {
     assert_eq!(
         plain(&notify_lines(&held, &Times::new(), 200)),
         [format!(
-            "{bell} tells you when ✓ merged · held: automations paused"
+            "{bell} tells you when \u{f42e} merged · held: automations paused"
         )]
     );
     held.watches[0].held = false;
     let styled = notify_lines(&held, &Times::new(), 200);
-    assert!(plain(&styled)[0].ends_with("✓ merged · delivering"));
+    assert!(plain(&styled)[0].ends_with("\u{f42e} merged · delivering"));
     assert_eq!(styled[0].spans[0].style.fg, Some(theme::OK));
     // Unreadable: the bell warns and the reason follows dimly.
     held.watches[0].met = false;
@@ -335,7 +346,9 @@ fn notifications_are_dim_lines_after_the_block_and_six_are_listed() {
     let styled = notify_lines(&held, &Times::new(), 200);
     assert_eq!(
         plain(&styled),
-        [format!("{bell} tells you when ? merged (no current data)")]
+        [format!(
+            "{bell} tells you when \u{f420} merged (no current data)"
+        )]
     );
     assert_eq!(styled[0].spans[0].style.fg, Some(theme::WARN));
     let mut busy = row.clone();
