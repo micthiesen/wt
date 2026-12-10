@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Post a published stable wt release, with its notes, to the Discord #updates channel.
 
-Invoked by discord-release.yml when the native release run for a version tag
-succeeds. Only a non-prerelease GitHub release whose tag is that run's ref is
-announced, so the main-branch run of the same commit posts nothing.
+Invoked by discord-release.yml, which the Native release run dispatches on the
+release tag once it has published. Only a non-prerelease GitHub release whose
+tag is that run's ref, published from the tag's commit, is announced.
 DRY_RUN=1 prints the payload instead of posting.
 """
 from __future__ import annotations

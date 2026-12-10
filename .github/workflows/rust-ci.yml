@@ -1,15 +1,14 @@
+# Linux lint, unit tests and the native end-to-end suite on every main commit
+# and pull request. Linux is built and tested here but not released, and
+# nothing waits on this run: `cargo xtask preflight` on the release machine
+# is the release gate. See docs/ci.md.
 name: Rust CI
 
 on:
-  workflow_call:
-    inputs:
-      build_release:
-        type: boolean
-        default: true
-  workflow_dispatch:
   push:
-    branches: [rusty]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,9 +21,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
-# Lint metadata, unit-test executables, end-to-end binaries and optimized builds
-# have distinct caches.
-# All work can start together; release publication must depend on their success.
+# Lint metadata and the debug build have distinct caches. All jobs start
+# together.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -59,22 +57,18 @@ jobs:
           python3 scripts/test-release-notes.py
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
-  # test and native share one debug cache per OS, and only test saves it:
+  # test and native share one debug cache, and only test saves it:
   # it builds everything native builds plus the test executables. When native
   # saved first (its build finishes minutes earlier), the cache never held the
   # tests and every test job recompiled all of them. Only main saves caches;
   # GitHub scopes a cache to the ref that saved it, so a branch or tag save
   # could never be restored anywhere else.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # The same build identity as the native job and releases, so tests see
-      # the identity a shipped binary carries.
+      # The same build identity as the native job, so tests see the identity
+      # a shipped binary carries.
       WT_BUILD_ID: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,24 +81,16 @@ jobs:
         run: rustup toolchain install
       - uses: ./.github/actions/cargo-cache
         with:
-          name: debug-${{ matrix.os }}
+          # Named for the runner label it was saved on.
+          name: debug-ubuntu-latest
           mode: restore
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-nextest@0.9.145
-      - name: Install terminal integration dependencies (Linux)
-        if: runner.os == 'Linux'
+      - name: Install terminal integration dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tmux openssh-server lsof
-      - name: Install terminal integration dependencies (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-        run: |
-          if ! brew list --versions tmux >/dev/null 2>&1; then
-            brew install tmux
-          fi
       - name: Build the test executables and what the native job runs
         run: |
           cargo nextest run --workspace --locked --profile ci --no-run
@@ -112,7 +98,8 @@ jobs:
       # Saved before the tests run, so a failing test still leaves main's build.
       - uses: ./.github/actions/cargo-cache
         with:
-          name: debug-${{ matrix.os }}
+          # Named for the runner label it was saved on.
+          name: debug-ubuntu-latest
           mode: save
       - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --locked --doc
@@ -120,18 +107,14 @@ jobs:
   # The end-to-end checks drive the built binary; they run beside the unit
   # tests instead of after them.
   native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       # The release check requires a full commit SHA as the build identity.
       WT_BUILD_ID: ${{ github.sha }}
       # Each check owns its temp home, sockets and tmux server, so they share
-      # the runner; one per core (macOS runners have 3, Linux 4).
-      WT_NATIVE_JOBS: ${{ matrix.os == 'macos-latest' && '3' || '4' }}
+      # the runner; one per core.
+      WT_NATIVE_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,25 +126,16 @@ jobs:
         run: rustup toolchain install
       - uses: ./.github/actions/cargo-cache
         with:
-          name: debug-${{ matrix.os }}
+          # Named for the runner label it was saved on.
+          name: debug-ubuntu-latest
           mode: restore
-      - name: Install terminal integration dependencies (Linux)
-        if: runner.os == 'Linux'
+      - name: Install terminal integration dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tmux openssh-server lsof dbus-user-session
-      - name: Install terminal integration dependencies (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-        run: |
-          if ! brew list --versions tmux >/dev/null 2>&1; then
-            brew install tmux
-          fi
       # Restore only: the test job saves this cache (see its comment).
       - run: cargo build --workspace --bins --examples --locked
-      - name: Start the Linux resource-control test manager
-        if: runner.os == 'Linux'
+      - name: Start the resource-control test manager
         run: |
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
@@ -181,34 +155,32 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-failure-${{ matrix.os }}
+          name: native-failure
           path: ${{ runner.temp }}/wt-native-*
           if-no-files-found: ignore
           retention-days: 7
 
-  build:
-    if: toJSON(inputs.build_release) != 'false'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  # Each main commit saves its own keys, so delete superseded ones before they
+  # crowd the repository's 10 GB cache quota: keep the newest entry of each
+  # cache this workflow saves, and delete every other Cargo cache (names no
+  # job saves any more, such as the retired macOS and release builds). A save
+  # still in flight is pruned next push.
+  prune:
+    needs: [lint, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history dates each file for restore-mtimes.py.
-          fetch-depth: 0
-      - name: Date files by their last commit so cached workspace crates stay fresh
-        run: python3 scripts/restore-mtimes.py
-      - name: Install pinned toolchain
-        run: rustup toolchain install
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: release-${{ matrix.os }}
-          mode: restore
-      - run: cargo build --workspace --release --locked
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: release-${{ matrix.os }}
-          mode: save
+      - name: Delete superseded and retired Cargo caches
+        run: |
+          gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt \
+            --jq 'map(select(.key | startswith("cargo-") or startswith("v0-rust-")))
+                  | group_by(.key | split("-")[:-1] | join("-"))
+                  | map(sort_by(.createdAt)
+                        | if (.[0].key | test("^cargo-(lint|debug-ubuntu-latest)-Linux-")) then .[:-1] else . end)
+                  | flatten | .[].id' |
+          while read -r id; do gh cache delete "$id"; done

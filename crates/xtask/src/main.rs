@@ -4,6 +4,7 @@ mod deps;
 mod docs;
 mod hygiene;
 mod preflight;
+mod release;
 
 use std::{path::PathBuf, process::Command};
 
@@ -149,7 +150,7 @@ fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
 
 fn usage() {
     eprintln!(
-        "usage: cargo xtask <gate [--package NAME] | preflight | install-hooks | deps-check | docs-check | hygiene>"
+        "usage: cargo xtask <gate [--package NAME] | preflight | release <X.Y.Z> [--subject TEXT] [--dry-run] | install-hooks | deps-check | docs-check | hygiene>"
     );
 }
 
@@ -172,6 +173,7 @@ fn run(args: &[String]) -> Result<()> {
             gate(package)
         }
         Some("preflight") if args.len() == 1 => preflight::run(&repo_root(), || gate(None)),
+        Some("release") => release::run_release(&repo_root(), &release::parse(&args[1..])?),
         Some("install-hooks") if args.len() == 1 => install_hooks(),
         Some("deps-check") => deps::check(&repo_root()),
         Some("docs-check") if args.len() == 1 => docs::check(&repo_root()),

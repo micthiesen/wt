@@ -162,7 +162,7 @@ pub fn check(root: &Path) -> Result<()> {
 
 /// What only the `wt-app` shim may read at compile time: a library crate
 /// that does rebuilds, with everything above it, for every release or commit
-/// (docs/ci.md, "Release cache").
+/// (docs/ci.md, "Versions").
 const IDENTITY: &[&str] = &["CARGO_PKG_VERSION", "WT_BUILD_ID", "WT_TARGET"];
 
 /// Compile-time reads of the build identity outside `wt-app`, one line each.

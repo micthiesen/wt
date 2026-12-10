@@ -1,0 +1,62 @@
+# Install a published release on a clean hosted Mac and exercise it, off the
+# release path: nothing waits on it, and a macOS runner may take a while to
+# arrive. Dispatched on the release tag by the Native release run once it has
+# published. See docs/updates.md ("Releasing").
+#
+# When a published asset fails, the release is marked a prerelease and the
+# previous stable release becomes latest again, so `wt update` and the
+# installer (both read releases/latest) stop offering it. Immutable releases
+# allow that change; their assets and tag stay as they are.
+name: Release check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      # The last step edits the release when a check fails.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_VERSION: ${{ github.ref_name }}
+      # Not WT_BUILD_ID: the wt processes below would inherit it.
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the published release
+        run: gh release download "$RELEASE_VERSION" --dir "$RUNNER_TEMP/release"
+      - id: checksums
+        name: Verify the published checksums
+        working-directory: ${{ runner.temp }}/release
+        run: shasum -a 256 -c SHA256SUMS
+      - id: install
+        name: Install it from GitHub with its own installer into a fresh home
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          HOME="$home" sh "$RUNNER_TEMP/release/install.sh" --release "$RELEASE_VERSION" --root "$home/.local/share/wt"
+          version=$(HOME="$home" "$home/.local/share/wt/bin/wt" version)
+          echo "$version"
+          case $version in *"$RELEASE_SHA"*aarch64-apple-darwin*) ;; *) echo "installed wt is not $RELEASE_SHA" >&2; exit 1 ;; esac
+      - id: exercise
+        name: Exercise install, update, rollback, and launcher recovery on the published binaries
+        run: |
+          tar -xzf "$RUNNER_TEMP/release/wt-$RELEASE_VERSION-aarch64-apple-darwin.tar.gz" -C "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/wt-$RELEASE_VERSION-aarch64-apple-darwin"
+          python3 scripts/native-release-check.py --binary "$bin/wt" --launcher "$bin/wt-launcher"
+      - name: Withdraw the release from stable
+        if: >-
+          failure() && (steps.checksums.outcome == 'failure' ||
+          steps.install.outcome == 'failure' || steps.exercise.outcome == 'failure')
+        run: |
+          gh release edit "$RELEASE_VERSION" --prerelease --latest=false
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')
+          if [ -n "$previous" ]; then gh release edit "$previous" --latest; fi
+          echo "::error::$RELEASE_VERSION failed on a clean Mac and is now a prerelease; $previous is latest again"

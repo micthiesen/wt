@@ -7,6 +7,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("packaging", Path(__file__).with_name("package-native.py"))
 packaging = importlib.util.module_from_spec(spec)
@@ -30,7 +31,7 @@ class ReleaseTests(unittest.TestCase):
         return argparse.Namespace(release="rust-test-fixture", build_id=SHA, target=target,
                                   bin_dir=self.bin, output=self.root / "dist")
 
-    def test_complete_release_reproducible_archive_and_verified_manifest(self):
+    def test_every_buildable_target_packages_reproducibly(self):
         for target in sorted(packaging.TARGETS):
             args = self.args(target)
             packaging.package(args)
@@ -44,21 +45,73 @@ class ReleaseTests(unittest.TestCase):
                 info = json.load(tar.extractfile(tar.getmembers()[-1]))
                 self.assertEqual(info["build_id"], SHA)
                 self.assertEqual(info["target"], target)
+
+    def release(self, app=None):
+        """A packaged release of RELEASE_TARGETS whose binaries are headers
+        and identity text rather than programs, as verify reads them."""
+        args = self.args("aarch64-apple-darwin")
+        for target in sorted(packaging.RELEASE_TARGETS):
+            magic, offset, cpu = packaging.EXECUTABLE_HEADERS[target]
+            header = magic.ljust(offset, b"\0") + cpu
+            (self.bin / "wt").write_bytes(app or header + f"\0{SHA}\0{target}\0".encode())
+            (self.bin / "wt-launcher").write_bytes(header + b"\0launcher")
+            probe = mock.Mock(stdout=f"wt-build-id:{SHA}:{target}\n".encode())
+            with mock.patch.object(packaging.subprocess, "run", return_value=probe):
+                args.target = target
+                packaging.package(args)
         args.installer = self.root / "install-source.sh"
         args.installer.write_text("#!/bin/sh\necho fixture\n")
         packaging.manifest(args)
-        result = json.loads((args.output / "wt-release.json").read_text())
-        self.assertEqual(len(result["artifacts"]), len(packaging.TARGETS))
-        installer = args.output / "install.sh"
-        self.assertEqual(installer.read_bytes(), args.installer.read_bytes())
-        self.assertIn(f"{packaging.digest(installer)}  install.sh\n",
-                      (args.output / "SHA256SUMS").read_text())
+        for sidecar in args.output.glob("*.artifact.json"):
+            sidecar.unlink()
+        return argparse.Namespace(release=args.release, build_id=SHA, dir=args.output,
+                                  installer=args.installer)
 
-    def test_missing_platform_and_changed_archive_never_publish_manifest(self):
+    def test_published_release_holds_exactly_the_release_targets_and_verifies(self):
+        verify = self.release()
+        result = json.loads((verify.dir / "wt-release.json").read_text())
+        self.assertEqual({artifact["target"] for artifact in result["artifacts"]},
+                         packaging.RELEASE_TARGETS)
+        installer = verify.dir / "install.sh"
+        self.assertEqual(installer.read_bytes(), verify.installer.read_bytes())
+        self.assertIn(f"{packaging.digest(installer)}  install.sh\n",
+                      (verify.dir / "SHA256SUMS").read_text())
+        packaging.verify(verify)
+
+    def test_verify_refuses_another_build_a_changed_asset_or_an_extra_file(self):
+        verify = self.release()
+        other = argparse.Namespace(**{**vars(verify), "build_id": "b" * 40})
+        with self.assertRaisesRegex(ValueError, "another release or build"):
+            packaging.verify(other)
+        (verify.dir / "notes.txt").write_text("extra")
+        with self.assertRaisesRegex(ValueError, "unexpected \\['notes.txt'\\]"):
+            packaging.verify(verify)
+        (verify.dir / "notes.txt").unlink()
+        installer = verify.dir / "install.sh"
+        installer.write_text(installer.read_text() + "# changed\n")
+        with self.assertRaisesRegex(ValueError, "install.sh differs"):
+            packaging.verify(verify)
+
+    def test_verify_reads_the_binary_identity_without_running_it(self):
+        verify = self.release(app=b"#!/bin/sh\n" + SHA.encode())
+        with self.assertRaisesRegex(ValueError, "is not a aarch64-apple-darwin executable"):
+            packaging.verify(verify)
+        magic, offset, cpu = packaging.EXECUTABLE_HEADERS["aarch64-apple-darwin"]
+        self.directory.cleanup()
+        self.setUp()
+        verify = self.release(app=magic.ljust(offset, b"\0") + cpu + b"\0" + b"c" * 40)
+        with self.assertRaisesRegex(ValueError, "does not carry build"):
+            packaging.verify(verify)
+
+    def test_missing_extra_and_changed_archives_never_publish_manifest(self):
+        args = self.args("x86_64-unknown-linux-gnu")
+        packaging.package(args)
+        with self.assertRaisesRegex(ValueError, "unexpected \\['x86_64-unknown-linux-gnu'\\]"):
+            packaging.manifest(args)
+        next(args.output.glob("*.artifact.json")).unlink()
+        next(args.output.glob("*.tar.gz")).unlink()
         args = self.args("aarch64-apple-darwin")
         packaging.package(args)
-        with self.assertRaisesRegex(ValueError, "incomplete"):
-            packaging.manifest(args)
         archive = next(args.output.glob("*.tar.gz"))
         archive.write_bytes(archive.read_bytes() + b"changed")
         with self.assertRaisesRegex(ValueError, "no longer matches"):

@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
-"""Publish checked native assets without replacing an existing release."""
+"""Publish the draft release `cargo xtask release` uploaded, after verifying it.
+
+The draft's assets are checked in dist/ by `package-native.py verify` before
+this runs. Publishing edits that draft in place: nothing is uploaded here, so
+the published assets are exactly the verified ones.
+"""
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-manifest = json.loads(Path("dist/wt-release.json").read_text())
 release = os.environ["RELEASE_VERSION"]
 build = os.environ["WT_BUILD_ID"]
-if manifest["release_version"] != release or manifest["build_id"] != build:
-    raise SystemExit("release manifest identity changed before publication")
-assets = [str(Path("dist") / entry["filename"]) for entry in manifest["artifacts"]]
-assets += ["dist/wt-release.json", "dist/SHA256SUMS", "dist/install.sh"]
-for asset in assets:
-    if not Path(asset).is_file():
-        raise SystemExit(f"required release asset missing: {asset}")
-prerelease = os.environ["RELEASE_PRERELEASE"] == "true"
+draft = json.loads(subprocess.run(
+    ["gh", "release", "view", release, "--json", "isDraft,targetCommitish,assets"],
+    check=True, capture_output=True, text=True).stdout)
+if not draft["isDraft"]:
+    raise SystemExit(f"{release} is already published")
+if draft["targetCommitish"] != build:
+    raise SystemExit(f"the {release} draft targets {draft['targetCommitish']}, not {build}")
+uploaded = sorted(asset["name"] for asset in draft["assets"])
+verified = sorted(path.name for path in Path("dist").iterdir())
+if uploaded != verified:
+    raise SystemExit(f"the draft's assets changed after verification: {uploaded} != {verified}")
 
-
-footer = (f"Native wt binaries for macOS and Linux, built from `{build}`.\n\n"
+footer = (f"Native wt for Apple silicon macOS, built from `{build}`.\n\n"
           "Downloads are verified against `wt-release.json` and `SHA256SUMS`.\n")
 with tempfile.TemporaryDirectory(prefix="wt-release-") as scratch:
     notes = Path(scratch) / "notes.md"
@@ -30,12 +36,9 @@ with tempfile.TemporaryDirectory(prefix="wt-release-") as scratch:
         title, summary = str(drafted["title"]).strip(), str(drafted["notes"]).strip()
     except (KeyError, OSError, ValueError, TypeError):
         title = summary = ""
-    notes.write_text(f"{summary}\n\n---\n{footer}" if summary and not prerelease else footer)
-    heading = f"wt {release}: {title}" if title and not prerelease else f"wt {release}"
-    command = ["gh", "release", "create", release, "--target", build, "--title", heading,
-               "--notes-file", str(notes)]
-    if prerelease:
-        command += ["--prerelease", "--latest=false"]
-    command += assets
-    # No --clobber or edit fallback: a published identity is immutable.
-    subprocess.run(command, check=True)
+    notes.write_text(f"{summary}\n\n---\n{footer}" if summary else footer)
+    heading = f"wt {release}: {title}" if title else f"wt {release}"
+    # Publishing makes the release immutable: its assets and tag are fixed.
+    subprocess.run(["gh", "release", "edit", release, "--verify-tag", "--draft=false",
+                    "--latest", "--title", heading, "--notes-file", str(notes)], check=True)
+print(f"published {release}")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Rerun a Native release or Release cache run whose only failures are jobs
-no runner ever picked up.
+"""Rerun a Release check run whose only failures are jobs no runner ever
+picked up.
 
 GitHub cancels a job its hosted runners do not acquire within about 15
 minutes ("The job was not acquired by Runner of type hosted even after
