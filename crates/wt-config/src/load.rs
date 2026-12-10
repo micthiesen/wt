@@ -2082,7 +2082,7 @@ impl Default for MaintenanceSection {
     fn default() -> Self {
         Self {
             enabled: true,
-            state_records: false,
+            state_records: true,
         }
     }
 }

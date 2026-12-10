@@ -872,7 +872,7 @@ fn a_key_no_section_reads_is_said_with_the_nearest_one() {
     );
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
     let plain = Config::from_raw(toml_value(&base), &options(root.path(), &home, &[])).unwrap();
-    assert!(!config.maintenance.state_records);
+    assert!(config.maintenance.state_records);
     assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
     assert_eq!(
         config.warnings,

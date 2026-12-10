@@ -1311,31 +1311,48 @@ mod tests {
         let found = survey(ctx, Some(&install), Scope::ASKED).await;
         assert!(found.unknown.is_empty(), "{:?}", found.unknown);
         assert_eq!(found.slug_records, ["gone"]);
-        assert!(
+        assert_eq!(
             survey(ctx, Some(&install), Scope::daily(ctx))
                 .await
-                .slug_records
-                .is_empty(),
-            "the daily pass leaves durable state alone unless told otherwise"
+                .slug_records,
+            ["gone"],
+            "the daily pass drops them by default"
+        );
+        assert!(
+            survey(
+                ctx,
+                Some(&install),
+                Scope {
+                    state_records: false
+                }
+            )
+            .await
+            .slug_records
+            .is_empty(),
+            "state_records = false leaves durable state alone"
         );
         assert!(
             cache.join("dev/gone.state").exists(),
             "a survey removes nothing"
         );
 
-        // The daily pass: leftover files, and nothing in the durable state.
-        let before = ctx
+        // The daily pass: leftover files, and of the durable state only the
+        // record nothing owns.
+        let mut before = ctx
             .database
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
         let daily = sweep_if_due(ctx, Some(&install)).await.unwrap();
-        assert!(daily.slug_records.is_empty());
+        assert_eq!(daily.slug_records, ["gone"]);
         let after = ctx
             .database
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
+        before["slugs"].as_object_mut().unwrap().remove("gone");
+        // The one-time correction of old check dates ran, with nothing to correct.
+        before["checksRedatedFromHistory"] = true.into();
         assert_eq!(before, after);
         assert_eq!(
             names(&daily.dev_files),
@@ -1378,9 +1395,9 @@ mod tests {
             assert!(path.exists(), "{} must stay", path.display());
         }
 
-        // Asked for by a person: the record goes too, and only that one.
+        // Asked for by a person: nothing more is ownerless.
         let asked = run(ctx, Some(&install), Scope::ASKED).await.unwrap();
-        assert_eq!(asked.slug_records, ["gone"]);
+        assert!(asked.slug_records.is_empty());
         let state = ctx
             .database
             .call(|store| Ok(store.read_wt_state()?))

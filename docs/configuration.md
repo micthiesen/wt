@@ -1187,7 +1187,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | key | required | default | meaning |
 |---|---|---|---|
 | `enabled` | no | `true` | wt's engine (the wt service, or a board when `[service] enabled` is false) removes its leftovers once a day: installed versions nothing runs, old finished action runs, and dev-server files, inspector sockets and session logs of worktrees that are gone. `false` stops the daily pass; `wt doctor --prune` still runs it on demand. See [updates.md](updates.md#leftovers-and-the-daily-maintenance-pass). |
-| `state_records` | no | `false` | Let the daily pass also drop the slug records of long-removed worktrees from the repository state. Off, those records go only when you run `wt doctor --prune`. |
+| `state_records` | no | `true` | Let the daily pass also drop the slug records of long-removed worktrees from the repository state (see [what it drops](updates.md#leftovers-and-the-daily-maintenance-pass)). Off, those records go only when you run `wt doctor --prune`. |
 
 ## `[service]`
 

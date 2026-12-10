@@ -276,8 +276,8 @@ classes it could not judge.
 
 [`[maintenance]`](configuration.md#maintenance) switches the daily pass off
 (`enabled = false`) and decides whether it may touch the repository state
-(`state_records`, off by default: neither the slug records nor the one-time
-check re-dating below is written without it). `wt doctor --prune` ignores
+(`state_records`, on by default: with it off, neither the slug records nor
+the one-time check re-dating below is written). `wt doctor --prune` ignores
 both: a person asked.
 
 Every rule needs proof that nothing owns the file. A worktree is alive when
@@ -295,7 +295,7 @@ cannot be read, the classes that depend on it are skipped, never guessed, and
 | Claude inboxes (`<cache root>/inbox/<session>/`, the folder wt's Claude Code mod reads messages from) | the same rule as an inspector socket, and nothing in the folder or directly in it (`ready`, `new`, `cur`, `tmp`) has changed for 7 days. An ended session of a live worktree keeps its inbox for its next start |
 | A worktree's list of named Claude sessions (its entry in `<cache root>/claude-sessions.json`) | the slug has no worktree, no removal record names it (a restore of the branch brings the worktree back with its sessions), none of its sessions has a tmux session, and none of their inboxes changed in 7 days. Removed under the file's lock; other entries stay |
 | Removed checkouts (`.wt-removing-*` in the worktree root) | a removal moved the checkout aside and its worker died before deleting it. The pass does not delete these itself: when any remains, it starts a detached `wt _delete-removed-checkouts` worker after releasing the maintenance lock. The worker skips a directory whose removal worker is alive (that worker holds a lock on it), deletes at most two at a time machine-wide at low priority, and logs what it deleted under `wt::maintenance`. Under the same `[maintenance] enabled` switch; not in the pass's or `wt doctor`'s counts |
-| Slug records in the repository state | only by `wt doctor --prune`, or daily with `state_records = true`; see below |
+| Slug records in the repository state | daily, and by `wt doctor --prune`; with `state_records = false` only by `wt doctor --prune`; see below |
 
 A repository without its own `.wt.toml` shares its cache root, tmux socket
 and lock directory with every other such repository. There the dev-server
