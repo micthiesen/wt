@@ -39,7 +39,8 @@ origin has such commits, merge them in or stop and report.
   progress there, blocks the replay. Commit or move such files rather than
   delete them; finish or abort the rebase.
 - "busy" means another restack, create or destroy holds a lock on one of
-  this stack's worktrees. Wait and re-run; do not rebase around it.
+  this stack's worktrees. Wait (`wt wait 1m`) and re-run; do not rebase
+  around it.
 
 ## Resolving a bail
 

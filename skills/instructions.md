@@ -55,9 +55,9 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
   worktree's merge) is `wt wake <condition>... -m "<what to do then>"`, then
   end the turn; "tell me when X" is `wt notify`. Never sleep or poll. A wake
   fires while wt's engine (service or board) runs, and says when it is late.
-- Conditions (all must hold; `wt watch` lists them): a time (`3h`); `merged`,
-  `production`, `green`, `settled`, `reviewed`, `evicted` (says why GitHub
-  dropped the merge); `pr:3806:merged`; `wt:<slug>:merged`; `check:<id>=<arg>`;
+- Conditions (one argument each, all must hold): a time (`3h`); `merged`,
+  `production`, `green`, `settled`, `reviewed`, `evicted` (why GitHub dropped
+  the merge); `pr:3806:production`; `wt:<slug>:merged`; `check:<id>=<arg>`;
   `release:production`. All but a time take a delay (`release:production+24h`).
 
 ### What you still owe
@@ -75,8 +75,8 @@ nothing is finished; the note never holds owed work:
   never blocks merging; the row returns as `needs-testing` once the change is
   there. Prefer staging; owe production only what staging cannot exercise
   (real users' devices, data or traffic), and nothing a job fails loudly on.
-  While a follow-up fix is unmerged, stay `ready --verify-in-<stage>`:
-  a carried check never shows an earlier one passed. Write it as:
+  A failed check stays owed, never closed: fix it after `wt next` and stay
+  `ready --verify-in-<stage>` until it passes with the fix. Write it as:
 
       <one line: what only the deployed environment can prove>
       <why a local run cannot, when that is not obvious>
