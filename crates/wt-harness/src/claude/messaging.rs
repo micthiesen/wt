@@ -650,6 +650,11 @@ impl ClaudeMessenger {
                         ModAttempt::Ambiguous(format!("wt's mod reported an error ({reason})"))
                     };
                 }
+                Some(InboxResult::Settings(_)) => {
+                    return ModAttempt::Ambiguous(
+                        "wt's mod answered a prompt as a settings read".into(),
+                    );
+                }
                 None => {}
             }
             if self.recorded(target, text, since_ms).await {

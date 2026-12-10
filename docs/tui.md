@@ -1183,7 +1183,10 @@ transcript:
   yet` until its first turn stops, and without them it stays kept (crons
   from before the switch may survive it). While Claude Code switches
   conversations it stamps its registry `busy` with no prompt; that reads as
-  starting, never as working.
+  starting, never as working. Text typed in its prompt box and not sent
+  keeps it (`has an unsent draft`), read by wt's Claude Code mod as the
+  host closes it; a session whose mod cannot read the box (started before
+  this wt, or with mods refused) is kept too.
 - **Codex**: the shared app-server has the thread loaded and reports it
   idle (active on an approval or a question is kept). A thread it has not
   loaded is kept, and so is an idle one whose rollout still shows a turn

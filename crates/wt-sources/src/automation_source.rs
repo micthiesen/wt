@@ -353,7 +353,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 restarted = update_restarts.join_next(), if !update_restarts.is_empty() => {
                     match restarted {
                         Some(Ok((due, outcome))) => if let Some(sweep) = update_restart.as_mut() { sweep.finish(due, outcome, now_ms()); },
-                        Some(Err(error)) => tracing::warn!(%error, "restarting an idle session onto its update stopped"),
+                        Some(Err(error)) => crate::update_restart::lost(&error),
                         None => {}
                     }
                     continue;
@@ -785,9 +785,20 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 }
             }
         }
-        // Closes and restarts in flight end with the source's cancellation.
+        // Closes and restarts in flight end with the source's cancellation,
+        // except a restart past its kill, which brings the session back
+        // first and reports what it did, as at any time.
         while idle_closes.join_next().await.is_some() {}
-        while update_restarts.join_next().await.is_some() {}
+        while let Some(restarted) = update_restarts.join_next().await {
+            match restarted {
+                Ok((due, outcome)) => {
+                    if let Some(sweep) = update_restart.as_mut() {
+                        sweep.finish(due, outcome, now_ms());
+                    }
+                }
+                Err(error) => crate::update_restart::lost(&error),
+            }
+        }
         notices.abort_all();
         // Released here, before an in-place restart's exec, so the
         // successor (same pid) never finds this one's assertion running.

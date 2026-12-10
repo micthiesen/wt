@@ -55,7 +55,8 @@ pub(crate) struct Due {
 pub(crate) struct UpdateRestarts {
     /// When each session now idle was first seen idle without a break.
     idle_since: HashMap<Process, i64>,
-    /// Processes found already on a build, by that build.
+    /// Processes found already on a build, or kept for a reason that holds
+    /// while they run (`UpdateRestart::Settled`), by that build.
     current: HashMap<Process, String>,
     /// Slots whose restart onto a build did not come back verified.
     failed: HashMap<Slot, String>,
@@ -159,6 +160,10 @@ impl UpdateRestarts {
             Ok(UpdateRestart::Current) => {
                 self.current.insert(key, installed);
             }
+            Ok(UpdateRestart::Settled(why)) => {
+                tracing::info!(%source, %why, "left a session on its Claude Code build while it runs");
+                self.current.insert(key, installed);
+            }
             Ok(UpdateRestart::Gone) => {
                 self.idle_since.remove(&key);
             }
@@ -255,6 +260,22 @@ fn idle_sessions<'a>(
                 })
         })
         .collect()
+}
+
+/// A restart task that ended without an outcome (it panicked): the
+/// session it was about may have been ended, so the person is told.
+pub(crate) fn lost(error: &tokio::task::JoinError) {
+    tracing::warn!(%error, "restarting an idle session onto its update stopped");
+    wt_app_core::feeds::record(
+        "wt",
+        None,
+        FeedEvent::Notice {
+            level: NoticeLevel::Warning,
+            text: format!(
+                "restarting an idle Claude Code session onto an update stopped ({error}); a session may have ended: F12 opens it again"
+            ),
+        },
+    );
 }
 
 /// Restart one session through the host, which checks it again under its
@@ -424,6 +445,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!(retried.source, "manager");
+    }
+
+    /// A reason that holds while the process runs on this install is not
+    /// asked again every settle time; a later install asks again.
+    #[test]
+    fn a_settled_session_is_not_tried_again_on_the_same_build() {
+        let mut board = board();
+        board
+            .session_menus
+            .remove(&wt_board::session_menu_key(None, SessionTarget::Manager));
+        let mut sweep = sweep();
+        tried(&mut sweep, &board, 0);
+        let due = try_at(&mut sweep, &board, 5 * MINUTE).unwrap();
+        sweep.finish(
+            due,
+            Ok(UpdateRestart::Settled(
+                "it holds a conversation started in it with /clear or /resume".into(),
+            )),
+            5 * MINUTE,
+        );
+        for minute in 6..60 {
+            assert_eq!(tried(&mut sweep, &board, minute * MINUTE), None, "{minute}");
+        }
+        let later = sweep.pass(
+            &board,
+            &BTreeSet::new(),
+            false,
+            || Some("2.1.3".into()),
+            60 * MINUTE,
+        );
+        assert_eq!(later.map(|due| due.installed).as_deref(), Some("2.1.3"));
     }
 
     #[test]

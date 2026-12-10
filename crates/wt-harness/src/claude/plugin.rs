@@ -276,6 +276,15 @@ pub fn inbox_steers(dir: &Path) -> bool {
         .is_some_and(|ready| ready.get("steer").and_then(Value::as_bool) == Some(true))
 }
 
+/// Whether the mod that last checked in answers `InboxMessage::Settings`.
+/// An older one would take the query for a prompt, so it is never sent one.
+pub fn inbox_reads_settings(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("ready"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|ready| ready.get("settings").and_then(Value::as_bool) == Some(true))
+}
+
 /// The liveness of a slot's inbox for a check that has no registry entry
 /// to compare against (`wt claude selftest`): recency alone.
 pub fn inbox_liveness_now(cache_dir: &Path, tmux_name: &str) -> InboxLiveness {
@@ -294,6 +303,8 @@ pub enum InboxMessage {
         name: String,
         args: String,
     },
+    /// Report the session's settings (`SessionSettings`); submits nothing.
+    Settings,
 }
 
 impl InboxMessage {
@@ -302,6 +313,7 @@ impl InboxMessage {
             Self::Prompt(text) => serde_json::json!({"text": text}),
             Self::Steer(text) => serde_json::json!({"text": text, "steer": true}),
             Self::Command { name, args } => serde_json::json!({"command": name, "args": args}),
+            Self::Settings => serde_json::json!({"settings": true}),
         }
     }
 }
@@ -317,6 +329,23 @@ pub enum InboxResult {
     Refused(String),
     /// The submit failed in a way that does not say whether it ran.
     Error(String),
+    /// The answer to `InboxMessage::Settings`.
+    Settings(SessionSettings),
+}
+
+/// What a restart of the session would lose or change, as its mod read it.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSettings {
+    /// Characters typed in the prompt box and not sent.
+    pub draft_chars: u64,
+    /// The permission mode as settings spell it (`default`, `plan`).
+    pub mode: Option<String>,
+    /// The main loop's model, as `/model` shows it.
+    pub model: Option<String>,
+    /// Permission rules and directories granted for this session alone;
+    /// `None` when the engine does not say.
+    pub session_grants: Option<u64>,
 }
 
 fn parse_result(text: &str) -> InboxResult {
@@ -324,6 +353,12 @@ fn parse_result(text: &str) -> InboxResult {
         return InboxResult::Error(format!("unreadable result: {text}"));
     };
     let field = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    if let Some(settings) = value.get("settings") {
+        return match serde_json::from_value(settings.clone()) {
+            Ok(settings) => InboxResult::Settings(settings),
+            Err(error) => InboxResult::Error(format!("unreadable settings: {error}")),
+        };
+    }
     if value.get("submitted").and_then(Value::as_bool) == Some(true) {
         InboxResult::Submitted
     } else if let Some(reason) = field("dropped") {
@@ -667,5 +702,34 @@ mod tests {
         let reason = sideload_blocked(tmp.path(), None);
         // A machine with managed settings of its own may report those first.
         assert!(reason.is_some_and(|reason| reason.contains("disableSideloadFlags")));
+    }
+
+    #[test]
+    fn a_settings_answer_is_read_and_only_a_mod_that_says_so_is_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!inbox_reads_settings(tmp.path()));
+        fs::write(tmp.path().join("ready"), r#"{"protocol":1,"steer":true}"#).unwrap();
+        assert!(!inbox_reads_settings(tmp.path()));
+        fs::write(
+            tmp.path().join("ready"),
+            r#"{"protocol":1,"steer":true,"settings":true}"#,
+        )
+        .unwrap();
+        assert!(inbox_reads_settings(tmp.path()));
+        assert_eq!(
+            parse_result(
+                r#"{"settings":{"draftChars":3,"mode":"plan","model":"haiku","sessionGrants":null}}"#
+            ),
+            InboxResult::Settings(SessionSettings {
+                draft_chars: 3,
+                mode: Some("plan".into()),
+                model: Some("haiku".into()),
+                session_grants: None,
+            })
+        );
+        assert!(matches!(
+            parse_result(r#"{"settings":{"mode":"plan"}}"#),
+            InboxResult::Error(_)
+        ));
     }
 }

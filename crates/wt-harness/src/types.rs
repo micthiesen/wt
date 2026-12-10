@@ -72,8 +72,11 @@ pub enum UpdateRestart {
     Current,
     /// It had ended before it was reached.
     Gone,
-    /// Left running, and why.
+    /// Left running, and why; asked again later.
     Kept(String),
+    /// Left running for a reason that holds as long as this process and
+    /// the installed build do, so it is not asked again until one changes.
+    Settled(String),
     /// Ended, but what came back was not seen idle on the installed build.
     Failed(String),
 }

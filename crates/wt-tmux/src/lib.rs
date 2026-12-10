@@ -1292,6 +1292,55 @@ exit "$wt_terminal_status""#;
         self.kill_session_target(id, cancellation).await
     }
 
+    /// Kill session `id` (`$N`) only while no client is attached to it.
+    /// The check and the kill are one command in the tmux server, so an
+    /// attach lands either before it (the session stays) or after (on a
+    /// session that is gone). `Ok(None)`: the session or server is
+    /// already absent; `Ok(Some(false))`: a client is attached.
+    pub async fn kill_session_id_unattached(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<bool>, TmuxError> {
+        if !id
+            .strip_prefix('$')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Err(TmuxError::MalformedOutput {
+                operation: "session identity",
+                line: id.to_owned(),
+            });
+        }
+        let kill = format!("kill-session -t {id}");
+        let result = self
+            .run(
+                "kill-session",
+                [
+                    "if-shell",
+                    "-F",
+                    "-t",
+                    id,
+                    "#{session_attached}",
+                    "display-message -p attached",
+                    &kill,
+                ],
+                None,
+                cancellation,
+            )
+            .await?;
+        if result.status.success() {
+            return Ok(Some(
+                !String::from_utf8_lossy(&result.stdout).contains("attached"),
+            ));
+        }
+        if session_presence_after_failure(&result, id, self.list_sessions(cancellation)).await?
+            == Some(false)
+        {
+            return Ok(None);
+        }
+        Err(command_error("kill-session", result))
+    }
+
     /// Returns `false` when the session or server is already absent.
     pub async fn kill_session(
         &self,

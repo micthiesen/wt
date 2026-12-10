@@ -13,7 +13,9 @@ Cases: a message to an idle session with a draft in its input box, a slash
 command, a message to a busy session, a message after Esc, one with the
 mod switched off (WT_INSPECT=off), a steering message taken into a
 running turn between its tool calls, and a restart onto an installed update
-(`restart_if_outdated`). The project allows `sleep` in Bash so the steering
+(`restart_if_outdated`): refused while a terminal is attached or text sits
+unsent in the prompt box, then carrying a permission mode switched with
+Shift+Tab onto the new process. The project allows `sleep` in Bash so the steering
 turn has a tool call to wait on. The restart case runs the two newest builds
 in ~/.local/share/claude/versions from clonefile copies in the scratch
 directory, put first on PATH, so the person's install is never changed.
@@ -327,6 +329,18 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
         client.wait()
     wait_for("the client to leave", lambda: not attached(), 10, screen)
 
+    draft = "typed and never sent"
+    tmux("send-keys", "-t", "=smoke:", "-l", draft)
+    wait_for("the draft on screen", lambda: draft in screen(), 10, screen)
+    kept = restart()
+    check("a session with an unsent draft is kept", kept["outcome"] == 'Kept("has an unsent draft")', kept)
+    tmux("send-keys", "-t", "=smoke:", "-N", str(len(draft)), "BSpace")
+    wait_for("the draft to be cleared", lambda: draft not in screen(), 10, screen)
+    # Shift+Tab: the mode the person switched to in the session, which the
+    # launch flags (--permission-mode default) do not name.
+    tmux("send-keys", "-t", "=smoke:", "BTab")
+    wait_for("accept edits mode", lambda: "accept edits on" in screen().lower(), 10, screen)
+
     before = registry()
     restarter = subprocess.Popen([str(example), "restart", *base], env=updated, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     wait_for("the old process to end", lambda: registry().get("pid") != before["pid"], 30, screen)
@@ -343,7 +357,12 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
     after = registry()
     check("same conversation, a new process on the new build", after.get("pid") != before["pid"] and after.get("version") == new, after)
     args = run(["ps", "-o", "args=", "-p", str(after["pid"])], env=env)
-    check("resumed with the same model and permission mode", f"--resume {after['sessionId']}" in args and "--permission-mode default" in args and "--model haiku" in args, args)
+    check(
+        "resumed in the mode switched to in the session, after the launch flags",
+        f"--resume {after['sessionId']}" in args and re.search(r"--permission-mode acceptEdits --model \S+$", args.strip()) is not None,
+        args,
+    )
+    wait_for("the new process shows accept edits", lambda: "accept edits on" in screen().lower(), 30, screen)
     output = sender.communicate(timeout=150)[0]
     print(f"  {during!r} -> {output.strip()}")
     sent = json.loads(output)
@@ -354,14 +373,18 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
     outcome = send(question, environ=updated)
     check("a follow-up went through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
     wait_for("the turn to end", idle, 90, screen)
-    replies = [
-        block.get("text", "")
-        for record in records()
-        if record.get("type") == "assistant"
-        for block in record.get("message", {}).get("content", [])
-        if isinstance(block, dict) and block.get("type") == "text"
-    ]
-    check("the resumed conversation remembered the fact", "PLUM-42" in replies[-1], replies[-2:])
+    def replies() -> list:
+        return [
+            block.get("text", "")
+            for record in records()
+            if record.get("type") == "assistant"
+            for block in record.get("message", {}).get("content", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+
+    # The transcript can trail the registry's idle by a moment.
+    wait_for("the reply in the transcript", lambda: len(replies()) >= 3, 30, screen)
+    check("the resumed conversation remembered the fact", "PLUM-42" in replies()[-1], replies()[-2:])
     check("it is current now", restart()["outcome"] == "Current")
 
 

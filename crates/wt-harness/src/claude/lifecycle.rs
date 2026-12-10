@@ -330,7 +330,7 @@ impl ClaudeSessionManager {
             cancel,
         )
         .await?;
-        self.ensure_slot_locked(target, cancel).await
+        self.ensure_slot_locked(target, &[], cancel).await
     }
 
     /// Move a slot to another conversation of its own. Under the slot's
@@ -446,7 +446,7 @@ impl ClaudeSessionManager {
                 "the new conversation belongs to another slot",
             ));
         }
-        self.ensure_slot_locked(&next, cancel).await?;
+        self.ensure_slot_locked(&next, &[], cancel).await?;
         Ok(crate::ReplaceOutcome::Replaced)
     }
 
@@ -475,9 +475,12 @@ impl ClaudeSessionManager {
         Ok(())
     }
 
+    /// `carried` follows the slot's own launch arguments, so it wins over a
+    /// mode or model they name.
     async fn ensure_slot_locked(
         &self,
         target: &ClaudeSessionTarget,
+        carried: &[String],
         cancel: &CancellationToken,
     ) -> Result<bool, ClaudeSessionManagerError> {
         let name = self.tmux_name(target);
@@ -514,11 +517,14 @@ impl ClaudeSessionManager {
         let handoff = self.select_account(target, &name, cancel).await?;
         let created = match &dead {
             Some(pane) => {
-                self.respawn(target, &name, pane, handoff.as_ref(), cancel)
+                self.respawn(target, &name, pane, handoff.as_ref(), carried, cancel)
                     .await?;
                 true
             }
-            None => match self.create(target, &name, handoff.as_ref(), cancel).await {
+            None => match self
+                .create(target, &name, handoff.as_ref(), carried, cancel)
+                .await
+            {
                 Ok(()) => true,
                 Err(error) => {
                     self.after_failed_create(target, &name, error, cancel)
@@ -738,6 +744,7 @@ impl ClaudeSessionManager {
                 target,
                 live,
                 wt_core::SessionState::close_kept,
+                None,
                 runner,
                 cancel,
             )
@@ -766,17 +773,23 @@ impl ClaudeSessionManager {
     /// Restart the slot's live session onto `installed`, the build a new
     /// `claude` runs, when the process runs an earlier one and could be
     /// closed as idle now (`close_if_idle`'s evidence: no terminal attached,
-    /// nothing being delivered, its turn finished with nothing pending,
-    /// queued or running). It must still be the session the caller saw
-    /// (`witness`) and hold the slot's own conversation, the one a start
-    /// resumes; after `/clear` or `/resume` it holds another and is kept.
+    /// nothing being delivered, no restack or removal holding the checkout,
+    /// its turn finished with nothing pending, queued or running, no unsent
+    /// draft). It must still be the session the caller saw (`witness`) and
+    /// hold the slot's own conversation, the one a start resumes.
     ///
-    /// The restart is the one a permissions change makes: under the send
-    /// and session locks, the session ends and the slot starts again as
-    /// F12 starts it, on `--resume` of the same conversation. A delivery
-    /// waiting on the send lock reaches the new process. It counts only once
-    /// the new process registered on that conversation, on `installed`, and
-    /// idle, all within the start timeout; anything else is `Failed`.
+    /// A restart never changes what the session may do: its mod reports the
+    /// permission mode and model in force, which the new process is started
+    /// with (after the slot's own launch arguments, so they win) and must
+    /// report again; a session holding permissions granted for this session
+    /// alone, which no flag carries over, is kept. Without a mod that
+    /// answers, nothing is known and the session is kept.
+    ///
+    /// Under the checkout gate and the send and session locks, the session
+    /// ends and the slot starts again as F12 starts it, on `--resume` of
+    /// the same conversation; a delivery waiting on the send lock reaches the
+    /// new process. From the kill on, every outcome but `Restarted` is
+    /// `Failed`, so an ended slot is always reported.
     pub async fn restart_if_outdated(
         &self,
         target: &ClaudeSessionTarget,
@@ -787,7 +800,12 @@ impl ClaudeSessionManager {
     ) -> Result<crate::UpdateRestart, ClaudeSessionManagerError> {
         use crate::UpdateRestart as Outcome;
         let kept = |why: &str| Ok(Outcome::Kept(why.to_owned()));
+        let settled = |why: String| Ok(Outcome::Settled(why));
         let name = self.tmux_name(target);
+        let Some(_gate) = crate::locks::CheckoutGate::enter(&self.paths.lock_dir, &target.slug)?
+        else {
+            return kept("a restack or removal holds its checkout");
+        };
         let Some(_sending) = SessionLock::acquire_within(
             &self.paths.lock_dir,
             &crate::locks::claude_send_lock_key(&name),
@@ -808,15 +826,13 @@ impl ClaudeSessionManager {
         else {
             return kept("it is starting or stopping");
         };
-        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
-        let Some(live) = sessions.iter().find(|session| session.name == name) else {
-            return Ok(Outcome::Gone);
+        let live = match self.unattended(&name, witness, cancel).await? {
+            Ok(Some(live)) => live,
+            Ok(None) => return Ok(Outcome::Gone),
+            Err(why) => return Ok(Outcome::Kept(why)),
         };
-        if live.id != witness.tmux_id || live.created_at != witness.created_at {
-            return kept("replaced since the board showed it");
-        }
-        if live.attached_clients > 0 {
-            return kept("a terminal is attached");
+        if self.slot_is_own(target, cancel).await? == Some(false) {
+            return settled("its tmux name belongs to another slot".to_owned());
         }
         let entry = match self.live_entry(target) {
             Ok(entry) => entry,
@@ -824,28 +840,32 @@ impl ClaudeSessionManager {
         };
         let launched = target.conversation_id(&canonical(&target.cwd));
         if entry.session_id != launched {
-            return kept("it holds a conversation started in it with /clear or /resume");
+            return settled(
+                "it holds a conversation started in it with /clear or /resume".to_owned(),
+            );
         }
         let Some(running) = entry.version().map(str::to_owned) else {
-            return kept("Claude Code did not record its version");
+            return settled("Claude Code did not record its version".to_owned());
         };
         match super::update::is_newer(installed, &running) {
             Some(true) => {}
             Some(false) => return Ok(Outcome::Current),
-            None => {
-                return Ok(Outcome::Kept(format!(
-                    "cannot compare {running} with {installed}"
-                )));
-            }
+            None => return settled(format!("cannot compare {running} with {installed}")),
         }
         if self.installed_version().as_deref() != Some(installed) {
             return kept("the installed version changed");
         }
+        let settings = match self.mod_settings(&name, entry.started_at, cancel).await {
+            Ok(settings) => settings,
+            Err(ModRead::Unsupported(why)) => return settled(why),
+            Err(ModRead::Failed(why)) => return Ok(Outcome::Kept(why)),
+        };
         if let Err(why) = self
             .live_decision(
                 target,
-                live,
+                &live,
                 wt_core::SessionState::close_kept,
+                Some(settings.draft_chars > 0),
                 runner,
                 cancel,
             )
@@ -853,12 +873,70 @@ impl ClaudeSessionManager {
         {
             return Ok(Outcome::Kept(why));
         }
-        self.refuse_foreign_slot("restart", target, cancel).await?;
-        self.tmux.kill_session_id(&live.id, cancel).await?;
-        self.wait_for_exit("restart", target, cancel).await?;
-        if let Err(error) = self.ensure_slot_locked(target, cancel).await {
-            return Ok(Outcome::Failed(format!("it did not start again: {error}")));
+        let (Some(mode), Some(model), Some(grants)) =
+            (&settings.mode, &settings.model, settings.session_grants)
+        else {
+            return kept("its permission mode, model or session grants are not known");
+        };
+        if grants > 0 {
+            return kept("it holds permissions granted for this session alone");
         }
+        // The last look before the kill: a process that replaced it, or a
+        // person who attached meanwhile, keeps it. An attach after this read
+        // is caught by the kill itself (`kill_session_id_unattached`).
+        let live = match self.unattended(&name, witness, cancel).await? {
+            Ok(Some(live)) => live,
+            Ok(None) => return Ok(Outcome::Gone),
+            Err(why) => return Ok(Outcome::Kept(why)),
+        };
+        let carried = [
+            "--permission-mode".to_owned(),
+            mode.clone(),
+            "--model".to_owned(),
+            model.clone(),
+        ];
+        Ok(self
+            .restart_live(target, &live, &carried, &settings, &running, installed)
+            .await)
+    }
+
+    /// End `live` and start the slot again with `carried` after its own
+    /// launch arguments, then wait for the new process to register on the
+    /// same conversation, on `installed`, idle, and to report `before`'s
+    /// mode and model. Anything else, an error included, is `Failed`: the
+    /// old process may be gone.
+    ///
+    /// Not cancellable: once the kill is sent, wt shutting down still
+    /// brings the slot back (bounded by `EXIT_GRACE` and the start
+    /// timeout), as a drain preserves an accepted mutation.
+    async fn restart_live(
+        &self,
+        target: &ClaudeSessionTarget,
+        live: &wt_tmux::SessionInfo,
+        carried: &[String],
+        before: &super::plugin::SessionSettings,
+        running: &str,
+        installed: &str,
+    ) -> crate::UpdateRestart {
+        use crate::UpdateRestart as Outcome;
+        let failed = |why: String| Outcome::Failed(why);
+        let cancel = &CancellationToken::new();
+        // The attach check and the kill are one tmux command: a person who
+        // attaches after `unattended` looked either keeps the session or
+        // finds it gone.
+        match self.tmux.kill_session_id_unattached(&live.id, cancel).await {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => return Outcome::Kept("a terminal is attached".to_owned()),
+            Ok(None) => return Outcome::Gone,
+            Err(error) => return failed(format!("ending it may have failed: {error}")),
+        }
+        if let Err(error) = self.wait_for_exit("restart", target, cancel).await {
+            return failed(format!("it was ended but not started again: {error}"));
+        }
+        if let Err(error) = self.ensure_slot_locked(target, carried, cancel).await {
+            return failed(format!("it was ended but did not start again: {error}"));
+        }
+        let launched = target.conversation_id(&canonical(&target.cwd));
         let end = tokio::time::Instant::now() + self.start_timeout;
         let mut seen = format!(
             "it did not register within {}s",
@@ -874,16 +952,107 @@ impl ClaudeSessionManager {
                 } else if entry.status != super::RegistryStatus::Idle {
                     format!("it came back {:?}", entry.status).to_lowercase()
                 } else {
-                    return Ok(Outcome::Restarted {
-                        from: running,
-                        to: installed.to_owned(),
-                    });
+                    let name = self.tmux_name(target);
+                    match self.mod_settings(&name, entry.started_at, cancel).await {
+                        Ok(after) if after.mode == before.mode && after.model == before.model => {
+                            return Outcome::Restarted {
+                                from: running.to_owned(),
+                                to: installed.to_owned(),
+                            };
+                        }
+                        Ok(after) => format!(
+                            "it came back in {} mode on {}, not {} on {}",
+                            after.mode.as_deref().unwrap_or("an unknown"),
+                            after.model.as_deref().unwrap_or("an unknown model"),
+                            before.mode.as_deref().unwrap_or("an unknown mode"),
+                            before.model.as_deref().unwrap_or("an unknown model"),
+                        ),
+                        Err(ModRead::Unsupported(why) | ModRead::Failed(why)) => {
+                            format!("its mode and model could not be read: {why}")
+                        }
+                    }
                 };
             }
             if tokio::time::Instant::now() >= end {
-                return Ok(Outcome::Failed(seen));
+                return failed(seen);
             }
-            tokio::select! { biased; _ = cancel.cancelled() => return Ok(Outcome::Failed("cancelled while it started again".to_owned())), _ = tokio::time::sleep(START_POLL) => {} }
+            tokio::time::sleep(START_POLL).await;
+        }
+    }
+
+    /// The live session `name` when it is still the one `witness` names and
+    /// no terminal is attached; `Ok(None)` when none runs.
+    async fn unattended(
+        &self,
+        name: &str,
+        witness: &crate::LiveWitness,
+        cancel: &CancellationToken,
+    ) -> Result<Result<Option<wt_tmux::SessionInfo>, String>, ClaudeSessionManagerError> {
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let Some(live) = sessions.into_iter().find(|session| session.name == name) else {
+            return Ok(Ok(None));
+        };
+        if live.id != witness.tmux_id || live.created_at != witness.created_at {
+            return Ok(Err("replaced since the board showed it".to_owned()));
+        }
+        if live.attached_clients > 0 {
+            return Ok(Err("a terminal is attached".to_owned()));
+        }
+        Ok(Ok(Some(live)))
+    }
+
+    /// What the slot's mod reports about the process that registered at
+    /// `started_at_ms` (`plugin::SessionSettings`).
+    async fn mod_settings(
+        &self,
+        name: &str,
+        started_at_ms: i64,
+        cancel: &CancellationToken,
+    ) -> Result<super::plugin::SessionSettings, ModRead> {
+        use super::plugin::{InboxLiveness, InboxMessage, InboxResult};
+        let dir = super::plugin::inbox_dir(&self.paths.cache_dir, name);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
+        match super::plugin::inbox_liveness(&dir, started_at_ms, now) {
+            InboxLiveness::Live => {}
+            InboxLiveness::Disabled(why) => return Err(ModRead::Unsupported(why)),
+            InboxLiveness::NotLoaded(why) => return Err(ModRead::Failed(why)),
+        }
+        if !super::plugin::inbox_reads_settings(&dir) {
+            return Err(ModRead::Unsupported(
+                "its wt mod is older than reading a session's settings".to_owned(),
+            ));
+        }
+        let posted = super::plugin::post(&dir, &InboxMessage::Settings)
+            .map_err(|error| ModRead::Failed(format!("asking wt's mod failed: {error}")))?;
+        let end = tokio::time::Instant::now() + MOD_SETTINGS_WAIT;
+        loop {
+            match posted.result() {
+                Some(InboxResult::Settings(settings)) => {
+                    posted.finish();
+                    return Ok(settings);
+                }
+                Some(other) => {
+                    posted.finish();
+                    return Err(ModRead::Failed(format!(
+                        "wt's mod did not report its settings: {other:?}"
+                    )));
+                }
+                None => {}
+            }
+            if tokio::time::Instant::now() >= end {
+                if posted.withdraw().unwrap_or(false) {
+                    return Err(ModRead::Failed(
+                        "wt's mod did not take the settings read".to_owned(),
+                    ));
+                }
+                posted.finish();
+                return Err(ModRead::Failed(
+                    "wt's mod did not answer the settings read".to_owned(),
+                ));
+            }
+            tokio::select! { biased; _ = cancel.cancelled() => return Err(ModRead::Failed("cancelled".to_owned())), _ = tokio::time::sleep(Duration::from_millis(50)) => {} }
         }
     }
 
@@ -942,6 +1111,7 @@ impl ClaudeSessionManager {
         target: &ClaudeSessionTarget,
         live: &wt_tmux::SessionInfo,
         decide: fn(&wt_core::SessionState) -> Option<wt_core::session_state::KeptReason>,
+        draft: Option<bool>,
         runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
     ) -> Result<Result<(), String>, ClaudeSessionManagerError> {
@@ -950,7 +1120,7 @@ impl ClaudeSessionManager {
         }
         let (
             super::sessions::LiveRead {
-                state,
+                mut state,
                 hooked,
                 transcript,
             },
@@ -959,6 +1129,10 @@ impl ClaudeSessionManager {
             Ok(read) => read,
             Err(why) => return Ok(Err(why)),
         };
+        // Neither the registry nor the hooks see the prompt box: its mod
+        // reads it, when the decision turns on it (`draft`, when the
+        // caller has read it already). Unread is not empty.
+        state.attention.draft = draft;
         if let Some(kept) = decide(&state) {
             return Ok(Err(kept.text().to_owned()));
         }
@@ -1009,6 +1183,26 @@ impl ClaudeSessionManager {
                 return Ok(Err("a background agent is running".to_owned()));
             }
         }
+        // Last, as the costliest read: a draft the decision turns on and
+        // the caller has not read.
+        if state.attention.draft.is_none() {
+            let mut drafted = state;
+            drafted.attention.draft = Some(true);
+            if let Some(kept) = decide(&drafted) {
+                match self
+                    .mod_settings(&self.tmux_name(target), entry.started_at, cancel)
+                    .await
+                {
+                    Ok(settings) if settings.draft_chars > 0 => {
+                        return Ok(Err(kept.text().to_owned()));
+                    }
+                    Ok(_) => {}
+                    Err(ModRead::Unsupported(why) | ModRead::Failed(why)) => {
+                        return Ok(Err(format!("its prompt box could not be read: {why}")));
+                    }
+                }
+            }
+        }
         Ok(Ok(()))
     }
 
@@ -1046,6 +1240,7 @@ impl ClaudeSessionManager {
                         target,
                         live,
                         wt_core::SessionState::restack_blocks,
+                        None,
                         runner,
                         cancel,
                     )
@@ -1113,11 +1308,14 @@ impl ClaudeSessionManager {
         let started = if existed {
             true
         } else if let Some(pane) = &dead {
-            self.respawn(target, &name, pane, handoff.as_ref(), cancel)
+            self.respawn(target, &name, pane, handoff.as_ref(), &[], cancel)
                 .await?;
             false
         } else {
-            match self.create(target, &name, handoff.as_ref(), cancel).await {
+            match self
+                .create(target, &name, handoff.as_ref(), &[], cancel)
+                .await
+            {
                 Ok(()) => false,
                 Err(error) => {
                     if self.tmux.session_exists(&name, cancel).await? {
@@ -1150,7 +1348,8 @@ impl ClaudeSessionManager {
             self.tmux.kill_session(&name, cancel).await?;
             self.settle_inspector(&name).await;
             self.prepare_inspector(&name)?;
-            self.create(target, &name, handoff.as_ref(), cancel).await?;
+            self.create(target, &name, handoff.as_ref(), &[], cancel)
+                .await?;
             if let Some(session) = self.wait_for_registry(target, cancel).await? {
                 return Ok((session, false));
             }
@@ -1294,9 +1493,10 @@ impl ClaudeSessionManager {
         target: &ClaudeSessionTarget,
         tmux_name: &str,
         handoff: Option<&TokenHandoff>,
+        carried: &[String],
         cancel: &CancellationToken,
     ) -> Result<(), ClaudeSessionManagerError> {
-        let create = self.launch(target, tmux_name, handoff)?;
+        let create = self.launch(target, tmux_name, handoff, carried)?;
         // The slot's identity (see `slot_is_own`), not its conversation.
         let slot = claude_session_id(&create.cwd, target.managed_name.as_deref());
         let mut options = vec![(CLAUDE_SLOT_OPTION, slot.as_str())];
@@ -1319,9 +1519,10 @@ impl ClaudeSessionManager {
         tmux_name: &str,
         pane_id: &str,
         handoff: Option<&TokenHandoff>,
+        carried: &[String],
         cancel: &CancellationToken,
     ) -> Result<(), ClaudeSessionManagerError> {
-        let launch = self.launch(target, tmux_name, handoff)?;
+        let launch = self.launch(target, tmux_name, handoff, carried)?;
         self.tmux
             .respawn_dead_pane(pane_id, &launch.cwd, &launch.command, cancel)
             .await?;
@@ -1335,6 +1536,7 @@ impl ClaudeSessionManager {
         target: &ClaudeSessionTarget,
         tmux_name: &str,
         handoff: Option<&TokenHandoff>,
+        carried: &[String],
     ) -> Result<CreateSession, ClaudeSessionManagerError> {
         let spawn = self
             .harness
@@ -1502,6 +1704,7 @@ impl ClaudeSessionManager {
         if target.full_permissions {
             command.extend(FULL_PERMISSIONS_ARGS.map(str::to_owned));
         }
+        command.extend(carried.iter().cloned());
         Ok(CreateSession {
             name: tmux_name.into(),
             cwd: canonical(&target.cwd),
@@ -1741,6 +1944,17 @@ fn background_agent_running(project: &Path, session_id: &str) -> bool {
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|meta| meta.get("finished") == Some(&serde_json::Value::Bool(true)))
     })
+}
+
+/// How long a session's mod has to answer a settings read.
+const MOD_SETTINGS_WAIT: Duration = Duration::from_secs(5);
+
+/// Why a session's mod did not report its settings.
+enum ModRead {
+    /// It never will for this process: no mod, or one too old to answer.
+    Unsupported(String),
+    /// It did not this time.
+    Failed(String),
 }
 
 /// How long closing an idle session waits for a start or stop of the same
@@ -2237,7 +2451,7 @@ exec /bin/sleep 30
         };
         let args = |full| {
             manager
-                .launch(&target(full), "one", None)
+                .launch(&target(full), "one", None, &[])
                 .unwrap()
                 .command
                 .join(" ")
@@ -3219,6 +3433,8 @@ exec /bin/sleep 30
                     r#"#!/bin/sh
 echo "$*" >> "$HOME/claude-args"
 id=; prev=; for a do case "$prev" in --session-id|--resume) id=$a ;; esac; prev=$a; done
+build={build}
+{FAKE_MOD}
 now=$(( $(date +%s) * 1000 ))
 mkdir -p "$HOME/.claude/sessions"
 printf '{{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","version":"{registers}","startedAt":%s,"updatedAt":%s}}' $$ "$id" "$PWD" $now $now > "$HOME/.claude/sessions/$$.json"
@@ -3318,6 +3534,8 @@ exec /bin/sleep 30
         .await
         .unwrap();
         let first = witness_of(&tmux, "repo").await;
+        // Switched in the session (Shift+Tab); the launch named no mode.
+        fs::write(paths.home.join("mode"), "plan").unwrap();
         assert_eq!(manager.installed_version().as_deref(), Some("2.1.1"));
         let current = manager
             .restart_if_outdated(&target, &first, "2.1.1", &runner, &cancel)
@@ -3348,6 +3566,10 @@ exec /bin/sleep 30
         assert_eq!(launched.len(), 2, "{launched:?}");
         assert!(
             launched[1].contains(&format!("--resume {id}")),
+            "{launched:?}"
+        );
+        assert!(
+            launched[1].ends_with(" --permission-mode plan --model fake-model"),
             "{launched:?}"
         );
         assert_eq!(
@@ -3429,6 +3651,27 @@ exec /bin/sleep 30
         outcomes.push((restart("2.1.2").await, kept("a message is being delivered")));
         drop(sending);
 
+        let restacking =
+            crate::locks::CheckoutGate::close(&paths.lock_dir, "repo", Duration::ZERO, &cancel)
+                .await
+                .unwrap()
+                .unwrap();
+        outcomes.push((
+            restart("2.1.2").await,
+            kept("a restack or removal holds its checkout"),
+        ));
+        drop(restacking);
+
+        fs::write(paths.home.join("draft"), "5").unwrap();
+        outcomes.push((restart("2.1.2").await, kept("has an unsent draft")));
+        fs::remove_file(paths.home.join("draft")).unwrap();
+        fs::write(paths.home.join("grants"), "1").unwrap();
+        outcomes.push((
+            restart("2.1.2").await,
+            kept("it holds permissions granted for this session alone"),
+        ));
+        fs::remove_file(paths.home.join("grants")).unwrap();
+
         let entry = manager.live_entry(&target).unwrap();
         let file = paths.sessions_dir().join(format!("{}.json", entry.pid));
         let original = fs::read_to_string(&file).unwrap();
@@ -3441,7 +3684,9 @@ exec /bin/sleep 30
         .unwrap();
         outcomes.push((
             restart("2.1.2").await,
-            kept("it holds a conversation started in it with /clear or /resume"),
+            crate::UpdateRestart::Settled(
+                "it holds a conversation started in it with /clear or /resume".into(),
+            ),
         ));
         fs::write(&file, &original).unwrap();
         outcomes.push((
@@ -3464,9 +3709,158 @@ exec /bin/sleep 30
         assert_eq!(launched, 2);
     }
 
+    /// What the fake `claude` runs before it registers: wt's mod, answering
+    /// settings reads from beside the pane (an orphan, so the pane's process
+    /// check does not see it) while the fake lives. It reports the mode and
+    /// model its flags name, else `$HOME/mode` and `fake-model`; a `$build`
+    /// listed in `$HOME/ignores-flags` reports `default` whatever it was
+    /// asked. `$HOME/draft` and `$HOME/grants` hold the counts.
+    #[cfg(unix)]
+    const FAKE_MOD: &str = r#"
+pid=$$; mode=; model=; prev=
+for a do case "$prev" in --permission-mode) mode=$a ;; --model) model=$a ;; esac; prev=$a; done
+inbox=$WT_CLAUDE_INBOX
+[ -n "$inbox" ] && ( (
+  while kill -0 $pid 2>/dev/null; do
+    printf '{"protocol":1,"steer":true,"settings":true}' > "$inbox/ready.tmp" && mv "$inbox/ready.tmp" "$inbox/ready"
+    for f in "$inbox"/new/*.json; do
+      [ -e "$f" ] || continue
+      b=${f##*/}; b=${b%.json}
+      mv "$f" "$inbox/cur/$b.json" 2>/dev/null || continue
+      m=${mode:-$(cat "$HOME/mode" 2>/dev/null || echo default)}
+      [ -n "$build" ] && grep -qx "$build" "$HOME/ignores-flags" 2>/dev/null && m=default
+      printf '{"settings":{"draftChars":%s,"mode":"%s","model":"%s","sessionGrants":%s}}' "$(cat "$HOME/draft" 2>/dev/null || echo 0)" "$m" "${model:-fake-model}" "$(cat "$HOME/grants" 2>/dev/null || echo 0)" > "$inbox/cur/$b.tmp" && mv "$inbox/cur/$b.tmp" "$inbox/cur/$b.result"
+    done
+    sleep 0.05
+  done
+) & ) >/dev/null 2>&1
+"#;
+
+    /// The restart's kill refuses, in the tmux server, a session a client
+    /// attached to after wt last looked: the attach and the kill cannot
+    /// interleave.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_restart_kill_refuses_an_attached_session_atomically() {
+        let tmp = tempdir().unwrap();
+        let (_, tmux, _, socket) = crash_fixture(tmp.path());
+        let cancel = CancellationToken::new();
+        for name in ["repo", "other"] {
+            tmux.create_session(
+                &CreateSession {
+                    name: name.into(),
+                    cwd: tmp.path().to_owned(),
+                    command: vec!["/bin/sleep".into(), "30".into()],
+                    width: None,
+                    height: None,
+                },
+                &cancel,
+            )
+            .await
+            .unwrap();
+        }
+        let id = witness_of(&tmux, "repo").await.tmux_id;
+        let mut client = std::process::Command::new("tmux")
+            .args(["-S".as_ref(), socket.as_os_str()])
+            .args(["-f", "/dev/null", "-C", "attach-session", "-t", "=repo"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        until("the client to attach", async || {
+            tmux.list_sessions(&cancel)
+                .await
+                .unwrap()
+                .iter()
+                .any(|session| session.name == "repo" && session.attached_clients > 0)
+        })
+        .await;
+        let attached = tmux.kill_session_id_unattached(&id, &cancel).await;
+        let still = tmux.session_exists("repo", &cancel).await;
+        let _ = client.kill();
+        let _ = client.wait();
+        until("the client to leave", async || {
+            tmux.list_sessions(&cancel)
+                .await
+                .unwrap()
+                .iter()
+                .all(|session| session.attached_clients == 0)
+        })
+        .await;
+        let killed = tmux.kill_session_id_unattached(&id, &cancel).await;
+        let gone = tmux.kill_session_id_unattached(&id, &cancel).await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(attached.unwrap(), Some(false));
+        assert!(still.unwrap());
+        assert_eq!(killed.unwrap(), Some(true));
+        assert_eq!(gone.unwrap(), None);
+    }
+
+    /// Text typed into the prompt box and not sent keeps an idle session
+    /// from being closed; the same session closes once the box is empty.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsent_draft_keeps_an_idle_session_open() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let target = started_slot(&manager, &paths, &cwd).await;
+        let witness = witness_of(&tmux, "repo").await;
+        fs::write(paths.home.join("draft"), "12").unwrap();
+        let drafted = manager
+            .close_if_idle(&target, &witness, &runner, &cancel)
+            .await;
+        fs::remove_file(paths.home.join("draft")).unwrap();
+        let empty = manager
+            .close_if_idle(&target, &witness, &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            drafted.unwrap(),
+            crate::IdleCloseOutcome::Kept("has an unsent draft".into())
+        );
+        assert_eq!(
+            empty.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+    }
+
+    /// A restart never changes what the session may do: one whose new
+    /// process does not report the mode it was in is `Failed`, reported,
+    /// not `Restarted`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_that_does_not_keep_the_mode_fails() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) =
+            update_fixture(tmp.path(), &[("2.1.1", "2.1.1"), ("2.1.2", "2.1.2")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let target = started_slot(&manager, &paths, &cwd).await;
+        fs::write(paths.home.join("mode"), "plan").unwrap();
+        fs::write(paths.home.join("ignores-flags"), "2.1.2\n").unwrap();
+        install(tmp.path(), "2.1.2");
+        let witness = witness_of(&tmux, "repo").await;
+        let outcome = manager
+            .restart_if_outdated(&target, &witness, "2.1.2", &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            outcome.unwrap(),
+            crate::UpdateRestart::Failed(
+                "it came back in default mode on fake-model, not plan on fake-model".into()
+            )
+        );
+    }
+
     /// A manager on a private tmux server that keeps a failed pane as wt's
     /// terminals do, with a fake `claude` that records its arguments in
-    /// `$HOME/claude-args`, registers itself idle and stays up.
+    /// `$HOME/claude-args`, runs `FAKE_MOD`, registers itself idle and
+    /// stays up.
     #[cfg(unix)]
     fn crash_fixture(tmp: &Path) -> (ClaudeSessionManager, TmuxClient, ClaudePaths, PathBuf) {
         let paths = ClaudePaths::new(tmp.join("home"), tmp.join("cache"));
@@ -3475,14 +3869,18 @@ exec /bin/sleep 30
         fs::create_dir_all(&bin).unwrap();
         executable(
             &bin.join("claude"),
-            r#"#!/bin/sh
+            &(r#"#!/bin/sh
 echo "$*" >> "$HOME/claude-args"
 id=; prev=; for a do case "$prev" in --session-id|--resume) id=$a ;; esac; prev=$a; done
+"#
+            .to_owned()
+                + FAKE_MOD
+                + r#"
 now=$(( $(date +%s) * 1000 ))
 mkdir -p "$HOME/.claude/sessions"
 printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","startedAt":%s,"updatedAt":%s,"statusUpdatedAt":%s}' $$ "$id" "$PWD" $now $now $now > "$HOME/.claude/sessions/$$.json"
 exec /bin/sleep 30
-"#,
+"#),
         );
         let tmux = TmuxClient::new(
             ProcessRunner::new(NonZeroUsize::new(4).unwrap()),

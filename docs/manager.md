@@ -239,6 +239,12 @@ sender:
   (a session started before wt could steer) is not asked to, and the send
   queues and says so. Without the mod nothing can steer, so those routes
   queue as always.
+- A `settings` message submits nothing: the mod answers it with what a
+  restart would lose or change (the length of the unsent draft in the prompt
+  box, the permission mode, the model, and how many permission rules and
+  directories were granted for this session alone). `C` and the restart
+  onto an update read it before ending a session; a mod says in `ready`
+  that it answers one, and a session whose mod does not is kept.
 
 Use `--steer` for feedback that should shape work in progress, such as a
 finding for a session deep in a long turn that would otherwise read it only

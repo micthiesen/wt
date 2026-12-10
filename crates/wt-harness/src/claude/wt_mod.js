@@ -15,6 +15,9 @@ const PROTOCOL = 1
 // Tells wt this mod honours a message's steer flag; an older mod's ready
 // lacks it, and wt queues instead of asking it to steer.
 const STEERS = true
+// Tells wt this mod answers a settings query (see readSettings); wt asks
+// nothing of a mod whose ready lacks it.
+const SETTINGS = true
 const POLL_MS = 250
 const HEARTBEAT_MS = 5000
 // Refusals that mean nothing was queued: after a Stop (Esc) Claude Code
@@ -47,7 +50,7 @@ export function register(on) {
 
 async function beat($) {
   lastBeat = await $.clock.now()
-  await $.fs.write(inbox + '/ready', JSON.stringify({ protocol: PROTOCOL, at: lastBeat, steer: STEERS }))
+  await $.fs.write(inbox + '/ready', JSON.stringify({ protocol: PROTOCOL, at: lastBeat, steer: STEERS, settings: SETTINGS }))
 }
 
 async function tick($) {
@@ -83,6 +86,10 @@ async function claim($, name) {
     await answer($, id, { refused: 'unreadable message: ' + reason(err) })
     return
   }
+  if (message.settings === true) {
+    await answer($, id, await readSettings($))
+    return
+  }
   // Not awaited: a prompt's submit resolves only when its turn starts.
   void deliver($, id, message)
 }
@@ -111,6 +118,33 @@ async function deliver($, id, message) {
     result = STOPPED.some((text) => why.includes(text)) ? { dropped: why } : { error: why }
   }
   await answer($, id, result)
+}
+
+// What a restart would lose or change: the unsent draft (its length only),
+// the permission mode, the model, and the permission rules and directories
+// granted for this session alone. `sessionGrants` is null when the engine
+// does not say.
+async function readSettings($) {
+  try {
+    const box = await $.prompt.read()
+    const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
+    const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
+    const model = await $.session.model()
+    const granted = rules.value === undefined
+      ? null
+      : rules.value.rules.filter((rule) => rule.source === 'session').length +
+        rules.value.directories.filter((dir) => dir.source === 'session').length
+    return {
+      settings: {
+        draftChars: box.text.length,
+        mode: typeof mode.value === 'string' ? mode.value : null,
+        model: typeof model === 'string' ? model : null,
+        sessionGrants: granted,
+      },
+    }
+  } catch (err) {
+    return { error: reason(err) }
+  }
 }
 
 async function answer($, id, result) {

@@ -1668,6 +1668,34 @@ mod tests {
     /// this test process stands in for the live Claude.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_idle_claude_session_closes_only_on_its_live_status() {
+        /// What wt's mod does with a settings read: claim it and answer
+        /// with an empty prompt box.
+        fn answer_settings(inbox: &std::path::Path) {
+            for part in ["new", "cur", "tmp"] {
+                let _ = std::fs::create_dir_all(inbox.join(part));
+            }
+            let _ = std::fs::write(
+                inbox.join("ready"),
+                r#"{"protocol":1,"steer":true,"settings":true}"#,
+            );
+            for entry in std::fs::read_dir(inbox.join("new"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(id) = name.strip_suffix(".json") else {
+                    continue;
+                };
+                if std::fs::rename(entry.path(), inbox.join("cur").join(&name)).is_ok() {
+                    let _ = std::fs::write(
+                        inbox.join("cur").join(format!("{id}.result")),
+                        r#"{"settings":{"draftChars":0,"mode":"default","model":"m","sessionGrants":0}}"#,
+                    );
+                }
+            }
+        }
+
         use wt_board::IdleKind::{Asking, Finished};
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
         std::sync::Arc::make_mut(&mut fixture.ctx.config)
@@ -1725,6 +1753,18 @@ mod tests {
         };
         let registry = fixture.ctx.home.join(".claude").join("sessions");
         std::fs::create_dir_all(&registry).unwrap();
+        // wt's mod in each slot, reporting an empty prompt box.
+        let cache_dir =
+            wt_harness::ClaudePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root)
+                .cache_dir;
+        let mods = tokio::spawn(async move {
+            loop {
+                for name in ["one", "one~srv"] {
+                    answer_settings(&wt_harness::claude_inbox_dir(&cache_dir, name));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
         // The registry names the live Claude Code by its pid: the `claude`
         // process in the slot's pane.
         let agent_in = async |slot: &wt_tmux::SessionInfo| {
@@ -2089,6 +2129,7 @@ mod tests {
         // its turn is over, and nothing else holds it: it closes.
         assert_eq!(close(&shown, Finished).await, IdleClose::Closed(Finished));
         assert!(!running().await);
+        mods.abort();
 
         let _ = app.tmux.kill_server(cancel).await;
         fixture.close().await.unwrap();
