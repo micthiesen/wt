@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use ratatui::{
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use unicode_width::UnicodeWidthStr;
@@ -48,6 +48,9 @@ const STUB_MIN: usize = 4;
 const MESSAGE_START: usize = 3;
 /// A branch longer than this is cut, not wrapped: its start and end name it.
 const BRANCH_MAX: usize = 40;
+/// Marks a line about the worktree selected in the list, in the padding
+/// cell every line keeps, so the mark never moves text.
+const RELATED: &str = "\u{258E}";
 
 /// Who a feed line is about, as the pane names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -952,6 +955,7 @@ impl FeedLayout {
             Span::styled("─".repeat(rule), theme::fg(theme::BORDER)),
         ];
         spans = fit(spans, self.width);
+        spans.insert(0, Span::raw(" "));
         Line::from(spans)
     }
 
@@ -1051,28 +1055,34 @@ impl FeedLayout {
         }
         lines
             .into_iter()
-            .map(|line| self.finish(line, entry))
+            .enumerate()
+            .map(|(row, line)| self.finish(line, entry, row == 0))
             .collect()
     }
 
     /// Cut to the pane, then dim a handled line (its glyphs keep their
-    /// colour) and fill the selected worktree's lines edge to edge.
-    fn finish(&self, line: Line<'static>, entry: &FeedEntry<'_>) -> Line<'static> {
+    /// colour), and lead with the pane's padding cell. A line about the
+    /// worktree selected in the list wears an accent bar in that cell, on
+    /// every row it wraps to, and its time and ID brighten. Nothing sits
+    /// behind its text, so it reads at least as clearly as any other line,
+    /// and nothing moves when the selection changes.
+    fn finish(&self, line: Line<'static>, entry: &FeedEntry<'_>, first: bool) -> Line<'static> {
         let mut spans = fit(line.spans, self.width);
         if entry.seen {
             for span in spans.iter_mut().filter(|span| !is_glyph(span)) {
                 span.style = theme::dim();
             }
         }
-        if entry.selected {
-            let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            if used < self.width {
-                spans.push(Span::raw(" ".repeat(self.width - used)));
+        let lead = if entry.selected {
+            if first && let [time, _glyph, id, ..] = spans.as_mut_slice() {
+                time.style = theme::fg(theme::FG_BRIGHT);
+                id.style = theme::fg(theme::ACCENT).add_modifier(Modifier::BOLD);
             }
-            for span in &mut spans {
-                span.style = span.style.bg(theme::SELECTED_BG);
-            }
-        }
+            Span::styled(RELATED, theme::fg(theme::ACCENT))
+        } else {
+            Span::raw(" ")
+        };
+        spans.insert(0, lead);
         Line::from(spans)
     }
 }
@@ -1862,8 +1872,11 @@ mod tests {
         );
     }
 
+    /// A line about the worktree selected in the list wears a bar in the
+    /// padding cell, on every row it wraps to, and brightens its time and
+    /// ID. Nothing fills behind it and no text moves.
     #[test]
-    fn the_selected_worktrees_lines_are_filled_and_the_rest_are_not() {
+    fn the_selected_worktrees_lines_wear_a_bar_and_nothing_moves() {
         let mut model = model(
             vec![
                 AttentionLine::of(1_000, "one", ready()),
@@ -1877,27 +1890,55 @@ mod tests {
                         to: "Completed".into(),
                     },
                 ),
+                AttentionLine::from_text(
+                    4_000,
+                    "one",
+                    "ERROR",
+                    "action failed: the restack stopped on a conflict and handed it to the agent",
+                ),
             ],
             &["one", "two", "six"],
         );
-        model.selected = Some(0);
-        let lines = model.output_view(10, 80).1;
-        let filled = |line: &Line<'_>| {
-            line.spans
+        let body = |lines: &[Line<'_>]| -> Vec<String> {
+            lines
                 .iter()
-                .skip(1)
-                .all(|span| span.style.bg == Some(theme::SELECTED_BG))
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .skip(1)
+                        .map(|span| span.content.as_ref())
+                        .collect()
+                })
+                .collect()
         };
-        assert!(filled(&lines[0]));
-        let cells: usize = lines[0].spans.iter().map(|span| span.content.width()).sum();
-        assert_eq!(cells, 79, "filled edge to edge: {:?}", lines[0]);
-        assert!(lines[1].spans.iter().all(|span| span.style.bg.is_none()));
+        let marked = |line: &Line<'_>| {
+            line.spans[0].content == super::RELATED && line.spans[0].style.fg == Some(theme::ACCENT)
+        };
+        model.selected = Some(1);
+        let unrelated = model.output_view(10, 50).1;
+        model.selected = Some(0);
+        let lines = model.output_view(10, 50).1;
+        assert_eq!(body(&lines), body(&unrelated), "the mark moves no text");
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .all(|span| span.style.bg.is_none()),
+            "{lines:#?}"
+        );
+        assert!(marked(&lines[0]));
+        assert_eq!(lines[0].spans[1].style.fg, Some(theme::FG_BRIGHT));
+        assert_eq!(lines[0].spans[3].style.fg, Some(theme::ACCENT));
+        assert!(!marked(&lines[1]));
+        assert_eq!(lines[1].spans[1].style, theme::dim());
         // A tracker line belongs to the row working on that issue.
-        assert!(!filled(&lines[2]));
+        assert!(!marked(&lines[2]));
+        assert!(lines.len() > 4, "the failure wraps: {lines:#?}");
+        assert!(lines[3..].iter().all(marked), "{lines:#?}");
         model.selected = Some(2);
-        let lines = model.output_view(10, 80).1;
-        assert!(!filled(&lines[0]));
-        assert!(filled(&lines[2]));
+        let lines = model.output_view(10, 50).1;
+        assert!(!marked(&lines[0]));
+        assert!(marked(&lines[2]));
     }
 
     /// A handled line dims its words and keeps its glyphs' colours, so the

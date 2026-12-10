@@ -619,6 +619,46 @@ fn glyph_width_dump() {
             "action failed: restack conflict",
         ),
         attention(4_000, "nowhere", None, "INFO", "a line about no worktree"),
+        attention(
+            5_000,
+            "a1",
+            Some("A2"),
+            "ERROR",
+            "action failed: the restack stopped on a conflict in crates/wt-tui/src/feed_lines.rs and handed it to the agent to resolve",
+        ),
+        attention(6_000, "c3", Some("C3"), "INFO", "ready: risk medium"),
+    ];
+    board.attention_seen_ms = 1_500;
+    let said =
+        |at_ms: u64, source: &str, id: Option<&str>, level: &str, text: &str| crate::ActivityLine {
+            at_ms,
+            level: level.into(),
+            channel: "activity".into(),
+            source: source.into(),
+            id: id.and_then(wt_core::WorktreeId::parse),
+            text: text.into(),
+            ..Default::default()
+        };
+    board.activity = vec![
+        said(100, "c3", Some("C3"), "INFO", "status working"),
+        said(
+            200,
+            "a1",
+            Some("A2"),
+            "INFO",
+            "status working: wiring the feed mark",
+        ),
+        said(300, "origin", None, "INFO", "fetched origin"),
+        said(400, "b6", Some("B6"), "WARN", "slow refresh"),
+        said(500, "a1", Some("A2"), "INFO", "action succeeded: restack"),
+        said(600, "d4", Some("D4"), "INFO", "status review"),
+        said(
+            700,
+            "a1",
+            Some("A2"),
+            "ERROR",
+            "action failed: the restack stopped on a conflict and handed it to the agent",
+        ),
     ];
     let mut model = crate::Model::default();
     model.apply(wt_runtime::SourceSnapshot::test_live(
@@ -634,6 +674,13 @@ fn glyph_width_dump() {
             ansi(&mut model, width, height),
         )
         .unwrap();
+        model.output.toggle_feed();
+        std::fs::write(
+            format!("{dir}/activity-{width}x{height}.ans"),
+            ansi(&mut model, width, height),
+        )
+        .unwrap();
+        model.output.toggle_feed();
         model.history.active = true;
         model.history.selected = 1;
         std::fs::write(

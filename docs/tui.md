@@ -526,8 +526,11 @@ the newest day's log back without skipping part of a day, so it holds
 about a day of activity rather than of fetches, and a fold's count covers
 only fetches inside the window. Scrolled back, the pane keeps its top
 entry in place as lines fold or age out below and above it. Lines
-about the selected worktree (its ID, or its tracker issue) are filled with the
-selection colour, wrapped rows included. While following, the newest entry
+about the selected worktree (its ID, or its tracker issue) wear an accent bar
+in the pane's left padding cell, wrapped rows included, and draw their time
+bright and their ID in the accent colour. Nothing fills behind them, so they
+read at least as clearly as other lines, and no text moves as the selection
+changes. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its
 first, in order, with `…` on the last one the pane has room for. Entries already marked seen are dimmed (their glyphs
 keep their colour) above a `SEEN` row carrying the watermark's time; when

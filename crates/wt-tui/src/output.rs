@@ -318,6 +318,7 @@ impl Model {
                 }
                 if events.is_empty() {
                     lines.push(Line::from(vec![
+                        Span::raw(" "),
                         Span::styled(format!("{}  ", glyphs::CHECK_PASS), theme::fg(theme::OK)),
                         Span::styled("nothing needs you", theme::dim()),
                     ]));
@@ -467,8 +468,6 @@ impl Model {
                 lines[top + offset] = row;
             }
             let mut head = lines[top + shown - 1].clone();
-            // The selected worktree's rows end in fill; the text before it
-            // takes the ellipsis.
             if let Some(last) = head
                 .spans
                 .iter_mut()
@@ -484,10 +483,16 @@ impl Model {
             }
             lines[top + shown - 1] = head;
         }
-        (
-            format!("{title}{}", self.output.hint()),
-            padded(lines.into_iter().skip(top).take(height)),
-        )
+        (format!("{title}{}", self.output.hint()), {
+            let shown = lines.into_iter().skip(top).take(height);
+            // Feed lines bring their own padding cell: it carries the
+            // mark of a line about the selected worktree.
+            if target == OutputTarget::Attention {
+                shown.collect()
+            } else {
+                padded(shown)
+            }
+        })
     }
 
     /// All activity, one row per entry, repeats folded as in attention.
@@ -512,7 +517,10 @@ impl Model {
             .cloned()
             .collect();
         let lines = if events.is_empty() {
-            vec![Line::styled("no events yet", theme::dim())]
+            vec![Line::from(vec![
+                Span::raw(" "),
+                Span::styled("no events yet", theme::dim()),
+            ])]
         } else {
             let rows = feed_lines::Rows::of(&board);
             let selected = self.selected_row().map(|row| row.key.clone());
@@ -545,7 +553,7 @@ impl Model {
                 })
                 .collect()
         };
-        (format!("all activity{}", self.output.hint()), padded(lines))
+        (format!("all activity{}", self.output.hint()), lines)
     }
 
     fn display_time(&self, at_ms: u64) -> String {
