@@ -1,29 +1,27 @@
 //! Bounded host-local activity polling for live harness sessions.
 //!
-//! This source never invalidates Git. It publishes only when a tail, event, or
-//! usage value changes; an empty poll is intentionally invisible to the TUI.
+//! This source never invalidates Git. It publishes only when a session's latest
+//! transcript time, an event, or a usage value changes; an empty poll is intentionally invisible to the TUI.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::Arc,
     time::Duration,
 };
 
 use futures_util::{StreamExt, stream};
-use notify::{Event, Watcher};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
 use wt_core::HarnessId;
 use wt_harness::{
-    ActivityKind, ClaudeEventParser, ClaudePaths, CodexActivityTracker, CodexEventLevel,
-    CodexHarness, CodexOutputTracker, HarnessOutputKind, HarnessOutputTarget,
-    OpenCodeActivityTracker, OpenCodeEventLevel, OpenCodeHarness, OpenCodeOutputTracker,
-    OpenCodePaths, PiHarness, PiOutputTracker, PiStatus, session_jsonl_path,
+    ClaudeEventParser, ClaudePaths, CodexActivityTracker, CodexEventLevel, CodexHarness,
+    CodexOutputTracker, HarnessOutputTarget, OpenCodeActivityTracker, OpenCodeEventLevel,
+    OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, PiHarness, PiOutputTracker, PiStatus,
+    session_jsonl_path,
 };
 use wt_runtime::{
     Persistence, SourceHandle, SourceSnapshot, SourceSpec, SourceState, Stamp, TaskScope,
@@ -43,220 +41,15 @@ const MAX_READ_PER_TICK: usize = 32 * 1024;
 const MAX_PENDING_LINE: usize = 256 * 1024;
 const MAX_SEED_BYTES: u64 = 64 * 1024;
 const MAX_DELTA_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_LINES_PER_SESSION: usize = 1_000;
 const MAX_EVENT_LINES: usize = 500;
-
-type RolloutFingerprint = Option<(u64, std::time::SystemTime)>;
-
-/// Coalesced notifications for the exact active Codex rollout files. Watching
-/// their parent directories avoids recursive session-tree watches; the event
-/// handler filters back to retained UUID paths. A metadata-only 500ms backstop
-/// catches dropped notifications without rereading unchanged transcripts.
-struct CodexOutputWatch {
-    watcher: Option<wt_app_core::watcher::WtWatcher>,
-    watched_paths: Arc<RwLock<BTreeSet<PathBuf>>>,
-    directories: BTreeSet<PathBuf>,
-    updates: mpsc::Receiver<()>,
-    fingerprints: Arc<RwLock<BTreeMap<PathBuf, RolloutFingerprint>>>,
-    fallback: tokio::task::JoinHandle<()>,
-}
-
-impl CodexOutputWatch {
-    fn new() -> Self {
-        let (sender, updates) = mpsc::channel(1);
-        let watched_paths = Arc::new(RwLock::new(BTreeSet::new()));
-        let fingerprints = Arc::new(RwLock::new(BTreeMap::<PathBuf, RolloutFingerprint>::new()));
-        let polled = fingerprints.clone();
-        let fallback_sender = sender.clone();
-        let fallback = tokio::spawn(async move {
-            let mut ticks = tokio::time::interval(Duration::from_millis(500));
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticks.tick().await;
-                if polled.read().is_ok_and(|paths| paths.is_empty()) {
-                    continue;
-                }
-                let polled = polled.clone();
-                let changed = tokio::task::spawn_blocking(move || {
-                    let Ok(mut paths) = polled.write() else {
-                        return false;
-                    };
-                    let mut changed = false;
-                    for (path, previous) in paths.iter_mut() {
-                        let current = rollout_fingerprint(path);
-                        if current != *previous {
-                            *previous = current;
-                            changed = true;
-                        }
-                    }
-                    changed
-                })
-                .await
-                .unwrap_or(false);
-                if changed {
-                    let _ = fallback_sender.try_send(());
-                }
-            }
-        });
-        let watcher =
-            wt_app_core::watcher::new(Self::event_handler(Arc::clone(&watched_paths), sender));
-        let watcher = match watcher {
-            Ok(watcher) => Some(watcher),
-            Err(error) => {
-                tracing::warn!(%error, "could not create Codex rollout watcher; polling fallback remains active");
-                None
-            }
-        };
-        Self {
-            watcher,
-            watched_paths,
-            directories: BTreeSet::new(),
-            updates,
-            fingerprints,
-            fallback,
-        }
-    }
-
-    fn event_handler(
-        callback_paths: Arc<RwLock<BTreeSet<PathBuf>>>,
-        sender: mpsc::Sender<()>,
-    ) -> impl FnMut(notify::Result<Event>) + Send + 'static {
-        move |result| {
-            let should_wake = match result {
-                Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => false,
-                Ok(event) => {
-                    let Ok(paths) = callback_paths.read() else {
-                        let _ = sender.try_send(());
-                        return;
-                    };
-                    event.paths.iter().any(|changed| {
-                        paths.contains(changed)
-                            || std::fs::canonicalize(changed)
-                                .ok()
-                                .is_some_and(|changed| paths.contains(&changed))
-                    })
-                }
-                Err(_) => true,
-            };
-            if should_wake {
-                // A full channel means one wake is already pending. The tailer
-                // reads the latest bounded delta, so intermediate writes need
-                // no individual queue entry.
-                let _ = sender.try_send(());
-            }
-        }
-    }
-
-    async fn sync(&mut self, paths: impl Iterator<Item = PathBuf>) {
-        let paths = paths.collect::<Vec<_>>();
-        let seeded = tokio::task::spawn_blocking(move || {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let path = std::fs::canonicalize(&path).unwrap_or(path);
-                    let stamp = rollout_fingerprint(&path);
-                    (path, stamp)
-                })
-                .collect::<BTreeMap<_, _>>()
-        })
-        .await
-        .unwrap_or_default();
-        let paths = seeded.keys().cloned().collect::<BTreeSet<_>>();
-        // Seed before returning so an immediate append cannot become the first
-        // polling baseline. Never read transcript contents for this backstop.
-        if let Ok(mut fingerprints) = self.fingerprints.write() {
-            fingerprints.retain(|path, _| paths.contains(path));
-            for (path, stamp) in seeded {
-                fingerprints.entry(path).or_insert(stamp);
-            }
-        }
-        let next_directories = paths
-            .iter()
-            .filter_map(|path| path.parent().map(Path::to_path_buf))
-            .collect::<BTreeSet<_>>();
-        if self.directories != next_directories
-            && let Some(mut watcher) = self.watcher.take()
-        {
-            let remove = self
-                .directories
-                .difference(&next_directories)
-                .cloned()
-                .collect::<Vec<_>>();
-            let add = next_directories
-                .difference(&self.directories)
-                .cloned()
-                .collect::<Vec<_>>();
-            // Batch watch edits off the executor and keep ownership until the
-            // backend has applied the replacement set.
-            self.watcher = match tokio::task::spawn_blocking(move || {
-                let changes = remove.into_iter().map(notify::PathOp::unwatch)
-                    .chain(add.into_iter().map(notify::PathOp::watch_non_recursive)).collect();
-                if let Err(error) = watcher.update_paths(changes) {
-                    tracing::warn!(%error, "could not update Codex rollout watches; polling fallback remains active");
-                }
-                let directories = watcher.watched_paths().map(|paths| paths.into_iter().map(|(path, _)| path).collect()).unwrap_or_else(|error| {
-                    tracing::warn!(%error, "could not inspect Codex rollout watches; polling fallback remains active");
-                    BTreeSet::new()
-                });
-                (watcher, directories)
-            }).await {
-                Ok((watcher, directories)) => {
-                    self.directories = directories;
-                    Some(watcher)
-                },
-                Err(error) => {
-                    self.directories.clear();
-                    tracing::warn!(%error, "Codex rollout watcher stopped; polling fallback remains active");
-                    None
-                }
-            };
-        }
-        if let Ok(mut watched) = self.watched_paths.write() {
-            *watched = paths;
-        }
-    }
-}
-
-impl Drop for CodexOutputWatch {
-    fn drop(&mut self) {
-        self.fallback.abort();
-    }
-}
-
-fn rollout_fingerprint(path: &Path) -> RolloutFingerprint {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ActivityWake {
-    Source,
-    Backstop,
-    CodexOutput,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ActivityKindDto {
     Info,
-    User,
-    Assistant,
-    Thinking,
-    Tool,
-    ToolOk,
-    ToolError,
     Dim,
     Ok,
     Warn,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityLineDto {
-    pub id: u64,
-    pub timestamp_ms: i64,
-    pub kind: ActivityKindDto,
-    pub text: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -272,9 +65,11 @@ pub struct SessionEvent {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// When a live session's transcript last said something: automations read
+/// it to tell a working worktree from a quiet one.
 pub struct SessionTailSnapshot {
     pub key: SessionKey,
-    pub lines: Vec<ActivityLineDto>,
+    pub latest_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,7 +191,6 @@ pub fn start(
         };
         let mut next_activity = tokio::time::interval(ACTIVITY_INTERVAL);
         next_activity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut codex_watch = CodexOutputWatch::new();
         let mut next_usage = tokio::time::Instant::now();
         let mut last_published = snapshot.clone();
         let mut usage_error = None;
@@ -414,18 +208,17 @@ pub fn start(
             // changed: its newer stamp is what settles a pending change that
             // names the sessions.
             let mut asked = false;
-            let wake = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = scope_cancel.cancelled() => break,
                 _ = cancellation.cancelled() => break,
-                changed = inventory_updates.changed() => if changed.is_err() { break; } else { ActivityWake::Source },
-                changed = discovery_updates.changed() => if changed.is_err() { break; } else { ActivityWake::Source },
-                changed = git_updates.changed() => if changed.is_err() { break; } else { ActivityWake::Source },
+                changed = inventory_updates.changed() => if changed.is_err() { break; },
+                changed = discovery_updates.changed() => if changed.is_err() { break; },
+                changed = git_updates.changed() => if changed.is_err() { break; },
                 // An explicit refresh (e.g. after the primary harness changed)
                 // runs a pass even when no session input changed.
-                request = publisher.requested() => if request.is_none() { break; } else { asked = true; ActivityWake::Source },
-                _ = next_activity.tick(), if !active.is_empty() => ActivityWake::Backstop,
-                Some(()) = codex_watch.updates.recv(), if !active.is_empty() => ActivityWake::CodexOutput,
+                request = publisher.requested() => if request.is_none() { break; } else { asked = true; },
+                _ = next_activity.tick(), if !active.is_empty() => {},
                 _ = tokio::time::sleep_until(next_usage) => {
                     next_usage = tokio::time::Instant::now() + USAGE_INTERVAL;
                     let (usage, errors) = fetch_usage(
@@ -433,9 +226,8 @@ pub fn start(
                     ).await;
                     snapshot.usage = Some(usage);
                     usage_error = (!errors.is_empty()).then(|| errors.join("; "));
-                    ActivityWake::Source
                 }
-            };
+            }
             if scope_cancel.is_cancelled() || cancellation.is_cancelled() {
                 break;
             }
@@ -447,17 +239,7 @@ pub fn start(
                 inventory_updates.borrow().clone(),
                 discovery_updates.borrow().clone(),
             );
-            let (_changed, discovery_changed, poll_errors) = if wake == ActivityWake::CodexOutput {
-                let (changed, errors) = poll_codex_output(
-                    &codex,
-                    &mut cursors,
-                    &mut snapshot,
-                    &active,
-                    &cancellation,
-                )
-                .await;
-                (changed, std::collections::BTreeSet::new(), errors)
-            } else {
+            let (_changed, discovery_changed, poll_errors) = {
                 let (mut changed, mut discovery_changed, mut errors) = poll_active(
                     &paths,
                     &codex,
@@ -486,7 +268,6 @@ pub fn start(
                 errors.extend(output_errors);
                 (changed, discovery_changed, errors)
             };
-            codex_watch.sync(cursors.codex_output.watched_paths().map(Path::to_path_buf)).await;
             // A request the full queue refused is asked again next pass;
             // otherwise a slug's last change before it went idle would wait
             // for the discovery backstop.
@@ -523,7 +304,6 @@ pub fn start(
                 );
             }
         }
-        wt_app_core::watcher_cleanup::drop_watcher(codex_watch).await;
     });
     SessionActivitySources {
         activity: activity.view(),
@@ -987,14 +767,13 @@ fn apply_output_update(
         harness,
         session_id: update.session_id,
     };
-    let index = snapshot.tails.iter().position(|tail| tail.key == key);
     if update.reset {
-        if let Some(index) = index {
-            snapshot.tails[index].lines.clear();
+        if let Some(tail) = snapshot.tails.iter_mut().find(|tail| tail.key == key) {
+            tail.latest_ms = None;
         } else {
             snapshot.tails.push(SessionTailSnapshot {
                 key: key.clone(),
-                lines: Vec::new(),
+                latest_ms: None,
             });
             snapshot
                 .tails
@@ -1004,30 +783,14 @@ fn apply_output_update(
     if update.append.is_empty() && !update.reset {
         return false;
     }
-    let index = snapshot.tails.iter().position(|tail| tail.key == key);
-    let Some(index) = index else {
+    let Some(tail) = snapshot.tails.iter_mut().find(|tail| tail.key == key) else {
         return false;
     };
-    snapshot.tails[index]
-        .lines
-        .extend(update.append.into_iter().map(|line| ActivityLineDto {
-            id: line.id,
-            timestamp_ms: line.timestamp_ms,
-            kind: match line.kind {
-                HarnessOutputKind::Info => ActivityKindDto::Info,
-                HarnessOutputKind::User => ActivityKindDto::User,
-                HarnessOutputKind::Assistant => ActivityKindDto::Assistant,
-                HarnessOutputKind::Thinking => ActivityKindDto::Thinking,
-                HarnessOutputKind::Tool => ActivityKindDto::Tool,
-                HarnessOutputKind::ToolOk => ActivityKindDto::ToolOk,
-                HarnessOutputKind::ToolError => ActivityKindDto::ToolError,
-            },
-            text: line.text,
-        }));
-    let lines = &mut snapshot.tails[index].lines;
-    if lines.len() > MAX_LINES_PER_SESSION {
-        lines.drain(..lines.len() - MAX_LINES_PER_SESSION);
-    }
+    tail.latest_ms = tail
+        .latest_ms
+        .into_iter()
+        .chain(update.append.iter().map(|line| line.timestamp_ms))
+        .max();
     true
 }
 
@@ -1065,11 +828,11 @@ fn poll_claude(
                 }
                 if read.reset {
                     if let Some(tail) = tails.iter_mut().find(|tail| tail.key == *key) {
-                        tail.lines.clear();
+                        tail.latest_ms = None;
                     } else {
                         tails.push(SessionTailSnapshot {
                             key: key.clone(),
-                            lines: Vec::new(),
+                            latest_ms: None,
                         });
                         tails.sort_by(|left, right| left.key.cmp(&right.key));
                     }
@@ -1077,31 +840,17 @@ fn poll_claude(
                 }
                 let delta = read.delta;
                 if !delta.append.is_empty() || !delta.patch.is_empty() {
-                    let mut lines = tails
+                    let times = delta
+                        .append
                         .iter()
-                        .find(|tail| tail.key == *key)
-                        .map(|tail| tail.lines.clone())
-                        .unwrap_or_default();
-                    for line in delta.append.into_iter().map(activity_line) {
-                        lines.push(line);
-                    }
-                    for patch in delta.patch {
-                        let line = activity_line(patch.line);
-                        if let Some(target) =
-                            lines.iter_mut().find(|candidate| candidate.id == patch.id)
-                        {
-                            *target = line;
-                        }
-                    }
-                    if lines.len() > MAX_LINES_PER_SESSION {
-                        lines.drain(..lines.len() - MAX_LINES_PER_SESSION);
-                    }
+                        .chain(delta.patch.iter().map(|patch| &patch.line))
+                        .map(|line| line.timestamp_ms);
                     if let Some(tail) = tails.iter_mut().find(|tail| tail.key == *key) {
-                        tail.lines = lines;
+                        tail.latest_ms = tail.latest_ms.into_iter().chain(times).max();
                     } else {
                         tails.push(SessionTailSnapshot {
                             key: key.clone(),
-                            lines,
+                            latest_ms: times.max(),
                         });
                         tails.sort_by(|a, b| a.key.cmp(&b.key));
                     }
@@ -1152,27 +901,6 @@ fn push_event(
         snapshot.events.pop_front();
     }
     true
-}
-
-fn activity_line(line: wt_harness::ActivityLine) -> ActivityLineDto {
-    ActivityLineDto {
-        id: line.id,
-        timestamp_ms: line.timestamp_ms,
-        kind: claude_kind(line.kind),
-        text: line.text,
-    }
-}
-
-fn claude_kind(kind: ActivityKind) -> ActivityKindDto {
-    match kind {
-        ActivityKind::Info => ActivityKindDto::Info,
-        ActivityKind::User => ActivityKindDto::User,
-        ActivityKind::Assistant => ActivityKindDto::Assistant,
-        ActivityKind::Thinking => ActivityKindDto::Thinking,
-        ActivityKind::Tool => ActivityKindDto::Tool,
-        ActivityKind::ToolOk => ActivityKindDto::ToolOk,
-        ActivityKind::ToolError => ActivityKindDto::ToolError,
-    }
 }
 
 fn codex_level(level: CodexEventLevel) -> ActivityKindDto {
@@ -1493,43 +1221,6 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    #[test]
-    fn codex_output_watch_coalesces_exact_rollout_file_changes() {
-        let temp = tempfile::tempdir().unwrap();
-        let watched = temp.path().join("rollout-session.jsonl");
-        let neighbor = temp.path().join("rollout-other-session.jsonl");
-        std::fs::write(&watched, b"seed\n").unwrap();
-        std::fs::write(&neighbor, b"seed\n").unwrap();
-        let paths = Arc::new(RwLock::new(BTreeSet::from([std::fs::canonicalize(
-            &watched,
-        )
-        .unwrap()])));
-        let (sender, mut updates) = mpsc::channel(1);
-        let mut handle = CodexOutputWatch::event_handler(paths, sender);
-
-        // FSEvents may deliver setup writes after watcher registration. Feed
-        // exact events here so a delayed seed event cannot masquerade as an
-        // unrelated-path failure. The next test checks real OS notifications
-        // and observation of appended content.
-        handle(Ok(Event::new(notify::EventKind::Any).add_path(neighbor)));
-        handle(Ok(Event::new(notify::EventKind::Access(
-            notify::event::AccessKind::Read,
-        ))
-        .add_path(watched.clone())));
-        assert!(updates.try_recv().is_err());
-
-        for _ in 0..3 {
-            handle(Ok(
-                Event::new(notify::EventKind::Any).add_path(watched.clone())
-            ));
-        }
-        assert_eq!(updates.try_recv(), Ok(()));
-        assert!(updates.try_recv().is_err());
-
-        handle(Err(notify::Error::generic("watch fixture error")));
-        assert_eq!(updates.try_recv(), Ok(()));
-    }
-
     #[tokio::test]
     async fn codex_rollout_append_wakes_tailer_and_updates_exact_session() {
         let temp = tempfile::tempdir().unwrap();
@@ -1582,19 +1273,9 @@ mod tests {
         assert!(changed);
         assert!(errors.is_empty());
         assert_eq!(snapshot.tails[0].key.session_id, id);
-        assert!(
-            snapshot.tails[0]
-                .lines
-                .iter()
-                .any(|line| line.text == "seed_output_ready")
-        );
+        let seeded = snapshot.tails[0].latest_ms;
+        assert!(seeded.is_some());
 
-        let mut watch = CodexOutputWatch::new();
-        // Prove the metadata backstop independently of OS event delivery.
-        watch.watcher = None;
-        watch
-            .sync(cursors.codex_output.watched_paths().map(Path::to_path_buf))
-            .await;
         let appended = serde_json::json!({
             "type": "event_msg", "timestamp": "2026-10-09T00:00:02Z",
             "payload": { "type": "agent_message", "message": "notify_append_visible" }
@@ -1608,27 +1289,15 @@ mod tests {
             "{appended}"
         )
         .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), watch.updates.recv())
-                .await
-                .unwrap(),
-            Some(())
-        );
-
         let (changed, errors) =
             poll_codex_output(&codex, &mut cursors, &mut snapshot, &active, &cancel).await;
         assert!(changed);
         assert!(errors.is_empty());
-        assert!(
-            snapshot.tails[0]
-                .lines
-                .iter()
-                .any(|line| line.text == "notify_append_visible")
-        );
+        assert!(snapshot.tails[0].latest_ms > seeded);
     }
 
     #[test]
-    fn claude_tail_truncation_clears_stale_visible_lines() {
+    fn claude_tail_truncation_forgets_the_old_transcripts_time() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session.jsonl");
         std::fs::write(
@@ -1652,15 +1321,14 @@ mod tests {
         );
         assert_eq!(changed, BTreeSet::from([key.clone()]));
         assert!(errors.is_empty());
-        assert_eq!(tails[0].lines.len(), 1);
-        assert!(tails[0].lines[0].text.contains("old prompt"));
+        assert!(tails[0].latest_ms.is_some());
 
         std::fs::write(&path, "").unwrap();
         let (changed, _, errors) =
             poll_claude(&[(key.clone(), path)], &mut cursors, &mut tails, &cancel);
         assert_eq!(changed, BTreeSet::from([key]));
         assert!(errors.is_empty());
-        assert!(tails[0].lines.is_empty());
+        assert_eq!(tails[0].latest_ms, None);
     }
 
     #[test]

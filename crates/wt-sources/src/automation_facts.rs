@@ -730,7 +730,7 @@ fn latest_session_activity_ms(
                 .tails
                 .iter()
                 .filter(|tail| tail.key.slug == slug)
-                .flat_map(|tail| tail.lines.iter().map(|line| line.timestamp_ms)),
+                .filter_map(|tail| tail.latest_ms),
         )
         .max()
 }
