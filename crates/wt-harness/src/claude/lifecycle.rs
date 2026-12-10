@@ -3737,6 +3737,16 @@ done
             manager.live_entry(&target).is_ok()
         })
         .await;
+        // The fake registers before its mod writes `ready`; a restart asked
+        // for in between reads a mod that cannot answer yet. Bounded, since
+        // a fixture may model a session whose mod never writes one.
+        let inbox = super::super::plugin::inbox_dir(&paths.cache_dir, "repo");
+        for _ in 0..300 {
+            if super::super::plugin::ready_written_ms(&inbox).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         target
     }
 
