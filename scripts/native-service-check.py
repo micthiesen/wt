@@ -415,13 +415,19 @@ def main():
     def service_pids(clone=None):
         """`wt service run` processes of this fixture (this binary, or an
         installed copy of it after an update), their working directory the
-        fixture's main clone."""
+        fixture's main clone. A child the service has forked but not yet
+        exec'd (Linux lists it with the service's command line and working
+        directory while it spawns git or tmux) is not a second service."""
         clone = clone or main_clone
-        listed = subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout
-        pids = [int(line.split(None, 1)[0]) for line in listed.splitlines()
-                if len(line.split(None, 1)) == 2
-                and re.search(r" service run( --manager \w+)?$", line.split(None, 1)[1])
-                and str(root) in line.split(None, 1)[1] or line.split(None, 1)[1:] == [f"{binary} service run"]]
+        listed = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+        parents = {}
+        for line in listed.splitlines():
+            fields = line.split(None, 2)
+            if len(fields) == 3 and (
+                    re.search(r" service run( --manager \w+)?$", fields[2]) and str(root) in fields[2]
+                    or fields[2] == f"{binary} service run"):
+                parents[int(fields[0])] = int(fields[1])
+        pids = [pid for pid, parent in parents.items() if parent not in parents]
         mine = []
         for pid in pids:
             if Path("/proc").is_dir():
