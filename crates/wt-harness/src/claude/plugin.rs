@@ -242,11 +242,7 @@ pub fn inbox_liveness(dir: &Path, started_at_ms: i64, now_ms: i64) -> InboxLiven
     if let Ok(reason) = fs::read_to_string(dir.join("disabled")) {
         return InboxLiveness::Disabled(reason.trim().to_owned());
     }
-    let Some(written) = fs::metadata(dir.join("ready"))
-        .and_then(|meta| meta.modified())
-        .ok()
-        .map(epoch_ms)
-    else {
+    let Some(written) = ready_written_ms(dir) else {
         return InboxLiveness::NotLoaded(
             "wt's Claude Code mod has never checked in for this session: it was started before wt delivered through the mod, or Claude Code did not load it".into(),
         );
@@ -274,6 +270,14 @@ pub fn inbox_steers(dir: &Path) -> bool {
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .is_some_and(|ready| ready.get("steer").and_then(Value::as_bool) == Some(true))
+}
+
+/// When the mod last checked in.
+pub fn ready_written_ms(dir: &Path) -> Option<i64> {
+    fs::metadata(dir.join("ready"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(epoch_ms)
 }
 
 /// Whether the mod that last checked in answers `InboxMessage::Settings`.

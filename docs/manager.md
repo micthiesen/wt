@@ -244,7 +244,8 @@ sender:
   box, the permission mode, the model, and how many permission rules and
   directories were granted for this session alone). `C` and the restart
   onto an update read it before ending a session; a mod says in `ready`
-  that it answers one, and a session whose mod does not is kept.
+  that it answers one. A session whose mod does not is never restarted
+  onto an update, and `C` closes it without the draft check, as before.
 
 Use `--steer` for feedback that should shape work in progress, such as a
 finding for a session deep in a long turn that would otherwise read it only

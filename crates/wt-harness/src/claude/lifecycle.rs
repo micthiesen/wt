@@ -759,6 +759,36 @@ impl ClaudeSessionManager {
         })
     }
 
+    /// How many live Claude slots run a process whose wt mod cannot report
+    /// its settings (it started before wt's mod could), so a restart onto
+    /// an update leaves them alone until they are started again.
+    pub async fn sessions_predating_settings(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<usize, ClaudeSessionManagerError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
+        let mut count = 0;
+        for session in crate::slots::list_running_sessions(&self.tmux, cancel).await? {
+            let scope = OptionScope::Session(session.name.clone());
+            if self
+                .tmux
+                .get_option(&scope, CLAUDE_SLOT_OPTION, cancel)
+                .await?
+                .is_none()
+            {
+                continue;
+            }
+            let dir = super::plugin::inbox_dir(&self.paths.cache_dir, &session.name);
+            let capable = super::plugin::inbox_liveness(&dir, 0, now)
+                == super::plugin::InboxLiveness::Live
+                && super::plugin::inbox_reads_settings(&dir);
+            count += usize::from(!capable);
+        }
+        Ok(count)
+    }
+
     /// The Claude Code build a process this manager starts now would run
     /// (`update::installed_version`), or `None` when the install does not
     /// say.
@@ -1014,15 +1044,22 @@ impl ClaudeSessionManager {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as i64);
-        match super::plugin::inbox_liveness(&dir, started_at_ms, now) {
-            InboxLiveness::Live => {}
-            InboxLiveness::Disabled(why) => return Err(ModRead::Unsupported(why)),
-            InboxLiveness::NotLoaded(why) => return Err(ModRead::Failed(why)),
+        let liveness = super::plugin::inbox_liveness(&dir, started_at_ms, now);
+        if let InboxLiveness::Disabled(why) = liveness {
+            return Err(ModRead::Unsupported(why));
         }
-        if !super::plugin::inbox_reads_settings(&dir) {
+        // A mod rewrites `ready` every few seconds, so one this process
+        // wrote says what its mod can do; an older one, or one that never
+        // wrote, cannot answer.
+        if !(super::plugin::inbox_reads_settings(&dir)
+            && super::plugin::ready_written_ms(&dir).is_some_and(|at| at >= started_at_ms))
+        {
             return Err(ModRead::Unsupported(
-                "its wt mod is older than reading a session's settings".to_owned(),
+                "it started before wt's mod could report a session's settings".to_owned(),
             ));
+        }
+        if let InboxLiveness::NotLoaded(why) = liveness {
+            return Err(ModRead::Failed(why));
         }
         let posted = super::plugin::post(&dir, &InboxMessage::Settings)
             .map_err(|error| ModRead::Failed(format!("asking wt's mod failed: {error}")))?;
@@ -1184,7 +1221,10 @@ impl ClaudeSessionManager {
             }
         }
         // Last, as the costliest read: a draft the decision turns on and
-        // the caller has not read.
+        // the caller has not read. A process whose mod cannot report it
+        // (started before wt's mod could) is judged as before wt read
+        // drafts, so closing idle sessions keeps working for it; a mod
+        // that can and does not answer keeps the session.
         if state.attention.draft.is_none() {
             let mut drafted = state;
             drafted.attention.draft = Some(true);
@@ -1196,8 +1236,8 @@ impl ClaudeSessionManager {
                     Ok(settings) if settings.draft_chars > 0 => {
                         return Ok(Err(kept.text().to_owned()));
                     }
-                    Ok(_) => {}
-                    Err(ModRead::Unsupported(why) | ModRead::Failed(why)) => {
+                    Ok(_) | Err(ModRead::Unsupported(_)) => {}
+                    Err(ModRead::Failed(why)) => {
                         return Ok(Err(format!("its prompt box could not be read: {why}")));
                     }
                 }
@@ -3714,7 +3754,10 @@ exec /bin/sleep 30
     /// check does not see it) while the fake lives. It reports the mode and
     /// model its flags name, else `$HOME/mode` and `fake-model`; a `$build`
     /// listed in `$HOME/ignores-flags` reports `default` whatever it was
-    /// asked. `$HOME/draft` and `$HOME/grants` hold the counts.
+    /// asked. `$HOME/draft` and `$HOME/grants` hold the counts. With
+    /// `$HOME/old-mod` it is a mod from before settings reads (it does not
+    /// advertise them); with `$HOME/mute` it advertises them and never
+    /// answers.
     #[cfg(unix)]
     const FAKE_MOD: &str = r#"
 pid=$$; mode=; model=; prev=
@@ -3722,9 +3765,11 @@ for a do case "$prev" in --permission-mode) mode=$a ;; --model) model=$a ;; esac
 inbox=$WT_CLAUDE_INBOX
 [ -n "$inbox" ] && ( (
   while kill -0 $pid 2>/dev/null; do
-    printf '{"protocol":1,"steer":true,"settings":true}' > "$inbox/ready.tmp" && mv "$inbox/ready.tmp" "$inbox/ready"
+    caps=',"settings":true'; [ -e "$HOME/old-mod" ] && caps=
+    printf '{"protocol":1,"steer":true%s}' "$caps" > "$inbox/ready.tmp" && mv "$inbox/ready.tmp" "$inbox/ready"
     for f in "$inbox"/new/*.json; do
       [ -e "$f" ] || continue
+      { [ -e "$HOME/old-mod" ] || [ -e "$HOME/mute" ]; } && continue
       b=${f##*/}; b=${b%.json}
       mv "$f" "$inbox/cur/$b.json" 2>/dev/null || continue
       m=${mode:-$(cat "$HOME/mode" 2>/dev/null || echo default)}
@@ -3824,6 +3869,79 @@ inbox=$WT_CLAUDE_INBOX
         );
         assert_eq!(
             empty.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+    }
+
+    /// A session whose mod predates settings reads closes as it did before
+    /// wt read drafts, and is left alone by the restart until a person
+    /// starts it again (counted for `wt doctor`); a mod that advertises
+    /// the read and does not answer keeps the session.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_older_mod_closes_as_before_and_is_never_restarted() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) =
+            update_fixture(tmp.path(), &[("2.1.1", "2.1.1"), ("2.1.2", "2.1.2")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let target = started_slot(&manager, &paths, &cwd).await;
+        tmux.create_session(
+            &CreateSession {
+                name: "other".into(),
+                cwd: cwd.clone(),
+                command: vec!["/bin/sleep".into(), "30".into()],
+                width: None,
+                height: None,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let inbox = super::super::plugin::inbox_dir(&paths.cache_dir, "repo");
+        until("the mod to advertise settings reads", async || {
+            super::super::plugin::inbox_reads_settings(&inbox)
+        })
+        .await;
+        let capable = manager.sessions_predating_settings(&cancel).await;
+        let witness = witness_of(&tmux, "repo").await;
+        fs::write(paths.home.join("mute"), "").unwrap();
+        let muted = manager
+            .close_if_idle(&target, &witness, &runner, &cancel)
+            .await;
+        fs::remove_file(paths.home.join("mute")).unwrap();
+        fs::write(paths.home.join("old-mod"), "").unwrap();
+        fs::write(paths.home.join("draft"), "5").unwrap();
+        until("the mod to stop advertising them", async || {
+            !super::super::plugin::inbox_reads_settings(&inbox)
+        })
+        .await;
+        let old = manager.sessions_predating_settings(&cancel).await;
+        install(tmp.path(), "2.1.2");
+        let restart = manager
+            .restart_if_outdated(&target, &witness, "2.1.2", &runner, &cancel)
+            .await;
+        let closed = manager
+            .close_if_idle(&target, &witness, &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(capable.unwrap(), 0);
+        assert_eq!(
+            muted.unwrap(),
+            crate::IdleCloseOutcome::Kept(
+                "its prompt box could not be read: wt's mod did not take the settings read".into()
+            )
+        );
+        assert_eq!(old.unwrap(), 1);
+        assert_eq!(
+            restart.unwrap(),
+            crate::UpdateRestart::Settled(
+                "it started before wt's mod could report a session's settings".into()
+            )
+        );
+        assert_eq!(
+            closed.unwrap(),
             crate::IdleCloseOutcome::Closed { asking: false }
         );
     }

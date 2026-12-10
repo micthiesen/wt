@@ -30,9 +30,9 @@ mod session_commands;
 #[path = "session_swap.rs"]
 mod session_swap;
 pub use session_commands::{
-    IdleClose, RestackHold, SessionEnd, close_idle_session, forget_claude_session,
-    hold_idle_agents, idle_kind, installed_claude_version, last_activity_ms, prepare_session,
-    restart_outdated_session, stop_managed_session,
+    IdleClose, RestackHold, SessionEnd, claude_sessions_predating_settings, close_idle_session,
+    forget_claude_session, hold_idle_agents, idle_kind, installed_claude_version, last_activity_ms,
+    prepare_session, restart_outdated_session, stop_managed_session,
 };
 pub use session_commands::{picker_entries, picker_slug, visible_harnesses};
 use session_commands::{session_name, slot_name};

@@ -651,6 +651,12 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
             display_status(CheckStatus::Info)
         );
     }
+    if ctx.config.harness.restart_idle_on_update
+        && let Some(count) = wt_app_core::harness::claude_sessions_predating_settings(ctx).await
+        && count > 0
+    {
+        println!("{}", predating_settings_line(count));
+    }
     if let Some(expected) = expected_wt_path(ctx) {
         match find_path_wt() {
             Some((candidate, resolved))
@@ -667,6 +673,15 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Sessions `restart_idle_on_update` cannot restart until a person starts
+/// them again once.
+fn predating_settings_line(count: usize) -> String {
+    format!(
+        "{} Claude restarts onto updates: {count} running session(s) started before wt's mod could report a session's prompt box, permission mode and model, so they are never restarted automatically; restart each once by hand (Ctrl+D, then F12) and later updates restart them",
+        display_status(CheckStatus::Info)
+    )
 }
 
 /// The install this process belongs to, when there is one on disk.

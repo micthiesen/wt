@@ -154,15 +154,22 @@ def main() -> None:
         inbox = cache / "inbox" / "smoke"
         # A new project directory asks for trust first, with "No, exit"
         # selected.
+        # Enter only once the cursor is on "Yes": an Enter that lands before
+        # the Down takes "No, exit", and the session ends.
         deadline = time.monotonic() + 60
         while not (inbox / "ready").exists():
             if time.monotonic() > deadline:
-                raise RuntimeError(f"Timed out waiting for wt's mod to check in:\n{screen()}")
-            if "Yes, I trust this folder" in screen():
-                tmux("send-keys", "-t", "=smoke:", "Down")
-                time.sleep(0.3)
+                stderr = cache / "sessions" / "smoke.err"
+                raise RuntimeError(
+                    "Timed out waiting for wt's mod to check in:\n"
+                    f"{screen()}\nClaude's stderr: {stderr.read_text() if stderr.exists() else '(none)'}"
+                )
+            shown = screen()
+            if re.search(r"❯\s*(\d+\.\s*)?Yes, I trust this folder", shown):
                 tmux("send-keys", "-t", "=smoke:", "Enter")
                 time.sleep(2)
+            elif "Yes, I trust this folder" in shown:
+                tmux("send-keys", "-t", "=smoke:", "Down")
             time.sleep(0.3)
         wait_for("an idle session", idle, 60, screen)
         check("the session loaded wt's mod and its inbox is private", oct((inbox).stat().st_mode & 0o777) == "0o700")
@@ -343,7 +350,9 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
 
     before = registry()
     restarter = subprocess.Popen([str(example), "restart", *base], env=updated, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    wait_for("the old process to end", lambda: registry().get("pid") != before["pid"], 30, screen)
+    wait_for("the old process to end", lambda: registry().get("pid") != before["pid"] or restarter.poll() is not None, 30, screen)
+    if registry().get("pid") == before["pid"]:
+        check("the restart ended the old process", False, restarter.communicate(timeout=30)[0])
     during = "Reply with only the word eta."
     sender = subprocess.Popen([str(example), "send", *base, during], env=updated, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     output = restarter.communicate(timeout=120)[0]

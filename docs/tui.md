@@ -1194,8 +1194,9 @@ transcript:
   conversations it stamps its registry `busy` with no prompt; that reads as
   starting, never as working. Text typed in its prompt box and not sent
   keeps it (`has an unsent draft`), read by wt's Claude Code mod as the
-  host closes it; a session whose mod cannot read the box (started before
-  this wt, or with mods refused) is kept too.
+  host closes it. A mod that can read the box and does not answer keeps
+  the session; one started before wt's mod could read it (or with mods
+  refused) closes without this check, as before.
 - **Codex**: the shared app-server has the thread loaded and reports it
   idle (active on an approval or a question is kept). A thread it has not
   loaded is kept, and so is an idle one whose rollout still shows a turn

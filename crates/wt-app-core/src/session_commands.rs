@@ -808,6 +808,18 @@ pub fn installed_claude_version(context: &AppContext) -> Option<String> {
     AppHarness::new(context).claude_sessions.installed_version()
 }
 
+/// How many live Claude Code sessions a restart onto an update leaves
+/// alone until a person starts them again, because they began before wt's
+/// mod could report their settings; `None` when wt's tmux server cannot
+/// be read.
+pub async fn claude_sessions_predating_settings(context: &AppContext) -> Option<usize> {
+    AppHarness::new(context)
+        .claude_sessions
+        .sessions_predating_settings(&context.cancellation)
+        .await
+        .ok()
+}
+
 /// Restart one live Claude Code session the board showed as idle onto the
 /// installed build `installed`, on the conversation F12 resumes and with the
 /// permissions, account and arguments F12 starts it with. The session must
