@@ -39,10 +39,10 @@ impl LifecycleService {
         }
     }
 
-    pub(super) async fn checked_text<const N: usize>(
+    pub(super) async fn checked_text(
         &self,
         cwd: &Path,
-        args: [&str; N],
+        args: impl IntoIterator<Item = impl Into<OsString>>,
         cancellation: &CancellationToken,
         operation: &'static str,
     ) -> Result<String, LifecycleError> {
@@ -50,10 +50,11 @@ impl LifecycleService {
         Ok(String::from_utf8_lossy(&output).trim().to_owned())
     }
 
-    pub(super) async fn run_git<const N: usize>(
+    /// Git's stdout, with a failed exit as an error naming `operation`.
+    pub(super) async fn run_git(
         &self,
         cwd: &Path,
-        args: [&str; N],
+        args: impl IntoIterator<Item = impl Into<OsString>>,
         cancellation: &CancellationToken,
         operation: &'static str,
     ) -> Result<Vec<u8>, LifecycleError> {
@@ -64,46 +65,17 @@ impl LifecycleService {
             .map_err(|source| process_error(operation, cwd, source))
     }
 
-    pub(super) async fn run_git_vec(
+    /// Git's whole output whatever its exit status, for callers that read the
+    /// status as an answer. `operation` also picks the runner lane, the
+    /// timeout and the creation trace phase.
+    pub(super) async fn run_git_raw(
         &self,
         cwd: &Path,
-        args: Vec<OsString>,
-        cancellation: &CancellationToken,
-        operation: &'static str,
-    ) -> Result<Vec<u8>, LifecycleError> {
-        let output = self
-            .run_git_vec_raw(cwd, args, cancellation, operation)
-            .await?;
-        output
-            .checked("git")
-            .map(|output| output.stdout)
-            .map_err(|source| process_error(operation, cwd, source))
-    }
-
-    pub(super) async fn run_git_raw<const N: usize>(
-        &self,
-        cwd: &Path,
-        args: [&str; N],
+        args: impl IntoIterator<Item = impl Into<OsString>>,
         cancellation: &CancellationToken,
         operation: &'static str,
     ) -> Result<wt_platform::process::ProcessOutput, LifecycleError> {
-        self.run_git_vec_raw(
-            cwd,
-            args.into_iter().map(OsString::from).collect(),
-            cancellation,
-            operation,
-        )
-        .await
-    }
-
-    pub(super) async fn run_git_vec_raw(
-        &self,
-        cwd: &Path,
-        args: Vec<OsString>,
-        cancellation: &CancellationToken,
-        operation: &'static str,
-    ) -> Result<wt_platform::process::ProcessOutput, LifecycleError> {
-        let mut spec = git_spec(cwd, args);
+        let mut spec = git_spec(cwd, args.into_iter().map(Into::into).collect());
         if operation == "create Git worktree" {
             spec.timeout = WORKTREE_ADD_TIMEOUT;
         }
@@ -174,3 +146,7 @@ pub(super) fn git_spec(cwd: &Path, args: Vec<OsString>) -> CommandSpec {
 pub(super) fn args<const N: usize>(values: [&str; N]) -> Vec<OsString> {
     values.into_iter().map(Into::into).collect()
 }
+
+#[cfg(test)]
+#[path = "git_tests.rs"]
+mod tests;

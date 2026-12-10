@@ -839,7 +839,7 @@ impl LifecycleService {
                 } else {
                     args.extend([path.to_string_lossy().into_owned().into(), branch.into()]);
                 }
-                self.run_git_vec(main, args, cancellation, "create Git worktree")
+                self.run_git(main, args, cancellation, "create Git worktree")
                     .await?;
                 progress.checkout_created = true;
             }
@@ -917,7 +917,7 @@ impl LifecycleService {
                 if let Some(source) = base_source {
                     let base = base_ref.expect("stacked base source requires a base ref");
                     let fetch = self
-                        .run_git_vec_raw(
+                        .run_git_raw(
                             path,
                             vec![
                                 "fetch".into(),
@@ -1353,9 +1353,9 @@ impl LifecycleService {
                             == Some(GIT_ADD_LOCK_REASON)
                     {
                         let _ = self
-                            .run_git_vec_raw(
+                            .run_git_raw(
                                 main,
-                                vec!["worktree".into(), "unlock".into(), path.into()],
+                                vec![OsString::from("worktree"), "unlock".into(), path.into()],
                                 cancellation,
                                 "unlock interrupted Git worktree",
                             )
@@ -1438,21 +1438,13 @@ impl LifecycleService {
                 continue;
             }
             let found = self
-                .runner
-                .run(
-                    git_spec(
-                        path,
-                        ["merge-base", reference.as_str(), "HEAD"]
-                            .into_iter()
-                            .map(OsString::from)
-                            .collect(),
-                    ),
+                .run_git_raw(
+                    path,
+                    ["merge-base", reference.as_str(), "HEAD"],
                     cancellation,
+                    "record adopted branch fork point",
                 )
-                .await
-                .map_err(|source| {
-                    process_error("record adopted branch fork point", path, source)
-                })?;
+                .await?;
             if found.status.success() {
                 anchor = Some(found.stdout_text().trim().to_owned());
             }

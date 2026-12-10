@@ -272,20 +272,6 @@ impl LifecycleService {
         Ok(current)
     }
 
-    async fn git_snapshot_output<const N: usize>(
-        &self,
-        path: &Path,
-        args: [&str; N],
-        cancellation: &CancellationToken,
-    ) -> Result<wt_platform::process::ProcessOutput, LifecycleError> {
-        self.git_snapshot_output_vec(
-            path,
-            args.into_iter().map(Into::into).collect(),
-            cancellation,
-        )
-        .await
-    }
-
     /// Fingerprint the entire stream, rather than retaining a patch that can
     /// grow with arbitrary tracked file contents. The runner still owns the
     /// timeout, cancellation, pipe draining and bounded error diagnostics.
@@ -371,13 +357,13 @@ impl LifecycleService {
             .into())
     }
 
-    async fn git_snapshot_output_vec(
+    async fn git_snapshot_output(
         &self,
         path: &Path,
-        args: Vec<OsString>,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
         cancellation: &CancellationToken,
     ) -> Result<wt_platform::process::ProcessOutput, LifecycleError> {
-        let mut command = git_snapshot_spec(path, args);
+        let mut command = git_snapshot_spec(path, args.into_iter().map(Into::into).collect());
         command.output_limit = PROCESS_OUTPUT_LIMIT;
         self.runner
             .run(command, cancellation)
