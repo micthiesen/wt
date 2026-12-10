@@ -105,8 +105,9 @@ class NativeInstallCheck(unittest.TestCase):
     def tearDown(self) -> None:
         self.scratch.cleanup()
 
-    def setup_fetch(self, *, bad_digest: bool = False, extra: bool = False, duplicate: bool = False) -> None:
-        archive_name, archive = archive_for(self.base, TAG, self.target, extra=extra)
+    def setup_fetch(self, *, bad_digest: bool = False, extra: bool = False, duplicate: bool = False,
+                    target: str | None = None) -> None:
+        archive_name, archive = archive_for(self.base, TAG, target or self.target, extra=extra)
         archive_path = self.base / "release.tar.gz"
         archive_path.write_bytes(archive)
         digest = hashlib.sha256(archive).hexdigest()
@@ -220,6 +221,15 @@ class NativeInstallCheck(unittest.TestCase):
         result = self.run_install("--release", TAG, "--root", str(self.base / "install"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected archive entry", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_a_release_without_this_platform_says_what_it_publishes(self) -> None:
+        other = "x86_64-unknown-linux-gnu" if self.target == "aarch64-apple-darwin" else "aarch64-apple-darwin"
+        self.setup_fetch(target=other)
+        result = self.run_install("--release", TAG, "--root", str(self.base / "install"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("wt publishes builds for ", result.stderr)
+        self.assertIn(f"or ask for {self.target} builds", result.stderr)
         self.assertFalse(self.args_file.exists())
 
     def test_supported_target_mapping_includes_all_release_targets(self) -> None:

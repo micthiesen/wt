@@ -48,9 +48,31 @@ pub struct ReleaseInfo {
     prerelease: bool,
     published_at: Option<String>,
     assets: BTreeMap<String, ReleaseAsset>,
+    /// The targets the release manifest publishes.
+    targets: Vec<String>,
+    /// `owner/name` of the repository the release came from.
+    repository: String,
 }
 
 impl ReleaseInfo {
+    /// Refuses a target the release publishes no build for, naming the ones
+    /// it does, before anything offers or downloads it.
+    pub fn require_target(&self, target: &str) -> Result<(), ArtifactError> {
+        if self.targets.iter().any(|published| published == target) {
+            return Ok(());
+        }
+        Err(ArtifactError::UnpublishedTarget {
+            target: target.to_owned(),
+            published: self
+                .targets
+                .iter()
+                .map(|published| target_name(published))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            repository: self.repository.clone(),
+        })
+    }
+
     pub fn version_id(&self, target: &str) -> Result<VersionId, ArtifactError> {
         VersionId::new(self.tag.clone(), self.build_id.clone(), target)
             .map_err(|_| ArtifactError::InvalidBuildId)
@@ -271,6 +293,7 @@ impl ReleaseSource {
             return Err(ArtifactError::InvalidBuildId);
         }
         let mut assets = BTreeMap::new();
+        let mut targets = Vec::new();
         for artifact in manifest.artifacts {
             if !validate_component(&artifact.target)
                 || artifact.sha256.len() != 64
@@ -304,6 +327,7 @@ impl ReleaseSource {
                 ));
             }
             asset.sha256 = artifact.sha256.to_ascii_lowercase();
+            targets.push(artifact.target);
             if assets.insert(asset.name.clone(), asset).is_some() {
                 return Err(ArtifactError::InvalidMetadata(
                     "duplicate artifact target".into(),
@@ -323,6 +347,8 @@ impl ReleaseSource {
             prerelease: release.prerelease,
             published_at: release.published_at,
             assets,
+            targets,
+            repository: self.repository.slug(),
         })
     }
 
@@ -331,6 +357,7 @@ impl ReleaseSource {
         release: &ReleaseInfo,
         target: &str,
     ) -> Result<VerifiedRelease, ArtifactError> {
+        release.require_target(target)?;
         let version = release.version_id(target)?;
         let archive_name = artifact_name(&version);
         let archive = release
@@ -636,6 +663,17 @@ fn is_full_build_id(build_id: &str) -> bool {
     matches!(build_id.len(), 40 | 64) && build_id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// What a person calls a target, in messages about which builds exist.
+fn target_name(target: &str) -> &str {
+    match target {
+        "aarch64-apple-darwin" => "Apple silicon macOS",
+        "x86_64-apple-darwin" => "Intel macOS",
+        "aarch64-unknown-linux-gnu" => "Linux arm64",
+        "x86_64-unknown-linux-gnu" => "Linux x86_64",
+        other => other,
+    }
+}
+
 fn is_preview_tag(tag: &str) -> bool {
     tag.strip_prefix("preview-").is_some_and(is_full_build_id)
 }
@@ -688,6 +726,14 @@ pub enum ArtifactError {
     NoRelease(Channel),
     #[error("release asset is missing: {0}")]
     MissingAsset(String),
+    #[error(
+        "wt publishes builds for {published} only; build from source with `cargo build --release --locked -p wt-app -p wt-launcher` in a clone of https://github.com/{repository}, or ask for {target} builds at https://github.com/{repository}/issues"
+    )]
+    UnpublishedTarget {
+        target: String,
+        published: String,
+        repository: String,
+    },
     #[error("release asset URL is invalid: {0}")]
     InvalidAssetUrl(String),
     #[error("release URL must use HTTPS")]
@@ -1038,5 +1084,29 @@ mod tests {
             Err(ArtifactError::MissingAsset(_))
         ));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn a_release_without_the_target_names_the_builds_it_publishes() {
+        let release = ReleaseInfo {
+            tag: "v1.2.3".into(),
+            build_id: TEST_BUILD_ID.into(),
+            title: String::new(),
+            channel: Channel::Stable,
+            prerelease: false,
+            published_at: None,
+            assets: BTreeMap::new(),
+            targets: vec!["aarch64-apple-darwin".into()],
+            repository: "micthiesen/wt".into(),
+        };
+        assert!(release.require_target("aarch64-apple-darwin").is_ok());
+        let refused = release
+            .require_target("x86_64-unknown-linux-gnu")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            refused,
+            "wt publishes builds for Apple silicon macOS only; build from source with `cargo build --release --locked -p wt-app -p wt-launcher` in a clone of https://github.com/micthiesen/wt, or ask for x86_64-unknown-linux-gnu builds at https://github.com/micthiesen/wt/issues"
+        );
     }
 }

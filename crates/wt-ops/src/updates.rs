@@ -98,6 +98,7 @@ pub async fn update_once(
             }
         })=>result.context("release metadata request timed out")??,
     };
+    release.require_target(&target)?;
     let version = release.version_id(&target)?;
     if state.current.as_ref() == Some(&version) {
         return Ok(UpdateOutcome::Current);

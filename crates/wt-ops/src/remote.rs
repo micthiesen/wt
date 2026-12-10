@@ -88,7 +88,8 @@ fn remote_release_error(
 ) -> anyhow::Error {
     let missing = match &error {
         wt_update::ArtifactError::HttpStatus(status) => status.as_u16() == 404,
-        wt_update::ArtifactError::MissingAsset(_) => true,
+        wt_update::ArtifactError::MissingAsset(_)
+        | wt_update::ArtifactError::UnpublishedTarget { .. } => true,
         _ => false,
     };
     if missing {

@@ -57,7 +57,7 @@ case $(uname -s) in
   Darwin)
     case $(uname -m) in
       arm64|aarch64) target=aarch64-apple-darwin ;;
-      x86_64|amd64) echo 'wt install: Intel Macs have no prebuilt release; build from source with cargo build --release -p wt-app -p wt-launcher' >&2; exit 1 ;;
+      x86_64|amd64) target=x86_64-apple-darwin ;;
       *) echo "wt install: unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
     esac ;;
   Linux)
@@ -86,7 +86,27 @@ curl --fail --location --silent --show-error --retry 2 \
   --user-agent 'wt (+https://github.com/micthiesen/wt)' \
   --output "$sums" "$sums_url"
 
+# The release's own checksum list says which targets it publishes.
+target_name() {
+  case $1 in
+    aarch64-apple-darwin) echo 'Apple silicon macOS' ;;
+    x86_64-apple-darwin) echo 'Intel macOS' ;;
+    aarch64-unknown-linux-gnu) echo 'Linux arm64' ;;
+    x86_64-unknown-linux-gnu) echo 'Linux x86_64' ;;
+    *) echo "$1" ;;
+  esac
+}
+unpublished() {
+  published=
+  for known in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+    grep -q -- "-$known\.tar\.gz\$" "$sums" && published="${published:+$published and }$(target_name "$known")"
+  done
+  echo "wt install: wt publishes builds for ${published:-no platform} only; build from source with 'cargo build --release --locked -p wt-app -p wt-launcher' in a clone of https://github.com/$repo, or ask for $target builds at https://github.com/$repo/issues" >&2
+  exit 1
+}
+
 suffix="-$target.tar.gz"
+grep -q -- "$suffix\$" "$sums" || unpublished
 asset_line=$(awk -v suffix="$suffix" '
   NF == 2 && length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ &&
   index($2, "wt-") == 1 && substr($2, length($2)-length(suffix)+1) == suffix {
