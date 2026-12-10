@@ -1559,7 +1559,11 @@ Codex queued message delivery is not idempotent. After a lost response, wt
 reconciles the queue and recent thread items. If neither proves whether the
 message was accepted, it reports ambiguity and stops instead of risking a
 duplicate. The live terminal remains the sole owner of harness questions and
-approvals.
+approvals, with one exception the owner asked for: when a Claude Code session
+wt started or resumed shows the resume-from-summary dialog ("Resume from
+summary (instant, recommended)" or "Resume full session as-is"), wt chooses
+the summary itself, always, also with a person attached
+(`claude/resume_prompt.rs`). No other dialog is answered.
 
 Physical checkout deletion uses `ProcessRunner::run_to_completion`: queue
 admission remains cancellable and bounded (by the command's

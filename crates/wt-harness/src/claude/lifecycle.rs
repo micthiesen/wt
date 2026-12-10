@@ -515,6 +515,8 @@ impl ClaudeSessionManager {
         self.settle_inspector(&name).await;
         self.prepare_inspector(&name)?;
         let handoff = self.select_account(target, &name, cancel).await?;
+        // The launch resumes a conversation that already has a transcript.
+        let resumes = self.conversation_path(target).exists();
         let created = match &dead {
             Some(pane) => {
                 self.respawn(target, &name, pane, handoff.as_ref(), carried, cancel)
@@ -536,6 +538,9 @@ impl ClaudeSessionManager {
         // removed here with the handle.
         if created && let Some(handoff) = handoff {
             handoff.leave_for_pane();
+        }
+        if created && resumes {
+            super::resume_prompt::watch(self.tmux.clone(), name, super::resume_prompt::WATCH);
         }
         Ok(created)
     }
@@ -981,6 +986,9 @@ impl ClaudeSessionManager {
                     format!("it came back on {version}")
                 } else if entry.status != super::RegistryStatus::Idle {
                     format!("it came back {:?}", entry.status).to_lowercase()
+                } else if self.shows_resume_prompt(target, cancel).await {
+                    // wt answers it beside the start (`resume_prompt::watch`).
+                    "it came back on Claude Code's resume-from-summary dialog".to_owned()
                 } else {
                     let name = self.tmux_name(target);
                     match self.mod_settings(&name, entry.started_at, cancel).await {
@@ -1569,6 +1577,38 @@ impl ClaudeSessionManager {
         Ok(())
     }
 
+    /// Whether the slot's agent pane shows Claude Code's resume-from-summary
+    /// dialog (`resume_prompt`).
+    async fn shows_resume_prompt(
+        &self,
+        target: &ClaudeSessionTarget,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let Ok(panes) = self.tmux.list_panes(&self.tmux_name(target), cancel).await else {
+            return false;
+        };
+        let Some(pane) = crate::slots::agent_pane(&panes) else {
+            return false;
+        };
+        self.tmux
+            .capture_pane(&PaneTarget::id(pane.id.clone()), None, cancel)
+            .await
+            .is_ok_and(|screen| super::resume_prompt::key_for(&screen).is_some())
+    }
+
+    /// The transcript of the conversation the slot holds; a launch resumes
+    /// it when it exists.
+    fn conversation_path(&self, target: &ClaudeSessionTarget) -> PathBuf {
+        self.paths
+            .config_dir
+            .join("projects")
+            .join(super::identity::project_slug(&canonical(&target.cwd)))
+            .join(format!(
+                "{}.jsonl",
+                target.conversation_id(&canonical(&target.cwd))
+            ))
+    }
+
     /// The slot's pane command: the Inspector guard, the environment, the
     /// stderr capture and `claude` with wt's settings and launch arguments.
     fn launch(
@@ -1620,15 +1660,7 @@ impl ClaudeSessionManager {
         // predecessor left, judged by the pid it recorded, and records its
         // own. A socket whose recorded owner still runs is left alone. A
         // conversation the first run created is resumed, not started again.
-        let conversation = self
-            .paths
-            .config_dir
-            .join("projects")
-            .join(super::identity::project_slug(&canonical(&target.cwd)))
-            .join(format!(
-                "{}.jsonl",
-                target.conversation_id(&canonical(&target.cwd))
-            ));
+        let conversation = self.conversation_path(target);
         let mut command = vec![
             "/bin/sh".to_owned(),
             "-c".to_owned(),
@@ -3478,14 +3510,44 @@ build={build}
 now=$(( $(date +%s) * 1000 ))
 mkdir -p "$HOME/.claude/sessions"
 printf '{{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","version":"{registers}","startedAt":%s,"updatedAt":%s}}' $$ "$id" "$PWD" $now $now > "$HOME/.claude/sessions/$$.json"
+case " $* " in *" --resume "*) [ -f "$HOME/resume-dialog" ] && /bin/bash "$HOME/dialog.sh" "$(cat "$HOME/resume-dialog")" ;; esac
 exec /bin/sleep 30
 "#
                 ),
             );
         }
+        fs::write(paths.home.join("dialog.sh"), FAKE_DIALOG).unwrap();
         install(tmp, builds[0].0);
         (manager, tmux, paths, socket)
     }
+
+    /// A startup dialog as Claude Code draws it, with the cursor first on
+    /// `$1`: `summary` or `full` for the resume-from-summary dialog,
+    /// `other` for the trust dialog. It records the option Enter took in
+    /// `$HOME/resume-choice`.
+    #[cfg(unix)]
+    const FAKE_DIALOG: &str = r#"cur=$1
+draw() {
+  clear
+  if [ "$cur" = other ]; then printf ' ❯ No, exit\n   Yes, I trust this folder\n'; return; fi
+  printf ' Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n\n'
+  if [ "$cur" = summary ]; then
+    printf ' ❯ 1. Resume from summary (instant, recommended)\n   2. Resume full session as-is\n'
+  else
+    printf '   1. Resume from summary (instant, recommended)\n ❯ 2. Resume full session as-is\n'
+  fi
+}
+draw
+while IFS= read -rsn1 k; do
+  if [ "$k" = $'\e' ]; then
+    IFS= read -rsn2 rest
+    [ "$rest" = "[A" ] && [ "$cur" = full ] && cur=summary
+    draw
+    continue
+  fi
+  if [ -z "$k" ]; then echo "$cur" >> "$HOME/resume-choice"; clear; exit 0; fi
+done
+"#;
 
     /// Point the fixture's `bin/claude` at `build`, as an update does.
     #[cfg(unix)]
@@ -3944,6 +4006,103 @@ inbox=$WT_CLAUDE_INBOX
             closed.unwrap(),
             crate::IdleCloseOutcome::Closed { asking: false }
         );
+    }
+
+    /// A resume that lands on Claude Code's resume-from-summary dialog is
+    /// answered with the summary, with a person attached too, wherever
+    /// the cursor starts; another dialog is never touched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_resume_from_summary_dialog_is_answered_and_no_other() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, socket) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let target = started_slot(&manager, &paths, &cwd).await;
+        let choice = paths.home.join("resume-choice");
+        let mut outcomes = Vec::new();
+        for (first, attached) in [("full", true), ("summary", false), ("other", false)] {
+            manager.stop(&target, &cancel).await.unwrap();
+            until("the slot to end", async || {
+                manager.live_entry(&target).is_err()
+            })
+            .await;
+            let _ = fs::remove_file(&choice);
+            fs::write(paths.home.join("resume-dialog"), first).unwrap();
+            assert!(manager.ensure_slot(&target, &cancel).await.unwrap());
+            let client = attached.then(|| {
+                std::process::Command::new("tmux")
+                    .args(["-S".as_ref(), socket.as_os_str()])
+                    .args(["-f", "/dev/null", "-C", "attach-session", "-t", "=repo"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            });
+            if first == "other" {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            } else {
+                until("the dialog to be answered", async || choice.exists()).await;
+            }
+            if let Some(mut client) = client {
+                let _ = client.kill();
+                let _ = client.wait();
+            }
+            outcomes.push(fs::read_to_string(&choice).ok());
+        }
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            outcomes,
+            [
+                Some("summary\n".to_owned()),
+                Some("summary\n".to_owned()),
+                None
+            ]
+        );
+    }
+
+    /// A restart onto an update that lands on the resume-from-summary
+    /// dialog is answered and verified, not left blocked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_that_lands_on_the_resume_dialog_comes_back() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) =
+            update_fixture(tmp.path(), &[("2.1.1", "2.1.1"), ("2.1.2", "2.1.2")]);
+        let manager = manager.with_start_timeout(Duration::from_secs(10));
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let target = started_slot(&manager, &paths, &cwd).await;
+        tmux.create_session(
+            &CreateSession {
+                name: "other".into(),
+                cwd: cwd.clone(),
+                command: vec!["/bin/sleep".into(), "30".into()],
+                width: None,
+                height: None,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+        fs::write(paths.home.join("resume-dialog"), "summary").unwrap();
+        install(tmp.path(), "2.1.2");
+        let witness = witness_of(&tmux, "repo").await;
+        let outcome = manager
+            .restart_if_outdated(&target, &witness, "2.1.2", &runner, &cancel)
+            .await;
+        let choice = fs::read_to_string(paths.home.join("resume-choice"));
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            outcome.unwrap(),
+            crate::UpdateRestart::Restarted {
+                from: "2.1.1".into(),
+                to: "2.1.2".into()
+            }
+        );
+        assert_eq!(choice.unwrap(), "summary\n");
     }
 
     /// A restart never changes what the session may do: one whose new

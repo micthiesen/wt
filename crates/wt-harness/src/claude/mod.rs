@@ -9,6 +9,7 @@ mod messaging;
 mod names;
 mod plugin;
 mod registry;
+mod resume_prompt;
 mod sessions;
 pub mod state;
 mod summaries;
