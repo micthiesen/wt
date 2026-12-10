@@ -948,7 +948,8 @@ impl FeedLayout {
     }
 
     /// The seen watermark as a row of the table: its time in the time
-    /// column, then a quiet rule across the rest.
+    /// column, then a quiet rule through the glyph and ID cells and across
+    /// the rest, broken for `SEEN` where the message column starts.
     pub(crate) fn seen_rule(&self, time: &str) -> Line<'static> {
         // Capitals: their height centres on the rule, where lowercase
         // sits low beside it.
@@ -956,7 +957,10 @@ impl FeedLayout {
         let rule = self.width.saturating_sub(self.prefix() + label.len());
         let mut spans = vec![
             Span::styled(self.time_cell(time), theme::dim()),
-            Span::styled(" ".repeat(badges::prefix_cells(self.ids)), theme::dim()),
+            Span::styled(
+                format!("{} ", "─".repeat(badges::prefix_cells(self.ids) - 1)),
+                theme::fg(theme::BORDER),
+            ),
             Span::styled(label, theme::dim()),
             Span::styled("─".repeat(rule), theme::fg(theme::BORDER)),
         ];

@@ -782,7 +782,7 @@ mod tests {
         );
         assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
         assert!(
-            text(&lines[1]).starts_with("00:00:02      SEEN ──"),
+            text(&lines[1]).starts_with("00:00:02 ──── SEEN ──"),
             "{:?}",
             text(&lines[1])
         );

@@ -478,7 +478,7 @@ glyph-and-word facts, and the note last in body gray:
     conflict, handed to its agent
 04:48PM ⏻    MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
 02:25PM 🗑    removed  coz-4710-old-cleanup-before-ids
-04:46PM      SEEN ────────────────────────────────────────────────
+04:46PM ──── SEEN ────────────────────────────────────────────────
 ```
 
 The example spells the Nerd Font glyphs as plain symbols. A status line's
