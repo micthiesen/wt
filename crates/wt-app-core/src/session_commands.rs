@@ -820,6 +820,16 @@ pub async fn claude_sessions_predating_settings(context: &AppContext) -> Option<
         .ok()
 }
 
+/// Answer Claude Code's resume-from-summary dialog in any wt Claude
+/// session started in the last two minutes, whichever process started it
+/// (`ClaudeSessionManager::answer_resume_prompts`).
+pub async fn answer_claude_resume_prompts(context: AppContext) {
+    AppHarness::new(&context)
+        .claude_sessions
+        .answer_resume_prompts(&context.cancellation)
+        .await;
+}
+
 /// Restart one live Claude Code session the board showed as idle onto the
 /// installed build `installed`, on the conversation F12 resumes and with the
 /// permissions, account and arguments F12 starts it with. The session must

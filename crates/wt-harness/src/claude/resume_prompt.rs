@@ -12,10 +12,15 @@
 //! all three of its texts on screen, the cursor's `❯` on one of its two
 //! options; Claude Code offers no setting, flag or mod event for it.
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use tokio_util::sync::CancellationToken;
-use wt_tmux::{PaneTarget, TmuxClient};
+use wt_tmux::{OptionScope, PaneTarget, TmuxClient};
+
+use super::lifecycle::SessionLock;
 
 const SUMMARY: &str = "Resume from summary (instant";
 const FULL: &str = "Resume full session as-is";
@@ -27,8 +32,8 @@ pub(super) const WATCH: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_secs(1);
 /// How long a pressed Enter has to close the dialog.
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
-/// Keys wt sends to one start at most, so a dialog that does not respond
-/// as expected is left to the person.
+/// Keys wt sends to one process at most, whichever wt process sends them,
+/// so a dialog that does not respond as expected is left to the person.
 const MAX_KEYS: usize = 3;
 
 /// What to press on `screen`, when it shows this dialog.
@@ -61,28 +66,68 @@ pub(super) fn key_for(screen: &str) -> Option<Key> {
     }
 }
 
-/// The slot's agent pane: the first pane of its first window.
-async fn agent_pane(
-    tmux: &TmuxClient,
-    name: &str,
-    cancel: &CancellationToken,
-) -> Option<PaneTarget> {
-    let panes = tmux.list_panes(name, cancel).await.ok()?;
-    crate::slots::agent_pane(&panes).map(|pane| PaneTarget::id(pane.id.clone()))
+/// The pane option that counts the keys wt sent to the process now in
+/// the pane, as `<pane pid>:<count>`: kept with the session, so every
+/// process that answers shares one count, and a new process starts at 0.
+const KEYS_OPTION: &str = "@wt-resume-prompt-keys";
+
+fn lock_key(name: &str) -> String {
+    format!("__claude_resume_prompt__{name}")
 }
 
 /// Look at session `name` once and, when it shows this dialog, take one
-/// step toward the summary. True when a key was sent.
-pub(super) async fn step(tmux: &TmuxClient, name: &str, cancel: &CancellationToken) -> bool {
-    let Some(pane) = agent_pane(tmux, name, cancel).await else {
+/// step toward the summary. Under a lock per session, so only one process
+/// (the one that started it, a sender, the engine) looks and presses at a
+/// time; another finds the lock held and leaves it. True when a key was
+/// sent.
+pub(super) async fn step(
+    tmux: &TmuxClient,
+    lock_dir: &Path,
+    name: &str,
+    cancel: &CancellationToken,
+) -> bool {
+    let Ok(Some(_owner)) =
+        SessionLock::acquire_within(lock_dir, &lock_key(name), Duration::ZERO, cancel).await
+    else {
         return false;
     };
+    let Ok(panes) = tmux.list_panes(name, cancel).await else {
+        return false;
+    };
+    let Some((pane, pid)) = crate::slots::agent_pane(&panes)
+        .and_then(|pane| Some((PaneTarget::id(pane.id.clone()), pane.pid?)))
+    else {
+        return false;
+    };
+    let scope = OptionScope::Pane(pane.clone());
+    let sent_before = tmux
+        .get_option(&scope, KEYS_OPTION, cancel)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| {
+            let (owner, count) = value.split_once(':')?;
+            (owner == pid.to_string()).then(|| count.parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    if sent_before >= MAX_KEYS {
+        return false;
+    }
     let Ok(screen) = tmux.capture_pane(&pane, None, cancel).await else {
         return false;
     };
     let Some(key) = key_for(&screen) else {
         return false;
     };
+    // Counted before it is sent: a count that cannot be kept sends nothing.
+    let counted = format!("{pid}:{}", sent_before + 1);
+    if let Err(error) = tmux
+        .set_option(&scope, KEYS_OPTION, Some(&counted), cancel)
+        .await
+    {
+        tracing::warn!(session = %name, %error, "could not record a key for Claude Code's resume-from-summary dialog; leaving it");
+        return false;
+    }
     let sent = match key {
         Key::Enter => "Enter",
         Key::Up => "Up",
@@ -97,10 +142,17 @@ pub(super) async fn step(tmux: &TmuxClient, name: &str, cancel: &CancellationTok
     let end = tokio::time::Instant::now() + CLOSE_WAIT;
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let open = tmux
-            .capture_pane(&pane, None, cancel)
-            .await
-            .is_ok_and(|screen| screen.contains(EXPLAINER));
+        // Only the process the key went to: a pane id can name another
+        // process's pane once its session ended.
+        let same = tmux.list_panes(name, cancel).await.is_ok_and(|panes| {
+            crate::slots::agent_pane(&panes)
+                .is_some_and(|now| now.id == pane.as_str() && now.pid == Some(pid))
+        });
+        let open = same
+            && tmux
+                .capture_pane(&pane, None, cancel)
+                .await
+                .is_ok_and(|screen| screen.contains(EXPLAINER));
         if !open {
             tracing::info!(session = %name, "answered Claude Code's resume-from-summary dialog with the summary");
             return true;
@@ -113,23 +165,21 @@ pub(super) async fn step(tmux: &TmuxClient, name: &str, cancel: &CancellationTok
 }
 
 /// Watch session `name`, just started on `--resume`, for `window`, and
-/// answer this dialog whenever it shows. Runs beside the start; a person
-/// attached sees it close.
-pub(super) fn watch(tmux: TmuxClient, name: String, window: Duration) {
+/// answer this dialog whenever it shows. Runs beside the start and ends
+/// with this process; the engine's pass (`answer_resume_prompts`) covers a
+/// session whose starter exits first. A person attached sees it close.
+pub(super) fn watch(tmux: TmuxClient, lock_dir: PathBuf, name: String, window: Duration) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
     runtime.spawn(async move {
         let cancel = CancellationToken::new();
         let end = tokio::time::Instant::now() + window;
-        let mut keys = 0;
-        while keys < MAX_KEYS && tokio::time::Instant::now() < end {
+        while tokio::time::Instant::now() < end {
             if tmux.session_exists(&name, &cancel).await.ok() != Some(true) {
                 return;
             }
-            if step(&tmux, &name, &cancel).await {
-                keys += 1;
-            }
+            step(&tmux, &lock_dir, &name, &cancel).await;
             tokio::time::sleep(POLL).await;
         }
     });

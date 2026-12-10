@@ -207,6 +207,11 @@ impl ClaudeMessenger {
             Ok(ensured) => ensured,
             Err(error) => return Ok(unsent(error)),
         };
+        // A process resumed in the last two minutes may stop on Claude Code's
+        // resume-from-summary dialog, and this message would only queue
+        // behind it: answer it while this send waits, whoever started it.
+        self.sessions
+            .watch_resume_prompt(&tmux_name, session.started_at);
         // The person's time starts once there is a session to wait on: a
         // cold start is not time they were given.
         let turn_ends = tokio::time::Instant::now() + self.human_wait;

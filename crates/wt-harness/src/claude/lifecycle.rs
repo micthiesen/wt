@@ -540,7 +540,12 @@ impl ClaudeSessionManager {
             handoff.leave_for_pane();
         }
         if created && resumes {
-            super::resume_prompt::watch(self.tmux.clone(), name, super::resume_prompt::WATCH);
+            super::resume_prompt::watch(
+                self.tmux.clone(),
+                self.paths.lock_dir.clone(),
+                name,
+                super::resume_prompt::WATCH,
+            );
         }
         Ok(created)
     }
@@ -1575,6 +1580,57 @@ impl ClaudeSessionManager {
             .respawn_dead_pane(pane_id, &launch.cwd, &launch.command, cancel)
             .await?;
         Ok(())
+    }
+
+    /// Answer Claude Code's resume-from-summary dialog in every wt Claude
+    /// slot whose tmux session started within the watch window, whichever
+    /// process started it: the engine's pass, for a session a CLI command
+    /// started and left. One step per session per call
+    /// (`resume_prompt::step`).
+    pub async fn answer_resume_prompts(&self, cancel: &CancellationToken) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        let Ok(sessions) = crate::slots::list_running_sessions(&self.tmux, cancel).await else {
+            return;
+        };
+        for session in sessions {
+            if now.saturating_sub(session.created_at) > super::resume_prompt::WATCH.as_secs() as i64
+            {
+                continue;
+            }
+            let scope = OptionScope::Session(session.name.clone());
+            if !matches!(
+                self.tmux
+                    .get_option(&scope, CLAUDE_SLOT_OPTION, cancel)
+                    .await,
+                Ok(Some(_))
+            ) {
+                continue;
+            }
+            super::resume_prompt::step(&self.tmux, &self.paths.lock_dir, &session.name, cancel)
+                .await;
+        }
+    }
+
+    /// Start watching session `name` for the dialog for what is left of the
+    /// window after its process started at `started_at_ms`: a sender
+    /// waiting on a session it may just have resumed.
+    pub(super) fn watch_resume_prompt(&self, name: &str, started_at_ms: i64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
+        let left = super::resume_prompt::WATCH.saturating_sub(Duration::from_millis(
+            now.saturating_sub(started_at_ms).max(0) as u64,
+        ));
+        if !left.is_zero() {
+            super::resume_prompt::watch(
+                self.tmux.clone(),
+                self.paths.lock_dir.clone(),
+                name.to_owned(),
+                left,
+            );
+        }
     }
 
     /// Whether the slot's agent pane shows Claude Code's resume-from-summary
@@ -4060,6 +4116,66 @@ inbox=$WT_CLAUDE_INBOX
                 None
             ]
         );
+    }
+
+    /// A resume a CLI command started, its process gone before the dialog
+    /// showed, is answered by the engine's pass; the count of keys is kept
+    /// with the session, so no process presses past it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_started_resume_is_answered_by_the_engine_pass() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let target = started_slot(&manager, &paths, &cwd).await;
+        let choice = paths.home.join("resume-choice");
+        let mut outcomes = Vec::new();
+        for spent in [None, Some(3)] {
+            manager.stop(&target, &cancel).await.unwrap();
+            until("the slot to end", async || {
+                manager.live_entry(&target).is_err()
+            })
+            .await;
+            let _ = fs::remove_file(&choice);
+            fs::write(paths.home.join("resume-dialog"), "full").unwrap();
+            // The CLI: starts the slot on its own runtime and exits, which
+            // ends the watch it spawned.
+            let cli = manager.clone();
+            let cli_target = target.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                assert!(
+                    runtime
+                        .block_on(cli.ensure_slot(&cli_target, &CancellationToken::new()))
+                        .unwrap()
+                );
+            })
+            .join()
+            .unwrap();
+            let panes = tmux.list_panes("repo", &cancel).await.unwrap();
+            let pane = crate::slots::agent_pane(&panes).unwrap().clone();
+            if let Some(spent) = spent {
+                tmux.set_option(
+                    &OptionScope::Pane(PaneTarget::id(pane.id.clone())),
+                    "@wt-resume-prompt-keys",
+                    Some(&format!("{}:{spent}", pane.pid.unwrap())),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            }
+            for _ in 0..40 {
+                manager.answer_resume_prompts(&cancel).await;
+                if choice.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            outcomes.push(fs::read_to_string(&choice).ok());
+        }
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(outcomes, [Some("summary\n".to_owned()), None]);
     }
 
     /// A restart onto an update that lands on the resume-from-summary

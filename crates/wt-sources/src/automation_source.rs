@@ -29,6 +29,10 @@ use wt_app_core::{
     context::AppContext,
 };
 
+/// How often the engine looks for Claude Code's resume-from-summary dialog
+/// in sessions started in the last two minutes.
+const RESUME_PROMPT_PASS: Duration = Duration::from_secs(2);
+
 /// Facts that drive fires are read through the leaves' `confirmed()` views:
 /// live data only, never restored cache data or optimistic projections. The
 /// board is display data and only supplies presentation hints.
@@ -242,6 +246,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut update_restart =
             crate::update_restart::UpdateRestarts::new(context.config.harness.restart_idle_on_update);
         let mut update_restarts = JoinSet::new();
+        // The pass that answers Claude Code's resume-from-summary dialog in
+        // sessions a CLI command started and left (`claude/resume_prompt.rs`).
+        let mut resume_prompts: Option<tokio::task::JoinHandle<()>> = None;
+        let mut resume_prompts_at = tokio::time::Instant::now();
         // When an engine last judged watches, read before this one rewrites
         // the report: a long gap since then is wakes missed while nothing
         // judged them. Carried into this engine's report until it judges, so
@@ -362,6 +370,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     if let Some(arrived) = arrived { externals.absorb(arrived); }
                 }
                 _ = ticker.tick() => {},
+            }
+            if resume_prompts.as_ref().is_none_or(|pass| pass.is_finished())
+                && resume_prompts_at.elapsed() >= RESUME_PROMPT_PASS
+            {
+                resume_prompts_at = tokio::time::Instant::now();
+                resume_prompts = Some(tokio::spawn(
+                    wt_app_core::harness::answer_claude_resume_prompts(context.clone()),
+                ));
             }
             // A credential works again, or a person refreshed: fires held
             // for theirs run now rather than at the end of their hold.
@@ -784,6 +800,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     update_restarts.spawn(crate::update_restart::restart(context.clone(), due));
                 }
             }
+        }
+        if let Some(pass) = resume_prompts {
+            pass.abort();
         }
         // Closes and restarts in flight end with the source's cancellation,
         // except a restart past its kill, which brings the session back
