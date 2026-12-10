@@ -990,12 +990,7 @@ fn lane_host(lane: &Lane) -> &str {
 }
 
 fn elapsed(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds >= 60 {
-        format!("{}m{}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{seconds}s")
-    }
+    wt_core::elapsed(i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn shutdown_progress(active: &RunningAction, now: Instant) -> String {

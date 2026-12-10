@@ -312,17 +312,7 @@ fn preview(value: &str) -> String {
 }
 
 fn format_duration(milliseconds: u64) -> String {
-    if milliseconds < 1_000 {
-        format!("{milliseconds}ms")
-    } else if milliseconds < 60_000 {
-        format!("{:.1}s", milliseconds as f64 / 1_000.0)
-    } else {
-        format!(
-            "{}m {}s",
-            milliseconds / 60_000,
-            (milliseconds % 60_000) / 1_000
-        )
-    }
+    wt_core::elapsed(i64::try_from(milliseconds).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

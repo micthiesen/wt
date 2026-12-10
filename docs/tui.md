@@ -587,7 +587,7 @@ beside a landed header:
     ○ production +7d                                                in 6d
       retire the Edge function fallback
 
-    ○ Fri 06:12PM · by manager                                 in 1d 21h
+    ○ Fri 06:12PM · by manager                                  in 1d21h
       rerun the renewal check
 
     ? check vault · exited 2: vault sealed
@@ -619,8 +619,8 @@ beside a landed header:
 - **Detail.** One thing, dim, right-aligned to the pane, the first of:
   `overdue` (red), `awaiting deploy` while a check's stage does not run the
   landing yet, `wt done <id>` for a due step (a pointer: the command also
-  takes `-m`), a countdown for anything whose time is known (`in 6d`, `in 1d
-  21h`, `in 40m`: a time, a check put off, a delay that is already running),
+  takes `-m`), a countdown for anything whose time is known (`in 6d`, `in
+  1d21h`, `in 40m`: a time, a check put off, a delay that is already running),
   `N steps` for text with numbered steps, and `before release` for a step
   set with `--before-release`.
 - **Tails.** Short dim words after the "when": `before release` when the
@@ -681,7 +681,7 @@ and wt is telling you. In the details pane each is
 one dim line after the owed list, its bell in the first column: `tells you when ○ merged`, `tells you at
 05:00PM · time to cut the release · by manager`, with `delivering`
 or `held: automations paused` as above. A time reads as the owed list's
-"when" does (`Fri 06:00PM`), and a lone time's countdown (`in 2h 10m`)
+"when" does (`Fri 06:00PM`), and a lone time's countdown (`in 2h10m`)
 ends at the pane's right edge, in the column the owed list's countdowns end in. The pane lists six, each headline cut
 to its line, and counts the rest as `+N more · V shows all` (or says
 `V shows whole headlines` when only a headline is cut); `V` lists every

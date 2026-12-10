@@ -719,16 +719,8 @@ fn operation_lock_age(lock: &crate::commands::diagnostics::OperationLock) -> Opt
         .as_deref()
         .or(lock.started_at.as_deref())?;
     let started = OffsetDateTime::parse(started, &Rfc3339).ok()?;
-    let seconds = (OffsetDateTime::now_utc() - started).whole_seconds().max(0) as u64;
-    Some(if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86400 {
-        format!("{}h", seconds / 3600)
-    } else {
-        format!("{}d", seconds / 86400)
-    })
+    let seconds = (OffsetDateTime::now_utc() - started).whole_seconds();
+    Some(wt_core::age(seconds.saturating_mul(1000)))
 }
 
 fn remote_dev_status(status: &wt_dev::DevServerStatus) -> wt_remote::DevServerStatus {

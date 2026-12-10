@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(at(2 * 3600 + 5 * 60), "2h5m");
         assert_eq!(at(2 * 3600 + 30), "2h");
         assert_eq!(at(5 * 60 + 59), "5m");
-        assert_eq!(at(20), "0m");
+        assert_eq!(at(20), "<1m");
     }
 
     #[test]

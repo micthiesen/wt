@@ -289,7 +289,7 @@ pub fn local_clock(now_ms: u64) -> wt_core::watch::LocalClock {
 pub struct Late {
     /// `Sat 09:00AM (05:00PM UTC)`.
     pub due: String,
-    /// `2d`, `1h 5m`.
+    /// `2d`, `1h5m`.
     pub by: String,
 }
 

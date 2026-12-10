@@ -4328,7 +4328,7 @@ mod tests {
         timed.by = Some("manager".into());
         timed.conditions = vec![soon];
         timed.next_at_ms = Some(1_800_000_000_000);
-        timed.due_in = Some("2h 10m".into());
+        timed.due_in = Some("2h10m".into());
         let mut due = step(
             OwedState::Due,
             "confirm prod logs, then open the PR retiring the old path",
@@ -4402,7 +4402,7 @@ mod tests {
                 "  1. curl the endpoint".to_owned(),
                 "  2. read the Worker log".to_owned(),
                 String::new(),
-                edge("○ 17:00 · by manager", "in 2h 10m", 86),
+                edge("○ 17:00 · by manager", "in 2h10m", 86),
                 "  Run the smoke test against staging".to_owned(),
                 String::new(),
                 edge("○ merged", "before release", 86),
@@ -4773,7 +4773,7 @@ mod tests {
             let blank = |line: &str| line.trim_matches(|c| c == '│' || c == ' ').is_empty();
             assert!(blank(&lines[at("   git ") + 1]));
             // Right-hand details end one cell inside the border.
-            for detail in ["wt done 93co6q", "3 steps", "in 2h 10m", "before release"] {
+            for detail in ["wt done 93co6q", "3 steps", "in 2h10m", "before release"] {
                 let line = find(&lines, detail);
                 assert!(
                     line.trim_end_matches('│').ends_with(&format!("{detail} ")),

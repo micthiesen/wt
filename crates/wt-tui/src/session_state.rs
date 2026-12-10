@@ -169,26 +169,18 @@ fn plural(count: u32, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// `in 12m`, `in 2h`, or `now` for a time already past.
+/// `in 12m`, `in 2h5m`, or `now` within a minute.
 fn from_now(at_ms: i64, now_ms: i64) -> String {
-    let minutes = (at_ms - now_ms).max(0) / 60_000;
-    match minutes {
-        0 => "now".into(),
-        1..60 => format!("in {minutes}m"),
-        _ if minutes < 48 * 60 => format!("in {}h", minutes / 60),
-        _ => format!("in {}d", minutes / (24 * 60)),
+    if at_ms - now_ms < 60_000 {
+        "now".into()
+    } else {
+        format!("in {}", wt_core::countdown(at_ms - now_ms))
     }
 }
 
 /// `12m ago`.
 fn ago(at_ms: i64, now_ms: i64) -> String {
-    let minutes = (now_ms - at_ms).max(0) / 60_000;
-    match minutes {
-        0 => "just now".into(),
-        1..60 => format!("{minutes}m ago"),
-        _ if minutes < 48 * 60 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / (24 * 60)),
-    }
+    format!("{} ago", wt_core::age(now_ms - at_ms))
 }
 
 /// What runs or is scheduled: `1 background command · next wake in 12m`.

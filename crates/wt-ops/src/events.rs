@@ -1437,16 +1437,11 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 fn ago(timestamp: u64) -> String {
-    let seconds = (now_millis().saturating_sub(timestamp)) / 1_000;
-    if seconds < 60 {
-        format!("{seconds}s ago")
-    } else if seconds < 3_600 {
-        format!("{}m ago", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h ago", seconds / 3_600)
-    } else {
-        format!("{}d ago", seconds / 86_400)
-    }
+    let ms = now_millis().saturating_sub(timestamp);
+    format!(
+        "{} ago",
+        wt_core::age(i64::try_from(ms).unwrap_or(i64::MAX))
+    )
 }
 /// GitHub's GraphQL budget as a snapshot recorded it. `None` once that
 /// window has reset: the figure then describes nothing current.

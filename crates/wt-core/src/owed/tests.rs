@@ -548,13 +548,13 @@ fn an_instant_and_a_countdown_read_in_the_fewest_words() {
     };
     assert_eq!(terse_instant(NOON + 4 * HOUR_MS, tokyo), "Wed 01:00AM");
     for (ms, expected) in [
-        (6 * DAY_MS + 23 * HOUR_MS, "6d"),
-        (DAY_MS + 21 * HOUR_MS + 5 * 60_000, "1d 21h"),
+        (6 * DAY_MS + 23 * HOUR_MS, "6d23h"),
+        (DAY_MS + 21 * HOUR_MS + 5 * 60_000, "1d21h"),
         (2 * DAY_MS, "2d"),
-        (2 * HOUR_MS + 5 * 60_000, "2h 5m"),
+        (2 * HOUR_MS + 5 * 60_000, "2h5m"),
         (3 * HOUR_MS, "3h"),
         (40 * 60_000, "40m"),
-        (20_000, "under 1m"),
+        (20_000, "<1m"),
     ] {
         assert_eq!(countdown(ms), expected);
     }

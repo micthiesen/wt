@@ -147,12 +147,7 @@ fn open_windows(mut readings: Vec<Reading>, now_ms: u64) -> Vec<Reading> {
 /// nobody takes it for a read made now.
 fn recorded_budget_lines(readings: &[Reading], now_ms: u64) -> Vec<(&'static str, String)> {
     let age = |read_ms: u64| {
-        let seconds = now_ms.saturating_sub(read_ms) / 1_000;
-        if seconds < 60 {
-            format!("{seconds}s")
-        } else {
-            format!("{}m", seconds / 60)
-        }
+        wt_core::age(i64::try_from(now_ms.saturating_sub(read_ms)).unwrap_or(i64::MAX))
     };
     let open: Vec<String> = readings
         .iter()

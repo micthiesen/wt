@@ -151,7 +151,7 @@ pub fn doctor_lines(
                 .iter()
                 .filter_map(|rule| Some((rule.id.as_str(), report.rules.get(&rule.id)?)))
                 .collect::<Vec<_>>();
-            let ago = |ms: Option<i64>| ms.map(|ms| format_ago(now_ms.saturating_sub(ms)));
+            let ago = |ms: Option<i64>| ms.map(|ms| wt_core::age(now_ms.saturating_sub(ms)));
             // The rule that holds or wants the stream speaks for the server.
             let lead = entries
                 .iter()
@@ -197,16 +197,6 @@ pub fn doctor_lines(
             line
         })
         .collect()
-}
-
-fn format_ago(ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86_400),
-    }
 }
 
 #[cfg(test)]

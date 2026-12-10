@@ -1337,24 +1337,7 @@ pub fn terse_instant(at_ms: i64, clock: LocalClock) -> String {
     }
 }
 
-/// A countdown in its two coarsest units, one from three days out: `6d`,
-/// `1d 21h`, `2h 5m`, `40m`.
-pub fn countdown(ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    let (days, hours, minutes) = (
-        seconds / 86_400,
-        seconds % 86_400 / 3600,
-        seconds % 3600 / 60,
-    );
-    match (days, hours, minutes) {
-        (3.., _, _) | (1.., 0, _) => format!("{days}d"),
-        (1.., _, _) => format!("{days}d {hours}h"),
-        (0, 1.., 0) => format!("{hours}h"),
-        (0, 1.., _) => format!("{hours}h {minutes}m"),
-        (0, 0, 0) => "under 1m".to_owned(),
-        _ => format!("{minutes}m"),
-    }
-}
+pub use crate::time::countdown;
 
 /// An instant in words for a reader now: `05:00PM`, `09:00AM tomorrow`,
 /// `Nov 26 05:00PM`.

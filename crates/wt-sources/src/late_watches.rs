@@ -320,7 +320,7 @@ mod tests {
         };
         assert_eq!(
             notice(&found, found_gap, clock),
-            "2 timed watches came due while nothing was evaluating watches (no wt service or board was running, or the machine was asleep) and fire late now: notification for payments, due 01:30PM (12:30PM UTC), 2h 30m late; wake-up for fix-login, due 02:00PM (01:00PM UTC), 2h late."
+            "2 timed watches came due while nothing was evaluating watches (no wt service or board was running, or the machine was asleep) and fire late now: notification for payments, due 01:30PM (12:30PM UTC), 2h30m late; wake-up for fix-login, due 02:00PM (01:00PM UTC), 2h late."
         );
         // The same engine's next pass is no gap.
         gap.begin(restart + 1000);
@@ -540,7 +540,7 @@ mod tests {
             },
         );
         assert!(
-            text.ends_with("and fire late now: gate clear for blocked, due 12:20PM, 2h 40m late; notification for payments, due 12:30PM, 2h 30m late; wake-up for fix-login, due 01:00PM, 2h late."),
+            text.ends_with("and fire late now: gate clear for blocked, due 12:20PM, 2h40m late; notification for payments, due 12:30PM, 2h30m late; wake-up for fix-login, due 01:00PM, 2h late."),
             "{text}"
         );
         assert_eq!(missed(&watches, NOON, restart, 2 * MINUTE, |_| false), []);

@@ -239,9 +239,116 @@ fn twelve_hour(hour: i64) -> (i64, &'static str) {
     (if hour % 12 == 0 { 12 } else { hour % 12 }, half)
 }
 
+// Durations have three readings, each with one style everywhere wt prints
+// it. All are compact (no spaces, no padding) and floor rather than round,
+// so a figure never claims more time than has passed or remains.
+
+/// How long ago something happened, in its one coarsest unit: `42s`, `5m`,
+/// `3h`, `2d`, then weeks from 14 days (`6w`). Callers add "ago" when
+/// the sentence needs it. Negative input reads `0s`.
+pub fn age(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86_400 => format!("{}h", seconds / 3600),
+        86_400..1_209_600 => format!("{}d", seconds / 86_400),
+        _ => format!("{}w", seconds / 604_800),
+    }
+}
+
+/// Time left until something, in its two coarsest non-zero units with
+/// minutes the finest: `5m`, `2h`, `2h5m`, `1d`, `1d13h`, as Claude Code's
+/// status line prints its resets. Under a minute reads `<1m`: countdowns
+/// are drawn from snapshots that do not redraw every second.
+pub fn countdown(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    let (days, hours, minutes) = (
+        seconds / 86_400,
+        seconds % 86_400 / 3600,
+        seconds % 3600 / 60,
+    );
+    match (days, hours, minutes) {
+        (1.., 0, _) => format!("{days}d"),
+        (1.., _, _) => format!("{days}d{hours}h"),
+        (0, 1.., 0) => format!("{hours}h"),
+        (0, 1.., _) => format!("{hours}h{minutes}m"),
+        (0, 0, 0) => "<1m".to_owned(),
+        _ => format!("{minutes}m"),
+    }
+}
+
+/// How long something took or has run, in its two coarsest non-zero units
+/// with seconds the finest: `42s`, `12m`, `12m30s`, `2h5m`, `1d3h`. Under a
+/// second reads in milliseconds (`350ms`).
+pub fn elapsed(ms: i64) -> String {
+    let ms = ms.max(0);
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let seconds = ms / 1000;
+    let units = [
+        (seconds / 86_400, 'd'),
+        (seconds % 86_400 / 3600, 'h'),
+        (seconds % 3600 / 60, 'm'),
+        (seconds % 60, 's'),
+    ];
+    let first = units.iter().position(|(n, _)| *n > 0).unwrap_or(3);
+    let mut text = format!("{}{}", units[first].0, units[first].1);
+    if let Some((n, unit)) = units.get(first + 1).filter(|(n, _)| *n > 0) {
+        text.push_str(&format!("{n}{unit}"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_read_in_one_style_each() {
+        const S: i64 = 1000;
+        const M: i64 = 60 * S;
+        const H: i64 = 60 * M;
+        const D: i64 = 24 * H;
+        for (ms, expected) in [
+            (-5 * S, "0s"),
+            (999, "0s"),
+            (42 * S, "42s"),
+            (5 * M + 59 * S, "5m"),
+            (3 * H + 59 * M, "3h"),
+            (D, "1d"),
+            (13 * D + 23 * H, "13d"),
+            (14 * D, "2w"),
+            (45 * D, "6w"),
+        ] {
+            assert_eq!(age(ms), expected, "age({ms})");
+        }
+        for (ms, expected) in [
+            (-S, "<1m"),
+            (59 * S, "<1m"),
+            (5 * M + 30 * S, "5m"),
+            (2 * H, "2h"),
+            (2 * H + 5 * M, "2h5m"),
+            (D, "1d"),
+            (D + 13 * H + 59 * M, "1d13h"),
+            (6 * D + 23 * H, "6d23h"),
+        ] {
+            assert_eq!(countdown(ms), expected, "countdown({ms})");
+        }
+        for (ms, expected) in [
+            (0, "0ms"),
+            (350, "350ms"),
+            (4_200, "4s"),
+            (12 * M, "12m"),
+            (12 * M + 30 * S, "12m30s"),
+            (2 * H + 5 * M + 9 * S, "2h5m"),
+            (2 * H + 9 * S, "2h"),
+            (D + 3 * H + 5 * M, "1d3h"),
+        ] {
+            assert_eq!(elapsed(ms), expected, "elapsed({ms})");
+        }
+    }
 
     #[test]
     fn clock_time_is_padded_twelve_hour() {

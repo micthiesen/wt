@@ -131,35 +131,14 @@ pub(crate) fn fit(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(pad))
 }
 
-/// Compact relative age for epoch milliseconds, such as `42s`, `5m`, `3h`,
-/// `2d`, or `6w`.
+/// [`wt_core::age`] of epoch milliseconds.
 pub(crate) fn age(at_ms: u64, now_ms: u64) -> String {
-    let seconds = now_ms.saturating_sub(at_ms) / 1000;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h", seconds / 3600),
-        86_400..1_209_600 => format!("{}d", seconds / 86_400),
-        _ => format!("{}w", seconds / 604_800),
-    }
+    wt_core::age(i64::try_from(now_ms.saturating_sub(at_ms)).unwrap_or(i64::MAX))
 }
 
-/// Time until `until_ms` in its two coarsest non-zero units (`1d13h`,
-/// `2h5m`, `2h`, `5m`), as Claude Code's status line prints countdowns.
+/// [`wt_core::countdown`] to `until_ms`.
 pub(crate) fn remaining(now_ms: u64, until_ms: u64) -> String {
-    let seconds = until_ms.saturating_sub(now_ms) / 1000;
-    let (days, hours, minutes) = (
-        seconds / 86_400,
-        seconds % 86_400 / 3600,
-        seconds % 3600 / 60,
-    );
-    match (days, hours, minutes) {
-        (1.., 0, _) => format!("{days}d"),
-        (1.., _, _) => format!("{days}d{hours}h"),
-        (0, 1.., 0) => format!("{hours}h"),
-        (0, 1.., _) => format!("{hours}h{minutes}m"),
-        _ => format!("{minutes}m"),
-    }
+    wt_core::countdown(i64::try_from(until_ms.saturating_sub(now_ms)).unwrap_or(i64::MAX))
 }
 
 pub(crate) fn now_ms() -> u64 {

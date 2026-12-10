@@ -472,18 +472,8 @@ fn lock_age(lock: &OperationLock) -> Option<String> {
         .as_deref()
         .or(lock.started_at.as_deref())?;
     let timestamp = OffsetDateTime::parse(started, &Rfc3339).ok()?;
-    let seconds = (OffsetDateTime::now_utc() - timestamp)
-        .whole_seconds()
-        .max(0);
-    Some(if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3_600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h", seconds / 3_600)
-    } else {
-        format!("{}d", seconds / 86_400)
-    })
+    let seconds = (OffsetDateTime::now_utc() - timestamp).whole_seconds();
+    Some(wt_core::age(seconds.saturating_mul(1000)))
 }
 
 /// A live row's pull request in `--json`: `pr_error` set means the read

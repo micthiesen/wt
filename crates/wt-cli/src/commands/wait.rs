@@ -250,15 +250,8 @@ impl Outcome {
     }
 }
 
-/// `45s`, `12m`, `12m30s`, `2h05m`.
 fn elapsed(waited: Duration) -> String {
-    let seconds = waited.as_secs();
-    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-        (0, 0, seconds) => format!("{seconds}s"),
-        (0, minutes, 0) => format!("{minutes}m"),
-        (0, minutes, seconds) => format!("{minutes}m{seconds:02}s"),
-        (hours, minutes, _) => format!("{hours}h{minutes:02}m"),
-    }
+    wt_core::elapsed(i64::try_from(waited.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The timeout in milliseconds, or what to write instead.
@@ -718,7 +711,7 @@ mod tests {
         assert!(text.contains("wt wake <condition>"), "{text}");
         assert_eq!(elapsed(Duration::from_secs(45)), "45s");
         assert_eq!(elapsed(Duration::from_secs(1200)), "20m");
-        assert_eq!(elapsed(Duration::from_secs(7500)), "2h05m");
+        assert_eq!(elapsed(Duration::from_secs(7500)), "2h5m");
     }
 
     #[test]

@@ -653,14 +653,7 @@ fn format_tokens(n: u64) -> String {
 }
 
 fn format_duration(ms: i64) -> String {
-    let ms = ms.max(0);
-    if ms < 1_000 {
-        format!("{ms}ms")
-    } else if ms < 60_000 {
-        format!("{:.1}s", ms as f64 / 1_000.0)
-    } else {
-        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1_000)
-    }
+    wt_core::elapsed(ms)
 }
 
 fn strip_recap_hint(s: &str) -> String {
@@ -684,7 +677,7 @@ mod tests {
         let done = parser.parse_line(r#"{"type":"user","timestamp":"2026-08-09T00:40:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}}"#);
         assert_eq!(done.patch[0].id, start.append[1].id);
         assert_eq!(done.patch[0].line.kind, ActivityKind::ToolOk);
-        assert_eq!(done.patch[0].line.text, "  ✓ Bash(echo hi) 1.0s");
+        assert_eq!(done.patch[0].line.text, "  ✓ Bash(echo hi) 1s");
     }
 
     #[test]

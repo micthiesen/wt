@@ -1133,17 +1133,9 @@ pub fn is_work_status_stale(
 }
 
 pub fn work_age(at: &str, now_ms: i64) -> Option<String> {
-    let seconds = now_ms.saturating_sub(parse_iso_millis(at)?) / 1000;
-    let seconds = seconds.max(0);
-    Some(if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h", seconds / 3600)
-    } else {
-        format!("{}d", seconds / 86_400)
-    })
+    Some(crate::time::age(
+        now_ms.saturating_sub(parse_iso_millis(at)?),
+    ))
 }
 
 /// Tolerant persisted-record parser. Unknown keys are preserved; invalid

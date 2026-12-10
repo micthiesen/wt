@@ -292,7 +292,7 @@ pub(crate) fn owed_view(
             OwedWhen::Stage {
                 not_before_ms: Some(at_ms),
                 ..
-            } if at_ms > clock.now_ms => Some(wt_core::watch::countdown(at_ms - clock.now_ms)),
+            } if at_ms > clock.now_ms => Some(wt_core::countdown(at_ms - clock.now_ms)),
             _ => None,
         },
         by: item.by.as_deref().map(sanitize_terminal_text),
@@ -336,7 +336,7 @@ fn condition(
         at_ms: at_ms.and_then(|at_ms| u64::try_from(at_ms).ok()),
         due_in: at_ms
             .filter(|at_ms| *at_ms > clock.now_ms)
-            .map(|at_ms| wt_core::watch::countdown(at_ms - clock.now_ms)),
+            .map(|at_ms| wt_core::countdown(at_ms - clock.now_ms)),
     }
 }
 
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(step.what, "Run it\nthen say so");
         assert_eq!(step.headline, "Run it");
         assert_eq!(step.by.as_deref(), Some("manager"));
-        assert_eq!(step.conditions[0].due_in.as_deref(), Some("2h 10m"));
+        assert_eq!(step.conditions[0].due_in.as_deref(), Some("2h10m"));
         // What only tells the person is not owed; every watch stays listed
         // for the menus that need it.
         assert_eq!(one.watches.len(), 3);
@@ -587,7 +587,7 @@ mod tests {
                 ),
                 (
                     "02:10PM",
-                    Some("2h 10m"),
+                    Some("2h10m"),
                     u64::try_from(NOON + 130 * 60_000).ok()
                 ),
             ]
@@ -856,7 +856,7 @@ mod tests {
         let due = &timed.conditions[0];
         assert_eq!(due.text, "02:10PM");
         assert_eq!(due.at_ms, Some(u64::try_from(NOON).unwrap() + 130 * 60_000));
-        assert_eq!(due.due_in.as_deref(), Some("2h 10m"));
+        assert_eq!(due.due_in.as_deref(), Some("2h10m"));
         assert_eq!(due.state, WatchTruth::NotYet);
 
         let two = &board.rows[1];
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(next, Some(Duration::from_secs(10)));
         assert_eq!(
             board.rows[0].watches[0].conditions[0].due_in.as_deref(),
-            Some("under 1m")
+            Some("<1m")
         );
         // Past due and not yet marked met: holds, and the cadence resumes.
         let mut due = soon;

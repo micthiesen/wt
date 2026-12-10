@@ -13,7 +13,7 @@ pub mod session_state;
 mod stack_layout;
 mod stamp;
 mod time;
-pub use time::{clock_time, clock_time_seconds, parse_iso_millis};
+pub use time::{age, clock_time, clock_time_seconds, countdown, elapsed, parse_iso_millis};
 pub mod watch;
 mod work_status;
 mod worktree_event;
