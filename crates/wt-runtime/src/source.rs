@@ -464,6 +464,10 @@ pub struct LeafPublisher<T> {
     requests: mpsc::Receiver<()>,
     intake: Intake,
     domain: Domain,
+    name: &'static str,
+    /// The failure last written to the log since the lane was ready, so a
+    /// lane that keeps failing the same way logs it once.
+    logged_failure: Mutex<Option<Arc<str>>>,
 }
 
 impl<T> LeafPublisher<T> {
@@ -475,6 +479,7 @@ impl<T> LeafPublisher<T> {
     /// Live data whose lane reports a non-ready state, such as a remote host
     /// that is reachable but still refreshing.
     pub fn publish_live_with_state(&self, data: T, observed: Stamp, state: SourceState) {
+        self.log_failure(&state);
         let meta = DomainMeta::live(observed, state);
         publish_live(&self.sender, self.domain, Arc::new(data), meta);
     }
@@ -482,6 +487,7 @@ impl<T> LeafPublisher<T> {
     /// Live rows read at different moments, each with the start of its own
     /// read. The domain is stamped with the oldest of them.
     pub fn publish_live_keyed(&self, data: Arc<T>, stamps: KeyedStamps, state: SourceState) {
+        self.log_failure(&state);
         let meta = DomainMeta::live_keyed(stamps, state);
         publish_live(&self.sender, self.domain, data, meta);
     }
@@ -496,11 +502,45 @@ impl<T> LeafPublisher<T> {
 
     /// Change the lane state while keeping the last data and its provenance.
     pub fn set_state(&self, state: SourceState) {
+        self.log_failure(&state);
         set_state(&self.sender, self.domain, state);
+    }
+
+    /// A failure reaches the pane titles as "<domain> failed"; the log keeps
+    /// its cause.
+    fn log_failure(&self, state: &SourceState) {
+        let mut logged = self
+            .logged_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(error) = failure_to_log(&mut logged, state) {
+            tracing::warn!(
+                source = self.name,
+                domain = self.domain.label(),
+                %error,
+                "source failed"
+            );
+        }
     }
 
     pub async fn requested(&mut self) -> Option<()> {
         self.requests.recv().await
+    }
+}
+
+/// The failure a lane entering `state` should log: one it has not logged
+/// since it was last ready.
+fn failure_to_log(logged: &mut Option<Arc<str>>, state: &SourceState) -> Option<Arc<str>> {
+    match state {
+        SourceState::Failed(error) if logged.as_ref() != Some(error) => {
+            *logged = Some(error.clone());
+            Some(error.clone())
+        }
+        SourceState::Ready => {
+            *logged = None;
+            None
+        }
+        _ => None,
     }
 }
 
@@ -663,6 +703,8 @@ pub fn leaf_channel<T: Send + Sync + 'static>(
             requests: pending,
             intake,
             domain,
+            name: spec.name,
+            logged_failure: Mutex::new(None),
         },
     )
 }
@@ -1127,6 +1169,28 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lane_logs_each_failure_once_until_it_is_ready_again() {
+        let mut logged = None;
+        let offline = SourceState::Failed("offline".into());
+        assert_eq!(
+            failure_to_log(&mut logged, &offline).as_deref(),
+            Some("offline")
+        );
+        assert_eq!(failure_to_log(&mut logged, &SourceState::Refreshing), None);
+        assert_eq!(failure_to_log(&mut logged, &offline), None);
+        let other = SourceState::Failed("rate limited".into());
+        assert_eq!(
+            failure_to_log(&mut logged, &other).as_deref(),
+            Some("rate limited")
+        );
+        assert_eq!(failure_to_log(&mut logged, &SourceState::Ready), None);
+        assert_eq!(
+            failure_to_log(&mut logged, &other).as_deref(),
+            Some("rate limited")
+        );
+    }
 
     fn spec<T>(domain: Domain) -> SourceSpec<T> {
         SourceSpec {

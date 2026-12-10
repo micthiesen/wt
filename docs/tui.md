@@ -419,6 +419,9 @@ way: `GitHub cached 3m` while that domain shows saved data, or
 `loading…` before any data exists, `↻` while a fetch takes a moment, and
 `<source> failed` when a fetch failed (the last good data stays visible; saved
 data that also failed to refresh reads `GitHub cached 3m · GitHub failed`).
+A worktree whose Git details cannot be read shows why in its own details at
+once; `Git details failed` waits until its retry a few seconds later fails too.
+The app log records each failure a title names, once, with its cause.
 The age belongs to that saved domain, not the whole board or its last refresh.
 A successful read clears its cached marker even when the data is unchanged;
 a failed or skipped read does not. Unused tracker answers do not mark the list

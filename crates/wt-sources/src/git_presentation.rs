@@ -36,6 +36,8 @@ const MAX_CONCURRENT_SIGNATURES: usize = 16;
 /// Each publish rebuilds the board, so rows that land together go together.
 const PARTIAL_PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
 const GIT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Failed reads in a row before a worktree's failure fails the whole lane.
+const FAILED_AFTER_READS: u32 = 2;
 const GIT_OUTPUT_LIMIT: usize = 1024 * 1024;
 /// Dirty rows re-read their diff stat at most this often: editing an already
 /// modified file changes neither the index nor the status counts. Only the
@@ -144,6 +146,10 @@ struct CachedRow {
     identity: FactIdentity,
     presentation: GitPresentation,
     retry_after: Option<tokio::time::Instant>,
+    /// Reads in a row that failed for this signature. One failed read is
+    /// retried before the lane reports it: a checkout mid-operation can fail
+    /// a probe that its next read passes.
+    failures: u32,
     /// `ACTIVITY_REFRESH` bucket the diff stat was read in; `None` when
     /// the row was clean.
     activity_epoch: Option<u64>,
@@ -151,14 +157,15 @@ struct CachedRow {
 }
 
 /// A row whose facts must be read in full: its key, signature, identity,
-/// inputs, the facts to keep showing if the read fails, and activity epoch.
+/// inputs, the facts to keep showing if the read fails with the failed reads
+/// behind them, and activity epoch.
 type EnrichProbe = (
     String,
     String,
     FactIdentity,
     WorktreeSnapshot,
     Option<PullRequest>,
-    Option<GitPresentation>,
+    Option<(GitPresentation, u32)>,
     Option<u64>,
 );
 
@@ -427,7 +434,7 @@ pub fn start(
                 let previous = cache
                     .get(&key)
                     .filter(|cached| cached.signature == serialized)
-                    .map(|cached| cached.presentation.clone());
+                    .map(|cached| (cached.presentation.clone(), cached.failures));
                 if previous.is_none() {
                     // A changed ref, index, or rebase marker can invalidate
                     // facts without changing HEAD or the prepared row. Drop
@@ -497,7 +504,12 @@ pub fn start(
                                 &cancellation,
                             )
                             .await;
-                            if needs_retry && let Some(previous) = previous {
+                            let failures = if needs_retry {
+                                previous.as_ref().map_or(0, |(_, failures)| *failures) + 1
+                            } else {
+                                0
+                            };
+                            if needs_retry && let Some((previous, _)) = previous {
                                 let error = presentation.error.clone();
                                 presentation = previous;
                                 presentation.error = error;
@@ -511,6 +523,7 @@ pub fn start(
                                     retry_after: needs_retry.then(|| {
                                         tokio::time::Instant::now() + Duration::from_secs(3)
                                     }),
+                                    failures,
                                     activity_epoch: epoch,
                                     anchors,
                                 }),
@@ -588,9 +601,11 @@ pub fn start(
                 ("State", metadata_snapshot.state()),
                 ("GitHub", github_snapshot.state()),
             ]);
-            let failed_rows = presentation
+            // The row shows its own error at once; the lane only once a
+            // retry failed too.
+            let failed_rows = cache
                 .values()
-                .filter(|row| row.presentation.error.is_some())
+                .filter(|row| row.failures >= FAILED_AFTER_READS)
                 .count();
             if failed_rows > 0 && !matches!(state, SourceState::Failed(_)) {
                 state = SourceState::Failed(
@@ -890,11 +905,7 @@ async fn row_signature<'a>(
         key: wt_core::worktree_target_key(&worktree.target),
         path: &worktree.target.path,
         branch: &worktree.target.branch,
-        head: row
-            .status
-            .as_ref()
-            .and_then(|status| status.head_sha.as_deref())
-            .or(worktree.head_sha.as_deref()),
+        head: row_head(row),
         status,
         base_branch: state
             .get("slugs")
@@ -938,11 +949,7 @@ fn fact_identity(
     FactIdentity {
         path: target.path.clone(),
         branch: target.branch.clone(),
-        head: row
-            .status
-            .as_ref()
-            .and_then(|status| status.head_sha.clone())
-            .or_else(|| row.worktree.head_sha.clone()),
+        head: row_head(row).map(str::to_owned),
         base_branch: slug_state
             .and_then(|entry| entry.get("baseBranch"))
             .and_then(Value::as_str)
@@ -962,6 +969,18 @@ fn fact_identity(
             merge_oid: pr.merge_commit_oid.clone(),
         }),
     }
+}
+
+/// The commit a row's checkout is on. Git lists an all-zero HEAD for a
+/// checkout `git worktree add` has registered but not yet pointed at its
+/// branch, and for an unborn branch: there is no commit to read, and every
+/// probe of one fails.
+fn row_head(row: &WorktreeSnapshot) -> Option<&str> {
+    row.status
+        .as_ref()
+        .and_then(|status| status.head_sha.as_deref())
+        .or(row.worktree.head_sha.as_deref())
+        .filter(|head| !head.bytes().all(|byte| byte == b'0'))
 }
 
 fn ref_paths(common_dir: &Path, reference: &str) -> Vec<PathBuf> {
@@ -1015,9 +1034,7 @@ async fn enrich(
     let status = row.status.as_ref();
     let target = &row.worktree.target;
     let mut result = GitPresentation {
-        head_sha: status
-            .and_then(|status| status.head_sha.clone())
-            .or_else(|| row.worktree.head_sha.clone()),
+        head_sha: row_head(row).map(str::to_owned),
         tracked_changes: status.map(|status| status.tracked_changes),
         untracked_files: status.map(|status| status.untracked_files),
         upstream: status.and_then(|status| status.upstream.clone()),
@@ -2273,6 +2290,7 @@ mod tests {
                 ..GitPresentation::default()
             },
             retry_after: None,
+            failures: 0,
             activity_epoch: None,
             anchors: ActivityAnchors::default(),
         }
@@ -2437,6 +2455,128 @@ mod tests {
         })
         .await
         .unwrap();
+        scope.shutdown(Duration::from_secs(2)).await.unwrap();
+        fixture.close().await.unwrap();
+    }
+
+    /// `git worktree add` registers a checkout with an all-zero HEAD before
+    /// pointing it at its branch; a listing then shows that HEAD and Git
+    /// cannot read the checkout's status. Such a row has nothing to read
+    /// yet, which is not a failure.
+    #[tokio::test]
+    async fn a_checkout_git_is_still_creating_is_not_a_failed_read() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let rows = ctx
+            .repository
+            .inventory_status(&ctx.cancellation)
+            .await
+            .unwrap();
+        let row = rows.iter().find(|row| !row.worktree.is_main).unwrap();
+        let head_file = row.worktree.git_dir.as_ref().unwrap().join("HEAD");
+        std::fs::write(&head_file, format!("{}\n", "0".repeat(40))).unwrap();
+        let rows = ctx
+            .repository
+            .inventory_status(&ctx.cancellation)
+            .await
+            .unwrap();
+        let row = rows.iter().find(|row| !row.worktree.is_main).unwrap();
+        assert_eq!(
+            row.worktree.head_sha.as_deref(),
+            Some("0".repeat(40).as_str())
+        );
+        assert!(
+            row.status.is_none(),
+            "Git reads no status for it: {:?}",
+            row.error
+        );
+        let (presentation, needs_retry, _) = enrich(
+            ctx,
+            row,
+            &serde_json::json!({"slugs": {}}),
+            None,
+            &ConflictCache::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(!needs_retry, "{:?}", presentation.error);
+        assert_eq!(presentation.error, None);
+        assert_eq!(presentation.head_sha, None);
+        fixture.close().await.unwrap();
+    }
+
+    /// One failed read shows on its row and is retried; the lane fails only
+    /// when the retry fails too, so a checkout caught mid-operation does not
+    /// flash "Git details failed" over every pane.
+    #[tokio::test]
+    async fn a_row_failure_fails_the_lane_only_when_its_retry_fails_too() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let rows = fixture
+            .ctx
+            .repository
+            .inventory_status(&fixture.ctx.cancellation)
+            .await
+            .unwrap();
+        let row = rows.iter().find(|row| !row.worktree.is_main).unwrap();
+        let key = wt_core::worktree_target_key(&row.worktree.target);
+        // Every probe of a checkout that is not there fails.
+        let path = PathBuf::from(&row.worktree.target.path);
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+        let scope = TaskScope::new();
+        let (git, git_pub) = derived_channel(&scope, "test-git");
+        let (metadata, metadata_pub) = derived_channel(&scope, "test-metadata");
+        let (github, github_pub) = derived_channel(&scope, "test-github");
+        git_pub.publish(SourceSnapshot::test_live(
+            Some(rows.clone()),
+            SourceState::Ready,
+            Domain::Git,
+        ));
+        metadata_pub.publish(SourceSnapshot::test_live(
+            Some(serde_json::json!({"slugs": {}})),
+            SourceState::Ready,
+            Domain::Metadata,
+        ));
+        github_pub.publish(SourceSnapshot::test_live(
+            Some(GithubData::default()),
+            SourceState::Ready,
+            Domain::Github,
+        ));
+        let deploys = crate::deploy_source::start(&scope, &fixture.ctx).view();
+        let facts = start(
+            &scope,
+            &fixture.ctx,
+            git,
+            metadata,
+            github,
+            deploys,
+            SelectedDiff::idle(),
+        );
+        let mut updates = facts.subscribe();
+        let first = tokio::time::timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|snapshot| {
+                !matches!(snapshot.state(), SourceState::Refreshing)
+                    && snapshot.data().and_then(|data| data.get(&key)).is_some()
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(*first.state(), SourceState::Ready);
+        assert!(first.data().unwrap()[&key].presentation.error.is_some());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|snapshot| matches!(snapshot.state(), SourceState::Failed(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        std::fs::rename(path.with_extension("moved"), &path).unwrap();
         scope.shutdown(Duration::from_secs(2)).await.unwrap();
         fixture.close().await.unwrap();
     }
