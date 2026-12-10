@@ -310,8 +310,10 @@ impl Poller {
                 self.board.update(&self.rule.id, |entry| {
                     entry.reason = Some("waiting: the server's credential was refused".into());
                 });
+                // A refresh or a working credential elsewhere ends the wait.
                 tokio::select! {
                     _ = token.cancelled() => return,
+                    _ = self.ctx.credentials.changed() => {}
                     _ = tokio::time::sleep(wait) => {}
                 }
                 continue;
@@ -1213,20 +1215,25 @@ impl McpClient {
                 self.token = None;
                 continue;
             }
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-            {
+            // Only a token fetched afresh and refused says the login is
+            // gone; a 403 is a method or a proxy saying no.
+            if status == reqwest::StatusCode::UNAUTHORIZED && self.server.token_command.is_some() {
                 return Err(CredentialDown {
-                    detail: format!("{} answered HTTP {}", self.server.url, status.as_u16()),
+                    detail: format!(
+                        "{} refused a freshly fetched token (HTTP 401)",
+                        self.server.url
+                    ),
                 }
                 .into());
             }
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                bail!("{} answered HTTP {}", self.server.url, status.as_u16());
+            }
             return Ok((response, self.next_id));
         }
-        Err(CredentialDown {
-            detail: format!("{} refused a freshly fetched token", self.server.url),
-        }
-        .into())
+        unreachable!("the second attempt always returns")
     }
 }
 
@@ -1443,6 +1450,62 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers every request with `status` and an empty body.
+    async fn status_server(status: u16) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/mcp",
+            listener.local_addr().unwrap().port()
+        );
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut chunk = [0; 8192];
+                    let _ = socket.read(&mut chunk).await;
+                    let reply = format!(
+                        "HTTP/1.1 {status} No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        url
+    }
+
+    /// Only a token fetched afresh and refused is a refused login. A 403,
+    /// or a 401 with no helper to fetch a token from, is an error like any
+    /// other and does not hold the server's rules.
+    #[tokio::test]
+    async fn only_a_refreshed_token_refused_is_a_refused_credential() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let helper = Some(vec!["/bin/echo".to_owned(), "token".to_owned()]);
+        for (status, token_command, refused) in [
+            (401, helper.clone(), true),
+            (403, helper, false),
+            (401, None, false),
+        ] {
+            let mut client = McpClient::new(McpServerConfig {
+                url: status_server(status).await,
+                token_command,
+                ..McpServerConfig::default()
+            })
+            .unwrap();
+            let error = client
+                .request(&fixture.ctx, "server/discover", None, json!({}), &cancel)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<CredentialDown>().is_some(),
+                refused,
+                "{status}: {error:#}"
+            );
+        }
+        fixture.close().await.unwrap();
+    }
 
     /// A helper whose login was refused is a refused credential; one that
     /// cannot reach its server is not. Neither repeats what it printed.

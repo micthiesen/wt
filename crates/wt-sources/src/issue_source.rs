@@ -605,6 +605,11 @@ fn project(
                     let demand = publisher.take_demand();
                     board.forward(&demand);
                     // An asked-for refresh reads what a quiet pass leaves alone.
+                    if demand.whole.is_some() {
+                        // Every refused credential, the MCP servers' and the
+                        // held automations' too, is tried again at once.
+                        unavailable.credentials.retry_all(credentials::now_ms());
+                    }
                     if demand.whole.is_some() || demand.scoped.contains_key(&Domain::Issues) {
                         unavailable.retry_now();
                         if confirmed.is_some() { statuses.refresh(); }

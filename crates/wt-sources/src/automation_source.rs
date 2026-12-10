@@ -254,6 +254,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut notices = JoinSet::new();
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut credentials_seen = context.credentials.generation();
         loop {
             tokio::select! {
                 biased;
@@ -350,6 +351,13 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     if let Some(arrived) = arrived { externals.absorb(arrived); }
                 }
                 _ = ticker.tick() => {},
+            }
+            // A credential works again, or a person refreshed: fires held
+            // for theirs run now rather than at the end of their hold.
+            let credentials_now = context.credentials.generation();
+            if credentials_now != credentials_seen {
+                credentials_seen = credentials_now;
+                engine.release_credential_holds(now_ms());
             }
             evaluation_gap.begin(now_ms());
             let git = git_rx.borrow_and_update().clone();
@@ -889,6 +897,7 @@ async fn settle(
             running.push((meta.auto_fire_keys.clone(), started_at_ms));
             continue;
         }
+        let rule = engine.awaited_rule(&meta.auto_fire_keys, started_at_ms);
         let failed = engine
             .run_ended(
                 &meta.auto_fire_keys,
@@ -898,6 +907,14 @@ async fn settle(
                 &accepted.cancellation,
             )
             .await?;
+        // Any end but another refusal says its credential got through.
+        if let Some(rule) = &rule
+            && !failed.as_ref().is_some_and(|failed| failed.credential)
+        {
+            context
+                .credentials
+                .accept(&wt_app_core::credentials::automation(rule));
+        }
         let Some(failed) = failed else { continue };
         let Some(retry_in_ms) = failed.retry_in_ms else {
             let reason =
@@ -931,6 +948,12 @@ async fn settle(
                 slug = %failed.slug,
                 retry_in_seconds = retry_in_ms / 1000,
                 "automation held: its credential was refused"
+            );
+            let detail = refusal_detail(context, meta).await;
+            context.credentials.refuse(
+                &wt_app_core::credentials::automation(&failed.rule),
+                &detail,
+                wt_app_core::credentials::now_ms(),
             );
             continue;
         }
@@ -978,6 +1001,29 @@ async fn settle(
 /// definite failure. One whose worker died before recording an exit code
 /// may have succeeded: its outcome is unknown. A killed run and an agent
 /// run (which may have acted before it exited) are neither.
+/// What a run that exited 77 said last, where a helper says how to sign
+/// in again; its action's name when it said nothing.
+async fn refusal_detail(context: &AppContext, meta: &wt_actions::ActionMeta) -> String {
+    let path = context
+        .config
+        .paths
+        .log_dir
+        .join("actions")
+        .join(&meta.run_id)
+        .join("stderr.log");
+    let said = tokio::fs::read(&path).await.ok().and_then(|bytes| {
+        let tail = &bytes[bytes.len().saturating_sub(4096)..];
+        wt_app_core::credentials::last_line(&String::from_utf8_lossy(tail))
+    });
+    said.unwrap_or_else(|| {
+        format!(
+            "{} exited {}",
+            meta.action_name,
+            wt_app_core::credentials::EXIT_CODE
+        )
+    })
+}
+
 fn run_end(meta: &wt_actions::ActionMeta) -> wt_app_core::automation_engine::RunEnd {
     use wt_app_core::automation_engine::RunEnd;
     match (meta.kind, meta.status, meta.exit_code) {
@@ -2339,6 +2385,103 @@ mod tests {
         let awaited = ledger.awaited().await.unwrap();
         assert_eq!(awaited.keys().collect::<Vec<_>>(), ["id-second"]);
         assert_eq!(ledger.snapshot().await.unwrap().unknown_outcomes().len(), 1);
+    }
+
+    /// A held run tells its credential once, with what the run said last;
+    /// the rule's next run that gets through says it works again.
+    #[tokio::test]
+    async fn a_held_run_refuses_its_credential_and_a_later_run_accepts_it() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let mut context = fixture.ctx.clone();
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = (*context.config).clone();
+        config.paths.cache_root = cache.path().to_owned();
+        config.paths.log_dir = cache.path().join("logs");
+        config.automations = vec![wt_config::AutomationDef {
+            id: "nudge".into(),
+            ..Default::default()
+        }];
+        context.config = std::sync::Arc::new(config);
+        context.credentials = wt_app_core::credentials::Credentials::open(&context.config);
+        let path = cache.path().join("automations.json");
+        let now = now_ms();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let await_run = |id: &str| {
+            let mut fire = fire("row");
+            fire.fire_keys = vec![id.to_owned()];
+            let root = serde_json::json!({"version": 1, "fired": {
+                id: {"state": "delivered", "claimId": format!("claim-{id}"),
+                     "ruleId": "nudge", "slug": "row", "at": now - 1_000},
+            }, "awaited": {
+                format!("id-{id}"): {
+                    "claim": {
+                        "claimId": format!("claim-{id}"), "keys": [id], "ruleId": "nudge",
+                        "slug": "row", "kind": "headlessAction", "claimedAtMs": now - 1_000,
+                        "breakerReserved": false,
+                    },
+                    "fire": fire, "queuedAtMs": now - 2_000, "deliveredAtMs": now - 1_000,
+                    "failedRuns": 0, "retryOnFailure": true,
+                },
+            }});
+            std::fs::write(&path, root.to_string()).unwrap();
+        };
+        let meta = |id: &str, status: &str, exit: i32| -> wt_actions::ActionMeta {
+            serde_json::from_value(serde_json::json!({
+                "version": 1, "slug": "row", "runId": format!("run-{id}"), "kind": "shell",
+                "actionId": "tracker", "actionName": "Tracker: record", "prompt": "",
+                "affects": [], "autoFireKeys": [id], "startedAt": now - 500,
+                "exitCode": exit, "status": status,
+            }))
+            .unwrap()
+        };
+        let credential = wt_app_core::credentials::automation("nudge");
+
+        await_run("first");
+        let run_dir = context.config.paths.log_dir.join("actions/run-first");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(
+            run_dir.join("stderr.log"),
+            "Traceback\nrun `make fix` to sign in again\n",
+        )
+        .unwrap();
+        let mut engine = AutomationEngine::new(AutomationLedger::new(&path), cancel.clone());
+        engine.restore_awaited(now).await.unwrap();
+        settle(
+            &context,
+            &context,
+            &mut engine,
+            vec![meta("first", "failed", 77)],
+            false,
+        )
+        .await
+        .unwrap();
+        let held = context
+            .credentials
+            .held(&credential, wt_app_core::credentials::now_ms())
+            .unwrap();
+        assert_eq!(held.detail, "run `make fix` to sign in again");
+
+        await_run("second");
+        let mut engine = AutomationEngine::new(AutomationLedger::new(&path), cancel.clone());
+        engine.restore_awaited(now).await.unwrap();
+        let seen = context.credentials.generation();
+        settle(
+            &context,
+            &context,
+            &mut engine,
+            vec![meta("second", "succeeded", 0)],
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(context.credentials.held(&credential, 0).is_none());
+        assert!(
+            context.credentials.generation() > seen,
+            "held fires are released"
+        );
+        fixture.close().await.unwrap();
     }
 
     fn fire(slug: &str) -> wt_automations::AutomationFire {

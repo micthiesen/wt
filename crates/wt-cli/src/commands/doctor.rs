@@ -623,7 +623,9 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
     ) {
         println!("{line}");
     }
-    for line in wt_app_core::credentials::doctor_lines(&ctx.config) {
+    for line in
+        wt_app_core::credentials::doctor_lines(&ctx.config, wt_app_core::credentials::now_ms())
+    {
         println!("{line}");
     }
     let messaging = claude_shim_check(

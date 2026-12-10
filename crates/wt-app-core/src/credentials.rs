@@ -5,9 +5,12 @@
 //! credential that turns green when it works again.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,12 @@ pub const ISSUE_TRACKER: &str = "issue tracker";
 /// The clock the book keeps time by.
 pub fn now_ms() -> i64 {
     i64::try_from(crate::feeds::epoch_ms()).unwrap_or(i64::MAX)
+}
+
+/// The credential an automation's action reported refused by exiting
+/// [`EXIT_CODE`].
+pub fn automation(rule: &str) -> String {
+    format!("automation {rule}")
 }
 
 /// An MCP server's credential, by its `[mcp_servers.<name>]` table.
@@ -88,22 +97,44 @@ pub struct Refusal {
 
 /// The refused credentials, shared by every reader of one process and
 /// kept in the cache root so `wt doctor` and the next process see them.
-/// Display data: losing the file costs one more failed read.
+/// Each credential is its own file, so processes that refuse or accept
+/// different credentials never overwrite each other's record. Display
+/// data: losing a file costs one more failed read.
 #[derive(Clone, Debug, Default)]
 pub struct Credentials {
-    path: Option<Arc<PathBuf>>,
+    dir: Option<Arc<PathBuf>>,
     refused: Arc<Mutex<BTreeMap<String, Refusal>>>,
+    changes: Arc<Changes>,
+}
+
+/// Counts the moments a credential may work again (accepted, or retried
+/// by hand), and wakes whoever waits for one.
+#[derive(Debug, Default)]
+struct Changes {
+    count: AtomicU64,
+    notify: tokio::sync::Notify,
 }
 
 impl Credentials {
+    /// The record of `config`'s repository, keeping only credentials it
+    /// still configures: a removed MCP server or rule's entry is deleted.
     pub fn open(config: &wt_config::Config) -> Self {
-        Self::at(path(config))
+        Self::at(dir(config), &configured(config))
     }
 
-    fn at(path: PathBuf) -> Self {
+    fn at(dir: PathBuf, configured: &BTreeSet<String>) -> Self {
+        let mut refused = read(&dir);
+        refused.retain(|name, _| {
+            let keep = configured.contains(name);
+            if !keep {
+                let _ = std::fs::remove_file(dir.join(file_name(name)));
+            }
+            keep
+        });
         Self {
-            refused: Arc::new(Mutex::new(read(&path))),
-            path: Some(Arc::new(path)),
+            refused: Arc::new(Mutex::new(refused)),
+            dir: Some(Arc::new(dir)),
+            changes: Arc::default(),
         }
     }
 
@@ -132,7 +163,7 @@ impl Credentials {
             entry.retry_at_ms = now_ms.saturating_add(RETRY_MS);
             let news = entry.detail != detail;
             entry.detail = detail.to_owned();
-            self.save(&refused);
+            self.save(name, Some(entry));
             news
         };
         if news {
@@ -155,11 +186,12 @@ impl Credentials {
             let mut refused = self.lock();
             let was = refused.remove(name);
             if was.is_some() {
-                self.save(&refused);
+                self.save(name, None);
             }
             was
         };
         if was.is_some() {
+            self.changed_now();
             tracing::info!(credential = name, "credential works again");
             crate::feeds::record(
                 name,
@@ -173,24 +205,69 @@ impl Credentials {
         }
     }
 
-    /// A person asked for a refresh: the next reader tries it at once.
+    /// A person asked for a refresh: the next reader of `name` tries it at
+    /// once.
     pub fn retry_now(&self, name: &str, now_ms: i64) {
         if let Some(refusal) = self.lock().get_mut(name) {
             refusal.retry_at_ms = refusal.retry_at_ms.min(now_ms);
         }
+        self.changed_now();
     }
 
-    fn save(&self, refused: &BTreeMap<String, Refusal>) {
-        let Some(path) = &self.path else { return };
-        if let Err(error) = write(path, refused) {
-            tracing::debug!(%error, path = %path.display(), "could not record refused credentials");
+    /// A person asked to refresh everything: every reader tries at once.
+    pub fn retry_all(&self, now_ms: i64) {
+        for refusal in self.lock().values_mut() {
+            refusal.retry_at_ms = refusal.retry_at_ms.min(now_ms);
+        }
+        self.changed_now();
+    }
+
+    /// How many times a credential may have started working (accepted, or
+    /// retried by hand); waiters compare it with what they last saw.
+    pub fn generation(&self) -> u64 {
+        self.changes.count.load(Ordering::Acquire)
+    }
+
+    /// Resolves at the next accept or retry by hand.
+    pub async fn changed(&self) {
+        self.changes.notify.notified().await;
+    }
+
+    fn changed_now(&self) {
+        self.changes.count.fetch_add(1, Ordering::AcqRel);
+        self.changes.notify.notify_waiters();
+    }
+
+    fn save(&self, name: &str, refusal: Option<&Refusal>) {
+        let Some(dir) = &self.dir else { return };
+        let path = dir.join(file_name(name));
+        let saved = match refusal {
+            Some(refusal) => write(&path, name, refusal),
+            None => match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            },
+        };
+        if let Err(error) = saved {
+            tracing::debug!(%error, path = %path.display(), "could not record a refused credential");
         }
     }
 }
 
-/// One file per repository, as the automation queue's report is: a setup
-/// without a repository `.wt.toml` shares its cache root with others.
-fn path(config: &wt_config::Config) -> PathBuf {
+/// The credentials `config` reads with, by the names the book keeps.
+fn configured(config: &wt_config::Config) -> BTreeSet<String> {
+    config
+        .issue_tracker
+        .iter()
+        .map(|_| ISSUE_TRACKER.to_owned())
+        .chain(config.mcp_servers.keys().map(|name| mcp_server(name)))
+        .chain(config.automations.iter().map(|rule| automation(&rule.id)))
+        .collect()
+}
+
+/// One directory per repository, as the automation queue's report is one
+/// file: a setup without a repository `.wt.toml` shares its cache root.
+fn dir(config: &wt_config::Config) -> PathBuf {
     let id: String = config
         .repo_id
         .chars()
@@ -202,36 +279,65 @@ fn path(config: &wt_config::Config) -> PathBuf {
             }
         })
         .collect();
-    config
-        .paths
-        .cache_root
-        .join(format!("credentials.{id}.json"))
+    config.paths.cache_root.join(format!("credentials.{id}"))
 }
 
-fn read(path: &Path) -> BTreeMap<String, Refusal> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// A name is free text; its file is named by its bytes.
+fn file_name(name: &str) -> String {
+    let hex: String = name.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("{hex}.json")
 }
 
-fn write(path: &Path, refused: &BTreeMap<String, Refusal>) -> std::io::Result<()> {
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    name: String,
+    #[serde(flatten)]
+    refusal: Refusal,
+}
+
+fn read(dir: &Path) -> BTreeMap<String, Refusal> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeMap::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
+        .map(|entry| (entry.name, entry.refusal))
+        .collect()
+}
+
+fn write(path: &Path, name: &str, refusal: &Refusal) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut file, refused)?;
+    serde_json::to_writer(
+        &mut file,
+        &Entry {
+            name: name.to_owned(),
+            refusal: refusal.clone(),
+        },
+    )?;
     file.persist(path).map(drop).map_err(|error| error.error)
 }
 
-/// `wt doctor`'s lines: one per refused credential, as the last process
-/// that tried it recorded.
-pub fn doctor_lines(config: &wt_config::Config) -> Vec<String> {
-    lines(&path(config))
+/// A record no reader has renewed for this long after its retry was due
+/// is left by a process that stopped trying: the longest wait anything
+/// keeps is an automation's hour.
+const STALE_MS: i64 = 60 * 60 * 1000;
+
+/// `wt doctor`'s lines: one per credential still refused that `config`
+/// still reads with, as the last process that tried it recorded.
+pub fn doctor_lines(config: &wt_config::Config, now_ms: i64) -> Vec<String> {
+    lines(&dir(config), &configured(config), now_ms)
 }
 
-fn lines(path: &Path) -> Vec<String> {
-    read(path)
+fn lines(dir: &Path, configured: &BTreeSet<String>, now_ms: i64) -> Vec<String> {
+    read(dir)
         .into_iter()
+        .filter(|(name, refusal)| {
+            configured.contains(name) && now_ms < refusal.retry_at_ms.saturating_add(STALE_MS)
+        })
         .map(|(name, refusal)| {
             let since = u64::try_from(refusal.since_ms)
                 .ok()
@@ -277,14 +383,19 @@ mod tests {
         assert_eq!(last_line(" \n"), None);
     }
 
+    fn names(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     /// One refusal holds every reader until it is due again, is told once
     /// however often it repeats, survives a restart, and clears on the
     /// first success.
     #[test]
     fn a_refusal_holds_readers_until_a_success_or_its_retry() {
         let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("credentials.json");
-        let credentials = Credentials::at(file.clone());
+        let dir = root.path().join("credentials");
+        let configured = names(&[ISSUE_TRACKER]);
+        let credentials = Credentials::at(dir.clone(), &configured);
         let now = 1_000_000;
         assert_eq!(credentials.held(ISSUE_TRACKER, now), None);
         credentials.refuse(ISSUE_TRACKER, "run `make fix`", now);
@@ -295,9 +406,9 @@ mod tests {
         let again = credentials.held(ISSUE_TRACKER, now + RETRY_MS + 1).unwrap();
         assert_eq!(again.since_ms, now, "the same refusal, still");
 
-        let restarted = Credentials::at(file.clone());
+        let restarted = Credentials::at(dir.clone(), &configured);
         assert!(restarted.held(ISSUE_TRACKER, now + RETRY_MS + 1).is_some());
-        let lines = lines(&file);
+        let lines = lines(&dir, &configured, now + RETRY_MS + 1);
         assert_eq!(lines.len(), 1);
         assert!(
             lines[0].starts_with("warning credential: issue tracker refused")
@@ -305,10 +416,45 @@ mod tests {
             "{lines:?}"
         );
 
+        let seen = restarted.generation();
         restarted.retry_now(ISSUE_TRACKER, now + RETRY_MS + 2);
         assert!(restarted.held(ISSUE_TRACKER, now + RETRY_MS + 2).is_none());
+        assert!(restarted.generation() > seen, "a refresh wakes waiters");
         restarted.accept(ISSUE_TRACKER);
-        assert!(super::lines(&file).is_empty());
-        assert!(Credentials::at(file).held(ISSUE_TRACKER, now).is_none());
+        assert!(super::lines(&dir, &configured, now).is_empty());
+        assert!(
+            Credentials::at(dir, &configured)
+                .held(ISSUE_TRACKER, now)
+                .is_none()
+        );
+    }
+
+    /// Two processes that each know one refusal keep both; doctor lists
+    /// only what is still refused and still configured, and a credential
+    /// no longer configured is dropped.
+    #[test]
+    fn processes_keep_each_others_refusals_and_stale_or_removed_ones_go() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("credentials");
+        let server = mcp_server("cozee");
+        let configured = names(&[ISSUE_TRACKER, &server]);
+        let now = 1_000_000;
+        let one = Credentials::at(dir.clone(), &configured);
+        let two = Credentials::at(dir.clone(), &configured);
+        one.refuse(ISSUE_TRACKER, "run `make fix`", now);
+        two.refuse(&server, "answered HTTP 401", now);
+        assert_eq!(lines(&dir, &configured, now).len(), 2);
+        // The second process accepting its own credential keeps the first's.
+        two.accept(&server);
+        assert_eq!(lines(&dir, &configured, now).len(), 1);
+
+        // No reader renewed it for an hour past its retry: not listed.
+        assert!(lines(&dir, &configured, now + RETRY_MS + STALE_MS).is_empty());
+
+        // The tracker is no longer configured: its record goes.
+        let without = names(&[&server]);
+        assert!(lines(&dir, &without, now).is_empty());
+        Credentials::at(dir.clone(), &without);
+        assert!(read(&dir).is_empty());
     }
 }
