@@ -197,25 +197,31 @@ pub(crate) fn pane_with(
     model: &Model,
 ) -> Block<'static> {
     let status = (!domains.is_empty()).then(|| status(model, domains));
-    frame(title, extra, status)
+    frame(Vec::new(), title, extra, status)
 }
 
 /// A pane about one row: only that row's host's sources set its status.
+/// `lead` goes before the title: the row's prefix (`badges::prefix`).
 pub(crate) fn row_pane(
+    lead: Vec<Span<'static>>,
     title: String,
     extra: Vec<Span<'static>>,
     host: Option<&str>,
     domains: &[Domain],
     model: &Model,
 ) -> Block<'static> {
-    frame(title, extra, Some(host_status(model, host, domains)))
+    frame(lead, title, extra, Some(host_status(model, host, domains)))
 }
 
-fn frame(title: String, extra: Vec<Span<'static>>, status: Option<Status>) -> Block<'static> {
-    let mut spans = vec![
-        Span::styled("─ ", theme::fg(theme::BORDER)),
-        Span::styled(title, theme::fg(theme::FG_DIM)),
-    ];
+fn frame(
+    lead: Vec<Span<'static>>,
+    title: String,
+    extra: Vec<Span<'static>>,
+    status: Option<Status>,
+) -> Block<'static> {
+    let mut spans = vec![Span::styled("─ ", theme::fg(theme::BORDER))];
+    spans.extend(lead);
+    spans.push(Span::styled(title, theme::fg(theme::FG_DIM)));
     if !extra.is_empty() {
         spans.push(Span::raw(" "));
         spans.extend(extra);

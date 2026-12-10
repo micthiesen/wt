@@ -273,11 +273,14 @@ fn row_lines(
     let title = truncate_end(&label, column.min(room).max(1));
     let pad = column.saturating_sub(title.width());
     let reason_room = room.saturating_sub(column + GAP);
-    let (slot, id) = crate::badges::marker_and_id(glyph, row.number, numbers);
-    let mut spans = vec![Span::styled(slot, theme::fg(row.mark.color()))];
-    if let Some(id) = id {
-        spans.push(Span::styled(id, theme::fg(theme::FG_DIM)));
-    }
+    let mut spans = crate::badges::prefix(
+        glyph,
+        theme::fg(row.mark.color()),
+        row.number,
+        numbers,
+        theme::fg(theme::FG_DIM),
+    )
+    .to_vec();
     spans.push(Span::styled(title, title_style));
     if reason_room > 0 && !row.phrases.is_empty() {
         spans.push(Span::raw(" ".repeat(pad + GAP)));

@@ -105,9 +105,14 @@ def wt():
             finish(FAKE.get("title", SLUG.replace("-", " ")))
         finish(f"✓ {SLUG} title: {rest[0]}")
     if sub == "babysit":
+        if os.environ.get("WT_AGENT", "").strip() == "manager":
+            finish("", 1, "wt babysit is for a worktree's own session, and this is the manager: nothing was recorded. "
+                   "Fleet-wide merging is the shepherd skill; a branch's merge belongs to its own worktree's session",
+                   refused=True)
+        label = f"{FAKE.get('id', 'B4')} {SLUG}"
         if "--stop" in rest:
-            finish(f"✓ {SLUG} babysit stopped: the merge is the person's again")
-        finish(f"✓ {SLUG} babysat: its agent holds the merge of PR #{PR['number']} until it lands")
+            finish(f"✓ {label} babysit stopped: the merge of #{PR['number']} is the person's again")
+        finish(f"✓ {label} babysat: the merge of #{PR['number']} is yours until it lands")
     if sub == "merge":
         if "--cancel" in rest:
             finish(f"✓ {SLUG} merge cancelled")

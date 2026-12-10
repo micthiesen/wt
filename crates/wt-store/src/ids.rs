@@ -1,4 +1,4 @@
-//! Worktree IDs: the two-character alias (`B4`, written `WT-B4`) each
+//! Worktree IDs: the two-character alias (`B4`) each
 //! live worktree carries beside its slug. Durable state, not a cache: an ID
 //! is issued once at creation (or by the first backfill that finds a
 //! worktree without one), kept for the worktree's life, and held for

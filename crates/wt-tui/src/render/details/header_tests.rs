@@ -574,13 +574,21 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
         let line = find_line(&lines, row);
         line[..line.find(word).unwrap()].width()
     };
-    let at_due = column("Import preview", "due staging");
-    assert_eq!(column("Renewal reminders", "Fri 09:00"), at_due);
-    assert_eq!(column("Drop the legacy", "removing"), at_due);
-    // Flush against the pane's right edge, as in the list.
-    let widest = column("Dedupe calendar invites", "checking removal");
-    assert_eq!(widest, at_due);
-    assert_eq!(at_due + "checking removal".len(), 90, "{at_due}");
+    let at_due = column("Import preview", "due staging") + "due staging".len();
+    assert_eq!(
+        column("Renewal reminders", "Fri 09:00") + "Fri 09:00".len(),
+        at_due
+    );
+    assert_eq!(
+        column("Drop the legacy", "removing") + "removing".len(),
+        at_due
+    );
+    // Right-aligned in one column beside the glyphs, as in the list.
+    let ends = |row: &str, word: &str| column(row, word) + word.len();
+    assert_eq!(
+        ends("Dedupe calendar invites", "checking removal"),
+        ends("Import preview", "due staging")
+    );
     // One summary line, counting the rows on their way out as well.
     assert_eq!(
         lines[1].replace('\u{a0}', " "),

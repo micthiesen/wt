@@ -256,7 +256,7 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
 pub(crate) const LANDING_UNKNOWN: &str = "landing unknown: GitHub could not be read, so whether this work has merged is not known and what waits for a stage may already be due";
 
 /// How the list names the worktree it is about: "This worktree" when the
-/// command runs inside it, else `WT-B4 <slug>`.
+/// command runs inside it, else `B4 <slug>`.
 pub(crate) fn who(inventory: &Inventory, record: &WorktreeRecord) -> String {
     let own = inventory
         .current()
@@ -1644,7 +1644,7 @@ mod tests {
         let grouped = fleet_text(&fleet, &state, clock);
         // Each line names its worktree by number and slug.
         let number = wt_store::stored_worktree_id(&state, "one").unwrap();
-        let label = wt_core::worktree_id_label(number);
+        let label = number.to_string();
         assert!(
             grouped.contains(&format!("\n  {label} one  due ")),
             "{grouped}"

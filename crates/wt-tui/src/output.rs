@@ -591,16 +591,13 @@ mod tests {
         assert_eq!(lines.len(), 2, "the firehose truncates to one row each");
         assert!(text(&lines[0]).ends_with('…'));
         // The level picks the glyph and its colour; the text keeps it.
-        assert_eq!(
-            lines[0].spans[3].content,
-            format!("{}  ", glyphs::CHECK_FAIL)
-        );
-        assert_eq!(lines[0].spans[3].style.fg, Some(theme::ERR));
+        assert_eq!(lines[0].spans[2].content, glyphs::CHECK_FAIL);
+        assert_eq!(lines[0].spans[2].style.fg, Some(theme::ERR));
         assert_eq!(
             text(&lines[1]),
-            format!("00:00Z     {}  feature-one  slow", glyphs::NOTICE_WARN)
+            format!("00:00Z {}   feature-one  slow", glyphs::NOTICE_WARN)
         );
-        assert_eq!(lines[1].spans[3].style.fg, Some(theme::WARN));
+        assert_eq!(lines[1].spans[2].style.fg, Some(theme::WARN));
         assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(theme::WARN));
     }
     use std::sync::Arc;
@@ -683,10 +680,7 @@ mod tests {
         // The rule is a row of the table, with no blank row above it.
         assert_eq!(lines.len(), 3);
         let info = glyphs::NOTICE_INFO;
-        assert_eq!(
-            text(&lines[0]),
-            format!("00:00:01     {info}  old  handled")
-        );
+        assert_eq!(text(&lines[0]), format!("00:00:01 {info}   old  handled"));
         // A handled line is dim but for its glyph.
         assert!(
             lines[0]
@@ -694,15 +688,15 @@ mod tests {
                 .iter()
                 .enumerate()
                 .skip(1)
-                .all(|(index, span)| index == 3 || span.style.fg == Some(theme::FG_DIM))
+                .all(|(index, span)| index == 2 || span.style.fg == Some(theme::FG_DIM))
         );
-        assert_eq!(lines[0].spans[3].style.fg, Some(theme::FG_MID));
+        assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
         assert!(
             text(&lines[1]).starts_with("00:00:02     SEEN ──"),
             "{:?}",
             text(&lines[1])
         );
-        assert_eq!(text(&lines[2]), format!("00:00:03     {info}  new  unread"));
+        assert_eq!(text(&lines[2]), format!("00:00:03 {info}   new  unread"));
         assert_eq!(lines[2].spans.last().unwrap().style.fg, Some(theme::FG_MID));
         assert_eq!(model.output_view(5, 80).0, "attention · 1 new");
     }
@@ -722,7 +716,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(
             text(&lines[0]),
-            format!("00:00Z     {}  test  new", glyphs::NOTICE_INFO)
+            format!("00:00Z {}   test  new", glyphs::NOTICE_INFO)
         );
     }
 
@@ -774,7 +768,7 @@ mod tests {
             board: Arc::new(crate::Board {
                 attention: vec![line(1_000, "older"), line(59_000, "newer")],
                 attention_seen_ms: 30_000,
-                local_times: [(1_000, "09:00 AM".into()), (59_000, "09:00 AM".into())].into(),
+                local_times: [(1_000, "09:00AM".into()), (59_000, "09:00AM".into())].into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -784,7 +778,7 @@ mod tests {
         assert!(shown[0].contains("older"), "{shown:#?}");
         assert!(shown[1].contains("SEEN"), "{shown:#?}");
         assert!(shown[2].contains("newer"), "{shown:#?}");
-        assert!(shown[2].starts_with("09:00 AM"), "{shown:#?}");
+        assert!(shown[2].starts_with("09:00AM"), "{shown:#?}");
     }
 
     #[test]

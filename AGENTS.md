@@ -46,10 +46,14 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   the Keychain on macOS. Code that ever reads them must take the
   `claudeAiOauth` entry with the later `expiresAt`, never the file first.
 - A change to what the TUI draws (glyphs, layout, colours, badges) is not done
-  until you have looked at it: run it on `scripts/fixture.sh probe` in a real
-  terminal (Ghostty, at the user's usual size), capture a screenshot, inspect
-  it, and say what you saw. A tmux text capture cannot show glyph width or
-  colour, and tests cannot show that something reads well.
+  until you have looked at it: run it on `scripts/fixture.sh probe`, capture
+  it in real Ghostty at the user's usual size with `scripts/ghostty-shot.sh`,
+  inspect the image, and say what you saw. Never take the person's focus:
+  capture only through that script (a background window in their font and
+  theme, focus handed back, only its own window closed), never by raising a
+  window. A tmux text capture cannot show glyph width or colour, and tests
+  cannot show that something reads well; use it only when the screen is
+  locked, and say so.
 - Use the existing Cargo workspace boundaries. `wt-config` owns selected
   configuration, `wt-store` durable state, `wt-platform` subprocesses and OS
   resources, `wt-runtime` scheduled source lifetimes, `wt-vcs` Git operations,

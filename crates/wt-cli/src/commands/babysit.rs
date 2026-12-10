@@ -1,11 +1,14 @@
 //! `wt babysit`: record that this worktree's agent holds the merge of its
 //! branch, so the board can say so until the merge is over.
 
+use std::io::Write;
+
 use anyhow::Result;
 use clap::Args;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use wt_app_core::context::AppContext;
 use wt_github::{GithubClient, GithubOptions};
+use wt_ops::commands::resolve::worktree_label;
 use wt_store::BabysatRecord;
 
 use super::{mark::target_for, watch::agent};
@@ -26,36 +29,65 @@ pub async fn run(ctx: &AppContext, args: &BabysitArgs) -> Result<i32> {
         ctx.config.paths.main_clone.clone(),
         GithubOptions::from_config(&ctx.config, false),
     );
-    run_with_client(ctx, args, &client).await
+    run_with_client(
+        ctx,
+        args,
+        &client,
+        agent().as_deref(),
+        &mut std::io::stdout(),
+    )
+    .await
 }
+
+/// Why the manager session is refused: the skill sends an agent here first,
+/// so this line is what tells one loaded in the wrong session to stop.
+const MANAGER_REFUSAL: &str = "wt babysit is for a worktree's own session, and this is the manager: \
+     nothing was recorded. Fleet-wide merging is the shepherd skill; a branch's merge \
+     belongs to its own worktree's session";
 
 async fn run_with_client(
     ctx: &AppContext,
     args: &BabysitArgs,
     client: &GithubClient,
+    agent: Option<&str>,
+    out: &mut dyn Write,
 ) -> Result<i32> {
-    let (slug, inventory) =
-        match target_for(ctx, args.slug.as_deref(), agent().as_deref(), "a babysit").await {
-            Ok(found) => found,
-            Err(error) => {
-                eprintln!("{error}");
-                return Ok(1);
-            }
-        };
+    if agent == Some("manager") {
+        eprintln!("{MANAGER_REFUSAL}");
+        return Ok(1);
+    }
+    let (slug, inventory) = match target_for(ctx, args.slug.as_deref(), agent, "a babysit").await {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(1);
+        }
+    };
+    let branch = inventory.resolve(Some(&slug))?.target.branch;
+    let label = worktree_label(ctx, &slug).await;
     if args.stop {
-        let db_slug = slug.clone();
-        let cleared = ctx
+        let (db_slug, db_branch) = (slug.clone(), branch.clone());
+        // Read in the same call as the clear, only to name what was released.
+        let (held, cleared) = ctx
             .database
-            .call(move |store| Ok(store.clear_slug_babysat(&db_slug)?))
+            .call(move |store| {
+                let held = wt_store::stored_babysat(&store.read_wt_state()?, &db_slug, &db_branch);
+                Ok((held, store.clear_slug_babysat(&db_slug)?))
+            })
             .await?;
         if cleared {
-            println!("✓ {slug} babysit stopped: the merge is the person's again");
+            let what = held
+                .and_then(|held| held.pr)
+                .map_or_else(|| branch.clone(), |pr| format!("#{pr}"));
+            writeln!(
+                out,
+                "✓ {label} babysit stopped: the merge of {what} is the person's again"
+            )?;
         } else {
-            println!("✓ {slug} was not babysat");
+            writeln!(out, "✓ {label} was not babysat")?;
         }
         return Ok(0);
     }
-    let branch = inventory.resolve(Some(&slug))?.target.branch;
     // The pull request only annotates the record; one GitHub cannot show
     // now is opened later by the agent that holds the merge.
     let pr = match client.view_pr(&branch, &ctx.cancellation).await {
@@ -90,9 +122,16 @@ async fn run_with_client(
         .pr
         .map_or_else(|| branch.clone(), |pr| format!("#{pr}"));
     if written && stored.at == at {
-        println!("✓ {slug} babysat: its agent holds the merge of {what} until it lands");
+        writeln!(
+            out,
+            "✓ {label} babysat: the merge of {what} is yours until it lands"
+        )?;
     } else {
-        println!("✓ {slug} already babysat since {}: {what}", stored.at);
+        writeln!(
+            out,
+            "✓ {label} already babysat since {}: the merge of {what} is yours until it lands",
+            stored.at
+        )?;
     }
     Ok(0)
 }
@@ -148,7 +187,7 @@ mod tests {
             stop,
         };
         assert_eq!(
-            run_with_client(&fixture.ctx, &args(false), &open)
+            run_with_client(&fixture.ctx, &args(false), &open, None, &mut Vec::new())
                 .await
                 .unwrap(),
             0
@@ -158,14 +197,14 @@ mod tests {
         // Asking again changes nothing, even when GitHub cannot be read.
         let down = client(&fixture, "gh-down", None);
         assert_eq!(
-            run_with_client(&fixture.ctx, &args(false), &down)
+            run_with_client(&fixture.ctx, &args(false), &down, None, &mut Vec::new())
                 .await
                 .unwrap(),
             0
         );
         assert_eq!(stored(&fixture).await, Some(first));
         assert_eq!(
-            run_with_client(&fixture.ctx, &args(true), &down)
+            run_with_client(&fixture.ctx, &args(true), &down, None, &mut Vec::new())
                 .await
                 .unwrap(),
             0
@@ -173,7 +212,7 @@ mod tests {
         assert_eq!(stored(&fixture).await, None);
         // Before the PR exists the branch is handed over on its own.
         assert_eq!(
-            run_with_client(&fixture.ctx, &args(false), &down)
+            run_with_client(&fixture.ctx, &args(false), &down, None, &mut Vec::new())
                 .await
                 .unwrap(),
             0
@@ -191,9 +230,77 @@ mod tests {
         };
         for state in ["MERGED", "CLOSED"] {
             let gh = client(&fixture, state, Some(&pr(state)));
-            assert_eq!(run_with_client(&fixture.ctx, &args, &gh).await.unwrap(), 1);
+            assert_eq!(
+                run_with_client(&fixture.ctx, &args, &gh, None, &mut Vec::new())
+                    .await
+                    .unwrap(),
+                1
+            );
             assert_eq!(stored(&fixture).await, None);
         }
+        fixture.close().await.unwrap();
+    }
+
+    /// What one run prints and its exit code.
+    async fn printed(
+        fixture: &CommandFixture,
+        gh: &GithubClient,
+        stop: bool,
+        agent: Option<&str>,
+    ) -> (i32, String) {
+        let args = BabysitArgs { slug: None, stop };
+        let mut out = Vec::new();
+        let code = run_with_client(&fixture.ctx, &args, gh, agent, &mut out)
+            .await
+            .unwrap();
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_manager_session_is_refused_and_writes_nothing() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let open = client(&fixture, "gh-open", Some(&pr("OPEN")));
+        assert_eq!(
+            printed(&fixture, &open, false, Some("manager")).await,
+            (1, String::new())
+        );
+        assert_eq!(stored(&fixture).await, None);
+        // The worktree's own session records it and names the row it marked,
+        // which is how the skill's agent learns its slug.
+        let records = fixture
+            .ctx
+            .repository
+            .inventory(&fixture.ctx.cancellation)
+            .await
+            .unwrap();
+        wt_ops::commands::resolve::worktree_ids(&fixture.ctx, &records)
+            .await
+            .unwrap();
+        let label = worktree_label(&fixture.ctx, "one").await;
+        assert_ne!(label, "one", "the fixture's worktree has an ID");
+        assert_eq!(
+            printed(&fixture, &open, false, Some("one")).await,
+            (
+                0,
+                format!("✓ {label} babysat: the merge of #42 is yours until it lands\n")
+            )
+        );
+        let held = stored(&fixture).await;
+        assert_eq!(held.as_ref().unwrap().pr, Some(42));
+        // Nor can the manager hand back a worktree's merge.
+        assert_eq!(
+            printed(&fixture, &open, true, Some("manager")).await,
+            (1, String::new())
+        );
+        assert_eq!(stored(&fixture).await, held);
+        assert_eq!(
+            printed(&fixture, &open, true, Some("one")).await,
+            (
+                0,
+                format!("✓ {label} babysit stopped: the merge of #42 is the person's again\n")
+            )
+        );
+        assert_eq!(stored(&fixture).await, None);
         fixture.close().await.unwrap();
     }
 }

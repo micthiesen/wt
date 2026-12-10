@@ -2294,8 +2294,8 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
                 glyph: "B4",
                 color: theme::FG_DIM,
             },
-            "its ID, WT-B4 in text: wt takes it wherever a slug goes",
-            "id number wt-",
+            "its ID, beside its glyph: wt takes it wherever a slug goes",
+            "id number",
         ),
         glyph_item(
             Badge {
@@ -3334,7 +3334,7 @@ mod tests {
         let ids = legend_blocks(&DisplayPolicy::default(), "claude")
             .iter()
             .flat_map(|block| &block.items)
-            .any(|item| item_text(item).contains("its id, wt-b4 in text"));
+            .any(|item| item_text(item).contains("its id, beside its glyph"));
         assert!(ids, "the legend explains the ID column");
         assert_eq!(model.help_scroll, model.help_max_scroll);
     }
@@ -3673,7 +3673,7 @@ mod tests {
                 session: session.map(Into::into),
             };
         let view = crate::PerfView {
-            sampled_at: "02:03:22 PM".into(),
+            sampled_at: "02:03:22PM".into(),
             verdict: "wt is most of the load: 600% of the 800% in use (75%)".into(),
             verdict_tone: crate::PerfTone::Ours,
             cores: 8,
@@ -3722,7 +3722,7 @@ mod tests {
         let buffer = draw(&mut model, 120, 80);
         let text = rows(&buffer).join("\n");
         assert!(
-            text.contains("Perf · 3 processes downstream of wt · sampled 02:03:22 PM"),
+            text.contains("Perf · 3 processes downstream of wt · sampled 02:03:22PM"),
             "{text}"
         );
         let (x, y) = find(&buffer, "wt is most of the load").unwrap();

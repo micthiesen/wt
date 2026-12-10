@@ -904,7 +904,7 @@ def main():
         wt("service", "start", extra=late_env)
         engine = one_service()
         said = wt("wake", "25s", "--slug", "bench-000", "-m", "native late wake", extra=late_env).stdout
-        assert "wakes WT-NH bench-000" in said, said
+        assert "wakes NH bench-000" in said, said
         due = time.monotonic() + 25
 
         def sleep_holds(pid):
@@ -932,7 +932,7 @@ def main():
                        "the late wake reached the fake Pi session")
         prompt = json.loads(prompts[0])
         result["late_wake_prompt"] = prompt
-        assert re.match(r"\[wt\] It is \d\d:\d\d [AP]M: the wake-up (you set|\S+ set for you), due .+, arrives .+ late\.\n"
+        assert re.match(r"\[wt\] It is \d\d:\d\d[AP]M: the wake-up (you set|\S+ set for you), due .+, arrives .+ late\.\n"
                         r"Check that the step still makes sense now before you act on it\.\n", prompt), prompt
         assert prompt.endswith("native late wake"), prompt
         notices = wait(lambda: told.exists() and told.read_text().splitlines(), 20,
@@ -941,7 +941,7 @@ def main():
         result["missed_notice"] = notice
         assert notice[0] == "wt · missed wake-ups", notice
         assert notice[1].startswith("1 timed watch came due while nothing was evaluating watches"), notice
-        assert "wake-up for WT-NH bench-000, due " in notice[1], notice
+        assert "wake-up for NH bench-000, due " in notice[1], notice
 
         def attention_lines():
             found = 0

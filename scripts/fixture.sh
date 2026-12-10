@@ -13,6 +13,7 @@
 #
 #   scripts/fixture.sh build              # (re)build the fixture from scratch
 #   scripts/fixture.sh probe [name] [w] [h]   # build if needed + start a TUI probe
+#   scripts/ghostty-shot.sh <name> out.png [w] [h]   # look at the probe in real Ghostty
 #   scripts/fixture.sh wt <args...>       # run any wt command against it
 #   scripts/fixture.sh env                # path to a sourceable env.sh
 #   scripts/fixture.sh rm                 # stop its wt service, delete it, kill its tmux servers

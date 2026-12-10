@@ -17,11 +17,12 @@ glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 
 Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (tinted per
-stack lane), the work-status marker, the worktree's two-character ID in a
-dim column one space from the marker and one from the title, so every title
-starts in the same column ([Worktree IDs](cli.md#worktree-ids); blank for a
-row being created or a remote host's row, and the whole column left out when
-the pane is narrower than 36 cells), the title exactly as named (issue
+stack lane), the work-status marker with the worktree's two-character ID
+touching it, dim, and one space before the title (`◆B4 Title`), so every
+title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
+blank for a row being created or a remote host's row, and left out on every
+row, the marker keeping two spaces, when the pane is narrower than 36 cells),
+the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
 fixed order is what the row owes and its bell (see [What a row owes](#what-a-row-owes)), action
@@ -102,7 +103,7 @@ count is cut only in a pane narrower than that shortest form.
     ── Landed · 3 due · 24 waiting · 2 done ──────────────
        Renew the add-on expiry             due staging  …
        Retire the Edge fallback             production  …
-       Rerun the renewal check            Mon 10:53 AM  …
+       Rerun the renewal check            Mon 10:53AM  …
        Drop the old topic sweep                   done  …
 
 Rows are in landing order, oldest first: a row never moves inside the block
@@ -122,7 +123,7 @@ time and the order can change once when the landing events arrive.
 Each row says, dim and right-aligned just left of its glyph cluster, what it
 waits for next: `due staging`, `due production` or `due` (yellow, red once
 anything is overdue), `staging`, `production`, the time its next item comes
-due (`10:32 PM`, `Fri 06:12 PM`), `other work`, or `done`. A row that asks for a
+due (`10:32PM`, `Fri 06:12PM`), `other work`, or `done`. A row that asks for a
 person says `needs-human` there instead, in red like its marker: that is
 what it waits for, and its own pane says what it owes and what it asks. Otherwise the label is the
 heading `wt owed --all` lists the row under
@@ -177,7 +178,7 @@ pane's full width under the row's title and wrapped, never cut: `asks` with
 a needs-human row's ask, `gate` with what a gated row waits on, `failing`
 with the checks failing on its open PR, `removal failed` with why, and for a
 landed row each thing it still owes with where (`staging  Import preview
-renders`, `since 07:34 PM  delete the flag`). A row with none of these adds no
+renders`, `since 07:34PM  delete the flag`). A row with none of these adds no
 line; its own pane has the rest. While notes show, every row is drawn under
 the same head the pane keeps collapsed (a short pane keeps the notes in view
 rather than the facts), and the pane scrolls with `Ctrl+J`/`Ctrl+K` (with a scrollbar when it overflows).
@@ -188,17 +189,38 @@ there are notes, and drops whole keys rather than cut one.
 
 #### The Landed block's pane
 
-The Landed block's pane is the same roll call, counting what its header
-counts plus the rows on their way out (`1 needs-human · 3 due · 8 waiting ·
-4 done · 1 removal failed · 2 removing`). Each count wears the marker its rows wear
-in the list: the merge glyph (or the production glyph, with a production
-branch) in the colour of what the rows need, as the rows below them do. Its rows
-sort most urgent first: the rows that ask for a person, what is due and a failed removal, then by what they
-wait for, then the rows that owe nothing, then removals in flight. Against the
-pane's right edge, in one column, is what the row waits for next, in the words its
-row in the block uses (`due staging`, `production`, `Fri 09:00 AM`, `other
-work`, `done`, `checking removal`). What a row owes is listed in its own
-pane, and beneath it here after `V`. There is no rollup of asserted states or risks, no attention
+The Landed block's pane counts what its header counts plus the rows on
+their way out (`1 needs-human · 3 due · 8 waiting · 4 done · 1 removal
+failed · 2 removing`). Each count wears the marker its rows wear in the
+list: the merge glyph (or the production glyph, with a production branch) in
+the colour of what the rows need. Below the counts its rows are drawn by the
+block's own row code, so each reads exactly as it does in the list (prefix,
+title, what it waits for next, its glyphs), under a heading for what they
+need, most urgent first: `needs you`, `removal failed`, `due` (`due,
+overdue` in red), `waiting`, `done`, `removing`. Inside a heading rows
+go by what they wait in, then in the block's landing order. Two things the
+list has no room for are added for a person deciding what to act on or clean
+up: a dim column on the right says how long ago each row landed (headed
+`landed`, in a pane at least 56 cells wide), and the `done` heading says how
+many `c` would remove (`done · 1 of 2 safe to remove (c)`), with what
+keeps each other done row beneath it, in the cleanup review's words:
+
+    1 due · 4 waiting · 2 done
+
+    due                                                   landed
+    ◆   Renew the add-on expiry           due staging         3d
+    waiting
+    ◆B4 Retire the Edge fallback           production         5d
+    ◆   Rerun the renewal check           Mon 10:53AM        1w
+    done · 1 of 2 safe to remove (c)
+    ◆NH Drop the old topic sweep                 done         2d
+    ◆C7 Landed work, then kept going             done  ✎      4h
+        kept: 2 files changed
+
+A short pane gives up those reasons first, then the headings (the rows then
+run most urgent first in one list), then folds rows into `+N more`, as other
+section panes do. What a row owes is listed in its own pane, and beneath it
+here after `V`. There is no rollup of asserted states or risks, no attention
 count and no "blocked on" group: those describe rows before they merge. The
 keys add `c cleans up` while a row owes nothing.
 
@@ -208,11 +230,15 @@ what landed rows owe; its rows cannot be moved by hand`. The row's stored
 section is untouched. A section whose rows are all drawn in the block keeps its
 header, which says so: `Shipped · 1 landed, shown below`.
 
-The details pane's border names the worktree's ID and slug
-(`B4 · eng-12-fix`); every menu, confirmation and toast that names a
-worktree says `WT-B4 eng-12-fix` (`Status for WT-B4 eng-12-fix`,
-`Removed WT-B4 eng-12-fix`); a section's pane draws each member's ID as the
-list does, and help's row badges explain the column. One blank row always separates the
+Wherever the board names a worktree it draws one prefix: the row's glyph
+with its two-character ID touching it, then one space (`◆B4 eng-12-fix`).
+The list, the history page and its record, the row history modal, section
+panes, the cleanup review and the details pane's border (`◆B4 eng-12-fix`)
+all draw it; a row with no ID keeps the ID's two cells blank so titles stay
+in one column, and a pane too narrow for IDs draws the glyph and two spaces.
+Every menu, confirmation and toast that names a worktree in plain text says
+`B4 eng-12-fix` (`Status for B4 eng-12-fix`, `Removed B4 eng-12-fix`), and
+help's row badges explain the ID. One blank row always separates the
 border from the title, which wraps in full; only a title a person set is
 tagged, with a dim `(user)` (see [Worktree titles](#worktree-titles)).
 The work-status banner follows: a header line, then the note behind a rail in
@@ -389,7 +415,7 @@ if the PR or its head commit changed since you saw it.
 
 The bottom pane shows the attention feed, all activity, session output, or
 tracked action output; its title names which, such as `attention · 2 new` or
-`WT-B4 slug · claude / name · live · 1/3`. Attention is what may need you: a worktree that asks for you, is ready to
+`B4 slug · claude / name · live · 1/3`. Attention is what may need you: a worktree that asks for you, is ready to
 merge, was verified or dropped, a section move made elsewhere (agents, the
 manager, another process), a comment from someone else, a removal, a dev server
 crash, the manager waiting, and every failure, conflict and warning. Progress
@@ -401,22 +427,23 @@ activity.
 
 Both feeds draw one entry per row in fixed columns: a dim local time to the
 minute (entries keep the order of their instants, and the seen rule falls
-between two entries of one minute by instant), the worktree's two-character
-ID drawn as the list draws it (blank for anything that is not a worktree, and
-for a worktree removed before it had one; the column is left out wherever
-the list leaves out its own), then the message. The ID is logged with the line, so a worktree removed since keeps
-it. A message is the kind's glyph in its colour, a bold headline, compact
+between two entries of one minute by instant), then the kind's glyph in its
+colour with the worktree's two-character ID touching it, the prefix the list
+draws for a row (the ID blank for anything that is not a worktree, and for a
+worktree removed before it had one; IDs are left out wherever the list
+leaves out its own), then the message. The ID is logged with the line, so a
+worktree removed since keeps it. A message is a bold headline, compact
 glyph-and-word facts, and the note last in body gray:
 
 ```
-04:51 PM QP  ●  ready to merge  ×2  ⛉ medium  ○ production  MCP tag errors name rejected…
-04:49 PM 4E  ⊗  clean worktrees  its agent is not idle (running git -c
+04:51PM ●QP ready to merge  ×2  ⛉ medium  ○ production  MCP tag errors name rejected…
+04:49PM ⊗4E clean worktrees  its agent is not idle (running git -c
     protocol.ext.allow=never fetch)
-04:51 PM E5  ↻  Restack stack  ⚠ michael/move-webhook-recei…n-delete-them
+04:51PM ↻E5 Restack stack  ⚠ michael/move-webhook-recei…n-delete-them
     conflict, handed to its agent
-04:48 PM     ⏻  MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
-02:25 PM     🗑  removed  coz-4710-old-cleanup-before-ids
-04:46 PM     SEEN ─────────────────────────────────────────────────
+04:48PM ⏻   MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
+02:25PM 🗑   removed  coz-4710-old-cleanup-before-ids
+04:46PM     SEEN ─────────────────────────────────────────────────
 ```
 
 The example spells the Nerd Font glyphs as plain symbols. Each fact wears the
@@ -495,10 +522,11 @@ rules the list uses; `/` filters with a match count and highlights hits.
 History rows are prepared in the background and retained when the pane closes.
 `h` shows them immediately while tracker and landing facts refresh.
 When `h` opens removed-worktree history, the list pane reads `removed · N`
-and groups rows under day rules, each day starting at 04:00 AM local time. A row
+and groups rows under day rules, each day starting at 04:00AM local time. A row
 shows a marker (the work-status color when a landing is proved, otherwise
-merged, closed, dropped, gone, open, or a dim trash glyph), the ID it held
-in the list's ID column, the title, pause,
+merged, closed, dropped, gone, open, or a dim trash glyph) with the ID it held
+touching it, as the list draws a row (a record from before IDs existed keeps
+the ID's cells blank, so its title lines up with the rest), the title, pause,
 issue and PR glyphs, and a right-aligned age. Older records can be checked
 against a bounded local GitHub-merge and production-history scan while history
 is open. A landing only moves forward: once a removal is proven in
@@ -533,7 +561,7 @@ one-liners stays tight. The lines below show every form; the gate is
 listed only until the row's own work lands, so a real row never shows it
 beside a landed header:
 
-    ● since 11:36 AM                                       wt done 93co6q
+    ● since 11:36AM                                       wt done 93co6q
       confirm prod logs, then open the PR retiring the old path
 
     ○ staging                                                     3 steps
@@ -546,7 +574,7 @@ beside a landed header:
     ○ production +7d                                                in 6d
       retire the Edge function fallback
 
-    ○ Fri 06:12 PM · by manager                                 in 1d 21h
+    ○ Fri 06:12PM · by manager                                 in 1d 21h
       rerun the renewal check
 
     ? check vault · exited 2: vault sealed
@@ -571,9 +599,9 @@ beside a landed header:
   `production`, with a delay `production +7d`. A condition on another pull
   request or commit is `#3889 production`, `#3889 merged`, `be228d9
   production`; on another worktree `<slug> merged`; on a
-  release `production release`; on a probe `check <id>`. A time is `10:32 PM`
-  today, `Fri 06:12 PM` within six days, `Dec 2 09:24 AM` beyond. Several
-  conditions are joined with `&`. A due step reads `since 07:34 PM` and the gate
+  release `production release`; on a probe `check <id>`. A time is `10:32PM`
+  today, `Fri 06:12PM` within six days, `Dec 2 09:24AM` beyond. Several
+  conditions are joined with `&`. A due step reads `since 07:34PM` and the gate
   `before merge`.
 - **Detail.** One thing, dim, right-aligned to the pane, the first of:
   `overdue` (red), `awaiting deploy` while a check's stage does not run the
@@ -595,7 +623,7 @@ beside a landed header:
   breaks were stored, or restated by one, is one line and reads as one paragraph before
   its steps. A gate's text is followed by a dim line
   saying what clears it, `clears when ○ #3806 in production` (`clears at
-  05:00 PM` for a time, `, then wakes the session` with a `--then`), or `a
+  05:00PM` for a time, `, then wakes the session` with a `--then`), or `a
   person clears it`.
 
 A pane too narrow to set the detail apart puts it after the "when". Times
@@ -635,7 +663,7 @@ read right now (a probe that fails, a pull request GitHub will not show),
 since that watch may never fire, and green once everything it waited for held
 and wt is telling you. In the details pane each is
 one dim line after the owed list, its bell in the first column: `tells you when ○ merged`, `tells you at
-05:00 PM (in 2h10m) · time to cut the release · by manager`, with `delivering`
+05:00PM (in 2h10m) · time to cut the release · by manager`, with `delivering`
 or `held: automations paused` as above. The pane lists six, each headline cut
 to its line, and counts the rest as `+N more · V shows all` (or says
 `V shows whole headlines` when only a headline is cut); `V` lists every
@@ -697,10 +725,10 @@ an owed check is never folded.
 
 A watch reads as at most two lines, both wearing the bell: when it was set,
 and what wt did. Set (teal) says what it will do, with `at` for a time and
-`when` for anything else: `will wake the session  at 11:08 PM`, `will tell you
+`when` for anything else: `will wake the session  at 11:08PM`, `will tell you
 when merged`, `gate clears  when #3806 in production · then wakes the
 session`, with `by <who>` unless that was the row's own agent or you. What wt
-did (green) follows: `woke the session  at 11:08 PM`, `told you  merged`,
+did (green) follows: `woke the session  at 11:08PM`, `told you  merged`,
 `cleared the gate and woke the session  check flag=go held`. That one line
 stands for everything recorded about the firing: the conditions holding, each
 action taken within a minute of the one before, and the status change that is
@@ -724,7 +752,7 @@ dim beside it; it stands in for that wake's `woke the session` line, and
 <what>` (dim) one that was let go. A check is named by its stage: `done:
 staging check: <first line>`. `by <who>` follows unless that was the row's
 own agent.
-`wt history` says the same in sentences: `will wake the session at 11:08 PM`,
+`wt history` says the same in sentences: `will wake the session at 11:08PM`,
 `gate clears when <what>, then wakes the session (set by manager)`, `woke the
 session: check flag=go held`, `told you: merged`, `cleared the gate: <what>`,
 `held: <what>`, `stopped waiting for <what>`, `gave up waiting for <what>:
@@ -882,7 +910,7 @@ hazards. A group longer than six shows five rows and `+N more`.
 
 A kept row's reason is short phrases, most blocking first, joined by commas:
 `staging check due`, `production check after deploy`, `staging check at
-12:30 PM`, `step waiting on other work`, `2 files changed + 1 untracked`,
+12:30PM`, `step waiting on other work`, `2 files changed + 1 untracked`,
 `rebase in progress`, `dropped (not on main)`, `PR #123 closed unmerged`,
 `landing not proven`, `restacking`, `agent working`, `terminal attached`,
 `agent state unknown`, `Git state unknown`, `host
@@ -895,7 +923,7 @@ not fit are counted, as in `staging check due … +2`. `V` shows every kept
 row with each reason in full beneath it, in the words below, leaving out a
 reason its phrase already says in full, and `V` again collapses them.
 Neither changes what `y` or `Enter` removes. The menu is sized to its
-content: each row's ID sits in the list's ID column, the title
+content: each row is named by the list's prefix, its glyph with its ID touching it, the title
 column fits most titles and cuts the longest, and on a
 wide terminal the menu may pass the usual dialog width rather than cut
 reasons.

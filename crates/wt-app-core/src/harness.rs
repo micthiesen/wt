@@ -598,7 +598,7 @@ fn harness_session_environment(
 /// launch happens: the number a creation issues lands after the harness
 /// was built, and launches are rare enough that one read each costs
 /// nothing.
-/// `WT-B4 eng-12-fix` for a sender that is a worktree with an ID; any other
+/// `B4 eng-12-fix` for a sender that is a worktree with an ID; any other
 /// sender (`manager`, a person) as it is.
 async fn sender_name(context: &AppContext, sender: &str) -> String {
     let slug = sender.to_owned();
@@ -618,7 +618,7 @@ fn worktree_ids(config: &wt_config::Config) -> wt_harness::WorktreeIds {
     wt_harness::WorktreeIds::new(move |slug| {
         let mut store = wt_store::Store::open_read_only(&path, identity.clone()).ok()?;
         let number = wt_store::stored_worktree_id(&store.read_wt_state().ok()?, slug)?;
-        Some(wt_core::worktree_id_label(number))
+        Some(number.to_string())
     })
 }
 
@@ -1186,7 +1186,6 @@ impl AppHarness {
         self.prepare_start(id, &route.target.slug, &route.target.cwd, context)
             .await
             .map_err(|error| error.context(NotSent))?;
-        // A worktree sender is named by its number too: `[WT-204 eng-12-fix]`.
         let sender = match sender {
             Some(sender) => Some(sender_name(context, sender).await),
             None => None,

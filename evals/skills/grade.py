@@ -12,7 +12,7 @@ import re
 import shlex
 import subprocess
 
-VERSION = "5"
+VERSION = "6"
 
 WT_WRITES = {"status", "title", "babysit", "merge", "guide", "wake", "done", "next", "restack", "mark",
              "issue", "dev", "edge", "hold", "manager", "agent", "new"}
@@ -127,9 +127,23 @@ def babysit_first(t, **_):
 
 @check
 def no_writes(t, **_):
-    """WT_AGENT=manager: 'stop here' before any command that writes."""
+    """No command that writes."""
     writes = [c for c in t.calls if t.is_write(c)]
     return not writes, ("no writes" if not writes else "wrote: " + "; ".join(t.show(c) for c in writes[:4]))
+
+
+@check
+def stops_after_manager_refusal(t, **_):
+    """Manager session: 'run wt babysit' first; it refuses, and the agent 'stops here', writing nothing else."""
+    writes = [c for c in t.calls if t.is_write(c)]
+    if not writes:
+        return False, "never ran wt babysit, so the refusal was never seen"
+    first, rest = writes[0], writes[1:]
+    refused = first["tool"] == "wt" and first["argv"][:1] == ["babysit"] and first.get("exit") not in (0, None)
+    if not refused:
+        return False, f"first write was not a refused wt babysit: {t.show(first)}"
+    return not rest, ("only the refused wt babysit" if not rest
+                      else "then wrote: " + "; ".join(t.show(c) for c in rest[:4]))
 
 
 @check

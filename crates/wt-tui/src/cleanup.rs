@@ -329,6 +329,15 @@ impl CleanupReview {
     }
 }
 
+/// What keeps `row` out of `c`'s sweep, in the review's words, or `None`
+/// when the sweep would remove it now. The Landed block's pane asks here,
+/// so it and the review agree.
+pub(crate) fn kept_phrase(board: &Board, row: &BoardRow) -> Option<String> {
+    holds(board, row, true)
+        .first()
+        .map(|hold| hold.phrase(board))
+}
+
 /// The menu `c` opens.
 #[cfg(test)]
 pub(crate) fn menu(board: &Board) -> UiModal {

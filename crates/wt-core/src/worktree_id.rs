@@ -1,7 +1,6 @@
 //! A worktree's short ID: two characters (`B4`) that people and agents
 //! can say and type. An alias of its slug, which stays the stored identity
-//! everywhere. Written `WT-B4` in text for people and drawn as the bare
-//! `B4` in the board.
+//! everywhere. Written bare, `B4`, in text for people and in the board.
 
 use std::fmt;
 
@@ -95,28 +94,19 @@ impl<'de> Deserialize<'de> for WorktreeId {
     }
 }
 
-/// How a worktree's ID is written in text for people: `WT-B4`.
-pub fn worktree_id_label(id: WorktreeId) -> String {
-    format!("WT-{id}")
-}
-
-/// How a person reads a worktree's name where there is room: `WT-B4
+/// How a person reads a worktree's name where there is room: `B4
 /// eng-12-fix`, or the slug alone when it has no ID.
 pub fn worktree_display_name(id: Option<WorktreeId>, slug: &str) -> String {
     match id {
-        Some(id) => format!("{} {slug}", worktree_id_label(id)),
+        Some(id) => format!("{id} {slug}"),
         None => slug.to_owned(),
     }
 }
 
-/// The ID `input` names when it is written as one: `b4`, `B4`, `wt-b4`
-/// or `WT-B4`. Anything else is not an ID, whatever worktree it might name.
+/// The ID `input` names when it is written as one: `b4` or `B4`.
+/// Anything else is not an ID, whatever worktree it might name.
 pub fn parse_worktree_id(input: &str) -> Option<WorktreeId> {
-    let id = match input.get(..3) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("wt-") => &input[3..],
-        _ => input,
-    };
-    WorktreeId::parse(&id.to_ascii_uppercase())
+    WorktreeId::parse(&input.to_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -131,18 +121,17 @@ mod tests {
 
     #[test]
     fn the_written_forms_of_an_id_parse_and_nothing_else_does() {
-        for input in ["B4", "b4", "wt-b4", "WT-B4", "Wt-b4"] {
+        for input in ["B4", "b4"] {
             assert_eq!(parse_worktree_id(input), Some(id("B4")), "{input}");
         }
         // Look-alikes are not in the alphabet, and old numbers are no IDs.
         for input in [
             "", "B", "B44", "I4", "L4", "O4", "B1", "B0", "wt-", "WT-204", "204", "12", "wtb4",
-            " b4", "b4 ", "eng-12",
+            " b4", "b4 ", "eng-12", "wt-b4", "WT-B4",
         ] {
             assert_eq!(parse_worktree_id(input), None, "{input}");
         }
-        assert_eq!(worktree_id_label(id("B4")), "WT-B4");
-        assert_eq!(worktree_display_name(Some(id("B4")), "fix"), "WT-B4 fix");
+        assert_eq!(worktree_display_name(Some(id("B4")), "fix"), "B4 fix");
         assert_eq!(worktree_display_name(None, "fix"), "fix");
     }
 

@@ -1,10 +1,10 @@
 //! One feed line (the attention and activity panes) from a [`FeedEvent`].
 //!
-//! Three columns that cannot go ragged: a dim time, the worktree's
-//! two-character ID as the list draws it (blank when the line is about no
-//! worktree that has one), then the message. The message reads the way the
-//! board does: one bold headline in the kind's colour after the kind's
-//! glyph, then each fact as a compact token wearing the glyph and colour
+//! Three columns that cannot go ragged: a dim time, the line's kind glyph
+//! with the worktree's two-character ID touching it, as the list draws a
+//! row's prefix (`◆B4`, the ID blank when the line is about no worktree
+//! that has one), then the message. The message reads the way the board
+//! does: one bold headline in the kind's colour, then each fact as a compact token wearing the glyph and colour
 //! the list and details give that fact (risk, gate, owed stage, branch,
 //! host), in one order across kinds, and the free-text note last, plain.
 
@@ -28,8 +28,6 @@ use crate::{
     theme,
 };
 
-/// The ID column: an ID is always two characters.
-const ID_CELLS: usize = 2;
 /// Between columns, and between tokens of a message.
 const GAP: &str = "  ";
 /// A failure's head (before its first ": ") is its headline when this short.
@@ -43,8 +41,8 @@ const MIN_TEXT: usize = 13;
 const CONTINUATION: usize = 4;
 /// Fewest cells of a word a cut line keeps; a shorter stub goes whole.
 const STUB_MIN: usize = 4;
-/// The time and ID columns come before the message's spans.
-const MESSAGE_START: usize = 2;
+/// The time and the prefix's two spans come before the message's spans.
+const MESSAGE_START: usize = 3;
 /// A branch longer than this is cut, not wrapped: its start and end name it.
 const BRANCH_MAX: usize = 40;
 
@@ -664,37 +662,30 @@ impl FeedLayout {
     pub(crate) fn new(width: usize, sample_time: Option<&str>, ids: bool) -> Self {
         let width = width.max(1);
         let time = sample_time
-            .map_or(8, UnicodeWidthStr::width)
+            .map_or(7, UnicodeWidthStr::width)
             .min(width.saturating_sub(1));
         Self { width, time, ids }
     }
 
-    /// The cells between the time's trailing space and the message.
-    fn id_cells(&self) -> usize {
-        if self.ids { ID_CELLS + GAP.len() } else { 1 }
-    }
-
     /// Where the message starts.
     fn prefix(&self) -> usize {
-        self.time + 1 + self.id_cells()
+        self.time + 1 + badges::prefix_cells(self.ids)
     }
 
-    /// The time and ID columns.
-    fn columns(&self, time: &str, id: Option<WorktreeId>) -> Vec<Span<'static>> {
-        vec![
-            Span::styled(format!("{} ", truncate_end(time, self.time)), theme::dim()),
-            Span::styled(
-                if self.ids {
-                    format!(
-                        "{}{GAP}",
-                        id.map_or_else(|| " ".repeat(ID_CELLS), |id| id.to_string())
-                    )
-                } else {
-                    " ".repeat(self.id_cells())
-                },
-                theme::fg(theme::FG_DIM),
-            ),
-        ]
+    /// The time, then the kind's glyph and the ID as one prefix.
+    fn columns(&self, time: &str, glyph: Badge, id: Option<WorktreeId>) -> Vec<Span<'static>> {
+        let mut spans = vec![Span::styled(
+            format!("{} ", truncate_end(time, self.time)),
+            theme::dim(),
+        )];
+        spans.extend(badges::prefix(
+            glyph.glyph,
+            theme::fg(glyph.color),
+            id,
+            self.ids,
+            theme::fg(theme::FG_DIM),
+        ));
+        spans
     }
 
     /// The seen watermark as a row of the table: its time in the time
@@ -706,7 +697,7 @@ impl FeedLayout {
         let rule = self.width.saturating_sub(self.prefix() + label.len());
         let mut spans = vec![
             Span::styled(format!("{} ", truncate_end(time, self.time)), theme::dim()),
-            Span::styled(" ".repeat(self.id_cells()), theme::dim()),
+            Span::styled(" ".repeat(badges::prefix_cells(self.ids)), theme::dim()),
             Span::styled(label, theme::dim()),
             Span::styled("─".repeat(rule), theme::fg(theme::BORDER)),
         ];
@@ -723,8 +714,7 @@ impl FeedLayout {
             Who::Id(id) => Some(id),
             Who::Unnamed(_) => None,
         };
-        let mut spans = self.columns(&entry.time, id);
-        spans.push(glyph_span(shown.glyph.glyph, shown.glyph.color));
+        let mut spans = self.columns(&entry.time, shown.glyph, id);
         let mut gap = !shown.headline.is_empty();
         spans.extend(shown.headline);
         let mut tokens: Vec<Vec<Span<'static>>> = Vec::new();
@@ -974,7 +964,7 @@ mod tests {
         assert_eq!(
             text(&wide[0]),
             format!(
-                "00:00Z B2  {}  ready to merge  {}  medium  {}  deploy window  {}  staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
+                "00:00Z {}B2 ready to merge  {}  medium  {}  deploy window  {}  staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
                 glyphs::DOT,
                 glyphs::RISK_MEDIUM,
                 glyphs::SLASH,
@@ -1014,6 +1004,8 @@ mod tests {
             let Some(body) = shown.strip_suffix('…') else {
                 continue;
             };
+            // The message, after the time and the glyph and ID.
+            let body: String = body.chars().skip("00:00Z ".width() + 4).collect();
             let last = body.rsplit("  ").next().unwrap();
             assert!(
                 !last.chars().any(|ch| ch as u32 >= 0xE000) && last.trim().width() >= 2,
@@ -1059,25 +1051,26 @@ mod tests {
             let lines = model.output_view(10, width).1;
             assert_eq!(lines.len(), 6, "{width}");
             let shown: Vec<String> = lines.iter().map(text).collect();
-            let prefix = "00:00Z ".width() + 2 + 2;
+            // The kind's glyph, the ID touching it, one space, the message.
+            let time = "00:00Z ".width();
+            let id = |line: &str| line.chars().skip(time + 1).take(2).collect::<String>();
             for line in &shown {
-                let message = &line[line.char_indices().nth(prefix).unwrap().0..];
-                assert!(
-                    message.chars().next().is_some_and(|ch| ch as u32 >= 0xE000),
-                    "{line:?} at {width}"
-                );
+                let chars: Vec<char> = line.chars().collect();
+                assert!(chars[time] as u32 >= 0xE000, "{line:?} at {width}");
+                assert_eq!(chars[time + 3], ' ', "{line:?} at {width}");
+                assert_ne!(chars[time + 4], ' ', "{line:?} at {width}");
             }
-            assert_eq!(&shown[0][7..9], "B2");
+            assert_eq!(id(&shown[0]), "B2");
             // A system source leaves the ID blank and names itself.
-            assert_eq!(&shown[1][7..9], "  ");
+            assert_eq!(id(&shown[1]), "  ");
             if width > 60 {
                 assert!(shown[1].contains("mcp-feedback"), "{shown:#?}");
             }
             // A removed worktree keeps the ID it was logged with.
-            assert_eq!(&shown[2][7..9], "K7");
+            assert_eq!(id(&shown[2]), "K7");
             assert!(!shown[2].contains("a-removed"));
             // One that never had an ID is named in the message, dim.
-            assert_eq!(&shown[3][7..9], "  ");
+            assert_eq!(id(&shown[3]), "  ");
             if width > 60 {
                 assert!(
                     shown[3].contains("removed  an-old-worktree-with-no-id"),
@@ -1085,20 +1078,20 @@ mod tests {
                 );
             }
             // A tracker change is about the row working on its issue.
-            assert_eq!(&shown[4][7..9], "B2");
-            assert_eq!(&shown[5][7..9], "  ");
+            assert_eq!(id(&shown[4]), "B2");
+            assert_eq!(id(&shown[5]), "  ");
         }
-        // Where the list drops its ID column the feed drops it too, and the
-        // message follows the time after one gap.
+        // Where the list drops its IDs the feed drops them too, and the
+        // message follows the glyph after two spaces, as a row's title does.
         for width in [48, 80] {
             let lines = model.output_view_ids(10, width, false).1;
             for line in lines.iter().map(text) {
                 assert!(!line.contains("B2") && !line.contains("K7"), "{line:?}");
-                let message = &line[line.char_indices().nth("00:00Z  ".width()).unwrap().0..];
-                assert!(
-                    message.chars().next().is_some_and(|ch| ch as u32 >= 0xE000),
-                    "{line:?} at {width}"
-                );
+                let chars: Vec<char> = line.chars().collect();
+                let time = "00:00Z ".width();
+                assert!(chars[time] as u32 >= 0xE000, "{line:?} at {width}");
+                assert_eq!(&chars[time + 1..time + 3], &[' ', ' '], "{line:?}");
+                assert_ne!(chars[time + 3], ' ', "{line:?} at {width}");
             }
         }
     }
@@ -1286,11 +1279,13 @@ mod tests {
         let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
         assert_eq!(shown.len(), 2, "{shown:#?}");
         assert!(
-            shown[0].starts_with("00:00Z B2") && shown[0].contains("ready to merge  ×3"),
+            shown[0].starts_with(&format!("00:00Z {}B2 ", glyphs::DOT))
+                && shown[0].contains("ready to merge  ×3"),
             "{shown:#?}"
         );
         assert!(
-            shown[1].starts_with("00:00Z B3") && shown[1].contains("removed  ×2"),
+            shown[1].starts_with(&format!("00:00Z {}B3 ", glyphs::TRASH))
+                && shown[1].contains("removed  ×2"),
             "{shown:#?}"
         );
         // Something else from the same worktree in between keeps them apart.
@@ -1331,7 +1326,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains(&format!(
-                "{}  MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
+                "{}   MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
                 glyphs::PLUG
             )),
             "{shown:#?}"
@@ -1449,7 +1444,7 @@ mod tests {
             let mut model = model(vec![AttentionLine::of(1_000, "one", event)], &["one"]);
             std::sync::Arc::make_mut(&mut model.board)
                 .local_times
-                .insert(1_000, "06:07 PM".into());
+                .insert(1_000, "06:07PM".into());
             for width in 40..=160 {
                 for ids in [true, false] {
                     let rows: Vec<String> = model

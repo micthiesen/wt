@@ -6,6 +6,9 @@
 //! while many patched fonts draw them into two. Every glyph slot therefore
 //! reserves two cells (glyph plus a space), and glyph-then-text pairs use two
 //! spaces, so the right half of an icon never overlaps the next character.
+//! The one exception is a worktree's prefix (`badges::prefix`), where the ID
+//! touches the glyph by design: terminals that widen icons (Ghostty) draw an
+//! icon with no space after it in one cell, so it does not overlap the ID.
 
 // Row status markers.
 pub(crate) const ROCKET: &str = "\u{F427}"; // busy, non-destructive op

@@ -366,8 +366,8 @@ mod tests {
             lines[0]
         );
         assert!(lines[1].ends_with("  created from main"), "{}", lines[1]);
-        // "YYYY-MM-DD HH:MM AM", then two spaces.
-        assert_eq!(lines[1].find("  "), Some(19), "{}", lines[1]);
+        // "YYYY-MM-DD HH:MMAM", then two spaces.
+        assert_eq!(lines[1].find("  "), Some(18), "{}", lines[1]);
         assert!(!lines.iter().any(|line| line.contains('\u{2014}')));
     }
 
@@ -547,7 +547,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let label = wt_core::worktree_id_label(number);
+        let label = number.to_string();
         assert_eq!(target(ctx, Some(&label)).await.unwrap(), "gone");
         let events = ctx
             .database

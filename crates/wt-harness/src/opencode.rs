@@ -1481,6 +1481,10 @@ mod tests {
             "start"
         );
         assert_eq!(
+            prompt_body("msg_a", "[re: B4 task-1] @start do the task")["skills"][0]["id"],
+            "start"
+        );
+        assert_eq!(
             prompt_body("msg_a", " @cz-test")["skills"][0]["id"],
             "cz-test"
         );

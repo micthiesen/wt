@@ -525,7 +525,7 @@ mod tests {
                 ),
                 (OwedKind::Check, OwedState::Waiting, "in staging"),
                 (OwedKind::Check, OwedState::Waiting, "in production"),
-                (OwedKind::Step, OwedState::Waiting, "at 02:10 PM"),
+                (OwedKind::Step, OwedState::Waiting, "at 02:10PM"),
             ]
         );
         let [gate, staging, _, step] = one.owes.as_slice() else {
@@ -605,7 +605,7 @@ mod tests {
                     u64::try_from(NOON + 6 * DAY_MS).ok()
                 ),
                 (
-                    "02:10 PM",
+                    "02:10PM",
                     Some("2h 10m"),
                     u64::try_from(NOON + 130 * 60_000).ok()
                 ),
@@ -678,13 +678,13 @@ mod tests {
             kinds(one),
             [
                 (OwedKind::Check, OwedState::Due, "due in staging"),
-                (OwedKind::Step, OwedState::Due, "due since 11:36 AM"),
+                (OwedKind::Step, OwedState::Due, "due since 11:36AM"),
                 (OwedKind::Check, OwedState::Waiting, "in production"),
             ]
         );
         let step = &one.owes[1];
         assert_eq!(step.id.as_deref(), Some("93co6q"));
-        assert_eq!(step.due_at.as_deref(), Some("11:36 AM"));
+        assert_eq!(step.due_at.as_deref(), Some("11:36AM"));
         assert_eq!(
             step.due_at_ms,
             Some(u64::try_from(NOON - 24 * 60_000).unwrap())
@@ -703,7 +703,7 @@ mod tests {
                 (
                     OwedKind::Check,
                     OwedState::Waiting,
-                    "in staging, not before 01:00 PM"
+                    "in staging, not before 01:00PM"
                 ),
             ]
         );
@@ -873,7 +873,7 @@ mod tests {
         // Terminal controls never reach the renderer.
         assert_eq!(timed.headline.as_deref(), Some("Run the smoke test now"));
         let due = &timed.conditions[0];
-        assert_eq!(due.text, "02:10 PM");
+        assert_eq!(due.text, "02:10PM");
         assert_eq!(due.at_ms, Some(u64::try_from(NOON).unwrap() + 130 * 60_000));
         assert_eq!(due.due_in.as_deref(), Some("2h10m"));
         assert_eq!(due.state, WatchTruth::NotYet);

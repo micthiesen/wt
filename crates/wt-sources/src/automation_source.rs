@@ -1533,7 +1533,7 @@ async fn raise_missed_notice(
             tracing::warn!(error = %format!("{error:#}"), "cannot claim the missed wake-ups notice");
         }
     }
-    // Named as everywhere else a person reads a worktree: `WT-B4 slug`.
+    // Named as everywhere else a person reads a worktree: `B4 slug`.
     for missed in &mut missed {
         missed.slug = wt_ops::commands::resolve::last_worktree_label(&context, &missed.slug).await;
     }

@@ -579,7 +579,7 @@ def main():
             f"a title-only edit rescanned Git worktrees: {rescans[:4]} ({selected_rereads} rereads of the selected row)"
         if args.sections:
             os.write(master, b"l")
-            wait_for(lambda data: b"Move WT-ZR bench-001 to section" in data)
+            wait_for(lambda data: b"Move ZR bench-001 to section" in data)
             os.write(master, b"nRelease\r")
             wait_for(lambda _: stored_slug("bench-001").get("section") == "Release")
             drain_for(0.2)
@@ -663,8 +663,8 @@ def main():
             removal_menu_started = time.monotonic()
             os.write(master, b"gjd")
             # The fixture gets its IDs by slug, in issuing order: bench-000 is
-            # WT-NH, bench-001 WT-ZR, bench-002 WT-CY.
-            second_name = rb"wt-(?:zr(bench-001)|cy(bench-002))\(bench/(?:\1|\2)\)"
+            # NH, bench-001 ZR, bench-002 CY.
+            second_name = rb"(?:zr(bench-001)|cy(bench-002))\(bench/(?:\1|\2)\)"
             second_menu = wait_for(lambda data: b"removeworktree?" in compact_terminal(data)
                                    and re.search(second_name, compact_terminal(data)), timeout=3)
             matched = re.search(second_name, compact_terminal(second_menu))
@@ -723,7 +723,7 @@ def main():
             os.write(master, b"k")
             drain_for(0.1)
             delay_inventory.unlink()
-            wait_for(lambda _: screen.contains("Created WT-Q7 created-feedback"), timeout=15)
+            wait_for(lambda _: screen.contains("Created Q7 created-feedback"), timeout=15)
             assert (root / "worktrees/created-feedback").exists()
             if args.create_section:
                 assert stored_slug("created-feedback").get("section") == "Creation batch"
@@ -745,7 +745,7 @@ def main():
                 wait_for(lambda _: screen.contains("New worktree name"))
                 os.write(master, b"bench-002 --no-install\r")
                 # An existing name gets a fresh slug (bench-002-task-…), numbered next.
-                wait_for(lambda _: screen.contains("Created WT-4E bench-002-task-"), timeout=10)
+                wait_for(lambda _: screen.contains("Created 4E bench-002-task-"), timeout=10)
                 assert stored_slug("bench-002").get("section") == "Other batch", "reopening an existing name moved it"
                 # `n` leaves the new row in the Inbox, marked for filing,
                 # although the cursor is in a section.

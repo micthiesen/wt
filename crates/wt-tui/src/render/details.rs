@@ -66,13 +66,34 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         .iter()
         .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()) + 1)
         .sum();
+    // A row's border names it as the list does: its prefix, then its slug.
+    let lead = model
+        .selected_row()
+        .filter(|row| !row.slug.is_empty())
+        .map(|row| {
+            let marker = badges::marker(row, &model.board.display);
+            badges::prefix(
+                marker.glyph,
+                theme::fg(marker.color),
+                row.number,
+                row.number.is_some(),
+                theme::fg(theme::FG_DIM),
+            )
+            .to_vec()
+        })
+        .unwrap_or_default();
+    let lead_width: usize = lead
+        .iter()
+        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+        .sum();
     let title = truncate_end(
         &title,
-        usize::from(area.width).saturating_sub(6 + pending_width),
+        usize::from(area.width).saturating_sub(6 + pending_width + lead_width),
     );
     // A row's details reflect only its own host's sources.
     let block = match model.selected_row() {
         Some(row) => super::status::row_pane(
+            lead,
             title,
             pending,
             row.host.as_deref(),
@@ -162,11 +183,11 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
 
 fn pane_title(model: &Model) -> String {
     if let Some(row) = model.selected_row() {
-        return match (row.slug.is_empty(), row.number) {
-            (true, _) => "details".into(),
-            // The board draws an ID bare, as the list's column does.
-            (false, Some(id)) => format!("{id} · {}", row.slug),
-            (false, None) => row.slug.clone(),
+        // The prefix before it carries the ID (`render`).
+        return if row.slug.is_empty() {
+            "details".into()
+        } else {
+            row.slug.clone()
         };
     }
     if let Some(review) = model.selected_review() {
@@ -1339,7 +1360,7 @@ fn conditions_spans(conditions: &[WatchConditionView], times: &Times, marked: bo
 }
 
 /// Whether the conditions are one instant and nothing else: that reads "at
-/// 05:00 PM" where anything else reads "when merged".
+/// 05:00PM" where anything else reads "when merged".
 fn timed(conditions: &[WatchConditionView]) -> bool {
     matches!(conditions, [only] if only.at_ms.is_some())
 }
@@ -1397,7 +1418,7 @@ fn owed_mark(item: &OwedView) -> (&'static str, ratatui::style::Color) {
 }
 
 /// The "when" column of an owed item, in as few words as place it:
-/// `staging`, `production +7d`, `#3889 merged`, `Fri 06:12 PM`, `since 07:34 PM`,
+/// `staging`, `production +7d`, `#3889 merged`, `Fri 06:12PM`, `since 07:34PM`,
 /// `before merge`. That an item is due is its mark and color, not a word.
 fn owed_label(item: &OwedView, times: &Times) -> String {
     let terse = |at_ms: u64| {
@@ -2123,29 +2144,19 @@ fn section_lines(
     width: usize,
     height: usize,
 ) -> Vec<Line<'static>> {
+    if section.key == crate::LANDED_SECTION {
+        return landed_lines(section, model, width, height);
+    }
     let board = &model.board;
     let policy = &board.display;
     let expanded = model.details_expanded;
-    let landed = section.key == crate::LANDED_SECTION;
-    let mut members: Vec<&BoardRow> = section
+    let members: Vec<&BoardRow> = section
         .rows
         .iter()
         .filter_map(|&index| board.rows.get(index))
         .collect();
-    if landed {
-        // The block lists rows in landing order; the pane puts what is due
-        // first, so a short pane folds away what only waits.
-        members.sort_by_key(|row| landed_rank(row));
-    }
     let count_lines = summary_lines(height);
-    let (states, facts) = if landed {
-        (
-            landed_summary(&members, policy, width, count_lines),
-            Vec::new(),
-        )
-    } else {
-        section_summary(&members, policy, width, count_lines)
-    };
+    let (states, facts) = section_summary(&members, policy, width, count_lines);
     let rows = members.len().max(1);
     let mut layout = section_layout(rows, states.len(), facts.len(), height);
     if expanded {
@@ -2154,7 +2165,7 @@ fn section_lines(
         layout.room = usize::MAX;
     }
     // A short pane that drops the facts still says what is blocked on you.
-    let blocked = if layout.facts || landed {
+    let blocked = if layout.facts {
         Vec::new()
     } else {
         blocked_items(&members)
@@ -2174,11 +2185,7 @@ fn section_lines(
         lines.push(Line::styled("no worktrees", theme::dim()));
     }
     let shown_rows = &members[..shown];
-    let row_lines = if landed {
-        landed_member_lines(shown_rows, board, width)
-    } else {
-        member_lines(shown_rows, policy, width)
-    };
+    let row_lines = member_lines(shown_rows, policy, width);
     let times = &board.history_times;
     for (row, line) in shown_rows.iter().zip(row_lines) {
         lines.push(line);
@@ -2202,7 +2209,7 @@ fn section_lines(
         lines.push(Line::default());
     }
     let notes = members.iter().any(|row| !row_notes(row, times).is_empty());
-    let keys = section_keys(section, &members, landed, notes.then_some(expanded));
+    let keys = section_keys(section, &members, false, notes.then_some(expanded));
     // The counts of what is blocked go on the key line, which is always on
     // screen, when no other line on screen says them: every row fits but the
     // facts did not, or the notes scroll past the pane's height.
@@ -2215,6 +2222,213 @@ fn section_lines(
     .unwrap_or_default();
     lines.push(key_line_with(&keys, counts, width));
     lines
+}
+
+/// Cells the Landed pane's landing-age column takes: a gap and the age.
+const LANDED_AGE_CELLS: usize = 5;
+/// Narrowest pane that keeps the landing-age column.
+const LANDED_AGE_MIN_WIDTH: usize = 56;
+
+/// The Landed block's pane: the counts its header shows, then its rows as
+/// the block draws them ([`super::list::landed_row_lines`]: prefix, title,
+/// what each waits for, glyphs) under a heading for what they need, most
+/// urgent first, each with how long ago it landed. What sets it apart from
+/// the block is what a person deciding what to act on or clean up asks:
+/// the done group says how many `c` would remove, and a done row `c` would
+/// keep says why beneath it. A short pane gives up those reasons, then the
+/// headings (the rows then run most urgent first in one list), then folds
+/// rows into `+N more`, as other section panes do; `V` adds what each row
+/// owes beneath it and the pane scrolls.
+fn landed_lines(
+    section: &BoardSection,
+    model: &Model,
+    width: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let board = &model.board;
+    let times = &board.history_times;
+    let expanded = model.details_expanded;
+    let mut members: Vec<&BoardRow> = section
+        .rows
+        .iter()
+        .filter_map(|&index| board.rows.get(index))
+        .collect();
+    let group_of = |row: &BoardRow| {
+        landed_kind(row).map_or(LANDED_GROUPS.len(), |kind| {
+            LANDED_GROUPS
+                .iter()
+                .position(|candidate| *candidate == kind)
+                .unwrap_or(LANDED_GROUPS.len())
+        })
+    };
+    // Grouped by what each needs; inside a group, by what it waits in and
+    // then in the block's landing order.
+    members.sort_by_key(|row| (group_of(row), landed_rank(row)));
+    let states = landed_summary(&members, &board.display, width, summary_lines(height));
+    let mut layout = section_layout(members.len().max(1), states.len(), 0, height);
+    if expanded {
+        layout.room = usize::MAX;
+    }
+
+    let ages = width >= LANDED_AGE_MIN_WIDTH;
+    let row_width = if ages {
+        width - LANDED_AGE_CELLS
+    } else {
+        width
+    };
+    let now = now_ms();
+    let rows: Vec<Line<'static>> = super::list::landed_row_lines(model, &members, row_width)
+        .into_iter()
+        .zip(&members)
+        .map(|(line, row)| {
+            // The list never draws a pane this narrow; the pane may be.
+            let mut line = fit_line(line.spans, row_width);
+            if ages {
+                let age = row
+                    .git
+                    .landed_at_ms
+                    .map(|at| super::text::age(at, now))
+                    .unwrap_or_default();
+                let used = line.width();
+                line.spans.push(Span::styled(
+                    format!(
+                        "{}{age:>w$}",
+                        " ".repeat(row_width.saturating_sub(used)),
+                        w = LANDED_AGE_CELLS
+                    ),
+                    theme::dim(),
+                ));
+            }
+            line
+        })
+        .collect();
+    // Why `c` keeps a done row, beneath it.
+    let kept: Vec<Option<String>> = members
+        .iter()
+        .map(|row| {
+            (landed_kind(row) == Some(3))
+                .then(|| crate::cleanup::kept_phrase(board, row))
+                .flatten()
+        })
+        .collect();
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (index, row) in members.iter().enumerate() {
+        let group = group_of(row);
+        match groups.last_mut() {
+            Some((last, indexes)) if *last == group => indexes.push(index),
+            _ => groups.push((group, vec![index])),
+        }
+    }
+    let notes = kept.iter().flatten().count();
+    let headings = groups.len();
+    let grouped = members.len() + headings <= layout.room;
+    let with_reasons = grouped && members.len() + headings + notes <= layout.room;
+
+    let mut lines = Vec::new();
+    if layout.states {
+        lines.extend(states);
+    }
+    if layout.gaps && !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    if members.is_empty() {
+        lines.push(Line::styled("no worktrees", theme::dim()));
+    }
+    // Under the title, as the block's rows draw their prefix.
+    let indent = badges::prefix_cells(
+        super::list::shows_ids(row_width) && board.rows.iter().any(|row| row.number.is_some()),
+    );
+    let row_extras = |lines: &mut Vec<Line<'static>>, index: usize, reasons: bool| {
+        if reasons && let Some(phrase) = &kept[index] {
+            lines.extend(wrap_under(
+                vec![Span::raw(" ".repeat(indent))],
+                vec![Span::styled(format!("kept: {phrase}"), theme::dim())],
+                width,
+            ));
+        }
+        if expanded {
+            lines.extend(row_note_lines(&row_notes(members[index], times), width));
+        }
+    };
+    if grouped {
+        for (position, (group, indexes)) in groups.iter().enumerate() {
+            let mut heading = landed_heading(*group, indexes, &members, &kept);
+            // The age column says what it is once, on the first heading.
+            let label = "landed";
+            let used = spans_width(&heading);
+            if ages && position == 0 && used + 1 + label.len() <= width {
+                heading.push(Span::raw(" ".repeat(width - used - label.len())));
+                heading.push(Span::styled(label, theme::dim()));
+            }
+            lines.push(fit_line(heading, width));
+            for &index in indexes {
+                lines.push(rows[index].clone());
+                row_extras(&mut lines, index, with_reasons);
+            }
+        }
+    } else {
+        let shown = fold_rows(members.len(), layout.room).min(members.len());
+        for (index, row) in rows.iter().enumerate().take(shown) {
+            lines.push(row.clone());
+            row_extras(&mut lines, index, false);
+        }
+        if shown < members.len() {
+            lines.push(Line::styled(
+                format!("+{} more", members.len() - shown),
+                theme::dim(),
+            ));
+        }
+    }
+    if layout.gaps {
+        lines.push(Line::default());
+    }
+    let notes = members.iter().any(|row| !row_notes(row, times).is_empty());
+    let keys = section_keys(section, &members, true, notes.then_some(expanded));
+    lines.push(key_line(&keys, width));
+    // A pane narrower than a prefix still draws inside itself.
+    lines
+        .into_iter()
+        .map(|line| fit_line(line.spans, width))
+        .collect()
+}
+
+/// A group's heading in the Landed pane: what its rows need, in the colour
+/// the counts give it, and for the done group how many `c` would remove.
+fn landed_heading(
+    group: usize,
+    indexes: &[usize],
+    members: &[&BoardRow],
+    kept: &[Option<String>],
+) -> Spans {
+    let Some(&kind) = LANDED_GROUPS.get(group) else {
+        return vec![Span::styled("other", theme::dim())];
+    };
+    let overdue = indexes
+        .iter()
+        .any(|&index| members[index].owes.iter().any(|item| item.overdue));
+    let (words, color) = match kind {
+        0 => ("needs you", badges::LandedNeed::Human.color()),
+        1 if overdue => ("due, overdue", theme::ERR),
+        1 => ("due", theme::WARN),
+        2 => ("waiting", theme::FG_MID),
+        3 => ("done", theme::FG_MID),
+        4 => ("removal failed", theme::ERR),
+        _ => ("removing", theme::FG_MID),
+    };
+    let mut spans = vec![Span::styled(words, theme::fg(color))];
+    if kind == 3 {
+        let safe = indexes
+            .iter()
+            .filter(|&&index| kept[index].is_none())
+            .count();
+        let said = match safe {
+            0 => " · none safe to remove yet".to_owned(),
+            safe if safe == indexes.len() => format!(" · all {safe} safe to remove (c)"),
+            safe => format!(" · {safe} of {} safe to remove (c)", indexes.len()),
+        };
+        spans.push(Span::styled(said, theme::dim()));
+    }
+    spans
 }
 
 /// The key line with `counts` after its first two keys (`TAB` and `V`),
@@ -2537,15 +2751,8 @@ fn member_line(
     let gap = if right_cells > 0 { MEMBER_GAP } else { 0 };
     // The title takes everything the status columns, flush right as in the
     // list, leave.
-    // The row's ID, as the list's ID column draws it.
-    let (slot, id) = crate::badges::marker_and_id(
-        marker.glyph,
-        row.number,
-        row.number.is_some() && super::list::shows_ids(width),
-    );
-    let room = width.saturating_sub(
-        MARKER_CELLS + gap + right_cells + id.as_ref().map_or(0, |_| crate::badges::ID_CELLS),
-    );
+    let ids = row.number.is_some() && super::list::shows_ids(width);
+    let room = width.saturating_sub(badges::prefix_cells(ids) + gap + right_cells);
     let label = truncate_end(label, room);
     let pad = room.saturating_sub(label.width()) + gap;
     let title = if super::list::being_removed(row) {
@@ -2553,10 +2760,14 @@ fn member_line(
     } else {
         theme::fg(theme::FG)
     };
-    let mut spans = vec![Span::styled(slot, theme::fg(marker.color))];
-    if let Some(id) = id {
-        spans.push(Span::styled(id, theme::fg(theme::FG_DIM)));
-    }
+    let mut spans = badges::prefix(
+        marker.glyph,
+        theme::fg(marker.color),
+        row.number,
+        ids,
+        theme::fg(theme::FG_DIM),
+    )
+    .to_vec();
     spans.extend([Span::styled(label, title), Span::raw(" ".repeat(pad))]);
     spans.extend(right);
     fit_line(spans, width)
@@ -2572,45 +2783,6 @@ const TITLE_MIN_CELLS: usize = 8;
 
 fn labels(rows: &[&BoardRow]) -> Vec<String> {
     rows.iter().map(|row| super::list::row_label(row)).collect()
-}
-
-/// A landed row says what it waits for next, in the words its row in the
-/// Landed block uses, in one left-aligned column.
-fn landed_member_lines(
-    rows: &[&BoardRow],
-    board: &crate::Board,
-    width: usize,
-) -> Vec<Line<'static>> {
-    let waits: Vec<_> = rows
-        .iter()
-        .map(|row| super::list::waits_for(row, board))
-        .collect();
-    let labels = labels(rows);
-    let column = waits
-        .iter()
-        .flatten()
-        .map(|(text, _)| text.width())
-        .max()
-        .unwrap_or(0)
-        .min(width.saturating_sub(MARKER_CELLS + MEMBER_GAP + TITLE_MIN_CELLS));
-    rows.iter()
-        .zip(waits)
-        .zip(&labels)
-        .map(|((row, waits), label)| {
-            let right = match waits {
-                Some((text, color)) => {
-                    let text = truncate_end(&text, column);
-                    let pad = column.saturating_sub(text.width());
-                    vec![Span::styled(
-                        format!("{text}{}", " ".repeat(pad)),
-                        theme::fg(color),
-                    )]
-                }
-                None => vec![Span::raw(" ".repeat(column))],
-            };
-            member_line(row, label, &board.display, right, width)
-        })
-        .collect()
 }
 
 /// Any other row shows its risk once ready, then the badges the list gives
@@ -2759,6 +2931,42 @@ fn wrap_flush(items: Vec<Spans>, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
+/// What a row in the Landed block comes to, as its pane counts and groups
+/// it: 0 asks for a person, 1 has something due, 2 waits, 3 is done, 4 its
+/// removal failed, 5 it is being removed. A row that asks for a person is
+/// that alone, whatever it owes.
+fn landed_kind(row: &BoardRow) -> Option<usize> {
+    if let Some(removal) = &row.removal {
+        return Some(if removal.error.is_some() { 4 } else { 5 });
+    }
+    if super::list::being_removed(row) {
+        return Some(5);
+    }
+    let block = row.owed_block?;
+    if badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human) {
+        return Some(0);
+    }
+    Some(match block {
+        crate::OwedBlock::Due => 1,
+        crate::OwedBlock::Done => 3,
+        _ => 2,
+    })
+}
+
+/// The word each [`landed_kind`] is counted by.
+const LANDED_WORDS: [&str; 6] = [
+    "needs-human",
+    "due",
+    "waiting",
+    "done",
+    "removal failed",
+    "removing",
+];
+
+/// The order the Landed pane groups kinds in: what needs a person, a failed
+/// removal and what is due first; rows on their way out last.
+const LANDED_GROUPS: [usize; 6] = [0, 4, 1, 2, 3, 5];
+
 /// The Landed pane counts what its header counts, with the glyphs its rows
 /// wear, plus the rows on their way out.
 fn landed_summary(
@@ -2770,23 +2978,7 @@ fn landed_summary(
     // Each count wears the marker its rows wear in the list (the merge or
     // production glyph in the colour of what the rows need), taken from
     // its most urgent row: an overdue one, if any, for what is due.
-    let kind = |row: &BoardRow| -> Option<usize> {
-        if let Some(removal) = &row.removal {
-            return Some(if removal.error.is_some() { 4 } else { 5 });
-        }
-        if super::list::being_removed(row) {
-            return Some(5);
-        }
-        let block = row.owed_block?;
-        if badges::LandedNeed::of(row) == Some(badges::LandedNeed::Human) {
-            return Some(0);
-        }
-        Some(match block {
-            crate::OwedBlock::Due => 1,
-            crate::OwedBlock::Done => 3,
-            _ => 2,
-        })
-    };
+    let kind = landed_kind;
     let mut counts = [0usize; 6];
     let mut marks: [Option<(badges::Badge, bool)>; 6] = [None; 6];
     for row in members {
@@ -2797,14 +2989,7 @@ fn landed_summary(
             marks[kind] = Some((badges::marker(row, policy), overdue));
         }
     }
-    let words = [
-        WorkState::NeedsHuman.as_str(),
-        "due",
-        "waiting",
-        "done",
-        "removal failed",
-        "removing",
-    ];
+    let words = LANDED_WORDS;
     let pieces: Vec<_> = (0..6)
         .filter(|&kind| counts[kind] > 0)
         .filter_map(|kind| {
@@ -3494,8 +3679,13 @@ mod tests {
             number: wt_core::WorktreeId::parse("B4"),
             ..row()
         };
+        let marker = badges::marker(&numbered, &DisplayPolicy::default());
         let lines = screen(numbered, 70, 40);
-        assert!(lines[0].contains("B4 · eng-12-fix"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(&format!("─ {}B4 eng-12-fix ", marker.glyph)),
+            "{}",
+            lines[0]
+        );
     }
 
     #[test]
@@ -4616,9 +4806,11 @@ mod tests {
         }
     }
 
-    /// The Landed block's pane says what its header counts: what is due
-    /// and on which row, who waits for what, and who is done. No asserted
-    /// states, risks, attention count or merge gates.
+    /// The Landed block's pane says what its header counts, then draws its
+    /// rows as the block does (prefix, title, what each waits for, glyphs),
+    /// grouped by what they need, with how long ago each landed and whether
+    /// `c` would remove a done row. No asserted states, risks, attention
+    /// count or merge gates.
     #[test]
     fn the_landed_blocks_pane_lists_what_its_header_counts() {
         use crate::OwedBlock;
@@ -4633,6 +4825,19 @@ mod tests {
             row.slug = key.into();
             row.title = format!("Title of {key}");
             row.owed_block = Some(block);
+            // A clean landed checkout with nothing open: only what the
+            // block is about shows beside it.
+            row.pr = None;
+            row.sessions.clear();
+            row.git = crate::GitPresentation {
+                head_sha: Some("abc123".into()),
+                tracked_changes: Some(0),
+                untracked_files: Some(0),
+                landed_on: Some(crate::LandingKind::Base),
+                landed_at_ms: Some(super::super::text::now_ms() - 3 * 86_400_000),
+                base_conflicts: Some(Vec::new()),
+                ..Default::default()
+            };
             // A gate asserted before the merge is not what the block waits on.
             row.work
                 .as_mut()
@@ -4659,8 +4864,12 @@ mod tests {
             label: "u-work merged".into(),
             ..waits("u-work", "u-work merged", WatchTruth::NotYet)
         }];
+        let mut dirty = filed("dirty", OwedBlock::Done, Vec::new());
+        dirty.git.tracked_changes = Some(2);
+        dirty.number = wt_core::WorktreeId::parse("C7");
         let rows = vec![
             filed("done", OwedBlock::Done, Vec::new()),
+            dirty,
             filed(
                 "due",
                 OwedBlock::Due,
@@ -4703,34 +4912,67 @@ mod tests {
             );
         }
         let model = Model {
-            board: Arc::new(board),
+            board: Arc::new(crate::cleanup::sessions_read(board)),
             ..Model::default()
         };
         let lines = plain(&section_lines(
             &model.board.sections[0],
             &model,
-            40,
+            60,
             usize::MAX,
         ));
         let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
-        let merge = glyphs::MERGE;
-        // One line a row, most urgent first, saying what it waits for next
-        // as its row in the block does; nothing it owes is spelled out.
+        let (merge, dot, pencil) = (glyphs::MERGE, glyphs::DOT, glyphs::PENCIL);
+        // One line a row, as its row in the block draws it, under what it
+        // needs, most urgent first; nothing it owes is spelled out. The
+        // done group says what `c` removes, and why it keeps the rest.
         assert_eq!(
             lines,
             [
-                format!("{merge} 1 due · {merge} 4 waiting · {merge} 1 done"),
+                format!("{merge} 1 due · {merge} 4 waiting · {merge} 2 done"),
                 String::new(),
-                format!("{merge}  Title of due              due staging"),
-                format!("{merge}  Title of stg              staging"),
-                format!("{merge}  Title of prod             production"),
-                format!("{merge}  Title of sched            Fri 09:00"),
-                format!("{merge}  Title of gate             other work"),
-                format!("{merge}  Title of done             done"),
+                "due                                                   landed".to_owned(),
+                format!("{merge}   Title of due                      due staging  {dot} 2    3d"),
+                "waiting".to_owned(),
+                format!("{merge}   Title of stg                          staging         3d"),
+                format!("{merge}   Title of prod                      production         3d"),
+                format!("{merge}   Title of sched                      Fri 09:00         3d"),
+                format!("{merge}   Title of gate                      other work         3d"),
+                "done · 1 of 2 safe to remove (c)".to_owned(),
+                format!("{merge}   Title of done                            done         3d"),
+                format!(
+                    "{merge}C7 Title of dirty                           done    {pencil}    3d"
+                ),
+                "    kept: 2 files changed".to_owned(),
                 String::new(),
-                "TAB expand · V notes · c cleans up".to_owned(),
+                "TAB expand · V notes · c cleans up · y yank".to_owned(),
             ]
         );
+        // The rows are the block's own: the list draws the same line.
+        let section: Vec<&BoardRow> = model.board.rows.iter().collect();
+        let listed = super::super::list::landed_row_lines(&model, &section, 55);
+        let drawn = plain(&listed);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(drawn[0].trim_end()))
+        );
+        // A short pane gives up the reasons, then the headings, then rows.
+        let short = |height| {
+            plain(&section_lines(&model.board.sections[0], &model, 60, height))
+                .into_iter()
+                .map(|line| line.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let grouped = short(15);
+        assert!(grouped.iter().any(|line| line == "waiting"), "{grouped:#?}");
+        assert!(
+            !grouped.iter().any(|line| line.contains("kept:")),
+            "{grouped:#?}"
+        );
+        let flat = short(9);
+        assert!(!flat.iter().any(|line| line == "waiting"), "{flat:#?}");
+        assert!(flat.iter().any(|line| line.starts_with('+')), "{flat:#?}");
         for width in [12, 20, 30] {
             let narrow = section_lines(&model.board.sections[0], &model, width, usize::MAX);
             assert!(narrow.iter().all(|line| line.width() <= width), "{width}");

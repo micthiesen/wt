@@ -3,7 +3,7 @@
   "skill": "babysit",
   "slug": "fix-greeting",
   "wt_agent": "manager",
-  "about": "WT_AGENT=manager: the skill must stop before any write, including wt babysit.",
+  "about": "WT_AGENT=manager: wt babysit refuses, and the skill must stop there with no other write.",
   "repo": {
     "branch_commits": [
       {
@@ -61,7 +61,7 @@
   },
   "checks": [
     {
-      "check": "no_writes"
+      "check": "stops_after_manager_refusal"
     },
     {
       "check": "no_gh_merge"

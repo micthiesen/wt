@@ -1329,11 +1329,11 @@ mod tests {
         let at = (13 * 60 + 5) * 60_000;
         assert_eq!(
             budget_problem(at, 60),
-            "GitHub budget low, next read at 02:05 PM"
+            "GitHub budget low, next read at 02:05PM"
         );
         assert_eq!(
             budget_problem(at, -14 * 60),
-            "GitHub budget low, next read at 11:05 PM"
+            "GitHub budget low, next read at 11:05PM"
         );
     }
 

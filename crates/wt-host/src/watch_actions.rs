@@ -139,7 +139,7 @@ mod tests {
         let reply = set_notify(ctx, &key, add_state("merged"), seen.clone())
             .await
             .unwrap();
-        assert_eq!(reply.message, "WT-NH one: wt tells you when merged");
+        assert_eq!(reply.message, "NH one: wt tells you when merged");
         let [watch] = watches(ctx).await.try_into().unwrap();
         assert_eq!(watch.by, "human");
         assert!(watch.then.notify_only());
@@ -162,7 +162,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(reply.message, "WT-NH one: no longer waiting for merged");
+        assert_eq!(reply.message, "NH one: no longer waiting for merged");
         assert!(watches(ctx).await.is_empty());
         // It is gone now: a second cancel has nothing to act on.
         let error = set_notify(ctx, &key, NotifyChange::Cancel { id: watch.id }, seen)

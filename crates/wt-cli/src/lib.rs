@@ -398,7 +398,7 @@ enum Command {
     /// The board draws a baby in the row's PR slot meanwhile. It ends by
     /// itself when the pull request merges or closes, the branch lands,
     /// `wt next` moves the worktree on, or the work is dropped. It is not a
-    /// status and leaves the status alone.
+    /// status and leaves the status alone. Refused in the manager session.
     Babysit(commands::babysit::BabysitArgs),
     /// Show a worktree's recorded history: statuses, PR, checks, reviews,
     /// messages and automation fires, newest first.

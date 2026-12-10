@@ -188,7 +188,7 @@ fn local_day(timestamp_ms: u64) -> Option<i64> {
 }
 
 /// Day and clock labels for a worktree's history: `today`, `yesterday` or a
-/// date such as `Mon 23 Nov`, and `02:32 PM`; and the terse label a narrow
+/// date such as `Mon 23 Nov`, and `02:32PM`; and the terse label a narrow
 /// column takes, as `wt_core::watch::terse_instant` words it.
 fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::LocalStamp> {
     timestamps
@@ -314,7 +314,7 @@ mod tests {
         let today = local_day(noon).unwrap();
         let stamps = history_stamps(vec![noon, noon - DAY_MS, noon - 9 * DAY_MS], today);
         assert_eq!(stamps[&noon].day, "today");
-        assert_eq!(stamps[&noon].clock, "12:00 PM");
+        assert_eq!(stamps[&noon].clock, "12:00PM");
         assert_eq!(stamps[&(noon - DAY_MS)].day, "yesterday");
         let earlier = stamps[&(noon - 9 * DAY_MS)]
             .day
@@ -339,16 +339,16 @@ mod tests {
         );
         // The terse label: the clock today, the weekday within six days,
         // the date beyond.
-        assert_eq!(stamps[&noon].terse, "12:00 PM");
+        assert_eq!(stamps[&noon].terse, "12:00PM");
         let near = &stamps[&(noon - DAY_MS)].terse;
-        assert!(near.len() == 12 && near.ends_with(" 12:00 PM"), "{near}");
+        assert!(near.len() == 11 && near.ends_with(" 12:00PM"), "{near}");
         let far = stamps[&(noon - 9 * DAY_MS)]
             .terse
             .split(' ')
             .collect::<Vec<_>>();
         assert_eq!(
-            (far[0], far[1], far[2], far[3]),
-            (earlier[2], earlier[1], "12:00", "PM")
+            (far[0], far[1], far[2]),
+            (earlier[2], earlier[1], "12:00PM")
         );
     }
 
@@ -461,7 +461,7 @@ mod tests {
             .unwrap();
         let times = updates.borrow().data().unwrap().history_times.clone();
         assert!(!times.contains_key(&1_700_000_000_000));
-        assert!(times.values().all(|stamp| stamp.clock.len() == 8));
+        assert!(times.values().all(|stamp| stamp.clock.len() == 7));
         scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 
@@ -530,7 +530,7 @@ mod tests {
             "labels keep the board's provenance"
         );
         assert_eq!(labels.len(), 3);
-        assert!(labels.values().all(|label| label.len() == 8));
+        assert!(labels.values().all(|label| label.len() == 7));
 
         output.refresh();
         assert_eq!(

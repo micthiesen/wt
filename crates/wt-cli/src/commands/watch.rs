@@ -791,7 +791,7 @@ fn listing_json(
 
 /// A watch as `wt watch` lists it. `numbers` holds each worktree's
 /// number, or the one it held last once removed, so the owner and a
-/// setter that is a worktree read `WT-B4 <slug>`.
+/// setter that is a worktree read `B4 <slug>`.
 fn listing_text(
     watch: &Watch,
     numbers: &WorktreeIds,
@@ -1215,7 +1215,7 @@ mod tests {
             WorktreeIds::from([("one".to_owned(), wt_core::WorktreeId::parse("B4").unwrap())]);
         assert_eq!(
             listing_text(&watch, &numbers, clock, true),
-            "aaaaaa  WT-B4 one  set by WT-B4 one, 1m ago\n  not yet  05:00 PM (04:00 PM UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
+            "aaaaaa  B4 one  set by B4 one, 1m ago\n  not yet  05:00PM (04:00PM UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
         );
         let listed = listing_json(&watch, &numbers, clock, true);
         assert_eq!(listed["id"], "B4");
@@ -1290,7 +1290,7 @@ mod tests {
         let timed = stored(&["01:01"]);
         assert_eq!(
             set_text(&timed, "wakes wake-demo", false),
-            "✓ watch aaaaaa: wakes wake-demo at 01:01 AM tomorrow (12:01 AM UTC)"
+            "✓ watch aaaaaa: wakes wake-demo at 01:01AM tomorrow (12:01AM UTC)"
         );
         assert_eq!(
             set_text(&stored(&["check:flag=go"]), "wakes one", true),
@@ -1298,7 +1298,7 @@ mod tests {
         );
         assert_eq!(
             set_text(&stored(&["merged", "17:00"]), "tells you", false),
-            "✓ watch aaaaaa: tells you when merged and 05:00 PM (04:00 PM UTC)"
+            "✓ watch aaaaaa: tells you when merged and 05:00PM (04:00PM UTC)"
         );
     }
 

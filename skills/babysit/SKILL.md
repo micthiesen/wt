@@ -18,16 +18,17 @@ has not; parking at `ready` to ask is the wrong answer.
 **Scope: your worktree only.** Never touch another worktree's branch, PR or
 threads.
 
-## First: check `WT_AGENT`
+## First: run `wt babysit`
 
-Before any command that writes, including `wt status`:
+Run `wt babysit` before any other command that writes, including
+`wt status`. It records that the merge is yours until it lands and prints
+the row it marked (`✓ B4 <slug> babysat: ...`): that slug is your row.
 
-- a slug: that is your row; continue.
-- `manager`: stop here. This is the wrong skill: fleet sweeps are `shepherd`,
-  and code changes and merges belong to the owning worktree's session.
-- unset: find your worktree from the checkout path first.
+- It refuses in the manager session (exit 1, nothing recorded): stop here.
+  This is the wrong skill: fleet sweeps are `shepherd`, and code changes and
+  merges belong to the owning worktree's session.
+- It cannot tell which worktree you are in: run it from your checkout.
 
-Then run `wt babysit`: the row shows the merge is yours until it lands.
 `wt babysit --stop` if you hand it back.
 
 ## The loop

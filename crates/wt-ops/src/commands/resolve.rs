@@ -13,8 +13,8 @@ use wt_vcs::WorktreeRecord;
 use wt_app_core::context::AppContext;
 
 /// List wt-owned worktrees and resolve either the current checkout or an
-/// explicit slug/branch. Exact names win, then a worktree ID (`b4`, `B4`,
-/// `wt-b4`, `WT-B4`); unique slug prefixes are accepted.
+/// explicit slug/branch. Exact names win, then a worktree ID (`b4`, `B4`);
+/// unique slug prefixes are accepted.
 /// Multiple rows or a remote target are rejected before an operation routes.
 pub async fn resolve_worktree(ctx: &AppContext, input: Option<&str>) -> Result<WorktreeRecord> {
     Inventory::read(ctx).await?.resolve(input)
@@ -146,7 +146,7 @@ pub async fn worktree_ids(ctx: &AppContext, records: &[WorktreeRecord]) -> Resul
         .await
 }
 
-/// How a command names a worktree to a person: `WT-B4 <slug>`, or the
+/// How a command names a worktree to a person: `B4 <slug>`, or the
 /// slug alone when the ID cannot be read or it has none.
 pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
     let owned = slug.to_owned();
@@ -191,7 +191,7 @@ pub async fn last_worktree_id(ctx: &AppContext, slug: &str) -> Option<WorktreeId
 }
 
 /// The slug of the worktree, live or removed, that holds or last held the
-/// ID `input` names (`b4`, `WT-B4`), for a command that also reads what a
+/// ID `input` names (`b4`, `B4`), for a command that also reads what a
 /// removed worktree left behind. `None` when `input` is no ID or none
 /// holds it.
 pub async fn slug_of_last_number(ctx: &AppContext, input: &str) -> Option<String> {
@@ -207,7 +207,7 @@ pub async fn slug_of_last_number(ctx: &AppContext, input: &str) -> Option<String
         .flatten()
 }
 
-/// `WT-B4 <slug>`, or the slug alone when it has no ID.
+/// `B4 <slug>`, or the slug alone when it has no ID.
 pub fn id_label(id: Option<WorktreeId>, slug: &str) -> String {
     wt_core::worktree_display_name(id, slug)
 }
@@ -280,20 +280,13 @@ pub fn resolve_from_inventory(
 
 /// The worktree `input` names when it is written as an ID. An ID that no
 /// live worktree holds is refused and never falls back to a slug prefix:
-/// `ab` must not select `ab-billing`. The numbers of v0.2.8 (`204`,
-/// `WT-204`) are refused with what replaced them.
+/// `ab` must not select `ab-billing`.
 fn by_number<'a>(
     records: &'a [WorktreeRecord],
     numbers: &WorktreeIds,
     input: &str,
 ) -> Option<Result<&'a WorktreeRecord>> {
-    let Some(number) = wt_core::parse_worktree_id(input) else {
-        return old_number(input).then(|| {
-            Err(anyhow!(
-                "{input} is a worktree number, which two-character IDs replaced (WT-B4); `wt ls` lists them"
-            ))
-        });
-    };
+    let number = wt_core::parse_worktree_id(input)?;
     Some(
         records
             .iter()
@@ -302,23 +295,8 @@ fn by_number<'a>(
                     && matches!(record.target.location(), WorktreeLocation::Local)
                     && numbers.get(record.target.slug()) == Some(&number)
             })
-            .ok_or_else(|| {
-                anyhow!(
-                    "no live worktree is {}; `wt ls` lists the IDs",
-                    wt_core::worktree_id_label(number)
-                )
-            }),
+            .ok_or_else(|| anyhow!("no live worktree is {number}; `wt ls` lists the IDs")),
     )
-}
-
-/// Whether `input` is written as a v0.2.8 worktree number: `204` or
-/// `WT-204`.
-fn old_number(input: &str) -> bool {
-    let digits = match input.get(..3) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("wt-") => &input[3..],
-        _ => input,
-    };
-    (1..=3).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn matches_exact(target: &WorktreeTarget, input: &str) -> bool {
@@ -471,7 +449,7 @@ mod tests {
         .into_iter()
         .map(|(slug, id)| (slug.to_owned(), id))
         .collect();
-        for input in ["b4", "B4", "wt-b4", "WT-B4", "Wt-b4"] {
+        for input in ["b4", "B4"] {
             assert_eq!(
                 resolve_from_inventory(&records, &numbers, input, true)
                     .unwrap()
@@ -492,8 +470,8 @@ mod tests {
         }
         // An ID no live worktree holds is refused, never read as a prefix
         // of a slug that starts with it.
-        for input in ["b5", "WT-B5"] {
-            let refused = "no live worktree is WT-B5; `wt ls` lists the IDs";
+        for input in ["b5", "B5"] {
+            let refused = "no live worktree is B5; `wt ls` lists the IDs";
             assert_eq!(
                 resolve_from_inventory(&records, &numbers, input, true)
                     .unwrap_err()
@@ -507,14 +485,19 @@ mod tests {
                 refused
             );
         }
-        // The numbers IDs replaced are refused with what replaced them.
-        for input in ["204", "WT-204", "7"] {
-            let error = resolve_from_inventory(&records, &numbers, input, true)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("two-character IDs replaced"),
-                "{input}: {error}"
+        // The old prefixed form is no ID: refused like any unknown name.
+        for input in ["wt-b4", "WT-B4"] {
+            assert_eq!(
+                resolve_from_inventory(&records, &numbers, input, true)
+                    .unwrap_err()
+                    .to_string(),
+                format!("no such worktree: {input}")
+            );
+            assert_eq!(
+                resolve_exact_from_inventory(&records, &numbers, input)
+                    .unwrap_err()
+                    .to_string(),
+                format!("no such worktree: {input}")
             );
         }
         // A slug or branch spelled exactly still names its own worktree.

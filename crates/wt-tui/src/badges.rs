@@ -503,25 +503,44 @@ pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
 /// The SSH-host glyph in its one hue. Callers dim it on rows being removed.
 pub(crate) const REMOTE_HOST: Badge = badge(glyphs::REMOTE, theme::REMOTE);
 
-/// Cells the ID column adds to a row's three-cell marker slot: the slot
-/// gives up its second space, and the ID and its trailing space take three.
-pub(crate) const ID_CELLS: usize = 2;
+/// Cells a prefix takes without IDs: the glyph and two spaces.
+pub(crate) const MARKER_CELLS: usize = 3;
 
-/// A row's marker slot and, when the pane draws IDs, its ID cells: the
-/// glyph, one space, the two-character ID (blank without one) and one
-/// space (`◆ B4 Title`), so every title starts in one column and the gap
-/// on each side of the ID is the same. Without IDs the slot keeps its two
-/// spaces.
-pub(crate) fn marker_and_id(
+/// Cells the ID adds to a prefix: the two characters take the place of
+/// the glyph's two spaces, and one space follows them.
+pub(crate) const ID_CELLS: usize = 1;
+
+/// Cells [`prefix`] takes.
+pub(crate) const fn prefix_cells(ids: bool) -> usize {
+    MARKER_CELLS + if ids { ID_CELLS } else { 0 }
+}
+
+/// How every pane names a worktree before its title: its glyph with the
+/// two-character ID touching it, then one space (`◆B4 Title`). The list,
+/// the history page, the feeds, section panes, cleanup and the details
+/// border all draw it here, so the pair reads as one name everywhere.
+///
+/// A row without an ID keeps the ID's cells blank, so every title in a
+/// column starts in the same place; a pane too narrow for IDs (`ids`
+/// false) draws the glyph and two spaces. Always two spans, the glyph and
+/// the rest, so a caller can dim the words and keep the glyph's colour.
+pub(crate) fn prefix(
     glyph: &str,
+    glyph_style: ratatui::style::Style,
     id: Option<wt_core::WorktreeId>,
     ids: bool,
-) -> (String, Option<String>) {
-    if !ids {
-        return (format!("{glyph}  "), None);
-    }
-    let id = id.map_or_else(|| "  ".to_owned(), |id| id.to_string());
-    (format!("{glyph} "), Some(format!("{id} ")))
+    id_style: ratatui::style::Style,
+) -> [ratatui::text::Span<'static>; 2] {
+    use ratatui::text::Span;
+    let rest = match (ids, id) {
+        (false, _) => "  ".to_owned(),
+        (true, Some(id)) => format!("{id} "),
+        (true, None) => "   ".to_owned(),
+    };
+    [
+        Span::styled(glyph.to_owned(), glyph_style),
+        Span::styled(rest, id_style),
+    ]
 }
 
 /// Tracker status glyph. Configured status styles are not part of the
@@ -1062,6 +1081,33 @@ pub(crate) fn cluster_spans(
 mod tests {
     use super::*;
     use crate::{GitPresentation, MergeQueueView, ReviewBotView};
+
+    /// The one prefix: the glyph with the ID touching it and one space, a
+    /// blank ID the same width, and the glyph with two spaces where a pane
+    /// draws no IDs. Its glyph keeps its own style apart from the ID's.
+    #[test]
+    fn a_prefix_is_the_glyph_touching_the_id_then_one_space() {
+        use unicode_width::UnicodeWidthStr;
+        let glyph = ratatui::style::Style::new().fg(theme::OK);
+        let dim = ratatui::style::Style::new().fg(theme::FG_DIM);
+        let id = wt_core::WorktreeId::parse("B4");
+        let text = |spans: &[ratatui::text::Span<'_>]| -> String {
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+        for (id, ids, said) in [
+            (id, true, format!("{}B4 ", glyphs::DOT)),
+            (None, true, format!("{}   ", glyphs::DOT)),
+            (id, false, format!("{}  ", glyphs::DOT)),
+            (None, false, format!("{}  ", glyphs::DOT)),
+        ] {
+            let spans = prefix(glyphs::DOT, glyph, id, ids, dim);
+            assert_eq!(text(&spans), said);
+            assert_eq!(said.width(), prefix_cells(ids));
+            assert_eq!(spans[0].content, glyphs::DOT);
+            assert_eq!(spans[0].style, glyph);
+            assert_eq!(spans[1].style, dim);
+        }
+    }
 
     #[test]
     fn a_babysat_rows_marker_is_a_baby_carriage_in_its_status_colour() {

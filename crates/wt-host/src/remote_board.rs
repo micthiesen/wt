@@ -1137,7 +1137,7 @@ mod tests {
     /// An ID on this board is resolved against this controller's store,
     /// which gives IDs only to its local worktrees. A host gives its own rows
     /// IDs from its own store, so a host's `B4` can be another worktree than
-    /// the local `WT-B4`: a remote row and its feed lines carry none.
+    /// the local `B4`: a remote row and its feed lines carry none.
     #[tokio::test]
     async fn a_hosts_own_ids_never_reach_this_board() {
         let fixture = wt_app_core::test_support::CommandFixture::new()

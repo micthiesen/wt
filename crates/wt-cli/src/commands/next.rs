@@ -1167,7 +1167,7 @@ mod tests {
         // The worktree keeps its number on its next branch.
         let inventory = Inventory::read(ctx).await.unwrap();
         assert_eq!(inventory.number("one"), Some(number));
-        let label = wt_core::worktree_id_label(number);
+        let label = number.to_string();
         assert_eq!(
             inventory.resolve(Some(&label)).unwrap().target.branch,
             "feature/one-2"

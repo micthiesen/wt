@@ -2029,7 +2029,7 @@ fn now_iso() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
 }
 
-/// One worktree's status line, named `WT-B4 <slug>`. The "via" names the
+/// One worktree's status line, named `B4 <slug>`. The "via" names the
 /// worktree that set it the same way.
 fn describe(
     inventory: &Inventory,
@@ -2802,12 +2802,10 @@ mod tests {
         let inventory = Inventory::of(Vec::new(), std::path::Path::new("/")).numbered(numbers);
         let mut record = WorkStatusRecord::new(WorkState::Ready, "2026-10-09T00:00:00Z");
         record.by = Some("two".into());
-        assert!(
-            describe(&inventory, "one", Some(&record), None, 0).starts_with("WT-B4 one  ready"),
-        );
+        assert!(describe(&inventory, "one", Some(&record), None, 0).starts_with("B4 one  ready"));
         assert!(describe(&inventory, "one", Some(&record), None, 0).ends_with("  via two"));
         record.by = Some("lead".into());
-        assert!(describe(&inventory, "one", Some(&record), None, 0).ends_with("  via WT-H7 lead"));
+        assert!(describe(&inventory, "one", Some(&record), None, 0).ends_with("  via H7 lead"));
         assert_eq!(
             describe(&inventory, "three", None, None, 0),
             "three  no status asserted"

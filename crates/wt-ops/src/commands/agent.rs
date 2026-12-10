@@ -566,7 +566,7 @@ impl Drop for NonblockingInput {
 }
 
 /// `target` as [`AppHarness::target_for`] reads it: a worktree ID (`b4`,
-/// `WT-B4`) that names no route stands for the slug of the live worktree
+/// `B4`) that names no route stands for the slug of the live worktree
 /// holding it.
 pub async fn numbered_target(context: &AppContext, target: &str, routes: &[AgentRoute]) -> String {
     if AppHarness::target_for(target, routes).is_some() {

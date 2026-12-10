@@ -603,16 +603,12 @@ pub async fn run(ctx: &AppContext, args: &FleetArgs) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&reports)?);
     } else {
         println!(
-            "ID      SLUG                 BRANCH                         WORK          AGENT   DIRTY    PR"
+            "ID  SLUG                 BRANCH                         WORK          AGENT   DIRTY    PR"
         );
         for row in &reports {
             println!(
-                "{:<7} {:<20} {:<30} {:<13} {:<7} {:<8} {}",
-                row["id"]
-                    .as_str()
-                    .and_then(wt_core::WorktreeId::parse)
-                    .map(wt_core::worktree_id_label)
-                    .unwrap_or_default(),
+                "{:<3} {:<20} {:<30} {:<13} {:<7} {:<8} {}",
+                row["id"].as_str().unwrap_or_default(),
                 row["slug"].as_str().unwrap_or("?"),
                 row["branch"].as_str().unwrap_or("?"),
                 work_label(row),
@@ -1243,7 +1239,7 @@ mod tests {
             .unwrap()
             .number("one")
             .unwrap();
-        let (by_number, _) = select_rows(&fixture.ctx, &[wt_core::worktree_id_label(number)])
+        let (by_number, _) = select_rows(&fixture.ctx, &[number.to_string()])
             .await
             .unwrap()
             .unwrap();

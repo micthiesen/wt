@@ -36,8 +36,7 @@ const LABEL_GAP: &str = "  ";
 const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
 const MAX_GUTTER: usize = 3;
-/// The ID column's cells beyond the marker slot (see
-/// [`badges::marker_and_id`]).
+/// The ID's cells beyond the marker slot (see [`badges::prefix`]).
 const NUMBER_CELLS: usize = badges::ID_CELLS;
 /// Narrowest pane that draws the number column; below it the title keeps
 /// the room, and the details pane still names the number.
@@ -238,6 +237,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         gutter,
         numbers: shows_ids(width) && board.rows.iter().any(|row| row.number.is_some()),
         cleanup: model.cleanup_preview(),
+        margin: 1,
     };
     if board.sections.is_empty() {
         lines.push(blank());
@@ -295,6 +295,9 @@ struct RowContext<'a> {
     /// blank so the titles stay aligned.
     numbers: bool,
     cleanup: Option<CleanupPreview<'a>>,
+    /// Cells of padding on each side of a row: one in the list, none where
+    /// another pane draws the rows inside its own padding.
+    margin: usize,
 }
 
 impl RowContext<'_> {
@@ -431,10 +434,16 @@ impl RowContext<'_> {
         let remote = row.host.is_some();
         let remote_cells = if remote { 2 } else { 0 };
         let number_cells = if self.numbers { NUMBER_CELLS } else { 0 };
-        // One cell of padding on each side, the rail gutter, the three-cell
-        // marker slot and the number column.
+        // The padding on each side, the rail gutter, the three-cell marker
+        // slot and the number column.
         let budget = self.width.saturating_sub(
-            2 + self.gutter + 3 + number_cells + remote_cells + cluster_width + column_pad,
+            2 * self.margin
+                + self.gutter
+                + badges::MARKER_CELLS
+                + number_cells
+                + remote_cells
+                + cluster_width
+                + column_pad,
         );
         let waits = landed
             .is_some()
@@ -458,7 +467,8 @@ impl RowContext<'_> {
         let label = truncate_end(&row_label(row), label_room);
         let filler = budget.saturating_sub(label.width() + reference.width());
 
-        let mut spans = vec![Span::styled(" ", style(theme::FG))];
+        let pad = " ".repeat(self.margin);
+        let mut spans = vec![Span::styled(pad.clone(), style(theme::FG))];
         if self.gutter > 0 {
             spans.push(Span::styled(
                 fit(&rail(&row.stack_prefix, self.gutter), self.gutter),
@@ -466,11 +476,13 @@ impl RowContext<'_> {
             ));
         }
         let marker = badges::marker(row, policy);
-        let (slot, id) = badges::marker_and_id(marker.glyph, row.number, self.numbers);
-        spans.push(Span::styled(slot, style(marker.color)));
-        if let Some(id) = id {
-            spans.push(Span::styled(id, style(theme::FG_DIM)));
-        }
+        spans.extend(badges::prefix(
+            marker.glyph,
+            style(marker.color),
+            row.number,
+            self.numbers,
+            style(theme::FG_DIM),
+        ));
         if remote {
             spans.push(Span::styled(
                 format!("{} ", badges::REMOTE_HOST.glyph),
@@ -513,7 +525,7 @@ impl RowContext<'_> {
             spans.push(Span::styled(format!(" {glyph} "), style(color)));
         }
         spans.extend(badges::cluster_spans(&cluster, background));
-        spans.push(Span::styled(" ", style(theme::FG)));
+        spans.push(Span::styled(pad, style(theme::FG)));
         // Kept rows recede so candidates carry the color; the title alone
         // says why a row stays.
         if let Some(mark) = mark.filter(|mark| *mark != CleanupMark::Remove) {
@@ -533,9 +545,35 @@ impl RowContext<'_> {
     }
 }
 
+/// The Landed block's rows exactly as the list draws them (prefix, title,
+/// what each waits for, glyphs), for the block's details pane: the list's
+/// own row code, without its padding, rails or cursor, at `width`.
+pub(crate) fn landed_row_lines(
+    model: &Model,
+    rows: &[&BoardRow],
+    width: usize,
+) -> Vec<Line<'static>> {
+    let context = RowContext {
+        model,
+        width,
+        gutter: 0,
+        numbers: shows_ids(width) && model.board.rows.iter().any(|row| row.number.is_some()),
+        cleanup: model.cleanup_preview(),
+        margin: 0,
+    };
+    let cells = rows
+        .iter()
+        .map(|row| context.cluster_cells(row))
+        .max()
+        .unwrap_or(0);
+    rows.iter()
+        .map(|row| context.row_in(row, None, Some(cells)).line)
+        .collect()
+}
+
 /// What a row in the Landed block waits for next, from the block
 /// `wt owed --all` lists it under: `due staging`, `production`, a time in
-/// the controller's clock (`10:32 PM`, `Fri 06:12 PM`), `other work`, `done`.
+/// the controller's clock (`10:32PM`, `Fri 06:12PM`), `other work`, `done`.
 pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String, Color)> {
     use crate::OwedBlock;
     // A row on its way out waits for nothing; it says that instead.
@@ -1055,6 +1093,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         let text = |line: &ListLine| {
             line.line
@@ -1114,6 +1153,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         let mut lines = Vec::new();
         context.section(&mut lines, 0, &named, &positions, false);
@@ -1128,6 +1168,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         // A derived group without rows (the Inbox) is not drawn.
         let inbox = BoardSection {
@@ -1149,6 +1190,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         let mut row = BoardRow {
             title: "Pending deletion".into(),
@@ -1189,6 +1231,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         let marker = |row: &BoardRow| context.row(row, None).line.spans[1].clone();
         let creating = BoardRow {
@@ -1208,13 +1251,13 @@ mod tests {
         };
         for row in [&creating, &installing] {
             let span = marker(row);
-            assert_eq!(span.content, format!("{}  ", crate::glyphs::HOURGLASS));
+            assert_eq!(span.content, crate::glyphs::HOURGLASS);
             assert_eq!(span.style.fg, Some(theme::WARN));
         }
         // Ready for a session: the ordinary work marker returns.
         installing.installing = false;
         let span = marker(&installing);
-        assert_eq!(span.content, format!("{}  ", crate::glyphs::DOT_OUTLINE));
+        assert_eq!(span.content, crate::glyphs::DOT_OUTLINE);
         assert_eq!(span.style.fg, Some(theme::FG_DIM));
     }
 
@@ -1269,6 +1312,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: Some(preview),
+            margin: 1,
         };
         let title = |row: usize| {
             let line = context.row(&board.rows[row], None).line;
@@ -1295,6 +1339,7 @@ mod tests {
             gutter: 0,
             numbers: false,
             cleanup: None,
+            margin: 1,
         };
         assert_eq!(
             context.row(&board.rows[2], None).line,
@@ -1412,6 +1457,7 @@ mod tests {
                     gutter: 0,
                     numbers: false,
                     cleanup: None,
+                    margin: 1,
                 };
                 let rendered = context.row(&row, Some(0));
                 let text: String = rendered
@@ -1563,8 +1609,8 @@ mod tests {
         line.line.to_string().trim_end().to_owned()
     }
 
-    /// The ID column sits between the marker and the title at one width on
-    /// every row, one space from each, blank for a row with no ID; a pane
+    /// The ID touches the marker and one space separates it from the title,
+    /// at one width on every row, blank for a row with no ID; a pane
     /// too narrow for it drops the whole column rather than cut titles for
     /// it.
     #[test]
@@ -1588,13 +1634,13 @@ mod tests {
         let title_at = |text: &str| text.find("Title").unwrap();
         for width in [NUMBER_MIN_WIDTH, 60] {
             let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
-            // Glyph, one space, the ID, one space, the title.
+            // The glyph, the ID touching it, one space, the title.
             for (text, id) in [(&texts[0], "B4"), (&texts[1], "NH")] {
-                let at = text.find(&format!(" {id} Title")).unwrap();
+                let at = text.find(&format!("{id} Title")).unwrap();
                 assert_ne!(text[..at].chars().last(), Some(' '), "{width}: {text}");
             }
             assert!(
-                texts[2].contains("    Title three"),
+                texts[2].contains("   Title three") && !texts[2].contains("    Title three"),
                 "{width}: {}",
                 texts[2]
             );

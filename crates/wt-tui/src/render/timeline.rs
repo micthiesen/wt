@@ -33,8 +33,8 @@ use crate::{
 
 /// The time column of a timeline told in ages, right-aligned (`3d`).
 const TIME_CELLS: usize = 5;
-/// The time column of a timeline told in clock times (`02:32 PM`).
-const CLOCK_CELLS: usize = 8;
+/// The time column of a timeline told in clock times (`02:32PM`).
+const CLOCK_CELLS: usize = 7;
 /// Fires of one automation this close together are one burst.
 const BURST_MS: u64 = 10 * 60 * 1000;
 /// A status has to change this many times in a row to read as flapping.
@@ -554,7 +554,7 @@ fn show_event(
         } => {
             use wt_core::WatchChange as Change;
             // The headline and the first metadata read as one phrase:
-            // "will wake the session  at 05:00 PM", "told you  merged".
+            // "will wake the session  at 05:00PM", "told you  merged".
             let words = match change {
                 Change::Set => Some(wt_core::watch_set_words(then, what)),
                 // Folded into its watch's line everywhere a timeline is drawn.
@@ -802,8 +802,18 @@ pub(crate) fn summary(
     Line::from(spans)
 }
 
-/// The row's marker and title, its slug when that says more, and the summary.
+/// The row's prefix (its marker and ID) and title, its slug when that says
+/// more, and the summary.
 fn header(board: &Board, key: &str, events: &[WorktreeEvent], now_ms: u64) -> Vec<Line<'static>> {
+    let prefix = |marker: badges::Badge, id: Option<wt_core::WorktreeId>| {
+        badges::prefix(
+            marker.glyph,
+            theme::fg(marker.color),
+            id,
+            id.is_some(),
+            theme::fg(theme::FG_DIM),
+        )
+    };
     let title = |title: &str, slug: &str| {
         let mut spans = vec![Span::styled(
             if title.is_empty() { slug } else { title }.to_owned(),
@@ -821,13 +831,11 @@ fn header(board: &Board, key: &str, events: &[WorktreeEvent], now_ms: u64) -> Ve
             .owed_phase
             .map(|phase| (phase, row.owes.iter().any(|item| item.overdue)));
         let marker = badges::marker(row, &board.display);
-        spans.push(Span::styled(
-            format!("{}  ", marker.glyph),
-            theme::fg(marker.color),
-        ));
-        spans.extend(title(&row.title, &row.name()));
+        spans.extend(prefix(marker, row.number));
+        spans.extend(title(&row.title, &row.slug));
     } else if let Some(row) = board.removed_history.rows.iter().find(|row| row.key == key) {
-        spans.extend(title(&row.title, &row.name()));
+        spans.extend(prefix(crate::history::status_badge(row), row.number));
+        spans.extend(title(&row.title, &row.slug));
     } else {
         // The row left the board while its history was open.
         spans.extend(title("", key));
@@ -1984,22 +1992,22 @@ mod tests {
             ..Default::default()
         };
         let mut times: BTreeMap<u64, LocalStamp> = [
-            (NOW - 2 * DAY, stamp("Sat 21 Nov", "09:05 AM")),
-            (NOW - DAY, stamp("yesterday", "11:40 PM")),
-            (NOW - HOUR, stamp("today", "02:32 PM")),
+            (NOW - 2 * DAY, stamp("Sat 21 Nov", "09:05AM")),
+            (NOW - DAY, stamp("yesterday", "11:40PM")),
+            (NOW - HOUR, stamp("today", "02:32PM")),
         ]
         .into();
         assert_eq!(
             texts(&events, &times),
             [
                 "Today".to_owned(),
-                format!("02:32 PM  {}  ready", glyphs::DOT),
+                format!("02:32PM  {}  ready", glyphs::DOT),
                 String::new(),
                 "Yesterday".to_owned(),
-                format!("11:40 PM  {}  review", glyphs::DOT),
+                format!("11:40PM  {}  review", glyphs::DOT),
                 String::new(),
                 "Sat 21 Nov".to_owned(),
-                format!("09:05 AM  {}  working", glyphs::DOT),
+                format!("09:05AM  {}  working", glyphs::DOT),
             ]
         );
         // One event without a label: ages throughout, never a mix.

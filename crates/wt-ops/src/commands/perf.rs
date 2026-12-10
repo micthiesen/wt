@@ -354,7 +354,7 @@ pub fn short_command(command: &str) -> String {
     }
 }
 
-/// Local date and clock of the sample, `2026-10-10` and `02:03:22 PM`.
+/// Local date and clock of the sample, `2026-10-10` and `02:03:22PM`.
 /// Uses libc timezone lookup, so call it only from a CLI or source task.
 fn sampled_at_local(sampled_at_ms: u128) -> Option<(String, String)> {
     let millis = u64::try_from(sampled_at_ms).unwrap_or(u64::MAX);
@@ -366,7 +366,7 @@ fn sampled_at_local(sampled_at_ms: u128) -> Option<(String, String)> {
     ))
 }
 
-/// Local wall-clock time of the sample, `2026-10-10 02:03:22 PM`.
+/// Local wall-clock time of the sample, `2026-10-10 02:03:22PM`.
 fn sampled_at_label(sampled_at_ms: u128) -> String {
     if let Some((date, clock)) = sampled_at_local(sampled_at_ms) {
         return format!("{date} {clock}");
@@ -1286,6 +1286,6 @@ mod tests {
             ["wt itself", "agents"]
         );
         assert_eq!(view.top_downstream[0].command, "wt");
-        assert_eq!(view.sampled_at.len(), 11, "{}", view.sampled_at);
+        assert_eq!(view.sampled_at.len(), 10, "{}", view.sampled_at);
     }
 }

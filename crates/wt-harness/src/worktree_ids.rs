@@ -1,4 +1,4 @@
-//! How a session learns its worktree's ID (`WT-B4`): the caller that
+//! How a session learns its worktree's ID (`B4`): the caller that
 //! owns the state supplies a lookup, and each launch exports what it finds
 //! as `WT_ID` beside `WT_AGENT`.
 
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 type Lookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
-/// A slug's `WT-B4` label, looked up at launch. The default knows none,
+/// A slug's `B4` label, looked up at launch. The default knows none,
 /// and a session it launches has no `WT_ID`.
 #[derive(Clone, Default)]
 pub struct WorktreeIds(Option<Arc<Lookup>>);

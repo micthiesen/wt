@@ -285,7 +285,7 @@ pub fn local_clock(now_ms: u64) -> wt_core::watch::LocalClock {
 /// missed that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Late {
-    /// `Sat 09:00 AM (05:00 PM UTC)`.
+    /// `Sat 09:00AM (05:00PM UTC)`.
     pub due: String,
     /// `2d`, `1h 5m`.
     pub by: String,
@@ -622,24 +622,24 @@ mod tests {
     #[test]
     fn a_wake_up_set_for_a_time_says_the_time_and_who_set_it() {
         let mut timed = fire("one", None);
-        timed.held = "11:06 PM".into();
-        for now in [None, Some("11:06 PM")] {
+        timed.held = "11:06PM".into();
+        for now in [None, Some("11:06PM")] {
             assert_eq!(
                 wake_prompt("one", &timed, now, None),
-                "[wt] It is 11:06 PM: the wake-up you set.\n\
+                "[wt] It is 11:06PM: the wake-up you set.\n\
                  You left this note when you set the wake-up:\n\
                  Run the smoke test and report."
             );
         }
         // Delivered after it was due.
         assert!(
-            wake_prompt("one", &timed, Some("11:40 PM"), None)
-                .starts_with("[wt] It is 11:40 PM: the wake-up you set, due 11:06 PM.\n")
+            wake_prompt("one", &timed, Some("11:40PM"), None)
+                .starts_with("[wt] It is 11:40PM: the wake-up you set, due 11:06PM.\n")
         );
         timed.by = "manager".into();
         assert!(
-            wake_prompt("one", &timed, Some("11:06 PM"), None).starts_with(
-                "[wt] It is 11:06 PM: the wake-up manager set for you.\nSet by manager:\n"
+            wake_prompt("one", &timed, Some("11:06PM"), None).starts_with(
+                "[wt] It is 11:06PM: the wake-up manager set for you.\nSet by manager:\n"
             )
         );
     }
@@ -652,7 +652,7 @@ mod tests {
         // 2026-11-24 17:00 UTC, 09:00 at UTC-8.
         let due = 1_795_521_600_000 + 5 * 3_600_000;
         let mut timed = fire("one", None);
-        timed.held = "09:00 AM".into();
+        timed.held = "09:00AM".into();
         timed.due_at_ms = Some(due);
         let at = |late_ms: i64| wt_core::watch::LocalClock {
             now_ms: due + late_ms,
@@ -660,8 +660,8 @@ mod tests {
         };
         assert_eq!(lateness(&timed, at(LATE_GRACE_MS), LATE_GRACE_MS), None);
         assert_eq!(
-            wake_prompt("one", &timed, Some("09:02 AM"), None),
-            "[wt] It is 09:02 AM: the wake-up you set, due 09:00 AM.\n\
+            wake_prompt("one", &timed, Some("09:02AM"), None),
+            "[wt] It is 09:02AM: the wake-up you set, due 09:00AM.\n\
              You left this note when you set the wake-up:\n\
              Run the smoke test and report."
         );
@@ -669,21 +669,21 @@ mod tests {
         assert_eq!(just.by, "2m");
         // Late within the same minute still says what time it is.
         assert!(
-            wake_prompt("one", &timed, Some("09:00 AM"), Some(&just))
-                .starts_with("[wt] It is 09:00 AM: the wake-up you set, due ")
+            wake_prompt("one", &timed, Some("09:00AM"), Some(&just))
+                .starts_with("[wt] It is 09:00AM: the wake-up you set, due ")
         );
         let days = lateness(&timed, at(2 * 86_400_000 + 12 * 60_000), LATE_GRACE_MS).unwrap();
         assert_eq!(
-            wake_prompt("one", &timed, Some("09:12 AM"), Some(&days)),
+            wake_prompt("one", &timed, Some("09:12AM"), Some(&days)),
             format!(
-                "[wt] It is 09:12 AM: the wake-up you set, due {}, arrives 2d late.\n\
+                "[wt] It is 09:12AM: the wake-up you set, due {}, arrives 2d late.\n\
                  Check that the step still makes sense now before you act on it.\n\
                  You left this note when you set the wake-up:\n\
                  Run the smoke test and report.",
                 days.due
             )
         );
-        assert_eq!(days.due, "Nov 24 09:00 AM (05:00 PM UTC)");
+        assert_eq!(days.due, "Nov 24 09:00AM (05:00PM UTC)");
         timed.by = "manager".into();
         assert!(
             wake_prompt("one", &timed, None, Some(&days)).starts_with(&format!(

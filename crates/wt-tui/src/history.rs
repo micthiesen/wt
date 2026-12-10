@@ -280,7 +280,7 @@ fn owed_standing(owes: &[crate::OwedView]) -> (&'static str, &'static str, Color
     }
 }
 
-fn status_badge(row: &crate::RemovedHistoryRow) -> Badge {
+pub(crate) fn status_badge(row: &crate::RemovedHistoryRow) -> Badge {
     let outcome = outcome(row);
     // Finished work (verified, dropped) is gray in the list, but a landed
     // removal still reads as landed: keep the ok hue for those.
@@ -380,14 +380,14 @@ fn history_row(
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
-    let (slot, id) = badges::marker_and_id(marker.glyph, row.number, numbers);
-    let mut spans = vec![
-        Span::styled(" ", style(theme::FG)),
-        Span::styled(slot, style(marker.color)),
-    ];
-    if let Some(id) = id {
-        spans.push(Span::styled(id, style(theme::FG_DIM)));
-    }
+    let mut spans = vec![Span::styled(" ", style(theme::FG))];
+    spans.extend(badges::prefix(
+        marker.glyph,
+        style(marker.color),
+        row.number,
+        numbers,
+        style(theme::FG_DIM),
+    ));
     if remote {
         spans.push(Span::styled(
             format!("{} ", badges::REMOTE_HOST.glyph),
@@ -490,19 +490,27 @@ fn record_lines(
     };
     let marker = status_badge(row);
     let mut lines = Vec::new();
-    for (index, text) in wrap(&row.title, width.saturating_sub(MARKER))
+    // Named as the list names it: its prefix, with the ID it held.
+    let ids = row.number.is_some();
+    let lead_cells = badges::prefix_cells(ids);
+    for (index, text) in wrap(&row.title, width.saturating_sub(lead_cells))
         .into_iter()
         .enumerate()
     {
-        let lead = if index == 0 {
-            Span::styled(format!("{}  ", marker.glyph), theme::fg(marker.color))
+        let mut spans = if index == 0 {
+            badges::prefix(
+                marker.glyph,
+                theme::fg(marker.color),
+                row.number,
+                ids,
+                theme::fg(theme::FG_DIM),
+            )
+            .to_vec()
         } else {
-            Span::raw(" ".repeat(MARKER))
+            vec![Span::raw(" ".repeat(lead_cells))]
         };
-        lines.push(Line::from(vec![
-            lead,
-            Span::styled(text, theme::bold(theme::FG_BRIGHT)),
-        ]));
+        spans.push(Span::styled(text, theme::bold(theme::FG_BRIGHT)));
+        lines.push(Line::from(spans));
     }
     for text in wrap(&row.branch, width.saturating_sub(MARKER)) {
         lines.push(Line::from(vec![
@@ -645,6 +653,49 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn a_removed_row_is_named_by_the_prefix_it_had_and_one_from_before_ids_lines_up() {
+        let row = |slug: &str, id: Option<&str>| RemovedHistoryRow {
+            key: slug.into(),
+            slug: slug.into(),
+            title: format!("{slug} title"),
+            number: id.and_then(wt_core::WorktreeId::parse),
+            day_label: Some("today".into()),
+            age: Some("2d".into()),
+            ..Default::default()
+        };
+        let rows = vec![row("kept-its-id", Some("B4")), row("before-ids", None)];
+        let text = |line: &Line<'_>| -> String {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        let (lines, _) = history_lines(&rows, 0, 0, 20, 60);
+        let (with, without) = (text(&lines[1]), text(&lines[2]));
+        let glyph = status_badge(&rows[0]).glyph;
+        assert!(
+            with.starts_with(&format!(" {glyph}B4 kept-its-id title")),
+            "{with}"
+        );
+        assert!(
+            without.starts_with(&format!(" {glyph}   before-ids title")),
+            "{without}"
+        );
+        assert_eq!(
+            with.find(" title")
+                .map(|at| with[..at].width() - "kept-its-id".len()),
+            without
+                .find(" title")
+                .map(|at| without[..at].width() - "before-ids".len())
+        );
+        // The record pane names it the same way.
+        let record = record_lines(&rows[0], Vec::new(), 60);
+        assert_eq!(text(&record[0]), format!("{glyph}B4 kept-its-id title"));
+        let record = record_lines(&rows[1], Vec::new(), 60);
+        assert_eq!(text(&record[0]), format!("{glyph}  before-ids title"));
+    }
+
+    #[test]
     fn removed_rows_use_list_glyphs_day_rules_and_right_aligned_age() {
         let row = |slug: &str, day: &str, details: Vec<&str>| RemovedHistoryRow {
             key: slug.into(),
@@ -671,7 +722,7 @@ mod tests {
                 .collect()
         };
         assert!(text(&lines[0]).contains("── today ─"));
-        assert_eq!(lines[1].spans[1].content, format!("{}  ", glyphs::MERGE));
+        assert_eq!(lines[1].spans[1].content, glyphs::MERGE);
         assert_eq!(lines[1].spans[1].style.fg, Some(theme::OK));
         assert_eq!(lines[2].spans[1].style.fg, Some(theme::ERR));
         assert_eq!(lines[2].spans[0].style.bg, Some(theme::SELECTED_BG));
@@ -679,7 +730,7 @@ mod tests {
         assert_eq!(text(&lines[1]).width(), 40);
         assert!(lines[3].spans.is_empty(), "blank row between days");
         assert!(text(&lines[4]).contains("yesterday"));
-        assert_eq!(lines[5].spans[1].content, format!("{}  ", glyphs::TRASH));
+        assert_eq!(lines[5].spans[1].content, glyphs::TRASH);
 
         let record = record_lines(&rows[0], Vec::new(), 60);
         // Landed with nothing left on its record: that is where it stands,

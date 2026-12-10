@@ -132,7 +132,7 @@ pub fn record(
     let text = event.text();
     let data = serde_json::to_string(&event).unwrap_or_default();
     let channel = event.channel();
-    let worktree = number.map(|number| format!("{} {source}", wt_core::worktree_id_label(number)));
+    let worktree = number.map(|number| format!("{number} {source}"));
     tracing::info!(
         target: "wt_attention",
         event_at_ms = at_ms,

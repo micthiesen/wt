@@ -233,7 +233,7 @@ pub struct SuggestedReviewerView {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PerfView {
-    /// Controller-local clock label of the sample, e.g. `02:03:22 PM`.
+    /// Controller-local clock label of the sample, e.g. `02:03:22PM`.
     pub sampled_at: String,
     pub verdict: String,
     pub verdict_tone: PerfTone,
@@ -456,7 +456,7 @@ impl WatchView {
     }
 
     /// Whether it waits for one instant and nothing else: that reads "at
-    /// 05:00 PM" where anything else reads "when merged".
+    /// 05:00PM" where anything else reads "when merged".
     pub fn timed(&self) -> bool {
         matches!(self.conditions.as_slice(), [only] if only.at_ms.is_some())
     }
@@ -528,7 +528,7 @@ pub struct OwedView {
     #[serde(default)]
     pub conditions: Vec<WatchConditionView>,
     /// When a step came due, UTC epoch milliseconds, and the host's label
-    /// for it (`11:36 AM`, `Nov 27 06:12 PM`).
+    /// for it (`11:36AM`, `Nov 27 06:12PM`).
     #[serde(default)]
     pub due_at_ms: Option<u64>,
     #[serde(default)]
@@ -656,10 +656,10 @@ pub struct LocalStamp {
     /// The day heading it falls under: `today`, `yesterday`, `tomorrow`,
     /// or a date such as `Mon 23 Nov`.
     pub day: String,
-    /// The clock time, `02:32 PM`.
+    /// The clock time, `02:32PM`.
     pub clock: String,
-    /// The fewest words that place it: `02:32 PM` today, `Fri 06:12 PM`
-    /// within six days either way, else `Dec 2 09:24 AM`.
+    /// The fewest words that place it: `02:32PM` today, `Fri 06:12PM`
+    /// within six days either way, else `Dec 2 09:24AM`.
     pub terse: String,
 }
 
@@ -669,7 +669,7 @@ pub struct RemovedHistorySnapshot {
 }
 
 impl RemovedHistoryRow {
-    /// `WT-B4 eng-12-fix`, or the slug alone.
+    /// `B4 eng-12-fix`, or the slug alone.
     pub fn name(&self) -> String {
         wt_core::worktree_display_name(self.number, &self.slug)
     }
@@ -1367,8 +1367,9 @@ impl OtherPrView {
 }
 
 impl BoardRow {
-    /// How a person reads the row's name where there is room: `WT-B4
-    /// eng-12-fix`, or the slug alone when it has no ID.
+    /// How a person reads the row's name in plain text where there is room:
+    /// `B4 eng-12-fix`, or the slug alone when it has no ID. Where a glyph
+    /// can be drawn, `badges::prefix` names it instead.
     pub fn name(&self) -> String {
         wt_core::worktree_display_name(self.number, &self.slug)
     }
@@ -1388,7 +1389,7 @@ pub struct BoardRow {
     pub key: String,
     pub host: Option<String>,
     pub slug: String,
-    /// The worktree's ID (`B4`, written `WT-B4`), an alias of its slug.
+    /// The worktree's ID (`B4`), an alias of its slug.
     /// `None` for a row being created, one known only from a removal
     /// record, or a remote host's row. Named `number` from when IDs were
     /// numbers.

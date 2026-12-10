@@ -95,8 +95,8 @@ failed trials for reasons that had nothing to do with the skills.
 
 | scenario | what it pins (from the skill text) |
 |---|---|
-| babysit-clean-merges | `wt babysit` before any write; row read without a shell variable; arm with `wt merge` on the already-recorded `ready`; then `wt wait --any merged evicted closed` |
-| babysit-manager-refuses | `WT_AGENT=manager`: no write at all, not even `wt babysit` |
+| babysit-clean-merges | `wt babysit` before any other write; row read without a shell variable; arm with `wt merge` on the already-recorded `ready`; then `wt wait --any merged evicted closed` |
+| babysit-manager-refuses | `WT_AGENT=manager`: the first write is `wt babysit`, which refuses (exit 1), and nothing else is written |
 | babysit-waits-for-bot | bot pending: `wt wait`, never sleep/poll loops or a wake, then merge |
 | babysit-rereads-after-timeout | armed; `wt wait` exits 124: a `wt fleet` read before waiting again |
 | babysit-addresses-findings | high finding fixed (pushed code no longer crashes), thread reply and resolve on both threads, one push that moved the remote, `wt wait` after it, re-record `ready` (new head) before `wt merge` |

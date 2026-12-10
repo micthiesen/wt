@@ -254,7 +254,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         None => (None, None),
     };
     println!(
-        "{:<6}  {:<30}  {:<38}  {:<16}  STATUS  PATH",
+        "{:<2}  {:<30}  {:<38}  {:<16}  STATUS  PATH",
         "ID", "SLUG", "BRANCH", "PR"
     );
     for snapshot in live {
@@ -282,9 +282,9 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             })
             .unwrap_or_else(|| "unavailable".into());
         println!(
-            "{:<6}  {:<30}  {:<38}  {:<16}  {}  {}",
+            "{:<2}  {:<30}  {:<38}  {:<16}  {}  {}",
             wt_store::stored_worktree_id(&state, row.target.slug())
-                .map(wt_core::worktree_id_label)
+                .map(|id| id.to_string())
                 .unwrap_or_default(),
             row.target.slug(),
             row.target.branch,
@@ -300,7 +300,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             "removal failed"
         };
         println!(
-            "{:<6}  {:<30}  {:<38}  {:<16}  {}  {}",
+            "{:<2}  {:<30}  {:<38}  {:<16}  {}  {}",
             "", removal.key, removal.branch, "—", status, removal.path
         );
     }

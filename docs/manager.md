@@ -18,8 +18,8 @@ The manager's mandate is the target set the human assigns (worktrees, PRs, a sec
 
 - **`m`** in the TUI attaches it (F12 detaches back), creating it on first use with the Shift+TAB-selected primary harness.
 - **`M`** opens the [command palette](#the-command-palette-m) — push a canned play (or free text) into the manager without attaching. (Auto-merge, which once lived on `M`, is now the `! m` picker row.)
-- **`wt manager`** attaches from a shell; **`wt manager send <text…>`** sends a message, cold-starting the session detached if needed. It is the single outbound channel for worktree agents and scripts, and it stamps the sending worktree's ID and slug on the message automatically (`[WT-B4 eng-12-fix] …`).
-- **`[[actions]]` with `target = "manager"`** send their rendered prompt to the manager instead of the worktree's session, prefixed `[re: WT-B4 <slug>]` (the slug alone for a worktree without an ID) so the subject is explicit. Combined with [automations](automations.md), that's how wt briefs the manager hands-free:
+- **`wt manager`** attaches from a shell; **`wt manager send <text…>`** sends a message, cold-starting the session detached if needed. It is the single outbound channel for worktree agents and scripts, and it stamps the sending worktree's ID and slug on the message automatically (`[B4 eng-12-fix] …`).
+- **`[[actions]]` with `target = "manager"`** send their rendered prompt to the manager instead of the worktree's session, prefixed `[re: B4 <slug>]` (the slug alone for a worktree without an ID) so the subject is explicit. Combined with [automations](automations.md), that's how wt briefs the manager hands-free:
 
 ```toml
 [[actions]]
@@ -62,7 +62,7 @@ Then the plays. Builtins, in order:
 | `n` | Nudge stalled workers | pointed `wt agent send` to quiet working/review rows |
 | `a` | Audit work statuses | cross-check every assertion against PR/CI/session reality, fix drifted records |
 | `s` | Start next todo | pick the highest-value `todo` row(s) and kick their agents off |
-| `r` | Ask about selected row | free text about the list-pane selection, delivered `[re: WT-B4 <slug>]` |
+| `r` | Ask about selected row | free text about the list-pane selection, delivered `[re: B4 <slug>]` |
 | `m` | Compact manager context | native `/compact` (no extras screen); one terminal command for Codex |
 | `c` | Custom message… | free text to the manager, fleet-scoped |
 
