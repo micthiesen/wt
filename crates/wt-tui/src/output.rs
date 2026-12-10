@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Interaction, Model, PickerAction, PickerOption,
+    Board, Interaction, Model, PickerAction, PickerOption,
     feed_lines::{self, FeedEntry, FeedLayout},
     glyphs,
     model::PickerPrompt,
@@ -33,6 +33,25 @@ pub(crate) struct OutputState {
     last_max: usize,
     identity: String,
     stream_count: usize,
+    activity: ActivityFold,
+}
+
+/// All activity folded, kept for the board it was folded from so a frame
+/// pays for folding only when the feed changed.
+#[derive(Default)]
+struct ActivityFold {
+    /// Weak, so a replaced board is freed, yet its address cannot name the
+    /// next board while this still points at it.
+    board: std::sync::Weak<Board>,
+    entries: Vec<Folded>,
+}
+
+#[derive(Clone, Copy)]
+struct Folded {
+    /// The latest line it stands for, in `Board::activity`.
+    index: usize,
+    repeats: usize,
+    at_ms: u64,
 }
 
 impl OutputState {
@@ -100,6 +119,42 @@ impl OutputState {
         } else {
             ""
         }
+    }
+
+    /// Fold all activity, once per board. A scrolled pane keeps the entry
+    /// at its top in place while repeats fold away above it and old lines
+    /// leave the feed.
+    fn fold_activity(&mut self, board: &Arc<Board>) {
+        if std::ptr::eq(self.activity.board.as_ptr(), Arc::as_ptr(board)) {
+            return;
+        }
+        let keys: Vec<(String, String)> = board
+            .activity
+            .iter()
+            .map(|line| {
+                let event = line.feed_event();
+                let (who, what) = feed_lines::fold_key(&event, &line.source, &line.text);
+                (who.to_owned(), what.to_owned())
+            })
+            .collect();
+        let entries: Vec<Folded> =
+            feed_lines::fold_repeats(&keys, |(who, what)| (who.as_str(), what.as_str()))
+                .into_iter()
+                .map(|(index, repeats)| Folded {
+                    index,
+                    repeats,
+                    at_ms: board.activity[index].at_ms,
+                })
+                .collect();
+        if self.top.is_some()
+            && let Some(shown) = self.activity.entries.get(self.last_top)
+        {
+            self.top = Some(entries.partition_point(|entry| entry.at_ms < shown.at_ms));
+        }
+        self.activity = ActivityFold {
+            board: Arc::downgrade(board),
+            entries,
+        };
     }
 
     fn viewport(&mut self, lines: usize, height: usize) -> usize {
@@ -402,10 +457,10 @@ impl Model {
         )
     }
 
-    /// All activity, one row per event. Rows never wrap, so the viewport
-    /// is known before layout and only the rows on screen are classified
-    /// and laid out: a frame costs the pane's height, not the feed's 500
-    /// lines.
+    /// All activity, one row per entry, repeats folded as in attention.
+    /// Rows never wrap and the fold is kept per board, so the viewport is
+    /// known before layout and only the rows on screen are laid out: a
+    /// frame costs the pane's height, not the feed's 500 lines.
     fn activity_view(
         &mut self,
         height: usize,
@@ -415,7 +470,14 @@ impl Model {
         let board = Arc::clone(&self.board);
         let events = &board.activity;
         self.output.adopt("activity".into(), 0);
-        let top = self.output.viewport(events.len().max(1), height);
+        self.output.fold_activity(&board);
+        let count = self.output.activity.entries.len();
+        let top = self.output.viewport(count.max(1), height);
+        let shown: Vec<Folded> = self.output.activity.entries[top.min(count)..]
+            .iter()
+            .take(height)
+            .copied()
+            .collect();
         let lines = if events.is_empty() {
             vec![Line::styled("no events yet", theme::dim())]
         } else {
@@ -426,12 +488,12 @@ impl Model {
                 Some(self.display_time(events[0].at_ms).as_str()),
                 ids,
             );
-            // One row per event: the firehose is for scanning, and the
+            // One row per entry: the firehose is for scanning, and the
             // full text stays in the log file.
-            events[top..]
-                .iter()
-                .take(height)
-                .flat_map(|line| {
+            shown
+                .into_iter()
+                .flat_map(|entry| {
+                    let line = &events[entry.index];
                     let event = line.feed_event();
                     let row = rows.row_for(&line.source, &event);
                     layout.lines(
@@ -441,7 +503,7 @@ impl Model {
                             id: line.number,
                             row,
                             event: &event,
-                            repeats: 1,
+                            repeats: entry.repeats,
                             seen: false,
                             selected: row.is_some_and(|row| selected.as_ref() == Some(&row.key)),
                         },
@@ -675,6 +737,89 @@ mod tests {
         model.output.scroll(false);
         assert!(shown(&mut model)[3].ends_with("line 20"));
         assert_eq!(model.output_view(4, 40).0, "all activity");
+    }
+
+    fn said(at_ms: u64, source: &str, level: &str, text: &str) -> crate::ActivityLine {
+        crate::ActivityLine {
+            at_ms,
+            level: level.into(),
+            channel: "activity".into(),
+            source: source.into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    fn fetched(at_ms: u64, trigger: &str) -> crate::ActivityLine {
+        said(
+            at_ms,
+            "origin",
+            "INFO",
+            &format!("fetched git origin (120ms, {trigger})"),
+        )
+    }
+
+    /// Fetches fold into the latest across other worktrees' lines, and a
+    /// failure from origin between them keeps them apart and stays.
+    #[test]
+    fn routine_fetches_fold_and_a_failure_between_them_stays() {
+        let mut model = activity(0);
+        Arc::make_mut(&mut model.board).activity = vec![
+            fetched(60_000, "backstop"),
+            said(120_000, "one", "INFO", "moved to the inbox"),
+            fetched(180_000, "events daemon"),
+            fetched(240_000, "refresh"),
+            said(
+                300_000,
+                "origin",
+                "WARN",
+                "git origin fetch is failing: could not resolve host",
+            ),
+            fetched(360_000, "backstop"),
+        ];
+        let shown: Vec<String> = model.output_view(10, 100).1.iter().map(text).collect();
+        let branch = glyphs::BRANCH;
+        assert_eq!(shown.len(), 4, "{shown:#?}");
+        assert!(shown[0].contains("moved to the inbox"), "{shown:#?}");
+        assert_eq!(
+            shown[1].trim_end(),
+            format!("00:04Z {branch}   fetched origin  ×3  refresh  120ms")
+        );
+        assert!(
+            shown[2].contains("git origin fetch is failing"),
+            "{shown:#?}"
+        );
+        assert_eq!(
+            shown[3].trim_end(),
+            format!("00:06Z {branch}   fetched origin  backstop  120ms")
+        );
+    }
+
+    /// A fold growing below the top of a scrolled pane, or above it, moves
+    /// nothing the pane shows.
+    #[test]
+    fn a_scrolled_pane_keeps_its_top_as_a_fold_grows() {
+        let mut model = activity(0);
+        Arc::make_mut(&mut model.board).activity = std::iter::once(fetched(0, "backstop"))
+            .chain((1..=20).map(|n| said(n * 60_000, "test", "INFO", &format!("line {n}"))))
+            .collect();
+        let first = |model: &mut Model| text(&model.output_view(4, 60).1[0]);
+        model.output_view(4, 60);
+        model.output.scroll(true);
+        assert!(
+            first(&mut model).ends_with("line 14"),
+            "{}",
+            first(&mut model)
+        );
+        let mut board = (*model.board).clone();
+        board.activity.push(fetched(21 * 60_000, "events daemon"));
+        model.board = Arc::new(board);
+        assert!(
+            first(&mut model).ends_with("line 14"),
+            "{}",
+            first(&mut model)
+        );
+        assert!(model.output.is_scrolled());
     }
 
     /// A frame lays out the rows on screen, whatever the feed's length.

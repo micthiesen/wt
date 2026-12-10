@@ -105,6 +105,9 @@ pub enum FeedEvent {
     TerminalFailed,
     /// The configuration has a problem wt worked around.
     ConfigWarning { warning: String },
+    /// wt fetched origin, which it does every few minutes; `trigger` is
+    /// what asked for it. The feed folds each fetch into the latest.
+    OriginFetched { elapsed_ms: u64, trigger: String },
     /// A stage's deploy probe keeps failing.
     DeployProbe { stage: String, error: String },
     /// A request a host ran for the board failed, or its outcome is
@@ -215,6 +218,7 @@ const DEV_CRASHED: &str = "dev server crashed, see `wt dev logs`";
 const MANAGER_WAITING: &str = "manager session is waiting on input (m to attach)";
 const REMOVED: &str = "Worktree removed";
 const REMOVAL_REFUSED: &str = "Removal refused, nothing was changed: ";
+const ORIGIN_FETCHED: &str = "fetched git origin (";
 const MCP_UNAVAILABLE: &str = "MCP events unavailable: ";
 const MCP_RECOVERED: &str = "MCP events are arriving again";
 const MCP_MISSED: &str = "MCP events may have been missed: ";
@@ -291,6 +295,7 @@ impl FeedEvent {
             }
             Self::LateWatches { watches, .. } => watches.iter_mut().for_each(clean),
             Self::ConfigWarning { warning } => clean(warning),
+            Self::OriginFetched { trigger, .. } => clean(trigger),
             Self::DeployProbe { stage, error } => [stage, error].into_iter().for_each(clean),
             Self::HostOperation {
                 operation,
@@ -434,6 +439,10 @@ impl FeedEvent {
             }
             Self::TerminalFailed => TERMINAL_FAILED.to_owned(),
             Self::ConfigWarning { warning } => warning.clone(),
+            Self::OriginFetched {
+                elapsed_ms,
+                trigger,
+            } => format!("{ORIGIN_FETCHED}{elapsed_ms}ms, {trigger})"),
             Self::DeployProbe { stage, error } => {
                 format!("Deploy probe for {stage} is failing: {error}")
             }
@@ -462,7 +471,7 @@ impl FeedEvent {
                 state,
                 WorkState::NeedsHuman | WorkState::Ready | WorkState::Verified | WorkState::Dropped
             ),
-            Self::Issue { .. } => false,
+            Self::Issue { .. } | Self::OriginFetched { .. } => false,
             Self::Action { outcome, .. } => {
                 !matches!(outcome, ActionOutcome::Succeeded | ActionOutcome::Skipped)
             }
@@ -520,7 +529,8 @@ impl FeedEvent {
             | Self::Action { .. }
             | Self::Removed
             | Self::DevCrashed
-            | Self::ManagerWaiting => NoticeLevel::Info,
+            | Self::ManagerWaiting
+            | Self::OriginFetched { .. } => NoticeLevel::Info,
         }
     }
 
@@ -550,6 +560,9 @@ impl FeedEvent {
         }
         if let Some(action) = parse_action(text) {
             return action;
+        }
+        if let Some(fetched) = parse_origin_fetched(text) {
+            return fetched;
         }
         match text {
             REMOVED => return Self::Removed,
@@ -643,6 +656,18 @@ fn parse_status(text: &str) -> Option<FeedEvent> {
         blocked_on,
         checks,
         note,
+    })
+}
+
+/// `fetched git origin (<elapsed>ms, <trigger>)`
+fn parse_origin_fetched(text: &str) -> Option<FeedEvent> {
+    let (elapsed, trigger) = text
+        .strip_prefix(ORIGIN_FETCHED)?
+        .strip_suffix(')')?
+        .split_once("ms, ")?;
+    Some(FeedEvent::OriginFetched {
+        elapsed_ms: elapsed.parse().ok()?,
+        trigger: trigger.to_owned(),
     })
 }
 
@@ -814,6 +839,35 @@ mod tests {
                 level: NoticeLevel::Warning,
                 ..
             }
+        ));
+    }
+
+    /// Origin fetches logged as sentences, which are most of a week's
+    /// activity, read back as fetches so the feed can fold them.
+    #[test]
+    fn a_logged_origin_fetch_reads_back_as_one() {
+        for (text, trigger) in [
+            (
+                "fetched git origin (1147ms, events daemon)",
+                "events daemon",
+            ),
+            ("fetched git origin (87ms, backstop)", "backstop"),
+            (
+                "fetched git origin (912ms, action or hard refresh)",
+                "action or hard refresh",
+            ),
+        ] {
+            let event = FeedEvent::classify("INFO", text);
+            assert!(
+                matches!(&event, FeedEvent::OriginFetched { trigger: t, .. } if t == trigger),
+                "{event:?}"
+            );
+            assert_eq!(event.text(), text);
+            assert_eq!(event.channel(), "activity");
+        }
+        assert!(matches!(
+            FeedEvent::classify("INFO", "fetched git origin (soon, backstop)"),
+            FeedEvent::Notice { .. }
         ));
     }
 

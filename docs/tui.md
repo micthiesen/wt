@@ -482,10 +482,16 @@ Help (`?`) lists these glyphs under "attention and activity". Text cut to the
 pane ends in `…`. In attention, a question, a failure and a conflict wrap at
 word boundaries onto rows indented four cells from the pane's edge, and show
 every word: a fact that does not fit its row starts the next one whole (an
-over-long branch keeps its two ends); everything else stays on one row. A worktree that says the same thing again folds its
+over-long branch keeps its two ends); everything else stays on one row. In
+both feeds, a worktree that says the same thing again folds its
 earlier line into the later one with a dim `×N`, and MCP delivery for one
 rule folds into its latest state (`after N reports` once it recovers), as
-does each stage's deploy probe. Lines
+does each stage's deploy probe. Origin fetches, most of what all activity
+records, fold the same way into the latest one, whatever asked for it
+(`fetched origin  ×41  events daemon  1.2s`); anything else origin reports,
+such as a failing fetch, keeps the fetches on either side of it apart.
+Scrolled back, the pane keeps its top entry in place as lines fold or age
+out below and above it. Lines
 about the selected worktree (its ID, or its tracker issue) are filled with the
 selection colour, wrapped rows included. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its

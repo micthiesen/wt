@@ -69,9 +69,14 @@ pub async fn refresh_for(
         }
     };
     FETCH_FAILING.store(false, Ordering::Relaxed);
-    // The activity feed shows each fetch, as TS did.
-    let text = format!("fetched git origin ({elapsed_ms}ms, {trigger})");
-    tracing::info!(target: "wt::origin", trigger, elapsed_ms, event_source = "origin", event_text = %text, "origin fetch");
+    wt_app_core::feeds::record(
+        "origin",
+        None,
+        wt_core::feed::FeedEvent::OriginFetched {
+            elapsed_ms,
+            trigger: trigger.to_owned(),
+        },
+    );
     let current = report.warnings.iter().map(ToString::to_string).collect();
     let mut seen = REPORTED_WARNINGS
         .lock()

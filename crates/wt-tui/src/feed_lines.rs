@@ -317,6 +317,7 @@ fn about_a_worktree(event: &FeedEvent) -> bool {
             | FeedEvent::McpDropped { .. }
             | FeedEvent::LateWatches { .. }
             | FeedEvent::ConfigWarning { .. }
+            | FeedEvent::OriginFetched { .. }
             | FeedEvent::DeployProbe { .. }
             | FeedEvent::HostOperation { .. }
             | FeedEvent::Notice { .. }
@@ -705,6 +706,25 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                 Some(removal_reason(message).to_owned()),
             )
         }
+        FeedEvent::OriginFetched {
+            elapsed_ms,
+            trigger,
+        } => {
+            facts.push(dim(trigger.clone()));
+            facts.push(dim(if *elapsed_ms < 1_000 {
+                format!("{elapsed_ms}ms")
+            } else {
+                format!("{:.1}s", *elapsed_ms as f64 / 1_000.0)
+            }));
+            (
+                Badge {
+                    glyph: glyphs::BRANCH,
+                    color: theme::FG_MID,
+                },
+                bold("fetched origin", theme::FG_MID),
+                None,
+            )
+        }
         FeedEvent::Notice { level, text } => {
             let (shape, color) = match level {
                 NoticeLevel::Failed => (glyphs::CHECK_FAIL, theme::ERR),
@@ -761,7 +781,7 @@ fn wraps(event: &FeedEvent) -> bool {
 
 /// What makes two lines the same report, for folding: who said it, and
 /// what. An MCP rule's health is one state, whatever each report said, and
-/// so is each stage's deploy probe.
+/// so is each stage's deploy probe; every origin fetch is the same fact.
 pub(crate) fn fold_key<'a>(
     event: &'a FeedEvent,
     source: &'a str,
@@ -770,6 +790,7 @@ pub(crate) fn fold_key<'a>(
     match event {
         FeedEvent::Mcp { .. } => (source, "mcp events"),
         FeedEvent::DeployProbe { stage, .. } => (stage, "deploy probe"),
+        FeedEvent::OriginFetched { .. } => (source, "origin fetched"),
         _ => (source, text),
     }
 }
