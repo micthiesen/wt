@@ -1813,10 +1813,7 @@ exec /bin/sleep 30
             }
         });
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await
-            .unwrap();
+        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(
