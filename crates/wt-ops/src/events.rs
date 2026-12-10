@@ -1606,7 +1606,7 @@ mod tests {
         // After an update the launcher starts the new build, even while an
         // older session performs the reconcile.
         let paths = wt_update::InstallPaths::new(root.path()).unwrap();
-        let mut state = wt_update::InstallState::new(wt_update::Channel::Stable);
+        let mut state = wt_update::InstallState::new();
         state.current = Some(
             wt_update::VersionId::new("v9.9.9", "newbuild", wt_app_core::build_info::target())
                 .unwrap(),

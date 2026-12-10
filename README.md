@@ -45,7 +45,7 @@ The installer verifies the release checksum and installs under
 For development builds and bounded Cargo caches, see
 [development.md](docs/development.md).
 
-`wt update` installs a verified stable or preview release. The launcher probes
+`wt update` installs the latest verified release. The launcher probes
 the candidate before it becomes current, and `wt rollback` restores a previously
 installed build. See [docs/updates.md](docs/updates.md). `wt version` prints the
 native build identity and target.
@@ -120,7 +120,7 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/backends.md](docs/backends.md) | worktree backends: `git-worktree` (default) vs `rift` copy-on-write clones |
 | [docs/architecture.md](docs/architecture.md) | internals: layers, freshness model, module conventions |
 | [docs/discord.md](docs/discord.md) | Discord server wiring: #updates digest, #github feed, badge |
-| [docs/installation.md](docs/installation.md) | install, update channels, rollback, migrating an older install |
+| [docs/installation.md](docs/installation.md) | install, updates, rollback, migrating an older install |
 | [docs/remote.md](docs/remote.md) | SSH workers and managed remotes |
 | [docs/dev-servers.md](docs/dev-servers.md) | `wt dev`: supervised per-worktree dev servers |
 | [docs/pi.md](docs/pi.md) | Pi harness setup and managed hosts |

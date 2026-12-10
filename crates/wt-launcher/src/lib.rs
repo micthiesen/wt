@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
     use tempfile::tempdir;
-    use wt_update::{Channel, PendingBoot};
+    use wt_update::PendingBoot;
 
     #[cfg(unix)]
     fn fake_app(path: &std::path::Path, version: &VersionId, log: &std::path::Path, code: i32) {
@@ -308,7 +308,7 @@ mod tests {
         let good = VersionId::new("v1", "deadbeef", "x86_64-unknown-linux-gnu").unwrap();
         let candidate = VersionId::new("v2", "01234567", "x86_64-unknown-linux-gnu").unwrap();
         let store = StateStore::new(paths.clone());
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(candidate.clone());
         state.last_good = Some(good.clone());
         state.pending_boot = Some(PendingBoot {
@@ -345,7 +345,7 @@ mod tests {
         let log = temp.path().join("argv.log");
         fake_app(&app, &version, &log, 7);
         let store = StateStore::new(paths.clone());
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(version.clone());
         state.last_good = Some(version.clone());
         store.save(&state).unwrap();
@@ -374,7 +374,7 @@ mod tests {
             }
         }
         let store = StateStore::new(paths.clone());
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(bad.clone());
         state.last_good = Some(old.clone());
         state.pending_boot = Some(PendingBoot {

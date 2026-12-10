@@ -2797,7 +2797,7 @@ mod tests {
         let paths = wt_update::InstallPaths::new(&root_path).unwrap();
         let current =
             wt_update::VersionId::new("v0.2.0", "newbuild", "aarch64-apple-darwin").unwrap();
-        let mut state = wt_update::InstallState::new(wt_update::Channel::Stable);
+        let mut state = wt_update::InstallState::new();
         state.current = Some(current);
         std::fs::create_dir_all(root_path.join("versions")).unwrap();
         wt_update::StateStore::new(paths).save(&state).unwrap();

@@ -1,15 +1,4 @@
-use serde::{Deserialize, Serialize};
-
 use crate::ArtifactError;
-
-/// Release stream selected by a user or an isolated update test.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    #[default]
-    Stable,
-    Preview,
-}
 
 /// GitHub repository configuration for the release source.
 #[derive(Clone, Debug, PartialEq, Eq)]

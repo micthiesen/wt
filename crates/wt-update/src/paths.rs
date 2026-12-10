@@ -3,8 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Immutable release identity. `build_id` handles both version tags and
-/// rolling preview commit SHAs; it is never interpreted as a path.
+/// Immutable release identity. No field is ever interpreted as a path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(try_from = "VersionIdRaw")]

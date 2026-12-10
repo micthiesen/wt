@@ -475,7 +475,7 @@ pub fn worker_config_from(raw: toml::Value) -> Result<String> {
         toml::Value::Table(table) => table,
         _ => bail!("configuration root must be a table"),
     };
-    // Controller-only: remotes and roles, local paths, the update channel,
+    // Controller-only: remotes and roles, local paths, update checks,
     // the webhook daemon and the tmux socket name (derived per worker).
     for key in ["instance", "remotes", "managed", "paths", "update"] {
         table.remove(key);

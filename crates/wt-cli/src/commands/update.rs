@@ -1,19 +1,14 @@
 use anyhow::{Result, bail};
-use clap::{Args, ValueEnum};
+use clap::Args;
 use wt_config::LoadOptions;
-use wt_update::{Channel, StateStore};
+use wt_update::StateStore;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum UpdateChannel {
-    Stable,
-    Preview,
-}
-impl From<UpdateChannel> for Channel {
-    fn from(value: UpdateChannel) -> Self {
-        match value {
-            UpdateChannel::Stable => Self::Stable,
-            UpdateChannel::Preview => Self::Preview,
-        }
+/// Refuses `--channel preview` in one line. `stable` passes because
+/// install scripts through v0.2.19 send it.
+pub(super) fn retired_channel(channel: Option<&str>) -> Result<()> {
+    match channel {
+        None | Some("stable") => Ok(()),
+        Some(_) => bail!("the preview channel was retired; stable is the only release line"),
     }
 }
 
@@ -25,11 +20,10 @@ pub struct UpdateArgs {
     /// Check release metadata without downloading or installing.
     #[arg(long)]
     pub check: bool,
-    /// Select and persist the release channel.
-    #[arg(long, value_enum, conflicts_with = "release")]
-    pub channel: Option<UpdateChannel>,
-    /// Explicitly select a GitHub release tag, including test-only releases.
-    #[arg(long, conflicts_with = "channel")]
+    #[arg(long, hide = true)]
+    pub channel: Option<String>,
+    /// Explicitly select a GitHub release tag, including a withdrawn one.
+    #[arg(long)]
     pub release: Option<String>,
     /// Legacy source-updater option; native releases always require CI metadata.
     #[arg(long)]
@@ -48,19 +42,19 @@ pub async fn run(
     {
         bail!("native update system is disabled for this run by WT_UPDATE=off")
     }
+    retired_channel(args.channel.as_deref())?;
     if args.head {
         bail!(
             "`wt update --head` is not supported for native releases; updates only use CI-published release manifests"
         )
     }
     if args.action.as_deref() == Some("log") {
-        if args.check || args.channel.is_some() || args.release.is_some() {
-            bail!("`wt update log` does not accept --check, --channel, or --release")
+        if args.check || args.release.is_some() {
+            bail!("`wt update log` does not accept --check or --release")
         }
         let paths = wt_ops::updates::install_paths(options)?;
         let store = StateStore::new(paths);
         let state = tokio::task::spawn_blocking(move || store.load()).await??;
-        println!("channel: {:?}", state.channel);
         println!(
             "current: {}",
             state.current.as_ref().map_or("none".into(), |v| format!(
@@ -109,7 +103,6 @@ pub async fn run(
         paths.clone(),
         repository,
         wt_app_core::build_info::target().to_owned(),
-        args.channel.map(Into::into),
         args.release.clone(),
         args.check,
         cancel,
@@ -155,5 +148,20 @@ async fn installed(paths: &wt_update::InstallPaths) -> Option<String> {
 fn print_installed(installed: Option<&str>) {
     if let Some(installed) = installed {
         println!("installed: {installed}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_retired_channel_is_refused() {
+        assert!(retired_channel(None).is_ok());
+        assert!(retired_channel(Some("stable")).is_ok());
+        assert_eq!(
+            retired_channel(Some("preview")).unwrap_err().to_string(),
+            "the preview channel was retired; stable is the only release line"
+        );
     }
 }

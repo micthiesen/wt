@@ -52,8 +52,8 @@ class DiscordReleaseTests(unittest.TestCase):
         self.assertEqual(embed["description"], "Faster CI\n\n- parallel checks")
         self.assertEqual(embed["url"], "https://github.com/o/r/releases/tag/v1.2.3")
 
-    def test_preview_tags_and_prereleases_post_nothing(self):
-        for tag in ["main", "preview-" + SHA, "rust-test-x", "v1.2"]:
+    def test_other_tags_and_prereleases_post_nothing(self):
+        for tag in ["main", "nightly", "v1.2"]:
             transport = Transport(release())
             self.assertEqual(announcer.run(env(RELEASE_TAG=tag), transport), 0)
             self.assertEqual(transport.calls, [])

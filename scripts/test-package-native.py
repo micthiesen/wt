@@ -28,7 +28,7 @@ class ReleaseTests(unittest.TestCase):
         executable = self.bin / "wt"
         executable.write_text(f"#!/bin/sh\nprintf '%s\\n' 'wt-build-id:{SHA}:{target}'\n")
         executable.chmod(0o755)
-        return argparse.Namespace(release="rust-test-fixture", build_id=SHA, target=target,
+        return argparse.Namespace(release="v0.0.1", build_id=SHA, target=target,
                                   bin_dir=self.bin, output=self.root / "dist")
 
     def test_every_buildable_target_packages_reproducibly(self):

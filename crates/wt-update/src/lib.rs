@@ -18,7 +18,7 @@ pub use artifact::{
     VerifiedRelease, artifact_name, parse_sha256, safe_extract_release, sha256_hex,
     verify_checksum,
 };
-pub use channel::{Channel, ReleaseRepository};
+pub use channel::ReleaseRepository;
 pub use engine::{BootTransitionError, InstallError, InstallManager};
 pub use installer::{InstallOutcome, InstallerError, activate_existing, install_verified};
 pub use paths::{InstallPaths, PathError, VersionId, validate_component};

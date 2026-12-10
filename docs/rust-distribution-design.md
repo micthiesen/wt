@@ -2,7 +2,7 @@
 
 ## Release contract
 
-The update client reads GitHub Releases through the configured repository. Stable uses GitHub's `releases/latest`; preview selects the newest non-draft prerelease tagged `preview-<full commit SHA>` from the first 30 releases. Test releases are excluded from automatic discovery. Every release must include `wt-release.json` with schema version 1:
+The update client reads GitHub Releases through the configured repository. It reads GitHub's `releases/latest` and refuses an answer that is a draft or prerelease, so a release withdrawn by marking it a prerelease is never offered; an exact tag can still select one. Every release must include `wt-release.json` with schema version 1:
 
 ```json
 {
@@ -40,7 +40,7 @@ The launcher holds the state lock only while reading or changing state. It runs 
 
 The launcher exports `WT_INSTALL_ROOT`, `WT_INSTALL_VERSION`, `WT_BUILD_ID` (and the same value as `WT_LAUNCHED_BUILD_ID`, so a build of wt inside a wt session can tell an inherited identity from a requested one and does not call itself the installed release), `WT_TARGET`, and (only during a pending boot) `WT_BOOT_ATTEMPT_TOKEN`. App confirmation and failure reporting must match the active build, release version, target, and attempt token. Stale confirmations fail closed. Operational command errors are not boot failures.
 
-Declining an update stores its build SHA, so the same build stays suppressed while a newer build can be offered. Startup checks are due once per day; a future timestamp caused by clock rollback is treated as due. Channel and repository configuration are explicit inputs, with a local HTTP fixture seam; no module reads global config.
+Declining an update stores its build SHA, so the same build stays suppressed while a newer build can be offered. Startup checks are due once per day; a future timestamp caused by clock rollback is treated as due. Repository configuration is an explicit input, with a local HTTP fixture seam; no module reads global config.
 
 ## Legacy install migration
 

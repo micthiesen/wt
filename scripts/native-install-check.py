@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts/install.sh"
 BUILD_ID = "0123456789abcdef0123456789abcdef01234567"
-TAG = "rust-test-0123456789ab-123"
+TAG = "v0.9.1"
 REPOSITORY = "example/wt"
 OLD_BUILD_ID = "1111111111111111111111111111111111111111"
 
@@ -186,19 +186,21 @@ class NativeInstallCheck(unittest.TestCase):
         self.assertEqual(self.repo_file.read_text().strip(), REPOSITORY)
         self.assertTrue(all(line == "wt (+https://github.com/micthiesen/wt)" for line in self.curl_log.read_text().splitlines()))
 
-    def test_preview_bootstraps_from_stable_without_conflating_build_ids(self) -> None:
+    def test_the_retired_preview_channel_is_refused_before_any_download(self) -> None:
         self.setup_fetch()
         result = self.run_install("--channel", "preview", "--root", str(self.base / "install"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.args_file.read_text().splitlines(), ["install", "--channel", "preview"])
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.strip(),
+                         "wt install: the preview channel was retired; stable is the only release line")
+        self.assertFalse(self.curl_log.exists())
 
-    def test_stable_install_pins_native_selection_to_verified_bootstrap_tag(self) -> None:
+    def test_latest_install_pins_native_selection_to_verified_bootstrap_tag(self) -> None:
         self.setup_fetch()
-        result = self.run_install("--root", str(self.base / "install"))
+        result = self.run_install("--channel", "stable", "--root", str(self.base / "install"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.args_file.read_text().splitlines(),
-            ["install", "--release", TAG, "--channel", "stable", "--expected-build-id", BUILD_ID],
+            ["install", "--release", TAG, "--expected-build-id", BUILD_ID],
         )
         self.assertTrue(all(line == "wt (+https://github.com/micthiesen/wt)" for line in self.curl_log.read_text().splitlines()))
 

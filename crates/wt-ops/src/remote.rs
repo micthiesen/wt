@@ -825,9 +825,9 @@ mod tests {
 
     #[test]
     fn launcher_release_identity_survives_bounded_history_eviction() {
-        use wt_update::{Channel, StateHistoryEntry};
+        use wt_update::StateHistoryEntry;
 
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         let current = VersionId::new("v2.0.0", "b".repeat(40), "aarch64-apple-darwin").unwrap();
         state.current = Some(current.clone());
         state.last_good = Some(current.clone());
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn launcher_release_identity_rejects_unsafe_or_mismatched_target() {
-        let state = InstallState::new(wt_update::Channel::Stable);
+        let state = InstallState::new();
         let build = "a".repeat(40);
         assert!(
             resolve_controller_release(&state, Some("../escape"), &build, "aarch64-apple-darwin")

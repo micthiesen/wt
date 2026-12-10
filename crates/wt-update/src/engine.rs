@@ -239,11 +239,10 @@ impl InstallManager {
         Ok(())
     }
 
-    /// Record the channel and the last attempted check in one durable write.
-    pub fn record_check(&self, channel: crate::Channel, now_unix: u64) -> Result<(), InstallError> {
+    /// Record the last attempted check.
+    pub fn record_check(&self, now_unix: u64) -> Result<(), InstallError> {
         let _lock = self.transition_lock()?;
         let mut state = self.store.load()?;
-        state.channel = channel;
         state.last_check_unix = Some(now_unix);
         self.store.save(&state)?;
         Ok(())
@@ -450,7 +449,7 @@ mod tests {
             fs::set_permissions(launcher, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let store = StateStore::new(paths.clone());
-        let mut state = InstallState::new(crate::Channel::Preview);
+        let mut state = InstallState::new();
         state.current = Some(current.clone());
         state.last_good = Some(current.clone());
         store.save(&state).unwrap();
@@ -467,13 +466,21 @@ mod tests {
     }
 
     #[test]
-    fn channel_and_daily_check_stamp_are_written_together() {
+    fn a_check_on_a_preview_install_writes_it_back_as_stable() {
         let dir = tempdir().unwrap();
-        let manager = InstallManager::new(InstallPaths::new(dir.path().join("install")).unwrap());
-        manager.record_check(crate::Channel::Preview, 123).unwrap();
-        let state = manager.store().load().unwrap();
-        assert_eq!(state.channel, crate::Channel::Preview);
-        assert_eq!(state.last_check_unix, Some(123));
+        let paths = InstallPaths::new(dir.path().join("install")).unwrap();
+        fs::create_dir_all(paths.root()).unwrap();
+        fs::write(
+            paths.state_file(),
+            br#"{"formatVersion":1,"channel":"preview","current":null,"lastGood":null,"pendingBoot":null,"declinedBuildId":null,"lastCheckUnix":7,"history":[]}"#,
+        )
+        .unwrap();
+        let manager = InstallManager::new(paths.clone());
+        manager.record_check(123).unwrap();
+        assert_eq!(manager.store().load().unwrap().last_check_unix, Some(123));
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.state_file()).unwrap()).unwrap();
+        assert_eq!(written["channel"], "stable");
     }
 
     /// Every launcher start holds the state lock for one read.
@@ -493,7 +500,7 @@ mod tests {
         manager.install_verified(&v1, "attempt1".into(), 1).unwrap();
         held.join().unwrap();
         let held = hold(&manager);
-        manager.record_check(crate::Channel::Preview, 2).unwrap();
+        manager.record_check(2).unwrap();
         held.join().unwrap();
         let held = hold(&manager);
         manager.decline("other").unwrap();

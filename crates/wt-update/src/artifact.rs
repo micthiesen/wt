@@ -10,7 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{Channel, ReleaseRepository, VersionId, validate_component};
+use crate::{ReleaseRepository, VersionId, validate_component};
 
 pub const UPDATER_USER_AGENT: &str = "wt (+https://github.com/micthiesen/wt)";
 pub const DEFAULT_MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
@@ -44,7 +44,6 @@ pub struct ReleaseInfo {
     tag: String,
     build_id: String,
     title: String,
-    channel: Channel,
     prerelease: bool,
     published_at: Option<String>,
     assets: BTreeMap<String, ReleaseAsset>,
@@ -90,9 +89,6 @@ impl ReleaseInfo {
     }
     pub fn title(&self) -> &str {
         &self.title
-    }
-    pub fn channel(&self) -> Channel {
-        self.channel
     }
     pub fn prerelease(&self) -> bool {
         self.prerelease
@@ -179,42 +175,27 @@ impl ReleaseSource {
         Ok(self)
     }
 
-    pub async fn latest(&self, channel: Channel) -> Result<ReleaseInfo, ArtifactError> {
-        let base = self.repository.api_base();
-        let url = match channel {
-            Channel::Stable => format!(
-                "{base}/repos/{}/{}/releases/latest",
-                self.repository.owner(),
-                self.repository.name()
-            ),
-            Channel::Preview => format!(
-                "{base}/repos/{}/{}/releases?per_page=100",
-                self.repository.owner(),
-                self.repository.name()
-            ),
-        };
+    /// The latest release. A withdrawn release is marked a prerelease, which
+    /// GitHub's `releases/latest` already skips; one it answers with anyway is
+    /// refused rather than offered.
+    pub async fn latest(&self) -> Result<ReleaseInfo, ArtifactError> {
+        let url = format!(
+            "{}/repos/{}/{}/releases/latest",
+            self.repository.api_base(),
+            self.repository.owner(),
+            self.repository.name()
+        );
         let bytes = self.fetch_bounded(&url, self.max_metadata_bytes).await?;
-        let release = match channel {
-            Channel::Stable => {
-                let value: ApiRelease = serde_json::from_slice(&bytes)
-                    .map_err(|error| ArtifactError::InvalidMetadata(error.to_string()))?;
-                if value.draft || value.prerelease {
-                    return Err(ArtifactError::ChannelMismatch);
-                }
-                value
-            }
-            Channel::Preview => {
-                let releases: Vec<ApiRelease> = serde_json::from_slice(&bytes)
-                    .map_err(|error| ArtifactError::InvalidMetadata(error.to_string()))?;
-                newest_preview(releases).ok_or(ArtifactError::NoRelease(channel))?
-            }
-        };
-        self.load_manifest(release, channel).await
+        let release: ApiRelease = serde_json::from_slice(&bytes)
+            .map_err(|error| ArtifactError::InvalidMetadata(error.to_string()))?;
+        if release.draft || release.prerelease {
+            return Err(ArtifactError::NotLatest(release.tag_name));
+        }
+        self.load_manifest(release).await
     }
 
-    /// Select a release by an explicitly supplied GitHub tag. This path is
-    /// intentionally separate from channel discovery so manual test tags are
-    /// never considered by automatic preview updates.
+    /// Select a release by an explicitly supplied GitHub tag, including a
+    /// withdrawn one, which `latest` never offers.
     pub async fn by_tag(&self, tag: &str) -> Result<ReleaseInfo, ArtifactError> {
         if !validate_component(tag) {
             return Err(ArtifactError::InvalidBuildId);
@@ -230,21 +211,12 @@ impl ReleaseSource {
         let release: ApiRelease = serde_json::from_slice(&bytes)
             .map_err(|error| ArtifactError::InvalidMetadata(error.to_string()))?;
         if release.draft || release.tag_name != tag {
-            return Err(ArtifactError::ChannelMismatch);
+            return Err(ArtifactError::NotRequested(tag.to_owned()));
         }
-        let channel = if release.prerelease {
-            Channel::Preview
-        } else {
-            Channel::Stable
-        };
-        self.load_manifest(release, channel).await
+        self.load_manifest(release).await
     }
 
-    async fn load_manifest(
-        &self,
-        release: ApiRelease,
-        channel: Channel,
-    ) -> Result<ReleaseInfo, ArtifactError> {
+    async fn load_manifest(&self, release: ApiRelease) -> Result<ReleaseInfo, ArtifactError> {
         let tag = release.tag_name;
         if !validate_component(&tag) {
             return Err(ArtifactError::InvalidBuildId);
@@ -343,7 +315,6 @@ impl ReleaseSource {
             tag,
             build_id: manifest.build_id,
             title: release.name.unwrap_or_default(),
-            channel,
             prerelease: release.prerelease,
             published_at: release.published_at,
             assets,
@@ -674,20 +645,6 @@ fn target_name(target: &str) -> &str {
     }
 }
 
-fn is_preview_tag(tag: &str) -> bool {
-    tag.strip_prefix("preview-").is_some_and(is_full_build_id)
-}
-
-/// The most recently published preview. GitHub's release list is not in
-/// publication order (it listed the first preview ahead of later ones), so
-/// taking the first match pinned preview installs to an old build.
-fn newest_preview(releases: Vec<ApiRelease>) -> Option<ApiRelease> {
-    releases
-        .into_iter()
-        .filter(|release| !release.draft && is_preview_tag(&release.tag_name))
-        .max_by(|a, b| a.published_at.cmp(&b.published_at))
-}
-
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
@@ -720,10 +677,10 @@ pub enum ArtifactError {
     InvalidMetadata(String),
     #[error("release metadata has an unsafe build id")]
     InvalidBuildId,
-    #[error("GitHub release does not match the requested channel")]
-    ChannelMismatch,
-    #[error("no release is available on the {0:?} channel")]
-    NoRelease(Channel),
+    #[error("GitHub answered the latest release with {0}, a draft or withdrawn release")]
+    NotLatest(String),
+    #[error("GitHub has no published release tagged {0}")]
+    NotRequested(String),
     #[error("release asset is missing: {0}")]
     MissingAsset(String),
     #[error(
@@ -776,14 +733,6 @@ mod tests {
     use tar::{Builder, Header};
 
     const TEST_BUILD_ID: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    #[test]
-    fn preview_selection_excludes_manual_test_tags_and_requires_full_sha() {
-        assert!(is_preview_tag(&format!("preview-{TEST_BUILD_ID}")));
-        assert!(!is_preview_tag("rust-test-0123456789ab-123"));
-        assert!(!is_preview_tag("preview-deadbeef"));
-        assert!(!is_preview_tag("v1.2.3"));
-    }
 
     fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
@@ -975,7 +924,7 @@ mod tests {
             .with_api_base(base)
             .unwrap();
         let source = ReleaseSource::new(repository).unwrap();
-        let release = source.latest(Channel::Stable).await.unwrap();
+        let release = source.latest().await.unwrap();
         assert_eq!(release.tag(), "v1.2.3");
         assert_eq!(release.build_id(), TEST_BUILD_ID);
         assert_eq!(
@@ -997,43 +946,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn preview_discovery_takes_the_newest_publication_not_the_first_listed() {
-        let release = |tag: &str, published: &str, draft: bool| ApiRelease {
-            tag_name: tag.into(),
-            name: None,
-            draft,
-            prerelease: true,
-            published_at: Some(published.into()),
-            assets: Vec::new(),
-        };
-        let sha = |c: char| c.to_string().repeat(40);
-        let releases = vec![
-            release(
-                &format!("preview-{}", sha('a')),
-                "2026-10-10T15:36:54Z",
-                false,
-            ),
-            release(
-                &format!("preview-{}", sha('b')),
-                "2026-10-10T17:49:34Z",
-                false,
-            ),
-            release(
-                &format!("preview-{}", sha('c')),
-                "2026-10-10T18:00:00Z",
-                true,
-            ),
-            release("rust-test-0123456789ab-1", "2026-10-11T00:00:00Z", false),
-        ];
-        assert_eq!(
-            newest_preview(releases).unwrap().tag_name,
-            format!("preview-{}", sha('b'))
-        );
-    }
-
-    #[tokio::test]
-    async fn by_tag_can_select_manual_test_release_without_auto_offering_it() {
+    /// Answers one request with `body` and hands back the request line.
+    async fn serve_once(body: String) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
@@ -1041,14 +955,6 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let tag = "rust-test-0123456789ab-123";
-        let release = serde_json::json!({
-            "tag_name": tag,
-            "draft": false,
-            "prerelease": true,
-            "assets": []
-        })
-        .to_string();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -1060,30 +966,77 @@ mod tests {
                     break;
                 }
             }
-            let request = String::from_utf8(request).unwrap();
-            assert!(request.starts_with("GET /repos/micthiesen/wt/releases/tags/rust-test-"));
-            let body = release.into_bytes();
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             stream.write_all(headers.as_bytes()).await.unwrap();
-            stream.write_all(&body).await.unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+            String::from_utf8(request)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned()
         });
+        (base, server)
+    }
+
+    fn fixture_source(base: String) -> ReleaseSource {
         let repository = ReleaseRepository::new("micthiesen", "wt")
             .unwrap()
             .with_api_base(base)
             .unwrap();
-        let source = ReleaseSource::new(repository).unwrap();
-        // The explicit selector accepts the test tag and parses it as preview;
-        // manifest validation then fails because this fixture intentionally has
-        // no assets. Automatic preview selection still rejects this tag.
-        assert!(!is_preview_tag(tag));
+        ReleaseSource::new(repository).unwrap()
+    }
+
+    /// The release check withdraws a bad release by marking it a prerelease.
+    #[tokio::test]
+    async fn a_withdrawn_or_draft_release_is_never_offered_as_latest() {
+        for (draft, prerelease) in [(false, true), (true, false)] {
+            let body = serde_json::json!({
+                "tag_name": "v1.2.3",
+                "draft": draft,
+                "prerelease": prerelease,
+                "assets": []
+            })
+            .to_string();
+            let (base, server) = serve_once(body).await;
+            assert!(matches!(
+                fixture_source(base).latest().await,
+                Err(ArtifactError::NotLatest(tag)) if tag == "v1.2.3"
+            ));
+            assert!(
+                server
+                    .await
+                    .unwrap()
+                    .starts_with("GET /repos/micthiesen/wt/releases/latest ")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn by_tag_can_select_a_withdrawn_release() {
+        let body = serde_json::json!({
+            "tag_name": "v1.2.3",
+            "draft": false,
+            "prerelease": true,
+            "assets": []
+        })
+        .to_string();
+        let (base, server) = serve_once(body).await;
+        // The prerelease is accepted; manifest validation then fails because
+        // this fixture has no assets.
         assert!(matches!(
-            source.by_tag(tag).await,
+            fixture_source(base).by_tag("v1.2.3").await,
             Err(ArtifactError::MissingAsset(_))
         ));
-        server.await.unwrap();
+        assert!(
+            server
+                .await
+                .unwrap()
+                .starts_with("GET /repos/micthiesen/wt/releases/tags/v1.2.3 ")
+        );
     }
 
     #[test]
@@ -1092,7 +1045,6 @@ mod tests {
             tag: "v1.2.3".into(),
             build_id: TEST_BUILD_ID.into(),
             title: String::new(),
-            channel: Channel::Stable,
             prerelease: false,
             published_at: None,
             assets: BTreeMap::new(),

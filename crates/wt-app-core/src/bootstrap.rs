@@ -93,7 +93,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let paths = InstallPaths::new(directory.path()).unwrap();
         let version = VersionId::new("test", "abc123", "test-target").unwrap();
-        let mut state = wt_update::InstallState::new(wt_update::Channel::Preview);
+        let mut state = wt_update::InstallState::new();
         state.current = Some(version.clone());
         state.pending_boot = Some(wt_update::PendingBoot {
             candidate: version.clone(),
@@ -132,7 +132,7 @@ mod tests {
             token: "attempt-old".into(),
         };
 
-        let mut state = wt_update::InstallState::new(wt_update::Channel::Preview);
+        let mut state = wt_update::InstallState::new();
         state.current = Some(new.clone());
         state.last_good = Some(old.clone());
         state.pending_boot = Some(wt_update::PendingBoot {

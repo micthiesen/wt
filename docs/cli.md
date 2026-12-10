@@ -824,9 +824,9 @@ skills plus instructions without overwriting modified copies; `agent start`
 then refuses to submit the harness-native command if the selected harness still
 cannot resolve `start`.
 
-### `wt update [log] [--check] [--channel stable|preview] [--release TAG]`
+### `wt update [log] [--check] [--release TAG]`
 
-Update to a verified native release; this does not modify a source checkout. Stable is the default channel. `--channel` selects stable or preview, while `--release` selects an exact published tag. Candidate binaries are checked before activation and boot-probed; a failed probe returns to the last good version. See [updates.md](updates.md).
+Update to the latest verified native release; this does not modify a source checkout. `--release` selects an exact published tag instead, including a withdrawn one. The preview channel is retired: `--channel preview` is refused. Candidate binaries are checked before activation and boot-probed; a failed probe returns to the last good version. See [updates.md](updates.md).
 
 - `log` — print the update and rollback journal, current and last-good builds, and any declined build.
 - `--check` — only report whether an update is available; don't apply.
@@ -834,7 +834,7 @@ Update to a verified native release; this does not modify a source checkout. Sta
 
 The TUI can offer the same update at startup. `[update] startup_check = false` disables the offer; `WT_UPDATE=off` disables update checks and activation for that run. Update state is kept under the native install root.
 
-### `wt install [--channel stable|preview] [--release TAG] [--path]`
+### `wt install [--release TAG] [--path]`
 
 Install a verified native release without requiring an existing wt binary. The
 optional `--path` flag ensures `~/.local/bin/wt` points to the stable launcher.

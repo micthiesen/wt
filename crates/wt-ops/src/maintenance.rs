@@ -1276,7 +1276,7 @@ mod tests {
                 .set_modified(SystemTime::now() - DAY * (age as u32 + 1))
                 .unwrap();
         }
-        let mut installed = wt_update::InstallState::new(wt_update::Channel::default());
+        let mut installed = wt_update::InstallState::new();
         installed.current = Some(version("v6"));
         wt_update::StateStore::new(install.clone())
             .save(&installed)

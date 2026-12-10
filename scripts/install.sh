@@ -5,25 +5,23 @@ usage() {
   cat <<'HELP'
 Install native wt from a verified GitHub release.
 
-Usage: install.sh [--channel stable|preview] [--release TAG] [--root PATH] [--path]
+Usage: install.sh [--release TAG] [--root PATH] [--path]
 
-The default installs the latest stable release into ~/.local/share/wt. --release
-selects one exact release tag, including rust-test-* artifacts. --path creates
+The default installs the latest release into ~/.local/share/wt. --release
+selects one exact release tag, including a withdrawn one. --path creates
 ~/.local/bin/wt when that path is free or migrates a recognized legacy wt link.
 HELP
 }
 
-channel=stable
 release_tag=
 install_root=${WT_INSTALL_ROOT:-${HOME:?HOME must be set}/.local/share/wt}
 path_link=0
-explicit_channel=0
 while [ "$#" -gt 0 ]; do
   case $1 in
     --help|-h) usage; exit 0 ;;
     --channel)
-      [ "$#" -ge 2 ] || { echo 'wt install: --channel needs stable or preview' >&2; exit 2; }
-      channel=$2; explicit_channel=1; shift 2 ;;
+      [ "${2:-}" = stable ] || { echo 'wt install: the preview channel was retired; stable is the only release line' >&2; exit 2; }
+      shift 2 ;;
     --release)
       [ "$#" -ge 2 ] || { echo 'wt install: --release needs a tag' >&2; exit 2; }
       release_tag=$2; shift 2 ;;
@@ -35,11 +33,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case $channel in stable|preview) ;; *) echo 'wt install: channel must be stable or preview' >&2; exit 2 ;; esac
-if [ -n "$release_tag" ] && [ "$explicit_channel" -eq 1 ]; then
-  echo 'wt install: --release and --channel cannot be combined' >&2
-  exit 2
-fi
 if [ -n "$release_tag" ]; then
   case $release_tag in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*) echo 'wt install: invalid release tag' >&2; exit 2 ;; esac
 fi
@@ -77,8 +70,6 @@ if [ -n "$release_tag" ]; then
   bootstrap_tag=$release_tag
   sums_url="https://github.com/$repo/releases/download/$bootstrap_tag/SHA256SUMS"
 else
-  # Preview uses a stable binary as the small bootstrap; the native client
-  # selects and verifies the preview channel through GitHub's API.
   sums_url="https://github.com/$repo/releases/latest/download/SHA256SUMS"
 fi
 sums=$tmp/SHA256SUMS
@@ -175,17 +166,10 @@ build_id=${build_id%:$target}
 case $build_id in *[!0-9a-fA-F]*) echo 'wt install: bootstrap returned an invalid build id' >&2; exit 1 ;; esac
 case ${#build_id} in 40|64) ;; *) echo 'wt install: bootstrap returned an incomplete build id' >&2; exit 1 ;; esac
 
-set -- install
-if [ "$channel" = preview ] && [ -z "$release_tag" ]; then
-  set -- "$@" --channel preview
-elif [ "$channel" = stable ] && [ -z "$release_tag" ]; then
-  # Pin the native installer to the exact stable artifact we just verified.
-  # A moving latest endpoint between bootstrap and metadata fetch must not
-  # silently select a different build.
-  set -- "$@" --release "$bootstrap_tag" --channel stable --expected-build-id "$build_id"
-else
-  set -- "$@" --release "$bootstrap_tag" --expected-build-id "$build_id"
-fi
+# Pin the native installer to the exact artifact just verified: a latest
+# endpoint that moves between bootstrap and metadata fetch must not select
+# a different build.
+set -- install --release "$bootstrap_tag" --expected-build-id "$build_id"
 [ "$path_link" -eq 0 ] || set -- "$@" --path
 WT_INSTALL_ROOT=$install_root WT_RELEASE_REPOSITORY=$repo \
   "$bootstrap" "$@"

@@ -12,7 +12,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use wt_config::LoadOptions;
-use wt_update::{Channel, InstallOutcome, InstallPaths, ReleaseSource, StateStore};
+use wt_update::{InstallOutcome, InstallPaths, ReleaseSource};
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(100);
 const NATIVE_COMPAT_MARKER: &[u8] = b"#!/bin/sh\n# wt-native-compat-v1\n";
 
@@ -26,7 +26,6 @@ pub enum InstallResult {
 /// checkout. The exact-tag mode is used by the shell bootstrap and test assets.
 pub async fn install_once(
     options: &LoadOptions,
-    channel: Option<Channel>,
     release_tag: Option<String>,
     expected_build_id: Option<String>,
     create_path_link: bool,
@@ -34,14 +33,6 @@ pub async fn install_once(
 ) -> Result<InstallResult> {
     let paths = crate::updates::install_paths(options)?;
     let repository = crate::updates::repository(options)?;
-    let store = StateStore::new(paths.clone());
-    let state = tokio::task::spawn_blocking({
-        let store = store.clone();
-        move || store.load()
-    })
-    .await
-    .context("join installer state read")??;
-    let selected_channel = channel.unwrap_or(state.channel);
     let source = ReleaseSource::new(repository)?;
     let release = tokio::select! {
         biased;
@@ -49,7 +40,7 @@ pub async fn install_once(
         result = tokio::time::timeout(NETWORK_TIMEOUT, async {
             match release_tag.as_deref() {
                 Some(tag) => source.by_tag(tag).await,
-                None => source.latest(selected_channel).await,
+                None => source.latest().await,
             }
         }) => result.context("release metadata request timed out")??,
     };
@@ -77,16 +68,6 @@ pub async fn install_once(
     )
     .await
     .context("verify and activate native release")?;
-
-    if let Some(channel) = channel {
-        let at = now_unix();
-        let check_paths = paths.clone();
-        tokio::task::spawn_blocking(move || {
-            wt_update::InstallManager::new(check_paths).record_check(channel, at)
-        })
-        .await
-        .context("join installer channel update")??;
-    }
 
     // Migration may archive a legacy checkout with tar; keep it off the runtime.
     let link_result = tokio::task::spawn_blocking({

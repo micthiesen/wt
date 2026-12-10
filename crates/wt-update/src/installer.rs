@@ -126,7 +126,7 @@ async fn verify_launcher_compatibility(
                 fixture_state,
             )
         } else {
-            let mut fixture_state = InstallState::new(state.channel);
+            let mut fixture_state = InstallState::new();
             fixture_state.current = Some(candidate_version.clone());
             fixture_state.last_good = Some(candidate_version.clone());
             fixture_state.extra = state.extra;

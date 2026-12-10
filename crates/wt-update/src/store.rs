@@ -28,7 +28,7 @@ impl StateStore {
         let file = match File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(InstallState::new(crate::Channel::default()));
+                return Ok(InstallState::new());
             }
             Err(source) => return Err(StoreError::Io { path, source }),
         };
@@ -193,7 +193,7 @@ mod tests {
     fn state_writes_replace_atomically_and_preserve_parseable_state() {
         let temp = tempdir().unwrap();
         let store = StateStore::new(InstallPaths::new(temp.path().join("install")).unwrap());
-        let state = InstallState::new(crate::Channel::Preview);
+        let state = InstallState::new();
         store.save(&state).unwrap();
         assert_eq!(store.load().unwrap(), state);
     }

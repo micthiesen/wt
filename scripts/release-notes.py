@@ -248,8 +248,7 @@ def release_notes(release: str, build: str, env, transport=request) -> dict:
 
 
 def drafted(release: str, build: str, env, transport=request) -> dict:
-    """Notes for everything since the previous stable tag, whatever `release`
-    is: a dispatch that publishes nothing shows them as a draft."""
+    """Notes for everything since the previous stable tag."""
     previous = previous_release(build)
     commits = commits_since(previous, build)
     if env.get("OPENAI_API_KEY") and commits:
@@ -270,20 +269,14 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args()
-    stable = bool(STABLE_TAG.fullmatch(args.release))
-    empty = {"title": "", "notes": ""}
-    # A preview of main shows the draft for the next release; a test tag has
-    # nothing to preview and spends no request.
-    shown = empty
-    if stable or args.release.startswith("preview-"):
-        try:
-            shown = drafted(args.release, args.build, os.environ)
-        except Exception as error:  # noqa: BLE001
-            print(f"release notes: could not be written ({type(error).__name__}); publishing without",
-                  file=sys.stderr)
-    result = shown if stable else empty
-    args.output.write_text(json.dumps(result, indent=2) + "\n")
-    heading = f"wt {args.release}" if stable else "Draft notes for the next stable release"
+    shown = {"title": "", "notes": ""}
+    try:
+        shown = release_notes(args.release, args.build, os.environ)
+    except Exception as error:  # noqa: BLE001
+        print(f"release notes: could not be written ({type(error).__name__}); publishing without",
+              file=sys.stderr)
+    args.output.write_text(json.dumps(shown, indent=2) + "\n")
+    heading = f"wt {args.release}"
     if shown["title"]:
         heading += f": {shown['title']}"
     if shown["notes"]:

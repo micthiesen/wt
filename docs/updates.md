@@ -7,16 +7,14 @@ The stable launcher lives under `~/.local/share/wt` by default; set
 `WT_INSTALL_ROOT` to select another install root. The release manifest and
 supported targets are documented in [the distribution design](rust-distribution-design.md).
 
-Stable follows the latest non-prerelease release. Preview follows the latest
-`preview-<fullsha>` prerelease; none has been published since releases moved
-to the release machine (the newest is from October 2026), so preview offers
-only older builds.
-`wt update --channel stable|preview` persists a channel choice; otherwise the
-saved channel is used. `wt update --check` checks
-metadata without installing. `wt update --release <tag>` selects one exact
-release for testing, including `rust-test-*` tags. Those test tags are never
-selected by normal stable or preview discovery. `wt update log` prints local
-update history. The old `--head` source-update option is rejected.
+There is one release line: updates follow GitHub's latest release, which is
+never a draft or a prerelease, so a release withdrawn by marking it a
+prerelease is never offered. `wt update --check` checks metadata without
+installing. `wt update --release <tag>` selects one exact release, including a
+withdrawn one. `wt update log` prints local update history. The old `--head`
+source-update option is rejected. The preview channel is retired:
+`--channel preview` is refused with a one-line message, and an install that
+had selected it follows the latest release on its next check.
 
 An update takes effect for new processes only, with two exceptions: the wt
 service restarts in place onto the new build (below), and a board on an
@@ -56,7 +54,7 @@ otherwise), it changes nothing and says to run those commands yourself.
 ## Installation and boot state
 
 Each verified build is stored in an immutable version directory. Install state
-is a bounded JSON file under the install root and records the selected channel,
+is a bounded JSON file under the install root and records the
 current and last-good build identities, pending boot attempt, declined build,
 daily check time, and a bounded operation history. A build identity includes
 release tag, full build ID, and target architecture.

@@ -10,8 +10,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use wt_config::{Config, LoadOptions};
 use wt_update::{
-    Channel, InstallManager, InstallPaths, InstallState, ReleaseRepository, ReleaseSource,
-    StateStore,
+    InstallManager, InstallPaths, InstallState, ReleaseRepository, ReleaseSource, StateStore,
 };
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(100);
@@ -66,7 +65,6 @@ pub async fn update_once(
     paths: InstallPaths,
     repository: ReleaseRepository,
     target: String,
-    channel_override: Option<Channel>,
     release_tag: Option<String>,
     check_only: bool,
     cancel: &CancellationToken,
@@ -78,12 +76,11 @@ pub async fn update_once(
     })
     .await
     .context("join update state read")??;
-    let channel = channel_override.unwrap_or(state.channel);
     let manager = InstallManager::new(paths);
     let at = now_unix();
     tokio::task::spawn_blocking({
         let manager = manager.clone();
-        move || manager.record_check(channel, at)
+        move || manager.record_check(at)
     })
     .await
     .context("join update check stamp")??;
@@ -94,7 +91,7 @@ pub async fn update_once(
         result=tokio::time::timeout(NETWORK_TIMEOUT,async {
             match release_tag.as_deref() {
                 Some(tag) => source.by_tag(tag).await,
-                None => source.latest(channel).await,
+                None => source.latest().await,
             }
         })=>result.context("release metadata request timed out")??,
     };
@@ -256,12 +253,10 @@ pub async fn startup_check(
     if state.current.is_none() {
         return Ok(());
     }
-    let channel = state.channel;
     let outcome = match update_latest(
         paths.clone(),
         repository(options)?,
         wt_app_core::build_info::target().to_owned(),
-        channel,
         None,
         cancel,
     )
@@ -294,7 +289,6 @@ pub async fn startup_check(
         paths,
         repository(options)?,
         wt_app_core::build_info::target().to_owned(),
-        Some(channel),
         None,
         false,
         cancel,
@@ -375,22 +369,12 @@ async fn update_latest(
     paths: InstallPaths,
     repository: ReleaseRepository,
     target: String,
-    channel: Channel,
     release_tag: Option<String>,
     cancel: &CancellationToken,
 ) -> Result<UpdateOutcome> {
     // The startup path shares the same check stamp and release source as the
     // explicit command but only downloads after the user accepts.
-    update_once(
-        paths,
-        repository,
-        target,
-        Some(channel),
-        release_tag,
-        true,
-        cancel,
-    )
-    .await
+    update_once(paths, repository, target, release_tag, true, cancel).await
 }
 
 pub fn attempt_token() -> String {
@@ -420,7 +404,7 @@ mod tests {
         let first = version("v1", "1111111");
         let second = version("v2", "2222222");
         let third = version("v3", "3333333");
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(third.clone());
         state.last_good = Some(second.clone());
         state.pending_boot = Some(PendingBoot {
@@ -457,7 +441,7 @@ mod tests {
     fn explicit_rollback_only_accepts_a_known_prior_identity() {
         let current = version("v2", "2222222");
         let prior = version("v1", "1111111");
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(current);
         state.last_good = Some(prior.clone());
         assert_eq!(

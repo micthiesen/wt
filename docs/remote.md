@@ -72,7 +72,7 @@ accounts keep working there unchanged.
 | What | How |
 |---|---|
 | wt | The build-matched runtime, linked at `bin/wt` so agents can call `wt` by name. |
-| Worker config | Generated from the controller's merged config with worker paths; remotes, the update channel, the webhook daemon, and the tmux socket are left out. |
+| Worker config | Generated from the controller's merged config with worker paths; remotes, update checks, the webhook daemon, and the tmux socket are left out. |
 | Repository | `repo/` is cloned over HTTPS from the controller's `origin`; SSH GitHub URLs are rewritten to HTTPS. A partial clone never looks complete. |
 | Worktrees | Managed workers use Git's built-in worktree backend, independent of the controller's Rift installation. |
 | Project files | Untracked files listed in `lifecycle.env_files_to_copy` and `copy_globs` (for example `.env`) are copied from the controller's main clone. Files tracked on either side, and paths through a symlink, are never written. |

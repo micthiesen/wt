@@ -28,7 +28,7 @@ class ReleaseNotes(unittest.TestCase):
         self.commit("Old fix", "Detail of the old fix.")
         self.commit("Release v0.1.1: old things")
         self.git("tag", "v0.1.1")
-        self.git("tag", "rust-test-abc")
+        self.git("tag", "nightly")
         self.commit("Open menus from the board", "The palette needs no host round trip.")
         self.commit("Keep the gate across status changes")
         self.commit("Release v0.1.2: menus and gates", "- menus open at the keypress\n- gates survive")
@@ -183,10 +183,8 @@ class ReleaseNotes(unittest.TestCase):
 
         self.assertEqual(run("v0.1.2", self.build)["title"], "menus and gates")
         self.assertIn("## wt v0.1.2: menus and gates", summary.read_text())
-        # A preview publishes no notes and shows the draft; a test tag shows none.
-        self.assertEqual(run("preview-abc", self.build), {"title": "", "notes": ""})
-        self.assertIn("Draft notes for the next stable release", summary.read_text())
-        self.assertEqual(run("rust-test-abc-1", self.build), {"title": "", "notes": ""})
+        # A tag that is not a stable release gets no notes and no summary.
+        self.assertEqual(run("v0.1.2-rc1", self.build), {"title": "", "notes": ""})
         self.assertFalse(summary.exists())
         # A commit Git does not know still leaves a file the publisher can read.
         self.assertEqual(run("v0.1.2", "0" * 40), {"title": "", "notes": ""})
@@ -226,7 +224,7 @@ class ReleaseNotes(unittest.TestCase):
                               "notes": GOOD["notes"] + f" It waits{dash}briefly."})
         self.assertEqual(tidy["title"], "Faster menus, kept gates")
         self.assertNotIn(dash, tidy["notes"])
-        for tag in ("preview-abc", "rust-test-abc-1", "v0.1.2-rc1"):
+        for tag in ("nightly", "v0.1.2-rc1"):
             self.assertEqual(notes.release_notes(tag, self.build, {"OPENAI_API_KEY": "k"}),
                              {"title": "", "notes": ""})
 

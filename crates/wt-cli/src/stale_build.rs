@@ -83,7 +83,7 @@ fn claim(stamp: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_update::{Channel, InstallState, VersionId};
+    use wt_update::{InstallState, VersionId};
 
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
@@ -95,7 +95,7 @@ mod tests {
         let root_path = root.path().canonicalize().unwrap();
         let paths = InstallPaths::new(&root_path).unwrap();
         let new = VersionId::new("v0.2.0", "newbuild", "aarch64-apple-darwin").unwrap();
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.current = Some(new.clone());
         std::fs::create_dir_all(root_path.join("versions")).unwrap();
         StateStore::new(paths.clone()).save(&state).unwrap();

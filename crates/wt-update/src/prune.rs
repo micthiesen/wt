@@ -91,7 +91,7 @@ pub fn prune_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Channel, VersionId};
+    use crate::VersionId;
     use std::time::Duration;
 
     fn version(release: &str) -> VersionId {
@@ -113,7 +113,7 @@ mod tests {
                 .set_modified(base + Duration::from_secs(age as u64 * 60))
                 .unwrap();
         }
-        let mut state = InstallState::new(Channel::default());
+        let mut state = InstallState::new();
         state.current = Some(version("v9"));
         state.last_good = Some(version("v8"));
         state.pending_boot = Some(crate::PendingBoot {

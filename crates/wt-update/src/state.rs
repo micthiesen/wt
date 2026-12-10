@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::{Channel, VersionId, validate_component};
+use crate::{VersionId, validate_component};
 
 pub const STATE_FORMAT: u32 = 1;
 const HISTORY_LIMIT: usize = 64;
@@ -16,7 +16,11 @@ const HISTORY_LIMIT: usize = 64;
 #[serde(rename_all = "camelCase")]
 pub struct InstallState {
     pub format_version: u32,
-    pub channel: Channel,
+    /// Builds through v0.2.19 refuse state without a `channel`, and a
+    /// rollback can start one, so the only release line is always written.
+    /// A retired `preview` is read and dropped.
+    #[serde(default)]
+    channel: StableChannel,
     pub current: Option<VersionId>,
     pub last_good: Option<VersionId>,
     pub pending_boot: Option<PendingBoot>,
@@ -47,10 +51,10 @@ pub struct StateHistoryEntry {
 }
 
 impl InstallState {
-    pub fn new(channel: Channel) -> Self {
+    pub fn new() -> Self {
         Self {
             format_version: STATE_FORMAT,
-            channel,
+            channel: StableChannel,
             current: None,
             last_good: None,
             pending_boot: None,
@@ -122,7 +126,28 @@ impl InstallState {
     }
 }
 
-/// Decision for a manifest already selected from the configured release channel.
+impl Default for InstallState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StableChannel;
+
+impl Serialize for StableChannel {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str("stable")
+    }
+}
+
+impl<'de> Deserialize<'de> for StableChannel {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
+    }
+}
+
+/// Decision for a manifest already selected as the latest release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateOffer {
     AlreadyInstalled,
@@ -173,6 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_preview_channel_reads_cleanly_and_is_written_as_stable() {
+        let bytes = br#"{"formatVersion":1,"channel":"preview","current":null,"lastGood":null,"pendingBoot":null,"declinedBuildId":null,"lastCheckUnix":7,"history":[]}"#;
+        let state = InstallState::parse(bytes).unwrap();
+        assert!(state.extra.is_empty());
+        let written: Value = serde_json::from_slice(&state.to_json().unwrap()).unwrap();
+        assert_eq!(written["channel"], "stable");
+        let without = br#"{"formatVersion":1,"current":null,"lastGood":null,"pendingBoot":null,"declinedBuildId":null,"lastCheckUnix":null,"history":[]}"#;
+        assert_eq!(InstallState::parse(without).unwrap(), InstallState::new());
+    }
+
+    #[test]
     fn newer_or_malformed_state_fails_closed() {
         assert!(matches!(
             InstallState::parse(br#"{"formatVersion":2}"#),
@@ -183,7 +219,7 @@ mod tests {
 
     #[test]
     fn declined_build_is_suppressed_until_the_build_changes() {
-        let mut state = InstallState::new(Channel::Stable);
+        let mut state = InstallState::new();
         state.declined_build_id = Some("deadbeef".into());
         let declined = VersionId::new("v1", "deadbeef", "x86_64-unknown-linux-gnu").unwrap();
         let next = VersionId::new("v1", "cafebabe", "x86_64-unknown-linux-gnu").unwrap();

@@ -155,7 +155,7 @@ async fn check() -> anyhow::Result<UpdateNotice> {
         return Ok(None);
     };
     let release = ReleaseSource::new(wt_ops::updates::repository(&options)?)?
-        .latest(state.channel)
+        .latest()
         .await?;
     release.require_target(wt_app_core::build_info::target())?;
     let latest = release.version_id(wt_app_core::build_info::target())?;
