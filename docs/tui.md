@@ -449,9 +449,8 @@ to 120 seconds and a local one up to 60. A key that turns out to
 have nothing to do ends its marker at once. Toggles act on what the row shows, and GitHub writes are refused
 if the PR or its head commit changed since you saw it.
 
-The bottom pane shows the attention feed, all activity, session output, or
-tracked action output; its title names which, such as `attention · 2 new` or
-`B4 slug · claude / name · live · 1/3`. Attention is what may need you: a worktree that asks for you, is ready to
+The bottom pane shows the attention feed or all activity; its title names
+which, such as `attention · 2 new` or `all activity`. Attention is what may need you: a worktree that asks for you, is ready to
 merge, was verified or dropped, a section move made elsewhere (agents, the
 manager, another process), a comment from someone else, a removal, a dev server
 crash, the manager waiting, and every failure, conflict and warning. Progress
@@ -538,9 +537,9 @@ nothing new follows it and the feed overflows the pane, that row takes the
 bottom row, and an empty attention feed reads "nothing needs you". The
 attention watermark is saved and `x` or `X` marks the current feed as seen.
 `Ctrl+E`/`Ctrl+Y`, `Ctrl+Shift+J`/`Ctrl+Shift+K` where supported, and the
-mouse wheel scroll the output pane. Selecting an output with `'` pins it until
-it ends; `[`/`]` cycle outputs, `"` toggles attention/all activity, and `Esc`
-returns to the default. The feed is restored from the app log on startup.
+mouse wheel scroll the pane. `'` or `"` toggles attention and all activity,
+and `Esc` returns to attention. A session's own output is its terminal
+(`F12`). The feed is restored from the app log on startup.
 
 The header shows worktree and removal counts, refresh motion, paused or queued
 automations, a dim `↑` notice when a newer wt release is available or installed
@@ -597,7 +596,7 @@ is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
 never shows it back at the base. The `removal record` pane shows removal time, host, where a landed row stands as `work` (`due`, `waiting` or `owes nothing`, in place of the state it asserted before merging; a row that never landed keeps its saved status),
 what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing (`merged` or `in production`), the PR as `#<number> <state>` (Git's own `merged` is left out when a landing or a merged PR already says it), the last status `note` set apart by a blank row, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base and owed verification), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
-the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The activity pane's own keys also work: `x` marks attention seen, `"` toggles the attention and firehose feeds, and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
+the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The activity pane's own keys also work: `x` marks attention seen, `'` or `"` toggles the attention and firehose feeds, and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
 
 ### More than one pull request
@@ -870,10 +869,10 @@ the pane, for a removed row that has recorded events.
 | `Ctrl+D` / `Ctrl+U` | Next section / the first row of this section, then the previous section. Review requests count as a section |
 | `Ctrl+J` / `Ctrl+K` | Scroll details |
 | `V` | Show or hide long text in the details pane in full: on a section header, each row's ask, gate, failing checks, failed removal or what it owes, beneath the row; on a row, every notification with its whole headline. Closes when the cursor moves; with nothing to show it says so |
-| `Ctrl+E` / `Ctrl+Y` | Scroll output |
+| `Ctrl+E` / `Ctrl+Y` | Scroll the activity pane |
 | `r` / `Ctrl+R` | Refresh / ask for confirmation, then clear derived caches and refresh |
 | `?` | Open searchable help; its title shows the running wt version and, with `[github.events]`, the events listener's (`stale build` when it runs another build, so its snapshot is unused) |
-| `Esc` | Return the bottom pane to its default feed |
+| `Esc` | Return the bottom pane to the attention feed |
 | `q` / `Ctrl+C` | Quit |
 
 ### Worktrees and organization
@@ -1445,9 +1444,7 @@ that exit successfully close normally.
 | `A` | Pause / resume all automations |
 | `Ctrl+A` | Pause / resume automations for the selected worktree |
 | `Ctrl+Shift+A` | Cancel queued automations |
-| `'` | Pick an activity, session, or action output |
-| `[` / `]` | Previous / next output |
-| `"` | Toggle attention / all activity |
+| `'` / `"` | Toggle attention / all activity |
 | `x` / `X` | Mark attention as seen |
 
 ### Performance and errors
@@ -1482,7 +1479,7 @@ Use `j`/`k`, arrows, page keys, and `g`/`G` to move through lists. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with
 `n` or their opening key. `Space` never confirms. Repeating the opening key
 confirms the current selection. Digits `1`-`9` pick list entries, such as sessions, saved values,
-statuses, sections, bases, outputs, and harnesses, but not palette rows,
+statuses, sections, bases, and harnesses, but not palette rows,
 which use their letters. Reviewer selection
 uses `Space` to toggle entries. `Esc` or `Backspace` on an empty sub-prompt,
 such as a new section or session name, returns to its picker. Text fields support cursor movement, word movement,
@@ -1524,7 +1521,7 @@ Several behaviors are intentional rather than incidental:
   log overlay.
 - `Space` jumps through a broader attention set (status, checks, review,
   failed action) and toasts when nothing needs you.
-- `Esc` output focus is global rather than per worktree. Errors appear on
+- Errors appear on
   the attention feed rather than in a dedicated error overlay, and `F12` on
   a remote row does not queue an attach.
 - The work-status header draws the risk as its shield and word in the risk

@@ -590,9 +590,9 @@ fn a_single_host_keeps_the_plain_create_prompt_and_tab_edits_nothing() {
 fn esc_returns_output_focus_and_o_opens_the_main_clone() {
     let mut model = model_with(&["one"]);
     ch(&mut model, '"');
-    assert_ne!(model.output.target, crate::output::OutputTarget::Attention);
+    assert_ne!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
-    assert_eq!(model.output.target, crate::output::OutputTarget::Attention);
+    assert_eq!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(
         ch(&mut model, 'O'),
         InputResult::Action(UiAction::OpenSlotEditor {
@@ -612,7 +612,7 @@ fn esc_returns_output_focus_and_o_opens_the_main_clone() {
 fn history_shares_the_activity_feed_keys() {
     let mut model = model_with(&["one"]);
     model.history.active = true;
-    assert_eq!(model.output.target, crate::output::OutputTarget::Attention);
+    assert_eq!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(ch(&mut model, 'x'), model.notify("attention feed is empty"));
     std::sync::Arc::make_mut(&mut model.board).attention = vec![Default::default()];
     assert!(matches!(
@@ -620,7 +620,7 @@ fn history_shares_the_activity_feed_keys() {
         InputResult::Action(UiAction::SetAttentionSeen { .. })
     ));
     assert_eq!(ch(&mut model, '"'), InputResult::Draw);
-    assert_ne!(model.output.target, crate::output::OutputTarget::Attention);
+    assert_ne!(model.output.feed, crate::output::Feed::Attention);
     // Still in history: its own keys keep working.
     assert!(model.history.active);
 }

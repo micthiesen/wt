@@ -246,24 +246,6 @@ fn compose(
                     .is_some_and(|descriptor| descriptor.attached_clients > 0),
             },
         );
-        let output = activity
-            .data()
-            .and_then(|data| data.tails.iter().find(|tail| tail.key == entry.key))
-            .map(|tail| {
-                tail.lines
-                    .iter()
-                    .rev()
-                    .take(120)
-                    .rev()
-                    .map(|line| {
-                        sanitize_terminal_text(&line.text)
-                            .chars()
-                            .take(2048)
-                            .collect()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let view = SessionView {
             id: session.session_id.clone(),
             harness: match entry.key.harness {
@@ -284,7 +266,6 @@ fn compose(
                 .map(sanitize_terminal_text)
                 .filter(|summary| !summary.is_empty()),
             context_percent: session.extras.context_percent,
-            output,
             session_state: Some(match entry.key.harness {
                 wt_core::HarnessId::Opencode => wt_board::with_input_word(session_state, state),
                 _ => session_state,
@@ -378,7 +359,6 @@ fn compose(
             let text = sanitize_terminal_text(&event.text);
             let level = match event.level {
                 crate::session_activity::ActivityKindDto::Warn => "WARN",
-                crate::session_activity::ActivityKindDto::ToolError => "ERROR",
                 _ => "INFO",
             };
             // A session's warnings and failed tool calls are its agent's to

@@ -21,8 +21,6 @@ pub struct Board {
     #[serde(default)]
     pub local_times: std::collections::BTreeMap<u64, String>,
     #[serde(default)]
-    pub slot_logs: std::collections::BTreeMap<String, Vec<LogView>>,
-    #[serde(default)]
     pub removed_history: RemovedHistorySnapshot,
     #[serde(default)]
     pub review_requests: Vec<ReviewRequestRow>,
@@ -413,7 +411,6 @@ pub struct SessionView {
     pub summary: Option<String>,
     #[serde(default)]
     pub context_percent: Option<u8>,
-    pub output: Vec<String>,
     /// The typed state, when the host sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_state: Option<wt_core::SessionState>,
@@ -433,13 +430,6 @@ impl SessionView {
             crate::session_state::legacy(Some(&self.state), false, self.live, self.queued)
         })
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct LogView {
-    pub id: String,
-    pub title: String,
-    pub lines: Vec<String>,
 }
 
 /// One thing a worktree waits for, prepared by the host that stores it: a
@@ -1532,8 +1522,6 @@ pub struct BoardRow {
     /// does not establish a transcript identity or authorize session actions.
     #[serde(default)]
     pub live_sessions: Vec<LiveSlotView>,
-    #[serde(default)]
-    pub logs: Vec<LogView>,
     /// What the worktree waits for, as its host stores it.
     #[serde(default)]
     pub watches: Vec<WatchView>,

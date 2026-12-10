@@ -235,7 +235,7 @@ mod cost {
         }
         model.selected = Some(5);
         time(&mut model, "attention feed", 2);
-        model.output.target = crate::output::OutputTarget::Activity;
+        model.output.feed = crate::output::Feed::Activity;
         time(&mut model, "activity feed", 2);
         time(&mut model, "whole frame with the activity feed", 3);
     }

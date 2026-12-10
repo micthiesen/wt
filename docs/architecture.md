@@ -197,7 +197,7 @@ service. `TaskScope` owns source tasks and cancels them together at the host
 boundary.
 
 `wt_sources::sources::start` builds the local leaves and the derived stages that
-project GitHub, action history/log tails, titles, sessions, removed history,
+project GitHub, action history, titles, sessions, removed history,
 automation status, and optional diagnostics into the board. Fetches are batched
 by domain, never issued once per rendered row. Watchers and activity sources
 publish only meaningful changes; timers are backstops for inputs without a
@@ -267,10 +267,9 @@ without a second durable event database. A feed line's kind is a
 logged without `event_data` (older logs, plain notices) is read back through
 `FeedEvent::classify`, and attention keeps only lines whose event wants it. A one-second metadata backstop checks
 only the latest seven log files and manager reports, refreshing the activity
-source only when a file changes. Active Codex rollouts have a separate 500 ms
-metadata backstop over their exact retained paths. Both keep file I/O off the
-input path, detect same-second appends without hashing transcript contents,
-and remain responsive when native filesystem notifications are lost.
+source only when a file changes. It keeps file I/O off the input path, detects
+same-second appends without hashing file contents, and stays responsive when
+native filesystem notifications are lost.
 Rollout UUID lookup caches directory membership against directory identity and
 nanosecond modification/change times, including negative searches. An unchanged
 history directory does not require re-enumerating or statting all its files.
@@ -403,8 +402,7 @@ The header's refresh wave counts prepared refreshing lanes and has a 10 Hz timer
 only while moving. Animation copies the last rendered screen and repaints its
 header, without rebuilding pane models or requesting source work. Resize falls
 back to a full render; modals and mouse selection suspend the animation timer.
-The output pane switches between attention, all app activity, and prepared
-session/action tails. Mouse-wheel events scroll the pane beneath the pointer;
+The activity pane switches between attention and all app activity. Mouse-wheel events scroll the pane beneath the pointer;
 the terminal restores normal mouse handling when the UI suspends or exits.
 Worktree session keys use private tmux client exit codes for direct shell,
 diff and agent navigation. The terminal process runs each attach client on
@@ -1424,7 +1422,7 @@ one read transaction, and begins that read one stamp tick
 millisecond as the stamp cannot fall after a read that counts as following
 it.
 
-The per-source query cache, event observations, action log tails, and source
+The per-source query cache, event observations, and source
 snapshots are rebuildable. Hard refresh may clear derived caches; it must not
 delete durable state or resend an accepted operation.
 Action metadata and logs remain tracked on disk so a disconnected controller

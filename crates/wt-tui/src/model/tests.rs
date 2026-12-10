@@ -1133,9 +1133,9 @@ fn attention_toggle_and_seen_mark_preserve_the_feed_contract() {
     ));
     assert!(!model.output.is_scrolled());
     assert_eq!(model.input(key('"'), 20), InputResult::Draw);
-    assert_eq!(model.output.target, crate::output::OutputTarget::Activity);
-    assert_eq!(model.input(key('"'), 20), InputResult::Draw);
-    assert_eq!(model.output.target, crate::output::OutputTarget::Attention);
+    assert_eq!(model.output.feed, crate::output::Feed::Activity);
+    assert_eq!(model.input(key('\''), 20), InputResult::Draw);
+    assert_eq!(model.output.feed, crate::output::Feed::Attention);
 }
 
 #[test]

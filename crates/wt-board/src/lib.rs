@@ -10,7 +10,6 @@ pub mod glyphs;
 pub mod menus;
 pub mod mutations;
 mod os_text;
-pub mod output;
 pub mod session_state;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -30,7 +29,7 @@ pub use board::{
     ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,
     AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
     DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE,
-    LandingKind, LiveSlotView, LocalStamp, LogView, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView,
+    LandingKind, LiveSlotView, LocalStamp, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView,
     OwedBlock, OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView,
     PrPresentation, PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot,
     ReviewBotView, ReviewRequestRow, ReviewState, ReviewerPool, SectionRollup, SessionMenuEntry,

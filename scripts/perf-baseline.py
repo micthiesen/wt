@@ -23,7 +23,6 @@ import subprocess
 import sys
 import termios
 import time
-import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -143,7 +142,7 @@ def fixture(root, rows):
     return main, home, config
 
 
-def measure(root, command, main, home, config, scenario, seconds, ui, mode="service"):
+def measure(root, command, main, home, config, scenario, seconds, mode="service"):
     socket = f"wt-perf-{os.getpid()}-{scenario}"
     tmux_tmp = root / f"tmux-{scenario}"
     tmux_tmp.mkdir(exist_ok=True)
@@ -156,60 +155,6 @@ def measure(root, command, main, home, config, scenario, seconds, ui, mode="serv
                 "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMUX", "TMUX_PANE",
                 "CODEX_HOME", "BUN_OPTIONS", "NODE_OPTIONS"):
         env.pop(key, None)
-    codex_path = None
-    codex_slug = None
-    codex_message = None
-    if scenario == "codex_output":
-        codex_slug = "bench-000"
-        codex_message = f"post_warmup_{uuid.uuid4().hex[:12]}"
-        session_id = str(uuid.uuid4())
-        worktree = root / "worktrees" / codex_slug
-        now = time.gmtime()
-        codex_path = (
-            home / ".codex" / "sessions" / time.strftime("%Y/%m", now)
-            / time.strftime("%d", now) / f"rollout-{session_id}.jsonl"
-        )
-        codex_path.parent.mkdir(parents=True, exist_ok=True)
-        header = {"type": "session_meta", "payload": {
-            "id": session_id, "cwd": str(worktree), "originator": "codex-tui", "thread_source": "user"
-        }}
-        user = {"type": "event_msg", "timestamp": "2026-10-09T12:00:00Z", "payload": {
-            "type": "user_message", "message": "synthetic fixture prompt"
-        }}
-        assistant = {"type": "event_msg", "timestamp": "2026-10-09T12:00:01Z", "payload": {
-            "type": "agent_message", "message": "seed_output_ready"
-        }}
-        codex_path.write_text("\n".join(json.dumps(row) for row in (header, user, assistant)) + "\n")
-        # The legacy TypeScript UI does not trust tmux's creation-time session
-        # option as proof of the process running inside the pane. It recovers
-        # the live Codex UUID by inspecting the pane PID with lsof for an open
-        # ~/.codex/thread-writer-locks/<uuid>.lock file. Model that ownership
-        # evidence with a tiny inert process that holds the exact lock open.
-        lock_dir = home / ".codex" / "thread-writer-locks"
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        writer_lock = lock_dir / f"{session_id}.lock"
-        writer_lock.touch()
-        holder = root / "hold-codex-writer-lock.py"
-        holder.write_text(
-            "import sys, time\n"
-            "lock = open(sys.argv[1], 'rb')\n"
-            "while True: time.sleep(60)\n"
-        )
-        try:
-            run(["tmux", "-L", socket, "new-session", "-d", "-s", f"{codex_slug}-codex", "-c", str(worktree),
-                 sys.executable, str(holder), str(writer_lock)], env=env)
-            run(["tmux", "-L", socket, "set-option", "-t", f"{codex_slug}-codex", "@wt-harness-session-id", session_id], env=env)
-            tmux_sessions = run(["tmux", "-L", socket, "list-sessions", "-F", "#{session_name}\t#{@wt-harness-session-id}"], env=env).decode(errors="replace")
-            if (f"{codex_slug}-codex\t{session_id}" not in tmux_sessions
-                    and f"{codex_slug}-codex_{session_id}" not in tmux_sessions):
-                raise RuntimeError(f"Codex fixture is missing its exact live tmux identity: {tmux_sessions!r}")
-            pane_pid = run(["tmux", "-L", socket, "list-panes", "-s", "-t", f"={codex_slug}-codex", "-F", "#{pane_pid}"], env=env).decode().strip()
-            open_files = run(["lsof", "-nP", "-a", "-p", pane_pid, "-Fn"], env=env).decode(errors="replace")
-            if str(writer_lock) not in open_files:
-                raise RuntimeError("Codex fixture pane does not hold its writer lock; TS identity recovery cannot match the live rollout")
-        except Exception:
-            subprocess.run(["tmux", "-L", socket, "kill-server"], env=env, capture_output=True)
-            raise
     wall_start = time.time()
     pid, master = pty.fork()
     if pid == 0:
@@ -226,7 +171,7 @@ def measure(root, command, main, home, config, scenario, seconds, ui, mode="serv
     usage = None
     status = None
     driver_cpu_start = time.process_time()
-    child_cpu = {"lifecycle": 0.0, "fixture_writer": 0.0}
+    child_cpu = {"lifecycle": 0.0}
     child_elapsed = {"lifecycle": 0.0}
     child = None
     child_started = None
@@ -234,15 +179,6 @@ def measure(root, command, main, home, config, scenario, seconds, ui, mode="serv
     lifecycle_stage = 0
     key_latency_ms = None
     key_output_floor = None
-    codex_picker_opened = False
-    codex_picker_selected = False
-    codex_seed_seen_at = None
-    codex_writer_started = False
-    codex_writer_started_at = None
-    codex_post_warmup_seen_at = None
-    writer_usage = None
-    writer_status = None
-    writer_pid = None
     # Steady idle: CPU of the board and the service across the run after
     # startup, read from ps, so startup work does not count as idle.
     steady = None
@@ -308,56 +244,6 @@ def measure(root, command, main, home, config, scenario, seconds, ui, mode="serv
                         key_injected_at = time.monotonic()
                         os.write(master, b"k")
                         sent += 1
-                if (scenario == "codex_output" and not codex_picker_opened and codex_slug.encode() in captured
-                        and (ui != 'legacy' or elapsed >= 5)):
-                    # Select the selected-worktree output stream. This waits
-                    # for the live tmux identity and rollout to reach the row.
-                    os.write(master, b"'")
-                    sent += 1
-                    codex_picker_opened = True
-                    key_output_floor = total_bytes
-                    key_injected_at = time.monotonic()
-                if scenario == "codex_output" and codex_picker_opened and not codex_picker_selected and b"Output source" in captured:
-                    os.write(master, b"jj\r")
-                    sent += 3
-                    codex_picker_selected = True
-                elif (scenario == "codex_output" and codex_picker_opened and not codex_picker_selected
-                      and ui == 'legacy' and b'outputs' in captured and b'codex' in captured.lower()):
-                    # Legacy sorts the one live Codex session before both event
-                    # feeds. Native exposes selected-worktree output separately.
-                    os.write(master, b'1')
-                    sent += 1
-                    codex_picker_selected = True
-                if scenario == "codex_output" and codex_picker_opened and codex_seed_seen_at is None and b"seed_output_ready" in captured:
-                    codex_seed_seen_at = time.monotonic()
-                if (scenario == "codex_output" and codex_seed_seen_at is not None and not codex_writer_started
-                        and elapsed >= 10.0):
-                    # Sustain output after the initial tail was visible. This
-                    # process models the producer and is excluded from wt CPU.
-                    writer_seconds = max(0.1, seconds - elapsed - 0.5)
-                    writer_script = '''import datetime, json, sys, time
-p, msg, duration, report = sys.argv[1:]
-started = time.monotonic()
-cpu = time.process_time()
-count = 0
-while time.monotonic() - started < float(duration):
-    count += 1
-    record = {'type': 'event_msg', 'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              'payload': {'type': 'agent_message', 'message': f'{msg} {count}: ' + 'synthetic agent output ' * 40}}
-    with open(p, 'a') as output:
-        output.write(json.dumps(record) + '\\n')
-    time.sleep(0.2)
-with open(report, 'w') as output:
-    json.dump({'cpu_seconds': time.process_time() - cpu, 'records': count}, output)
-'''
-                    codex_writer_started_at = time.monotonic()
-                    writer_pid = subprocess.Popen([
-                        sys.executable, "-c", writer_script,
-                        str(codex_path), codex_message, str(writer_seconds), str(root / "fixture-writer.json")
-                    ], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                    codex_writer_started = True
-                if scenario == "codex_output" and codex_writer_started and codex_post_warmup_seen_at is None and codex_message.encode() in captured:
-                    codex_post_warmup_seen_at = time.monotonic()
                 if scenario == "lifecycle" and child is not None:
                     done, child_status, child_usage = os.wait4(child.pid, os.WNOHANG)
                     if done:
@@ -371,13 +257,6 @@ with open(report, 'w') as output:
                             lifecycle_stage = 2
                         elif lifecycle_stage == 3:
                             lifecycle_stage = 4
-                if writer_pid is not None:
-                    done, writer_status, writer_usage = os.wait4(writer_pid.pid, os.WNOHANG)
-                    if done:
-                        child_cpu["fixture_writer"] = writer_usage.ru_utime + writer_usage.ru_stime
-                        writer_pid = None
-                        if os.waitstatus_to_exitcode(writer_status) != 0:
-                            raise RuntimeError("synthetic Codex rollout writer failed")
                 if scenario == "idle" and steady is None and elapsed >= min(10.0, seconds / 3):
                     steady = (time.monotonic(), cpu_seconds(pid) or 0.0,
                               sum(cpu_seconds(p) or 0.0 for p in native_service.recorded_pids(home)))
@@ -387,7 +266,7 @@ with open(report, 'w') as output:
                                   sum(cpu_seconds(p) or 0.0 for p in service_now),
                                   rss_bytes(pid), sum(rss_bytes(p) or 0 for p in service_now))
                 if not quitting and elapsed >= seconds:
-                    os.write(master, b"\x1bq" if codex_picker_opened and not codex_picker_selected else b"q")
+                    os.write(master, b"q")
                     quitting = True
                 if not quitting and elapsed > 5:
                     interval = 0.08 if scenario == "navigation" else 5
@@ -404,8 +283,6 @@ with open(report, 'w') as output:
         if scenario == "lifecycle":
             if lifecycle_stage != 4 or (root / "worktrees" / lifecycle_slug).exists():
                 raise RuntimeError("lifecycle did not complete create and removal while the TUI was running")
-        if scenario == "codex_output" and codex_post_warmup_seen_at is None:
-            raise RuntimeError(f"Codex output source did not publish post-warmup append; inspect {capture}")
     finally:
         if usage is None:
             try:
@@ -421,12 +298,6 @@ with open(report, 'w') as output:
                 pass
             os.waitpid(child.pid, 0)
             child_log.close()
-        if writer_pid is not None:
-            try:
-                writer_pid.kill()
-            except ProcessLookupError:
-                pass
-            os.waitpid(writer_pid.pid, 0)
         service_pids = native_service.recorded_pids(home)
         service_cpu = sum(cpu_seconds(p) or 0.0 for p in service_pids)
         service_rss = sum(rss_bytes(p) or 0 for p in service_pids)
@@ -457,20 +328,11 @@ with open(report, 'w') as output:
             board_rss_bytes=steady_end[3],
             service_rss_bytes=steady_end[4] if mode == "service" else None)
     result["driver_cpu_seconds"] = max(0.0, time.process_time() - driver_cpu_start)
-    result["fixture_writer_cpu_seconds"] = child_cpu["fixture_writer"]
     result["lifecycle_cli_process_tree_cpu_seconds"] = child_cpu["lifecycle"]
     result["lifecycle_cli_elapsed_seconds"] = child_elapsed["lifecycle"]
-    if scenario in ("lifecycle", "codex_output"):
+    if scenario == "lifecycle":
         result["injected_key_to_output_ms"] = key_latency_ms
         result["key_to_output_note"] = "PTY input-to-next-terminal-bytes proxy; excludes any claim about physical display timing."
-    if scenario == "codex_output":
-        result["fixture_writer_report"] = json.loads((root / "fixture-writer.json").read_text())
-        result["post_warmup_output_visible_seconds"] = (
-            codex_post_warmup_seen_at - codex_writer_started_at if codex_post_warmup_seen_at is not None and codex_writer_started_at is not None else None
-        )
-        result["watcher_alive_proven_by"] = codex_message
-        result["tmux_version"] = run(["tmux", "-V"], env=env).decode().strip()
-        result["tmux_session_id_separator"] = "tab" if "\t" in tmux_sessions else "underscore"
     (root / f"{scenario}.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
     if result["exit_code"] != 0:
@@ -484,8 +346,6 @@ def main():
     parser.add_argument("--rows", type=int, default=24)
     parser.add_argument("--seconds", type=float, default=65)
     parser.add_argument("--scenarios", default="idle,navigation,refresh")
-    parser.add_argument("--ui", choices=("native", "legacy"), default="native",
-                        help="Picker protocol used only for the active-output scenario")
     parser.add_argument("--mode", choices=native_service.MODES, default="service",
                         help="service: the board starts the wt service and is its client (WT_SERVICE=on); "
                              "in-process: WT_SERVICE=off. A build without the service ignores it.")
@@ -500,18 +360,17 @@ def main():
     command[0] = str(Path(executable).resolve())
     command[1:] = [str(Path(arg).resolve()) if Path(arg).is_file() else arg for arg in command[1:]]
     scenarios = args.scenarios.split(",")
-    if any(s not in ("idle", "navigation", "refresh", "lifecycle", "codex_output") for s in scenarios):
-        parser.error("scenarios: idle,navigation,refresh,lifecycle,codex_output")
+    if any(s not in ("idle", "navigation", "refresh", "lifecycle") for s in scenarios):
+        parser.error("scenarios: idle,navigation,refresh,lifecycle")
     root = args.output.resolve()
     main_clone, home, config = fixture(root, args.rows)
-    results = [measure(root, command, main_clone, home, config, s, args.seconds, args.ui, args.mode) for s in scenarios]
+    results = [measure(root, command, main_clone, home, config, s, args.seconds, args.mode) for s in scenarios]
     (root / "results.json").write_text(json.dumps(dict(
         command=command, rows=args.rows, platform=sys.platform, mode=args.mode, scenarios=results,
         notes=["process_tree CPU is the board's waited process tree; in service mode engine_cpu adds the service's CPU read from ps before it stops.",
                "first_output measures terminal activity, not a verified complete first frame.",
                "Navigation latency must come from wt's input-latency instrumentation in the isolated app log.",
-               "Driver, fixture-writer, and lifecycle CLI CPU are reported separately from wt's waited process-tree CPU.",
-               "codex_output uses a synthetic rollout and private tmux session; post-warmup text reaching the selected output pane proves the tail source remained active.",
+               "Driver and lifecycle CLI CPU are reported separately from wt's waited process-tree CPU.",
                "lifecycle runs native wt new/rm while the TUI remains in its PTY; key-to-output timing is a transport proxy, not physical paint latency."],
     ), indent=2) + "\n")
 

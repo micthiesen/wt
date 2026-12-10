@@ -123,7 +123,6 @@ fn busy_row(index: usize) -> BoardRow {
             state: "idle".into(),
             live: true,
             summary: Some("Renewal now happens in the tab's shared worker; the request interceptor waits on one promise and replays in arrival order. Remaining: the provider's own expiry cannot be forced locally.".into()),
-            output: (0..40).map(|line| format!("output line {line} of the session transcript")).collect(),
             ..Default::default()
         }],
         owes: vec![step, gate, check],

@@ -1,4 +1,4 @@
-//! Durable action metadata and bounded log tails drive the action pane.
+//! Durable action metadata drives the rows' action state and the feeds.
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -10,12 +10,11 @@ use std::{
 };
 
 use notify::{RecursiveMode, Watcher};
-use wt_actions::{ActionRun, ActionRunStatus, ActionService};
-use wt_board::{Board, LogView};
+use wt_actions::{ActionRun, ActionRunStatus};
+use wt_board::Board;
 use wt_config::EffectTag;
 use wt_core::Domain;
 use wt_core::feed::{ActionOutcome, FeedEvent};
-use wt_platform::process::ProcessStream;
 use wt_runtime::{
     Confirmed, LeafHandle, Mutation, Pending, Persistence, RefreshPolicy, SourceHandle,
     SourceSnapshot, SourceSpec, SourceState, Stamp, Target, TaskScope, derived_channel,
@@ -30,34 +29,15 @@ struct ActionHistory {
     runs: Vec<ActionRun>,
 }
 
+/// Rows whose running creation install is queued for an install slot. Read
+/// again when a run's log changes because, like the log, it changes while
+/// the run's record does not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ActionLogs {
-    logs: BTreeMap<String, LogView>,
-    /// Rows whose running creation install is queued for an install slot.
-    /// Read with the logs because, like them, it changes while the run's
-    /// record does not.
+struct InstallQueue {
     install_waiting: BTreeSet<String>,
 }
 
-#[derive(Default)]
-struct TailCursor {
-    stdout: Option<u64>,
-    stderr: Option<u64>,
-    lines: VecDeque<String>,
-    pending_stdout: String,
-    pending_stderr: String,
-}
-
-#[derive(Default)]
-struct TailCursors {
-    by_run: BTreeMap<String, TailCursor>,
-}
-
 const TERMINAL_HISTORY_LIMIT: usize = 120;
-const MAX_TAILS: usize = 32;
-const TAIL_LINES: usize = 100;
-const TAIL_SEED_BYTES: usize = 64 * 1024;
-const TAIL_DELTA_BYTES: usize = 32 * 1024;
 
 /// Action id of the dependency install that creation starts. The board marks
 /// a row initializing while a run with this id is running.
@@ -261,14 +241,14 @@ impl RefreshTargets {
 #[derive(Clone)]
 pub struct ActionLeaves {
     runs: SourceHandle<ActionHistory>,
-    logs: SourceHandle<ActionLogs>,
+    installs: SourceHandle<InstallQueue>,
     checkouts: SourceHandle<CheckoutFacts>,
 }
 
 impl ActionLeaves {
     pub fn refresh(&self) {
         self.runs.refresh();
-        self.logs.refresh();
+        self.installs.refresh();
         self.checkouts.refresh();
     }
 }
@@ -312,33 +292,27 @@ pub fn overlay(
             }
         },
     );
-    let cursors = Arc::new(tokio::sync::Mutex::new(TailCursors::default()));
-    let log_runs = runs.clone();
-    let log_service = service.clone();
-    let log_cursors = cursors.clone();
+    let queue_runs = runs.clone();
     let lock_dir = context.config.paths.lock_dir.clone();
-    let logs = start_source(
+    let installs = start_source(
         scope,
         SourceSpec {
-            name: "action-logs",
+            name: "install-queue",
             domain: Domain::Actions,
-            persistence: Persistence::Never("log files are the source"),
+            persistence: Persistence::Never("lock files are the source"),
             policy: RefreshPolicy {
                 debounce: Duration::from_millis(30),
                 minimum_interval: Duration::from_millis(250),
             },
         },
         move |_| {
-            let service = log_service.clone();
-            let runs = log_runs.subscribe().borrow().clone();
-            let cursors = log_cursors.clone();
+            let runs = queue_runs.subscribe().borrow().clone();
             let lock_dir = lock_dir.clone();
             async move {
-                let service = service.map_err(anyhow::Error::msg)?;
                 let history = runs.data().map(Arc::as_ref);
-                let mut logs = load_logs(&service, history, &cursors).await?;
-                logs.install_waiting = install_waiting(&lock_dir, history).await;
-                Ok::<_, anyhow::Error>(logs)
+                Ok::<_, anyhow::Error>(InstallQueue {
+                    install_waiting: install_waiting(&lock_dir, history).await,
+                })
             }
         },
     );
@@ -346,7 +320,7 @@ pub fn overlay(
         scope,
         context.config.paths.log_dir.join("actions"),
         runs.view(),
-        logs.view(),
+        installs.view(),
     );
     let retrying = context
         .config
@@ -393,14 +367,14 @@ pub fn overlay(
     );
     let leaves = ActionLeaves {
         runs: runs.view(),
-        logs: logs.view(),
+        installs: installs.view(),
         checkouts: checkouts.view(),
     };
     let board = project(
         scope,
         board,
         runs.view(),
-        logs.view(),
+        installs.view(),
         targets,
         retrying,
         Palettes {
@@ -562,12 +536,12 @@ fn watch(
     scope: &TaskScope,
     directory: PathBuf,
     runs: SourceHandle<ActionHistory>,
-    logs: SourceHandle<ActionLogs>,
+    installs: SourceHandle<InstallQueue>,
 ) {
     let cancel = scope.token();
     scope.spawn(async move {
         let run_callback = runs.clone();
-        let log_callback = logs.clone();
+        let install_callback = installs.clone();
         let entries = Arc::new(tokio::sync::Notify::new());
         let entry_callback = entries.clone();
         let root = directory.clone();
@@ -582,7 +556,7 @@ fn watch(
                                     run_callback.refresh();
                                 }
                                 Some(Touched::Log) => {
-                                    log_callback.refresh();
+                                    install_callback.refresh();
                                 }
                                 Some(Touched::Entry) => entry_callback.notify_one(),
                                 None => {}
@@ -591,7 +565,7 @@ fn watch(
                     }
                     Err(error) => {
                         tracing::warn!(%error, "action notifications failed");
-                        log_callback.refresh();
+                        install_callback.refresh();
                         entry_callback.notify_one();
                     }
                     _ => {}
@@ -610,7 +584,7 @@ fn watch(
                 None
             }
         };
-        logs.refresh();
+        installs.refresh();
         let mut run_updates = runs.subscribe();
         // The first pass reads the runs directory as a change to it does.
         entries.notify_one();
@@ -637,7 +611,7 @@ fn watch(
             let entries_changed = tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = active_tick.tick(), if active || (unfollowed && !unrecorded.is_empty()) => {
-                    logs.refresh();
+                    installs.refresh();
                     if unfollowed {
                         runs.refresh();
                     }
@@ -654,7 +628,7 @@ fn watch(
                 _ = entries.notified() => true,
                 changed = run_updates.changed() => {
                     if changed.is_err() { break; }
-                    logs.refresh();
+                    installs.refresh();
                     false
                 }
             };
@@ -712,7 +686,7 @@ fn watch(
                         watches = Some(followed);
                         if added {
                             runs.refresh();
-                            logs.refresh();
+                            installs.refresh();
                         }
                     }
                     Err(error) => {
@@ -723,96 +697,6 @@ fn watch(
         }
         wt_app_core::watcher_cleanup::drop_watcher(watches).await;
     });
-}
-
-async fn load_logs(
-    service: &ActionService,
-    history: Option<&ActionHistory>,
-    cursors: &tokio::sync::Mutex<TailCursors>,
-) -> anyhow::Result<ActionLogs> {
-    let Some(history) = history else {
-        return Ok(ActionLogs::default());
-    };
-    let mut selected = BTreeSet::new();
-    let mut latest_slots = BTreeSet::new();
-    let mut tail_count = 0usize;
-    for run in &history.runs {
-        if matches!(
-            run.meta.status,
-            ActionRunStatus::Running | ActionRunStatus::Ambiguous
-        ) {
-            if tail_count < MAX_TAILS {
-                selected.insert(run.meta.run_id.clone());
-                tail_count += 1;
-            }
-            continue;
-        }
-        let key = if run.meta.action_key.is_empty() {
-            &run.meta.slug
-        } else {
-            &run.meta.action_key
-        };
-        if latest_slots.insert(key.clone()) && tail_count < MAX_TAILS {
-            selected.insert(run.meta.run_id.clone());
-            tail_count += 1;
-        }
-    }
-    let mut cursors = cursors.lock().await;
-    cursors.by_run.retain(|run_id, _| selected.contains(run_id));
-    let mut logs = BTreeMap::new();
-    for run in &history.runs {
-        if !selected.contains(&run.meta.run_id) {
-            continue;
-        }
-        let cursor = cursors.by_run.entry(run.meta.run_id.clone()).or_default();
-        for (stream, label, offset, pending) in [
-            (
-                ProcessStream::Stdout,
-                "out",
-                &mut cursor.stdout,
-                &mut cursor.pending_stdout,
-            ),
-            (
-                ProcessStream::Stderr,
-                "err",
-                &mut cursor.stderr,
-                &mut cursor.pending_stderr,
-            ),
-        ] {
-            let limit = if offset.is_none() {
-                TAIL_SEED_BYTES
-            } else {
-                TAIL_DELTA_BYTES
-            };
-            let Ok((next, bytes)) = service
-                .read_log_chunk(&run.meta.run_id, stream, *offset, limit)
-                .await
-            else {
-                continue;
-            };
-            *offset = Some(next);
-            append_log_lines(&mut cursor.lines, pending, label, &bytes);
-        }
-        if !matches!(
-            run.meta.status,
-            ActionRunStatus::Running | ActionRunStatus::Ambiguous
-        ) {
-            flush_pending(&mut cursor.lines, &mut cursor.pending_stdout, "out");
-            flush_pending(&mut cursor.lines, &mut cursor.pending_stderr, "err");
-        }
-        logs.insert(
-            run.meta.run_id.clone(),
-            LogView {
-                id: run.meta.run_id.clone(),
-                title: wt_core::sanitize_terminal_text(&run.meta.action_name),
-                lines: cursor.lines.iter().cloned().collect(),
-            },
-        );
-    }
-    Ok(ActionLogs {
-        logs,
-        install_waiting: BTreeSet::new(),
-    })
 }
 
 /// The row a run belongs to, as the board keys it.
@@ -841,46 +725,6 @@ async fn install_waiting(lock_dir: &Path, history: Option<&ActionHistory>) -> BT
     waiting
 }
 
-fn append_log_lines(lines: &mut VecDeque<String>, pending: &mut String, label: &str, bytes: &[u8]) {
-    pending.push_str(&String::from_utf8_lossy(bytes));
-    let mut complete = Vec::new();
-    let mut start = 0;
-    for (index, character) in pending.char_indices() {
-        if character == '\n' {
-            complete.push(pending[start..index].trim_end_matches('\r').to_owned());
-            start = index + character.len_utf8();
-        }
-    }
-    if start > 0 {
-        pending.drain(..start);
-    }
-    for line in complete {
-        push_tail_line(lines, label, line);
-    }
-    if pending.len() > 16 * 1024 {
-        let mut start = pending.len() - 16 * 1024;
-        while !pending.is_char_boundary(start) {
-            start += 1;
-        }
-        pending.drain(..start);
-    }
-}
-
-fn flush_pending(lines: &mut VecDeque<String>, pending: &mut String, label: &str) {
-    if !pending.is_empty() {
-        push_tail_line(lines, label, std::mem::take(pending));
-    }
-}
-
-fn push_tail_line(lines: &mut VecDeque<String>, label: &str, line: String) {
-    lines.push_back(wt_core::sanitize_terminal_text(&format!(
-        "[{label}] {line}"
-    )));
-    while lines.len() > TAIL_LINES {
-        lines.pop_front();
-    }
-}
-
 /// A run whose record or output may still be written: every write to a
 /// run's directory happens before its record says it ended.
 fn can_change(run: &ActionRun) -> bool {
@@ -900,7 +744,7 @@ fn project(
     scope: &TaskScope,
     board: SourceHandle<Board>,
     runs: SourceHandle<ActionHistory>,
-    logs: SourceHandle<ActionLogs>,
+    installs: SourceHandle<InstallQueue>,
     targets: RefreshTargets,
     retrying: BTreeSet<String>,
     palettes: Palettes,
@@ -910,13 +754,13 @@ fn project(
     scope.spawn(async move {
         let mut boards = board.subscribe();
         let mut updates = runs.subscribe();
-        let mut log_updates = logs.subscribe();
+        let mut install_updates = installs.subscribe();
         let mut statuses = targets.issues.subscribe();
         let mut metadata = palettes.metadata.subscribe();
         let mut checkouts = palettes.checkouts.subscribe();
         let mut github = targets.github.subscribe();
         let mut worktrees = targets.git.subscribe();
-        boards.mark_changed(); updates.mark_changed(); log_updates.mark_changed(); statuses.mark_changed();
+        boards.mark_changed(); updates.mark_changed(); install_updates.mark_changed(); statuses.mark_changed();
         palettes.checkouts.refresh();
         let mut tracker = Tracker::new(epoch_ms());
         tracker.retrying = retrying;
@@ -946,7 +790,7 @@ fn project(
                 request = publisher.requested() => {
                     if request.is_none() { break; }
                     let demand = publisher.take_demand();
-                    board.forward(&demand); runs.forward(&demand); logs.forward(&demand); palettes.checkouts.forward(&demand); continue;
+                    board.forward(&demand); runs.forward(&demand); installs.forward(&demand); palettes.checkouts.forward(&demand); continue;
                 }
                 changed = boards.changed() => {
                     if changed.is_err() { break; }
@@ -993,9 +837,9 @@ fn project(
                     Some(at) => tokio::time::sleep_until(at).await,
                     None => std::future::pending::<()>().await,
                 }} => {}
-                changed = log_updates.changed() => {
+                changed = install_updates.changed() => {
                     if changed.is_err() { break; }
-                    log_updates.borrow_and_update();
+                    install_updates.borrow_and_update();
                 }
                 changed = statuses.changed() => {
                     if changed.is_err() { break; }
@@ -1020,7 +864,7 @@ fn project(
             let next = compose(
                 boards.borrow().clone(),
                 updates.borrow().clone(),
-                log_updates.borrow().clone(),
+                install_updates.borrow().clone(),
                 &tracker,
                 &mut failures,
                 Some(PaletteInputs {
@@ -1322,7 +1166,7 @@ impl Tracker {
 fn compose(
     board: SourceSnapshot<Board>,
     runs: SourceSnapshot<ActionHistory>,
-    logs: SourceSnapshot<ActionLogs>,
+    installs: SourceSnapshot<InstallQueue>,
     tracker: &Tracker,
     failures: &mut wt_app_core::feeds::FailureClock,
     palettes: Option<PaletteInputs<'_>>,
@@ -1341,10 +1185,8 @@ fn compose(
         );
     }
     failures.sweep();
-    data.slot_logs.clear();
     let projected = tracker.projected_statuses();
     for row in &mut data.rows {
-        row.logs.clear();
         if let Some(status) = row.issue_id.as_ref().and_then(|id| projected.get(id)) {
             row.issue_status = Some(status.clone());
         }
@@ -1361,9 +1203,9 @@ fn compose(
                 && run.meta.status == ActionRunStatus::Running
         });
         row.install_queued = row.installing
-            && logs
+            && installs
                 .data()
-                .is_some_and(|logs| logs.install_waiting.contains(&row.key));
+                .is_some_and(|queue| queue.install_waiting.contains(&row.key));
         // The latest restack this row ran as a stack's root, whatever ran
         // after it: its handoffs say which agents still owe an answer.
         row.restack_handoffs = history
@@ -1403,32 +1245,6 @@ fn compose(
                     row.details.push(wt_core::sanitize_terminal_text(error));
                 }
             }
-            if let Some(log) = logs
-                .data()
-                .and_then(|history| history.logs.get(&run.meta.run_id))
-            {
-                row.logs.push(log.clone());
-            }
-        }
-    }
-    if let Some(history) = runs.data() {
-        let row_keys = data
-            .rows
-            .iter()
-            .map(|row| row.key.as_str())
-            .collect::<BTreeSet<_>>();
-        for run in &history.runs {
-            if !row_keys.contains(run.meta.action_key.as_str())
-                && !row_keys.contains(run.meta.slug.as_str())
-                && let Some(log) = logs
-                    .data()
-                    .and_then(|history| history.logs.get(&run.meta.run_id))
-            {
-                data.slot_logs
-                    .entry(run.meta.slug.clone())
-                    .or_default()
-                    .push(log.clone());
-            }
         }
     }
     data.attention
@@ -1459,7 +1275,7 @@ fn compose(
     let board = board
         .with_data(Some(Arc::new(data)))
         .with_input(&runs)
-        .with_input(&logs);
+        .with_input(&installs);
     match checkouts {
         Some(checkouts) => board.with_input(&checkouts),
         None => board,
@@ -1539,19 +1355,6 @@ fn epoch_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn incremental_log_tail_keeps_partial_line_and_bounds_unterminated_output() {
-        let mut lines = VecDeque::new();
-        let mut pending = String::new();
-        append_log_lines(&mut lines, &mut pending, "out", b"first\npartial");
-        assert_eq!(lines.back().map(String::as_str), Some("[out] first"));
-        assert_eq!(pending, "partial");
-        append_log_lines(&mut lines, &mut pending, "out", b" line\n");
-        assert_eq!(lines.back().map(String::as_str), Some("[out] partial line"));
-        append_log_lines(&mut lines, &mut pending, "err", &vec![b'x'; 20 * 1024]);
-        assert_eq!(pending.len(), 16 * 1024);
-    }
 
     fn run(id: &str, status: &str, started: u64) -> ActionRun {
         serde_json::from_value(serde_json::json!({
@@ -2113,10 +1916,7 @@ mod tests {
                     Domain::Git,
                 ),
                 SourceSnapshot::test_live(
-                    Some(ActionLogs {
-                        logs: BTreeMap::new(),
-                        install_waiting,
-                    }),
+                    Some(InstallQueue { install_waiting }),
                     SourceState::Ready,
                     Domain::Git,
                 ),

@@ -665,7 +665,6 @@ impl Model {
                     PickerAction::Base { .. } => KeyCode::Char('b'),
                     PickerAction::Notify { .. } => KeyCode::Char('W'),
                     PickerAction::Section { .. } => KeyCode::Char('l'),
-                    PickerAction::Output { .. } => KeyCode::Char('\''),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
                 };
@@ -708,17 +707,6 @@ impl Model {
                     return InputResult::Unchanged;
                 };
                 match &picker.action {
-                    PickerAction::Output { choices } => {
-                        if let Some(target) = option
-                            .value
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .and_then(|index| choices.get(index))
-                            .cloned()
-                        {
-                            self.output.choose(target);
-                        }
-                        InputResult::Draw
-                    }
                     PickerAction::Harness { key } => {
                         if self.removal_active_for(key) {
                             return self.notify(super::input::REMOVAL_IN_PROGRESS);

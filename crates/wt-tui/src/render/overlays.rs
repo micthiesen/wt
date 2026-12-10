@@ -494,7 +494,6 @@ fn picker(
         PickerAction::Base { .. } => Some("b"),
         PickerAction::Notify { .. } => Some("W"),
         PickerAction::Section { .. } => Some("l"),
-        PickerAction::Output { .. } => Some("'"),
         _ => None,
     };
     // The session palette's `k` kills, so it does not move there.
@@ -3638,7 +3637,6 @@ mod tests {
             ("restack", "Restack (rebase)"),
             ("rename", "Rename the worktree title"),
             ("logs", "Failed check logs"),
-            ("logs", "Output picker"),
             ("undo", "Removed-worktree history"),
             ("slow", "Performance overlay"),
             ("exit", "Quit"),

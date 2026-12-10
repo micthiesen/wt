@@ -73,9 +73,9 @@ impl Model {
     pub(crate) fn feed_input(&mut self, key: KeyEvent) -> Option<InputResult> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let attention = matches!(self.output.target, crate::output::OutputTarget::Attention);
+        let attention = matches!(self.output.feed, crate::output::Feed::Attention);
         Some(match key.code {
-            KeyCode::Char('"') if !control => {
+            KeyCode::Char('"' | '\'') if !control => {
                 self.output.toggle_feed();
                 InputResult::Draw
             }
@@ -573,14 +573,6 @@ impl Model {
                     seen: Some(crate::Seen(self.board.automations_paused)),
                 })
             }
-            KeyCode::Char('\'') if !control => {
-                self.open_output_picker();
-                InputResult::Draw
-            }
-            KeyCode::Char('[' | ']') if !control => {
-                self.output.cycle(key.code == KeyCode::Char(']'));
-                InputResult::Draw
-            }
             KeyCode::Char('M') if !control => InputResult::Action(UiAction::PrepareActions {
                 surface: crate::ActionSurface::Manager {
                     key: (!self.history.active)
@@ -755,9 +747,7 @@ impl Model {
                 target: SessionTarget::Manager,
             }),
             KeyCode::Esc => {
-                // Clear the explicit output focus; the bottom pane returns to
-                // its default feed.
-                self.output.choose(crate::output::OutputTarget::default());
+                self.output.choose(crate::output::Feed::default());
                 InputResult::Draw
             }
             KeyCode::Char('N') | KeyCode::Char('n') if !control && shift => {

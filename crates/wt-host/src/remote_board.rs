@@ -283,18 +283,9 @@ fn compose(
                 for detail in &mut row.details {
                     *detail = wt_core::sanitize_terminal_text(detail);
                 }
-                for log in &mut row.logs {
-                    log.title = wt_core::sanitize_terminal_text(&log.title);
-                    for line in &mut log.lines {
-                        *line = wt_core::sanitize_terminal_text(line);
-                    }
-                }
                 for session in &mut row.sessions {
                     for value in [&mut session.name, &mut session.harness, &mut session.state] {
                         *value = wt_core::sanitize_terminal_text(value);
-                    }
-                    for line in &mut session.output {
-                        *line = wt_core::sanitize_terminal_text(line);
                     }
                 }
                 for slot in &mut row.live_sessions {
@@ -454,18 +445,6 @@ fn compose(
                         line
                     }));
                 // Usage describes the account, which the local header already shows.
-                for (slot, logs) in &remote.slot_logs {
-                    let mut logs = logs.clone();
-                    for log in &mut logs {
-                        log.title = wt_core::sanitize_terminal_text(&log.title);
-                        for line in &mut log.lines {
-                            *line = wt_core::sanitize_terminal_text(line);
-                        }
-                    }
-                    board
-                        .slot_logs
-                        .insert(wt_core::remote_worktree_ledger_key(&host, slot), logs);
-                }
                 if current {
                     for (slot, statuses) in &remote.live_slots {
                         board.live_slots.insert(
@@ -485,9 +464,6 @@ fn compose(
                             "unknown".into()
                         };
                         session.live &= current;
-                        for line in &mut session.output {
-                            *line = wt_core::sanitize_terminal_text(line);
-                        }
                     }
                     board
                         .slot_sessions

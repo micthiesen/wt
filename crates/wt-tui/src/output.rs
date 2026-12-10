@@ -2,29 +2,28 @@
 use std::sync::Arc;
 
 use crate::{
-    Interaction, Model, PickerAction, PickerOption,
+    Model,
     feed_lines::{self, FeedEntry, FeedLayout},
     glyphs,
-    model::PickerPrompt,
     render::text::truncate_end,
     theme,
 };
-use ratatui::{
-    style::Style,
-    text::{Line, Span},
-};
+use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-pub use wt_board::output::OutputTarget;
+/// Which feed the bottom pane shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Feed {
+    #[default]
+    Attention,
+    Activity,
+}
 
 #[derive(Default)]
 pub(crate) struct OutputState {
-    pub target: OutputTarget,
-    stream: usize,
+    pub feed: Feed,
     top: Option<usize>,
     last_top: usize,
     last_max: usize,
-    identity: String,
-    stream_count: usize,
     activity: ActivityFold,
 }
 
@@ -60,32 +59,16 @@ struct Folded {
 }
 
 impl OutputState {
-    pub fn choose(&mut self, target: OutputTarget) {
+    pub fn choose(&mut self, feed: Feed) {
         *self = Self {
-            target,
+            feed,
             ..Default::default()
         };
     }
-    pub fn cycle(&mut self, forward: bool) {
-        if matches!(
-            self.target,
-            OutputTarget::Attention | OutputTarget::Activity
-        ) {
-            self.choose(OutputTarget::Selected);
-        } else {
-            let count = self.stream_count.max(1);
-            self.stream = if forward {
-                (self.stream + 1) % count
-            } else {
-                (self.stream + count - 1) % count
-            };
-            self.top = None;
-        }
-    }
     pub fn toggle_feed(&mut self) {
-        self.choose(match self.target {
-            OutputTarget::Attention => OutputTarget::Activity,
-            _ => OutputTarget::Attention,
+        self.choose(match self.feed {
+            Feed::Attention => Feed::Activity,
+            Feed::Activity => Feed::Attention,
         });
     }
     pub fn mark_seen(&mut self) {
@@ -105,17 +88,6 @@ impl OutputState {
         // Several scrolls can share one frame; each starts where the last
         // one left the viewport, not where the last frame drew it.
         self.last_top = self.top.unwrap_or(self.last_max);
-    }
-
-    /// Show `identity`'s output. One not shown last frame starts on its
-    /// first stream, following its newest lines.
-    fn adopt(&mut self, identity: String, count: usize) {
-        if self.identity != identity {
-            self.identity = identity;
-            self.stream = 0;
-            self.top = None;
-        }
-        self.stream_count = count;
     }
 
     fn hint(&self) -> &'static str {
@@ -198,51 +170,6 @@ impl OutputState {
 }
 
 impl Model {
-    pub(crate) fn open_output_picker(&mut self) {
-        let mut choices = vec![
-            OutputTarget::Attention,
-            OutputTarget::Activity,
-            OutputTarget::Selected,
-        ];
-        let mut labels = vec![
-            "Attention".to_owned(),
-            "All activity".into(),
-            "Selected worktree output".into(),
-        ];
-        let slots = self
-            .board
-            .slot_sessions
-            .keys()
-            .chain(self.board.slot_logs.keys())
-            .collect::<std::collections::BTreeSet<_>>();
-        for slot in slots {
-            choices.push(OutputTarget::Slot(slot.clone()));
-            labels.push(format!("{slot} output"));
-        }
-        let selected = choices
-            .iter()
-            .position(|choice| *choice == self.output.target)
-            .unwrap_or(0);
-        self.interaction = Interaction::Picker(PickerPrompt {
-            action: PickerAction::Output { choices },
-            title: "Output source".into(),
-            selected,
-            options: labels
-                .into_iter()
-                .enumerate()
-                .map(|(i, label)| PickerOption {
-                    value: Some(i.to_string()),
-                    label,
-                    chord: None,
-                    note: None,
-                    verify_after_merge: None,
-                    verify_in: None,
-                    detail: None,
-                })
-                .collect(),
-        });
-    }
-
     #[cfg(test)]
     pub(crate) fn output_view(
         &mut self,
@@ -262,11 +189,10 @@ impl Model {
     ) -> (String, Vec<Line<'static>>) {
         // One cell of padding each side, as in the list.
         let width = width.saturating_sub(2).max(1);
-        let target = self.output.target.clone();
         // Line ranges of attention entries.
         let mut entries: Vec<(usize, usize)> = Vec::new();
-        let (title, mut lines, identity, count) = match &target {
-            OutputTarget::Attention => {
+        let (title, mut lines) = match self.output.feed {
+            Feed::Attention => {
                 let seen_ms = self.board.attention_seen_ms;
                 let board = Arc::clone(&self.board);
                 let events = &board.attention;
@@ -328,118 +254,12 @@ impl Model {
                 } else {
                     "attention".to_owned()
                 };
-                (title, lines, "attention".into(), 0)
+                (title, lines)
             }
-            OutputTarget::Activity => return self.activity_view(height, width, ids),
-            OutputTarget::Selected | OutputTarget::Slot(_) => {
-                let row = self.selected_row();
-                let (sessions, logs, label, identity) = match &target {
-                    OutputTarget::Slot(key) => (
-                        self.board
-                            .slot_sessions
-                            .get(key)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
-                        self.board
-                            .slot_logs
-                            .get(key)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
-                        key.clone(),
-                        key.clone(),
-                    ),
-                    _ => (
-                        row.map(|row| row.sessions.as_slice()).unwrap_or_default(),
-                        row.map(|row| row.logs.as_slice()).unwrap_or_default(),
-                        row.map_or_else(|| "no worktree".to_owned(), |row| row.name()),
-                        row.map(|row| row.key.clone()).unwrap_or_default(),
-                    ),
-                };
-                let count = sessions.len() + logs.len();
-                let stream = if self.output.identity != identity {
-                    0
-                } else {
-                    self.output.stream.min(count.saturating_sub(1))
-                };
-                let position = if count > 1 {
-                    format!(" · {}/{count}", stream + 1)
-                } else {
-                    String::new()
-                };
-                let plain = |lines: &[String]| {
-                    lines
-                        .iter()
-                        .flat_map(|line| wrap_visual_lines(line, theme::fg(theme::FG), width))
-                        .collect::<Vec<_>>()
-                };
-                if let Some(session) = sessions.get(stream) {
-                    let mut output = Vec::with_capacity(session.output.len() + 1);
-                    if let Some(summary) = session.summary.as_deref() {
-                        let mut wrapped = wrap_visual_lines(
-                            summary,
-                            theme::fg(theme::FG_BRIGHT),
-                            width.saturating_sub(3),
-                        )
-                        .into_iter();
-                        if let Some(first) = wrapped.next() {
-                            let mut spans = vec![Span::styled(
-                                format!("{}  ", glyphs::TASK_COMPLETE),
-                                theme::fg(theme::OK),
-                            )];
-                            spans.extend(first.spans);
-                            output.push(Line::from(spans));
-                        }
-                        output.extend(wrapped.map(|line| {
-                            let mut spans = vec![Span::raw("   ")];
-                            spans.extend(line.spans);
-                            Line::from(spans)
-                        }));
-                    }
-                    output.extend(plain(&session.output));
-                    if output.is_empty() {
-                        output.push(Line::styled("no output yet", theme::dim()));
-                    }
-                    (
-                        format!(
-                            "{label} · {} / {} · {}{position}",
-                            session.harness,
-                            session.name,
-                            crate::session_state::words_live(
-                                &session.session(),
-                                session.live,
-                                None
-                            )
-                        ),
-                        output,
-                        identity,
-                        count,
-                    )
-                } else if let Some(log) = stream
-                    .checked_sub(sessions.len())
-                    .and_then(|index| logs.get(index))
-                {
-                    let mut output = plain(&log.lines);
-                    if output.is_empty() {
-                        output.push(Line::styled("no output yet", theme::dim()));
-                    }
-                    (
-                        format!("{label} · {}{position}", log.title),
-                        output,
-                        identity,
-                        count,
-                    )
-                } else {
-                    (
-                        format!("{label} output"),
-                        vec![Line::styled("no output yet", theme::dim())],
-                        identity,
-                        count,
-                    )
-                }
-            }
+            Feed::Activity => return self.activity_view(height, width, ids),
         };
-        // Trailing blank rows (a pane capture's empty bottom, a final newline)
-        // would sit under the last real line as if output were missing.
+        // Trailing blank rows would sit under the last real line as if an
+        // entry were missing.
         while lines.len() > 1
             && lines
                 .last()
@@ -447,7 +267,6 @@ impl Model {
         {
             lines.pop();
         }
-        self.output.adopt(identity, count);
         let top = self.output.viewport(lines.len(), height);
         // Following the newest entries keeps the last row on the pane's last
         // row. When that cuts an entry at the top, its visible rows show the
@@ -483,16 +302,12 @@ impl Model {
             }
             lines[top + shown - 1] = head;
         }
-        (format!("{title}{}", self.output.hint()), {
-            let shown = lines.into_iter().skip(top).take(height);
-            // Feed lines bring their own padding cell: it carries the
-            // mark of a line about the selected worktree.
-            if target == OutputTarget::Attention {
-                shown.collect()
-            } else {
-                padded(shown)
-            }
-        })
+        // Feed lines bring their own padding cell: it carries the mark of a
+        // line about the selected worktree.
+        (
+            format!("{title}{}", self.output.hint()),
+            lines.into_iter().skip(top).take(height).collect(),
+        )
     }
 
     /// All activity, one row per entry, repeats folded as in attention.
@@ -507,7 +322,6 @@ impl Model {
     ) -> (String, Vec<Line<'static>>) {
         let board = Arc::clone(&self.board);
         let events = &board.activity;
-        self.output.adopt("activity".into(), 0);
         self.output.fold_activity(&board);
         let count = self.output.activity.entries.len();
         let top = self.output.viewport(count.max(1), height);
@@ -565,18 +379,6 @@ impl Model {
     }
 }
 
-/// One cell of padding on the left, as in the list.
-fn padded(lines: impl IntoIterator<Item = Line<'static>>) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .map(|line| {
-            let mut spans = vec![Span::raw(" ")];
-            spans.extend(line.spans);
-            Line::from(spans).style(line.style)
-        })
-        .collect()
-}
-
 fn utc_time_of_day(at_ms: u64) -> String {
     let seconds = at_ms / 1_000 % 86_400;
     format!("{:02}:{:02}", seconds / 3_600, seconds / 60 % 60)
@@ -612,59 +414,6 @@ pub(crate) fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String>
         }
     }
     lines
-}
-
-fn wrap_visual_lines(text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    let mut wrapped = Vec::new();
-    // A captured line or log chunk often keeps its own newline; it is not a
-    // blank row of output.
-    for source in text.trim_end_matches(['\n', '\r']).split('\n') {
-        let mut rest = source;
-        let mut continuation = false;
-        loop {
-            let indent = if continuation {
-                2usize.min(width.saturating_sub(1))
-            } else {
-                0
-            };
-            let available = width.saturating_sub(indent).max(1);
-            if UnicodeWidthStr::width(rest) <= available {
-                wrapped.push(Line::styled(
-                    format!("{}{}", " ".repeat(indent), rest),
-                    style,
-                ));
-                break;
-            }
-
-            let mut cells = 0;
-            let mut fit_end = 0;
-            let mut word_end = None;
-            for (index, character) in rest.char_indices() {
-                let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
-                if cells + character_width > available {
-                    break;
-                }
-                cells += character_width;
-                fit_end = index + character.len_utf8();
-                if character.is_whitespace() {
-                    word_end = Some(fit_end);
-                }
-            }
-            if fit_end == 0 {
-                fit_end = rest.chars().next().map_or(rest.len(), char::len_utf8);
-            }
-            let split = word_end.filter(|end| *end > 0).unwrap_or(fit_end);
-            let part = rest[..split].trim_end_matches(char::is_whitespace);
-            wrapped.push(Line::styled(
-                format!("{}{}", " ".repeat(indent), part),
-                style,
-            ));
-            rest = rest[split..].trim_start_matches(char::is_whitespace);
-            continuation = true;
-        }
-    }
-    wrapped
 }
 
 #[cfg(test)]
@@ -742,7 +491,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        model.output.choose(OutputTarget::Activity);
+        model.output.choose(Feed::Activity);
         model
     }
 
@@ -985,36 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn selected_session_output_starts_with_its_completed_summary() {
-        let mut model = Model {
-            board: Arc::new(crate::Board {
-                rows: vec![crate::BoardRow {
-                    slug: "one".into(),
-                    sessions: vec![crate::SessionView {
-                        harness: "Claude".into(),
-                        name: "primary".into(),
-                        summary: Some("Finished the review".into()),
-                        output: vec!["last output line".into()],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        model.selected = Some(0);
-        model.output.choose(OutputTarget::Selected);
-        let (title, lines) = model.output_view(5, 80);
-        assert!(title.contains("Claude"));
-        assert_eq!(
-            text(&lines[0]),
-            format!("{}  Finished the review", glyphs::TASK_COMPLETE)
-        );
-        assert_eq!(text(&lines[1]), "last output line");
-    }
-
-    #[test]
     fn seen_watermark_dims_old_rows_and_keeps_a_timestamped_rule() {
         let mut model = Model {
             board: Arc::new(crate::Board {
@@ -1140,32 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn output_never_ends_in_blank_rows_from_trailing_newlines() {
-        let lines = wrap_visual_lines("done\n", Style::default(), 20);
-        assert_eq!(lines.len(), 1);
-        let mut model = Model {
-            board: Arc::new(crate::Board {
-                slot_logs: [(
-                    "wt".to_owned(),
-                    vec![crate::LogView {
-                        id: "run".into(),
-                        title: "fix-ci".into(),
-                        lines: vec!["one".into(), "two\n".into(), String::new(), "  ".into()],
-                    }],
-                )]
-                .into_iter()
-                .collect(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        model.output.target = OutputTarget::Slot("wt".into());
-        let lines = model.output_view(10, 40).1;
-        let shown = lines.iter().map(text).collect::<Vec<_>>();
-        assert_eq!(shown, ["one", "two"]);
-    }
-
-    #[test]
     fn a_trailing_seen_rule_always_takes_the_bottom_row() {
         let line = |at_ms, text: &str| crate::AttentionLine::from_text(at_ms, "wt", "INFO", text);
         let first = "first entry wraps across several rows of a narrow pane";
@@ -1190,28 +883,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn wraps_output_to_visual_rows_with_two_cell_hanging_indent() {
-        let lines = wrap_visual_lines(
-            "2026-10-09T12:00:00Z manager: the note has a long word boundary here",
-            Style::default(),
-            24,
-        );
-        let rendered = lines
-            .iter()
-            .map(|line| line.spans[0].content.as_ref())
-            .collect::<Vec<_>>();
-        assert!(rendered.len() > 2);
-        assert!(rendered[0].starts_with("2026-10-09"));
-        assert!(rendered[1].starts_with("  "));
-        assert!(
-            rendered
-                .iter()
-                .all(|line| UnicodeWidthStr::width(*line) <= 24)
-        );
-        assert!(rendered.join(" ").contains("long word boundary"));
     }
 
     #[test]

@@ -813,9 +813,6 @@ pub struct SessionOps {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PickerAction {
-    Output {
-        choices: Vec<crate::output::OutputTarget>,
-    },
     Host {
         action: Box<UiAction>,
     },
