@@ -82,7 +82,7 @@ pub fn start(scope: &TaskScope, context: &AppContext, board: SourceHandle<Board>
         let mut context = context.clone();
         context.cancellation = cancellation;
         async move {
-            let snapshot = wt_ops::commands::perf::snapshot(&context, true).await?;
+            let snapshot = wt_ops::commands::perf::snapshot(&context, false).await?;
             Ok(PerfSample {
                 report: wt_ops::commands::perf::report(&snapshot),
                 view: Some(wt_ops::commands::perf::view(&snapshot)),

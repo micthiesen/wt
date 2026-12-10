@@ -143,8 +143,10 @@ fn process_listing_denied(error: &anyhow::Error) -> bool {
 }
 
 /// Reusable bounded process snapshot for both `wt perf` and the TUI P overlay.
-/// `root_at_wt_instances` is true for the one-shot CLI, whose own parentage
-/// cannot include other live wt processes; the overlay roots at its own PID.
+/// wt's load is what descends from this process, from this instance's tmux
+/// server, and from processes running this build or one from the same
+/// install. `root_at_wt_instances` widens that to any process named `wt`, for
+/// the one-shot CLI, which may be asked about a board launched by bare name.
 pub async fn snapshot(ctx: &AppContext, root_at_wt_instances: bool) -> Result<Snapshot> {
     let mut spec = CommandSpec::new("ps").args(["-Ao", "pid=,ppid=,pcpu=,rss=,etime=,args="]);
     spec.timeout = Duration::from_secs(10);
@@ -294,9 +296,10 @@ pub fn verdict(system_cpu: f64, wt_cpu: f64, cores: usize) -> (PerfTone, String)
         return (
             PerfTone::Calm,
             format!(
-                "machine is not busy: {} of {} in use, so whatever feels slow is probably not CPU",
+                "machine is not busy: {} CPU in use of {} ({} cores), so whatever feels slow is probably not CPU",
                 percent(system_cpu),
-                percent(ceiling)
+                percent(ceiling),
+                cores.max(1)
             ),
         );
     }
@@ -306,10 +309,10 @@ pub fn verdict(system_cpu: f64, wt_cpu: f64, cores: usize) -> (PerfTone, String)
         wt_cpu / system_cpu
     };
     let figures = format!(
-        "{} of the {} in use ({})",
+        "its processes use {} CPU, {} of the {} in use",
         percent(wt_cpu),
-        percent(system_cpu),
-        percent(share * 100.0)
+        percent(share * 100.0),
+        percent(system_cpu)
     );
     if share >= 0.5 {
         (PerfTone::Ours, format!("wt is most of the load: {figures}"))
@@ -729,6 +732,18 @@ fn classify_process_tree(
     if let Some(server_pid) = server_pid {
         roots.push(server_pid);
     }
+    // This instance's other processes: its service and boards run this
+    // build, or another version from the same install once one updates.
+    // A wt of another install or checkout (a fixture beside the live
+    // instance) is someone else's load.
+    roots.extend(
+        rows.iter()
+            .filter(|row| row.ppid != 1 || is_service(row))
+            .filter(|row| {
+                is_wt_identity(row, executable, source) || same_install(row, executable.as_deref())
+            })
+            .map(|row| row.pid),
+    );
     if root_at_wt_instances {
         // A TUI launched as bare `wt` through PATH has no absolute argv[0]
         // to prove its identity; rooting at a lookalike only widens "us".
@@ -795,6 +810,21 @@ fn is_wt_identity(row: &ProcessRow, executable: &Option<PathBuf>, source: Option
             && (argv0.ends_with("bun") || argv0.ends_with("node") || argv0.ends_with("deno"))
     });
     same_executable || source_main
+}
+
+fn same_install(row: &ProcessRow, executable: Option<&Path>) -> bool {
+    let argv0 = Path::new(row.command.split_whitespace().next().unwrap_or(""));
+    install_root(argv0).is_some_and(|root| executable.and_then(install_root) == Some(root))
+}
+
+/// `<root>` of an installed build at `<root>/versions/<version>/bin/wt`.
+fn install_root(path: &Path) -> Option<&Path> {
+    let bin = path.parent().filter(|bin| bin.ends_with("bin"))?;
+    let versions = bin
+        .parent()?
+        .parent()
+        .filter(|dir| dir.ends_with("versions"))?;
+    versions.parent()
 }
 
 fn child_index(rows: &[ProcessRow]) -> HashMap<u32, Vec<u32>> {
@@ -1141,6 +1171,43 @@ mod tests {
         assert!(!rows[2].downstream && !rows[3].downstream);
     }
 
+    #[test]
+    fn the_overlay_counts_its_own_install_and_not_another_instance() {
+        let installed = "/u/.local/share/wt/versions/v2/bin/wt";
+        let rows = || {
+            [
+                parse_process(&format!("10 1 2.0 100 01:00 {installed} service run")).unwrap(),
+                parse_process("11 10 9.0 100 00:10 git status").unwrap(),
+                parse_process("20 5 3.0 100 01:00 /u/.local/share/wt/versions/v1/bin/wt").unwrap(),
+                parse_process("30 1 2.0 100 01:00 /src/wt/target/debug/wt service run").unwrap(),
+                parse_process("31 30 40.0 100 00:10 git fetch").unwrap(),
+                parse_process("32 5 3.0 100 01:00 /src/wt/target/debug/wt").unwrap(),
+            ]
+        };
+        let downstream = |executable: &str, own_pid| {
+            let mut rows = rows();
+            classify_process_tree(
+                &mut rows,
+                &HashMap::new(),
+                None,
+                &Some(PathBuf::from(executable)),
+                None,
+                false,
+                own_pid,
+            );
+            rows.iter()
+                .filter(|row| row.downstream)
+                .map(|row| row.pid)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            downstream(installed, 10),
+            [10, 11, 20],
+            "a board from before an update is still this install's"
+        );
+        assert_eq!(downstream("/src/wt/target/debug/wt", 30), [30, 31, 32]);
+    }
+
     /// The wt service is reparented to init on purpose once the board that
     /// started it exits; it is wt's load, never a leaked instance.
     #[test]
@@ -1187,19 +1254,19 @@ mod tests {
         assert_eq!(tone, PerfTone::Calm);
         assert_eq!(
             text,
-            "machine is not busy: 200% of 1200% in use, so whatever feels slow is probably not CPU"
+            "machine is not busy: 200% CPU in use of 1200% (12 cores), so whatever feels slow is probably not CPU"
         );
         let (tone, text) = verdict(800.0, 600.0, 12);
         assert_eq!(tone, PerfTone::Ours);
         assert_eq!(
             text,
-            "wt is most of the load: 600% of the 800% in use (75%)"
+            "wt is most of the load: its processes use 600% CPU, 75% of the 800% in use"
         );
         let (tone, text) = verdict(800.0, 80.0, 12);
         assert_eq!(tone, PerfTone::Elsewhere);
         assert_eq!(
             text,
-            "wt is not most of the load: 80% of the 800% in use (10%)"
+            "wt is not most of the load: its processes use 80% CPU, 10% of the 800% in use"
         );
         assert_eq!(verdict(50.0, 0.0, 0).0, PerfTone::Elsewhere);
     }

@@ -3673,7 +3673,8 @@ mod tests {
             };
         let view = crate::PerfView {
             sampled_at: "02:03:22PM".into(),
-            verdict: "wt is most of the load: 600% of the 800% in use (75%)".into(),
+            verdict: "wt is most of the load: its processes use 600% CPU, 75% of the 800% in use"
+                .into(),
             verdict_tone: crate::PerfTone::Ours,
             cores: 8,
             system_cpu: 800.0,
