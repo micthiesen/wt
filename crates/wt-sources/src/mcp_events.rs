@@ -821,8 +821,16 @@ impl Poller {
     async fn record(&self, subscription: &str, cursor: &str, events: Vec<Value>) -> Result<()> {
         let received = now_ms();
         let arrived = !events.is_empty();
+        let mut filtered = std::collections::BTreeMap::<String, u64>::new();
         let events = events
             .into_iter()
+            .filter(|event| {
+                let why = wt_automations::mcp_filtered(&self.rule.filter, &event["data"]);
+                if let Some(why) = &why {
+                    *filtered.entry(why.clone()).or_default() += 1;
+                }
+                why.is_none()
+            })
             .map(|event| {
                 let mut event = bounded(event);
                 event["receivedAtMs"] = json!(received);
@@ -832,6 +840,7 @@ impl Poller {
         let rule = self.rule.id.clone();
         let subscription = subscription.to_owned();
         let recorded = cursor.to_owned();
+        let day = time::OffsetDateTime::now_utc().date().to_string();
         let discarded = self
             .ctx
             .database
@@ -841,6 +850,8 @@ impl Poller {
                     &subscription,
                     Some(&recorded),
                     &events,
+                    &filtered,
+                    &day,
                     received,
                 )?)
             })
@@ -1755,6 +1766,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_filtered_event_moves_the_cursor_is_counted_and_never_returns() {
+        let chat = |id: &str, sender: &str| json!({"eventId": id, "name": "comment.created", "data": {"senderId": sender, "text": "hi"}});
+        let replies = Arc::new(Mutex::new(std::collections::BTreeMap::from([(
+            "c1".to_owned(),
+            json!({"events": [chat("e1", "u_bot"), chat("e2", "u_person"), chat("e3", "u_bot")], "cursor": "c2", "nextPollMs": 60000}),
+        )])));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let url = fake_server(replies.clone(), seen.clone()).await;
+        let (mut fixture, _) = poller(&url).await;
+        // Two rules on one server and event: one filters, one does not.
+        let mut config = (*fixture.ctx.config).clone();
+        let mut filtered = config.automations[0].clone();
+        filtered
+            .filter
+            .exclude
+            .insert("senderId".into(), vec![json!("u_bot")]);
+        let mut everything = filtered.clone();
+        everything.id = "everything".into();
+        everything.filter = wt_config::McpEventFilter::default();
+        config.automations = vec![filtered.clone(), everything.clone()];
+        fixture.ctx.config = std::sync::Arc::new(config);
+        let server = fixture.ctx.config.mcp_servers["boo"].clone();
+        let subscription = wt_automations::mcp_subscription(&filtered);
+        for rule in ["comments", "everything"] {
+            let subscription = subscription.clone();
+            fixture
+                .ctx
+                .database
+                .call(move |store| {
+                    Ok(store.record_mcp_poll(
+                        rule,
+                        &subscription,
+                        Some("c1"),
+                        &[],
+                        &Default::default(),
+                        "",
+                        0,
+                    )?)
+                })
+                .await
+                .unwrap();
+        }
+        let token = tokio_util::sync::CancellationToken::new();
+        for rule in [&filtered, &everything] {
+            let mut discovered = false;
+            new_poller(&fixture, rule.clone(), server.clone(), FAST)
+                .pass(&mut discovered, &token)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            pending(&fixture).await,
+            (Some("c2".into()), vec!["e2".into()]),
+            "the cursor moves past events the filter dropped"
+        );
+        assert_eq!(
+            pending_for(&fixture, "everything").await,
+            (
+                Some("c2".into()),
+                vec!["e1".into(), "e2".into(), "e3".into()]
+            ),
+            "another rule's filter hides nothing from this one"
+        );
+        let state = fixture
+            .ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let day = time::OffsetDateTime::now_utc().date().to_string();
+        assert_eq!(
+            state["mcpEvents"]["comments"]["filtered"],
+            json!({day.as_str(): {"exclude senderId": 2}})
+        );
+        assert!(state["mcpEvents"]["everything"].get("filtered").is_none());
+        let shown =
+            crate::mcp_delivery::filter_lines(&fixture.ctx.config.automations, &state, now_ms());
+        assert_eq!(
+            shown,
+            ["mcp rule comments exclude senderId = \"u_bot\"; filtered 2 today (UTC), 2 in 7 days"]
+        );
+
+        // A restart resumes after the dropped events: nothing is replayed.
+        let mut discovered = false;
+        new_poller(&fixture, filtered.clone(), server.clone(), FAST)
+            .pass(&mut discovered, &token)
+            .await
+            .unwrap();
+        let polls = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request["method"] == "events/poll")
+            .map(|request| request["params"]["cursor"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(polls, [json!("c1"), json!("c1"), json!("c2")]);
+        assert_eq!(
+            pending(&fixture).await,
+            (Some("c2".into()), vec!["e2".into()])
+        );
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn has_more_drains_before_waiting() {
         let replies = Arc::new(Mutex::new(std::collections::BTreeMap::from([
             (
@@ -1773,7 +1888,15 @@ mod tests {
             .ctx
             .database
             .call(move |store| {
-                Ok(store.record_mcp_poll("comments", &subscription, Some("c1"), &[], 0)?)
+                Ok(store.record_mcp_poll(
+                    "comments",
+                    &subscription,
+                    Some("c1"),
+                    &[],
+                    &Default::default(),
+                    "",
+                    0,
+                )?)
             })
             .await
             .unwrap();
@@ -2100,7 +2223,15 @@ mod tests {
                 .ctx
                 .database
                 .call(move |store| {
-                    Ok(store.record_mcp_poll("qa", &subscription, Some(&cursor), &[], 0)?)
+                    Ok(store.record_mcp_poll(
+                        "qa",
+                        &subscription,
+                        Some(&cursor),
+                        &[],
+                        &Default::default(),
+                        "",
+                        0,
+                    )?)
                 })
                 .await
                 .unwrap();

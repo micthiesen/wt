@@ -627,6 +627,25 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
     ) {
         println!("{line}");
     }
+    if ctx
+        .config
+        .automations
+        .iter()
+        .any(|rule| !rule.filter.is_empty())
+    {
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap_or_default();
+        for line in wt_sources::mcp_delivery::filter_lines(
+            &ctx.config.automations,
+            &state,
+            wt_app_core::feeds::epoch_ms() as i64,
+        ) {
+            println!("{line}");
+        }
+    }
     for line in
         wt_app_core::credentials::doctor_lines(&ctx.config, wt_app_core::credentials::now_ms())
     {

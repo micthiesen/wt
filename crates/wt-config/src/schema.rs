@@ -374,6 +374,29 @@ pub struct AutomationDef {
     /// `mcp.event`: the subscription's `arguments`, as the server's
     /// `inputSchema` describes them.
     pub arguments: BTreeMap<String, serde_json::Value>,
+    /// `mcp.event`: which events the rule keeps, judged on each event's
+    /// `data` before it is recorded.
+    #[serde(skip_serializing_if = "McpEventFilter::is_empty")]
+    pub filter: McpEventFilter,
+}
+
+/// An `mcp.event` rule's `where` and `exclude` tables: a dotted path into
+/// the event's `data` to the scalars it may (`where`) or must not
+/// (`exclude`) equal. Each list holds at least one string, integer or
+/// boolean.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpEventFilter {
+    #[serde(rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    pub require: BTreeMap<String, Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub exclude: BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+impl McpEventFilter {
+    pub fn is_empty(&self) -> bool {
+        self.require.is_empty() && self.exclude.is_empty()
+    }
 }
 
 impl Default for AutomationDef {
@@ -391,6 +414,7 @@ impl Default for AutomationDef {
             server: None,
             event: None,
             arguments: BTreeMap::new(),
+            filter: McpEventFilter::default(),
         }
     }
 }

@@ -1744,6 +1744,22 @@ fn parse_automations(
             ));
             continue;
         }
+        let named = format!("{tag} (\"{}\")", input.id);
+        if !mcp && (input.require.is_some() || input.exclude.is_some()) {
+            errors.push(format!(
+                "{named}: where and exclude only apply to on = \"mcp.event\" (got \"{}\")",
+                trigger_name(on)
+            ));
+            continue;
+        }
+        let filter = parse_mcp_filter(&named, input.require.as_ref(), input.exclude.as_ref());
+        let filter = match filter {
+            Ok(filter) => filter,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
         if mcp {
             match input.server.as_deref() {
                 None => {
@@ -1816,9 +1832,61 @@ fn parse_automations(
             server: input.server,
             event: input.event.map(|event| event.trim().to_owned()),
             arguments,
+            filter,
         });
     }
     result
+}
+
+/// An `mcp.event` rule's `where` and `exclude` tables. Floats, dates and
+/// nested tables are refused: equality on them would not mean what a person
+/// reading the rule expects.
+fn parse_mcp_filter(
+    named: &str,
+    require: Option<&toml::Value>,
+    exclude: Option<&toml::Value>,
+) -> Result<McpEventFilter, String> {
+    let table = |key: &str, value: Option<&toml::Value>| {
+        let mut fields = BTreeMap::new();
+        let Some(value) = value else {
+            return Ok(fields);
+        };
+        let Some(table) = value.as_table() else {
+            return Err(format!(
+                "{named}.{key} must be a table of data fields, such as {key} = {{ senderId = \"u1\" }}"
+            ));
+        };
+        for (field, value) in table {
+            let scalars = match value {
+                toml::Value::Array(items) => items.iter().collect::<Vec<_>>(),
+                other => vec![other],
+            };
+            if scalars.is_empty() {
+                return Err(format!(
+                    "{named}.{key}.{field} is an empty list, which matches nothing"
+                ));
+            }
+            let mut values = Vec::new();
+            for scalar in scalars {
+                values.push(match scalar {
+                    toml::Value::String(text) => serde_json::Value::from(text.clone()),
+                    toml::Value::Integer(number) => serde_json::Value::from(*number),
+                    toml::Value::Boolean(flag) => serde_json::Value::from(*flag),
+                    _ => {
+                        return Err(format!(
+                            "{named}.{key}.{field} must be a string, integer or boolean, or a list of them; for a nested field write its dotted path as the key, such as \"thread.id\""
+                        ));
+                    }
+                });
+            }
+            fields.insert(field.clone(), values);
+        }
+        Ok(fields)
+    };
+    Ok(McpEventFilter {
+        require: table("where", require)?,
+        exclude: table("exclude", exclude)?,
+    })
 }
 
 const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, branch.advanced, stage.deployed, mcp.event";
@@ -2157,6 +2225,9 @@ struct RawAutomation {
     server: Option<String>,
     event: Option<String>,
     arguments: Option<toml::Table>,
+    #[serde(rename = "where")]
+    require: Option<toml::Value>,
+    exclude: Option<toml::Value>,
 }
 
 #[path = "known_keys.rs"]

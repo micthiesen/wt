@@ -1292,6 +1292,57 @@ pub fn mcp_subscription(rule: &AutomationDef) -> String {
     )
 }
 
+/// Why an `mcp.event` rule's filter drops an event, as `where <field>` or
+/// `exclude <field>`, judged on the event's `data`: a `where` field must be
+/// present and equal one of its values, and an `exclude` field that equals
+/// one of its values drops it. Equality is on the JSON value as sent, so the
+/// string "1" never equals the number 1.
+pub fn mcp_filtered(
+    filter: &wt_config::McpEventFilter,
+    data: &serde_json::Value,
+) -> Option<String> {
+    let field = |path: &str| {
+        path.split('.')
+            .try_fold(data, |value, segment| value.as_object()?.get(segment))
+    };
+    let matches = |path: &str, values: &[serde_json::Value]| {
+        field(path).is_some_and(|found| values.contains(found))
+    };
+    filter
+        .require
+        .iter()
+        .find(|(path, values)| !matches(path, values))
+        .map(|(path, _)| format!("where {path}"))
+        .or_else(|| {
+            filter
+                .exclude
+                .iter()
+                .find(|(path, values)| matches(path, values))
+                .map(|(path, _)| format!("exclude {path}"))
+        })
+}
+
+/// A rule's filter as its TOML would say it, such as
+/// `exclude senderId = "u1"; where kind in ["a", "b"]`.
+pub fn mcp_filter_summary(filter: &wt_config::McpEventFilter) -> Option<String> {
+    let mut parts = Vec::new();
+    for (key, fields) in [("where", &filter.require), ("exclude", &filter.exclude)] {
+        for (path, values) in fields {
+            parts.push(match values.as_slice() {
+                [one] => format!("{key} {path} = {one}"),
+                many => format!(
+                    "{key} {path} in [{}]",
+                    many.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            });
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// Pending events recorded in wt state for the configured `mcp.event`
 /// rules, skipping any recorded under a subscription the rule no longer has.
 pub fn pending_mcp_events(
@@ -2590,6 +2641,78 @@ mod tests {
             .arguments
             .insert("artifact".into(), serde_json::json!("a9ib"));
         assert!(crate::pending_mcp_events(&[edited], &servers, &state).is_empty());
+    }
+
+    #[test]
+    fn an_mcp_filter_keeps_where_matches_and_drops_excluded_values_by_exact_type() {
+        let filter = wt_config::McpEventFilter {
+            require: BTreeMap::from([(
+                "kind".to_owned(),
+                vec![
+                    serde_json::json!("message"),
+                    serde_json::json!("thread_reply"),
+                ],
+            )]),
+            exclude: BTreeMap::from([
+                ("senderId".to_owned(), vec![serde_json::json!("u_bot")]),
+                ("thread.depth".to_owned(), vec![serde_json::json!(3)]),
+            ]),
+        };
+        let dropped = |data: serde_json::Value| crate::mcp_filtered(&filter, &data);
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "message", "senderId": "u_person"})),
+            None
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "thread_reply"})),
+            None,
+            "a missing field never excludes"
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "reaction"})).as_deref(),
+            Some("where kind")
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"senderId": "u_person"})).as_deref(),
+            Some("where kind"),
+            "a missing where field does not match"
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "message", "senderId": "u_bot"})).as_deref(),
+            Some("exclude senderId")
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "message", "thread": {"depth": 3}})).as_deref(),
+            Some("exclude thread.depth"),
+            "a dotted path reaches a nested field"
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "message", "thread": {"depth": "3"}})),
+            None,
+            "the string \"3\" is not the integer 3"
+        );
+        assert_eq!(
+            dropped(serde_json::json!({"kind": "message", "thread": {"depth": 3.0}})),
+            None,
+            "nor is the float 3.0"
+        );
+        assert_eq!(
+            crate::mcp_filtered(
+                &wt_config::McpEventFilter::default(),
+                &serde_json::json!(null)
+            ),
+            None
+        );
+        assert_eq!(
+            crate::mcp_filter_summary(&filter).as_deref(),
+            Some(
+                "where kind in [\"message\", \"thread_reply\"]; exclude senderId = \"u_bot\"; exclude thread.depth = 3"
+            )
+        );
+        assert_eq!(
+            crate::mcp_filter_summary(&wt_config::McpEventFilter::default()),
+            None
+        );
     }
 
     #[test]

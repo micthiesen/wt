@@ -199,6 +199,48 @@ pub fn doctor_lines(
         .collect()
 }
 
+/// One line per `mcp.event` rule with a `where` or `exclude` filter: the
+/// filter, and how many events it dropped today and over the days wt state
+/// keeps, so a rule that never fires shows why.
+pub fn filter_lines(
+    rules: &[wt_config::AutomationDef],
+    state: &serde_json::Value,
+    now_ms: i64,
+) -> Vec<String> {
+    let now = time::OffsetDateTime::from_unix_timestamp(now_ms.div_euclid(1000))
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let today = now.date().to_string();
+    let since = (now - time::Duration::days(6)).date().to_string();
+    rules
+        .iter()
+        .filter(|rule| rule.on == wt_config::AutomationTrigger::McpEvent)
+        .filter_map(|rule| {
+            let summary = wt_automations::mcp_filter_summary(&rule.filter)?;
+            let days = state["mcpEvents"][&rule.id]["filtered"].as_object();
+            let total = |day: &serde_json::Value| {
+                day.as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, count)| count.as_u64())
+                    .sum::<u64>()
+            };
+            let week = days
+                .into_iter()
+                .flatten()
+                .filter(|(day, _)| **day >= since)
+                .map(|(_, day)| total(day))
+                .sum::<u64>();
+            let counted = if week == 0 {
+                "nothing filtered in 7 days".to_owned()
+            } else {
+                let today = days.and_then(|days| days.get(&today)).map_or(0, total);
+                format!("filtered {today} today (UTC), {week} in 7 days")
+            };
+            Some(format!("mcp rule {} {summary}; {counted}", rule.id))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

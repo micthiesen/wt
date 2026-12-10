@@ -92,9 +92,9 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
     }
     if report.queued.is_empty() {
         println!("nothing queued");
-        return Ok(0);
+    } else {
+        println!("{} queued:", report.queued.len());
     }
-    println!("{} queued:", report.queued.len());
     for fire in &report.queued {
         println!(
             "  {} for {}: waiting for {} (queued {} ago)",
@@ -105,6 +105,20 @@ pub async fn run(ctx: &AppContext, args: &AutomationsArgs) -> Result<i32> {
         );
         if !fire.detail.is_empty() {
             println!("    {}", fire.detail);
+        }
+    }
+    if ctx
+        .config
+        .automations
+        .iter()
+        .any(|rule| !rule.filter.is_empty())
+    {
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await?;
+        for line in wt_sources::mcp_delivery::filter_lines(&ctx.config.automations, &state, now) {
+            println!("{line}");
         }
     }
     Ok(0)

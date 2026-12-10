@@ -1849,12 +1849,17 @@ impl Store {
     /// arguments); a cursor recorded for another subscription is replaced,
     /// never resumed. Pending events wait here until their fire starts, so a
     /// crash between poll and dispatch replays them instead of losing them.
+    /// Events the rule's filter dropped are only counted, per `day` and the
+    /// field that decided, in the same write that moves the cursor past them.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_mcp_poll(
         &mut self,
         rule: &str,
         subscription: &str,
         cursor: Option<&str>,
         events: &[Value],
+        filtered: &std::collections::BTreeMap<String, u64>,
+        day: &str,
         now_ms: i64,
     ) -> Result<usize, StoreError> {
         self.mutate_wt_state(|state| {
@@ -1892,6 +1897,24 @@ impl Store {
                 pending.drain(..excess);
             }
             let discarded = before - pending.len();
+            if !filtered.is_empty() {
+                let days = object_entry(&mut entry, "filtered");
+                let counts = object_entry(days, day);
+                for (field, count) in filtered {
+                    let total = counts
+                        .get(field)
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default()
+                        + count;
+                    counts.insert(field.clone(), json!(total));
+                }
+                let mut seen = days.keys().cloned().collect::<Vec<_>>();
+                seen.sort();
+                let stale = seen.len().saturating_sub(MCP_FILTERED_DAYS);
+                for old in &seen[..stale] {
+                    days.remove(old);
+                }
+            }
             entry.insert("subscription".into(), json!(subscription));
             entry.insert("cursor".into(), json!(cursor));
             entry.insert("pending".into(), Value::Array(pending));
@@ -2614,6 +2637,8 @@ fn set_slug_automations_paused(state: &mut Value, slug: &str, paused: bool) {
 
 /// Events a rule may hold undispatched; a burst beyond this keeps the newest.
 const MCP_PENDING_MAX: usize = 200;
+/// Days of filtered-event counts an `mcp.event` rule keeps.
+const MCP_FILTERED_DAYS: usize = 7;
 const MCP_PENDING_MAX_AGE_MS: i64 = 7 * 24 * 3_600_000;
 
 pub(crate) fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
@@ -2623,6 +2648,14 @@ pub(crate) fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<Str
     state[key]
         .as_object_mut()
         .expect("object shape established")
+}
+
+fn object_entry<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let value = map.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut().expect("object shape established")
 }
 
 pub(crate) fn array_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Vec<Value> {

@@ -1055,6 +1055,78 @@ fn from_raw_selects_the_same_repository_identity_as_load_in_a_worktree_copy() {
 }
 
 #[test]
+fn mcp_event_filters_read_scalars_and_lists_and_refuse_anything_else() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let head = "\n[mcp_servers.chat]\nurl='https://example.com/mcp'\n";
+    let rule = |id: &str, on: &str, extra: &str| {
+        format!("[[automations]]\nid='{id}'\non='{on}'\nrun='builtin:notify'\n{extra}\n")
+    };
+    let mcp = "server='chat'\nevent='chat.activity'\n";
+    let mut text = minimal_config(root.path());
+    text.push_str(head);
+    text.push_str(&rule(
+        "replies",
+        "mcp.event",
+        &format!("{mcp}where = {{ kind = ['message', 'thread_reply'], 'thread.open' = true }}\nexclude = {{ senderId = 'u_bot', depth = 3 }}"),
+    ));
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    let filter = &config.automations[0].filter;
+    assert_eq!(
+        filter.require["kind"],
+        [
+            serde_json::json!("message"),
+            serde_json::json!("thread_reply")
+        ]
+    );
+    assert_eq!(filter.require["thread.open"], [serde_json::json!(true)]);
+    assert_eq!(filter.exclude["senderId"], [serde_json::json!("u_bot")]);
+    assert_eq!(filter.exclude["depth"], [serde_json::json!(3)]);
+
+    for (on, extra, want) in [
+        (
+            "pr.conflict",
+            "exclude = { senderId = 'u_bot' }",
+            "automations[0] (\"r\"): where and exclude only apply to on = \"mcp.event\"",
+        ),
+        (
+            "mcp.event",
+            "exclude = 'u_bot'",
+            "automations[0] (\"r\").exclude must be a table",
+        ),
+        (
+            "mcp.event",
+            "where = { thread = { id = 'x' } }",
+            "automations[0] (\"r\").where.thread must be a string, integer or boolean",
+        ),
+        (
+            "mcp.event",
+            "exclude = { score = 1.5 }",
+            "automations[0] (\"r\").exclude.score must be a string, integer or boolean",
+        ),
+        (
+            "mcp.event",
+            "where = { kind = [] }",
+            "automations[0] (\"r\").where.kind is an empty list",
+        ),
+    ] {
+        let mut text = minimal_config(root.path());
+        text.push_str(head);
+        let extra = if on == "mcp.event" {
+            format!("{mcp}{extra}")
+        } else {
+            extra.to_owned()
+        };
+        text.push_str(&rule("r", on, &extra));
+        let error = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(want), "{extra}: {error}");
+    }
+}
+
+#[test]
 fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
