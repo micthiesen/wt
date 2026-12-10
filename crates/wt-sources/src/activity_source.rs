@@ -1247,4 +1247,65 @@ mod tests {
             }
         }
     }
+
+    /// Windows smaller than a record and cuts that stay at or above where the
+    /// last read stopped: a kept read of one day's short lines still shows
+    /// what a read from scratch shows.
+    #[test]
+    fn a_kept_read_of_small_windows_equals_a_read_from_scratch() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wt-native.2026-12-09.log");
+        let read = |limit, kept| read_day(&path, limit, kept, |line| Some(line.to_owned()), &mut 0);
+        for seed in 1..=40u64 {
+            std::fs::write(&path, "").unwrap();
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut next = |bound: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % bound
+            };
+            let limit = 1 + next(120);
+            let mut kept: Option<DayLog<String>> = None;
+            for step in 0..150 {
+                let length = std::fs::metadata(&path).unwrap().len();
+                match next(6) {
+                    0 => {
+                        let read = kept.as_ref().map_or(0, |day| day.read).min(length);
+                        // Half the cuts stay at or above the read point.
+                        let cut = if next(2) == 0 {
+                            read + next(length - read + 1)
+                        } else {
+                            next(length + 1)
+                        };
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&path)
+                            .unwrap()
+                            .set_len(cut)
+                            .unwrap();
+                    }
+                    _ => {
+                        let mut text = String::new();
+                        for _ in 0..next(6) {
+                            text += &format!("{step}-{}", next(1_000));
+                            text += if next(4) == 0 { "\r\n" } else { "\n" };
+                        }
+                        if next(3) == 0 {
+                            text += "unfinished";
+                        }
+                        append(&path, &text);
+                    }
+                }
+                let (cached, cached_whole, day) = read(limit, kept.take()).unwrap();
+                let (fresh, fresh_whole, _) = read(limit, None).unwrap();
+                assert_eq!(
+                    (cached, cached_whole),
+                    (fresh, fresh_whole),
+                    "seed {seed}, step {step}, window {limit}"
+                );
+                kept = day;
+            }
+        }
+    }
 }
