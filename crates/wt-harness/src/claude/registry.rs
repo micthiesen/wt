@@ -32,6 +32,13 @@ pub struct RegistrySession {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl RegistrySession {
+    /// The Claude Code build the process runs, as it recorded itself.
+    pub fn version(&self) -> Option<&str> {
+        self.extra.get("version").and_then(Value::as_str)
+    }
+}
+
 pub fn read_registry(sessions_dir: &Path) -> Vec<RegistrySession> {
     read_entries(sessions_dir, true)
 }

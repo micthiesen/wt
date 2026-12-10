@@ -239,6 +239,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut idle_close =
             crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
         let mut idle_closes = JoinSet::new();
+        let mut update_restart =
+            crate::update_restart::UpdateRestarts::new(context.config.harness.restart_idle_on_update);
+        let mut update_restarts = JoinSet::new();
         // When an engine last judged watches, read before this one rewrites
         // the report: a long gap since then is wakes missed while nothing
         // judged them. Carried into this engine's report until it judges, so
@@ -343,6 +346,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     match closed {
                         Some(Ok(closed)) => if let Some(sweep) = idle_close.as_mut() { sweep.finish(closed); },
                         Some(Err(error)) => tracing::warn!(%error, "closing idle Landed sessions stopped"),
+                        None => {}
+                    }
+                    continue;
+                }
+                restarted = update_restarts.join_next(), if !update_restarts.is_empty() => {
+                    match restarted {
+                        Some(Ok((due, outcome))) => if let Some(sweep) = update_restart.as_mut() { sweep.finish(due, outcome, now_ms()); },
+                        Some(Err(error)) => tracing::warn!(%error, "restarting an idle session onto its update stopped"),
                         None => {}
                     }
                     continue;
@@ -766,9 +777,17 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     idle_closes.spawn(crate::idle_close::close(context.clone(), due));
                 }
             }
+            if let (Some(sweep), Some(board)) = (update_restart.as_mut(), base_board.data()) {
+                let hold = facts.globally_paused || board.automations_paused || !update_restarts.is_empty();
+                let installed = || wt_app_core::harness::installed_claude_version(&context);
+                if let Some(due) = sweep.pass(board, &engine.occupied_slugs(), hold, installed, facts.context.now_ms) {
+                    update_restarts.spawn(crate::update_restart::restart(context.clone(), due));
+                }
+            }
         }
-        // Closes in flight end with the source's cancellation.
+        // Closes and restarts in flight end with the source's cancellation.
         while idle_closes.join_next().await.is_some() {}
+        while update_restarts.join_next().await.is_some() {}
         notices.abort_all();
         // Released here, before an in-place restart's exec, so the
         // successor (same pid) never finds this one's assertion running.

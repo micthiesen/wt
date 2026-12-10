@@ -35,6 +35,7 @@ pub mod session_board;
 pub mod session_source;
 pub mod sources;
 pub mod titles;
+mod update_restart;
 pub mod update_source;
 pub mod wait_facts;
 pub mod watch_board;

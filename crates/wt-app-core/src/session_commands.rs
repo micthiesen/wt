@@ -796,6 +796,57 @@ pub async fn close_idle_session(
     close_idle_session_with(context, &AppHarness::new(context), selection, seen).await
 }
 
+/// The Claude Code build a session wt starts now would run, when the
+/// install says (`ClaudeSessionManager::installed_version`).
+pub fn installed_claude_version(context: &AppContext) -> Option<String> {
+    AppHarness::new(context).claude_sessions.installed_version()
+}
+
+/// Restart one live Claude Code session the board showed as idle onto the
+/// installed build `installed`, on the conversation F12 resumes and with the
+/// permissions, account and arguments F12 starts it with. The session must
+/// still be the one shown and idle by the rule `C` closes on, checked under
+/// its locks (`ClaudeSessionManager::restart_if_outdated`).
+pub async fn restart_outdated_session(
+    context: &AppContext,
+    selection: &SessionSelection,
+    installed: &str,
+) -> Result<wt_harness::UpdateRestart> {
+    if selection.harness != HarnessId::Claude || selection.mode != SessionMode::Resume {
+        bail!("only a live Claude Code session restarts onto an update");
+    }
+    let Some(witness) = &selection.live_slot else {
+        bail!("a restart names the live session it showed");
+    };
+    let mut agent = resolve_target(context, selection.key.as_deref(), selection.target).await?;
+    if agent.remote {
+        bail!("a session restarts on its own host");
+    }
+    if let Some(managed_name) = selection.managed_name.as_ref() {
+        agent.managed_name = Some(managed_name.clone());
+    }
+    AppHarness::new(context)
+        .claude_sessions
+        .restart_if_outdated(
+            &wt_harness::ClaudeSessionTarget {
+                generation: agent.claude_generation(),
+                slug: agent.slug.clone(),
+                cwd: agent.cwd.clone(),
+                managed_name: agent.managed_name.clone(),
+                full_permissions: agent.sessions.full_permissions,
+            },
+            &wt_harness::LiveWitness {
+                tmux_id: witness.id.clone(),
+                created_at: witness.created_at,
+            },
+            installed,
+            &context.processes,
+            &context.cancellation,
+        )
+        .await
+        .context("restart the Claude Code session onto its update")
+}
+
 async fn close_idle_session_with(
     context: &AppContext,
     app: &AppHarness,

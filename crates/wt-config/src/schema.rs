@@ -667,6 +667,9 @@ pub struct HarnessConfig {
     /// How long a Landed row's agent session must stay idle before wt
     /// closes it on its own. `None` (the default) never closes one.
     pub close_idle_landed_after: Option<wt_core::watch::Delay>,
+    /// Restart an idle Claude Code session that runs an earlier build than
+    /// the installed one, on the same conversation. Off by default.
+    pub restart_idle_on_update: bool,
 }
 impl Default for HarnessConfig {
     fn default() -> Self {
@@ -678,6 +681,7 @@ impl Default for HarnessConfig {
             wt_session_claude_args: Vec::new(),
             claude_env: BTreeMap::new(),
             close_idle_landed_after: None,
+            restart_idle_on_update: false,
         }
     }
 }

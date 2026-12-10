@@ -14,6 +14,7 @@ pub mod state;
 mod summaries;
 mod transcript;
 mod trust;
+mod update;
 mod usage;
 
 pub use crate::shims::{GH_GUARD_REFUSED, stale_harness_shims};

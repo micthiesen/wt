@@ -61,6 +61,23 @@ pub enum ReplaceOutcome {
     Stale(String),
 }
 
+/// What restarting one idle Claude Code session onto the build installed
+/// since it started did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateRestart {
+    /// Ended and started again on the same conversation, and seen
+    /// registered and idle on `to`.
+    Restarted { from: String, to: String },
+    /// It already runs the installed build or a later one.
+    Current,
+    /// It had ended before it was reached.
+    Gone,
+    /// Left running, and why.
+    Kept(String),
+    /// Ended, but what came back was not seen idle on the installed build.
+    Failed(String),
+}
+
 /// What closing one session shown as idle did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IdleCloseOutcome {

@@ -793,6 +793,7 @@ impl Config {
                 wt_session_claude_args,
                 claude_env,
                 close_idle_landed_after,
+                restart_idle_on_update: harness_raw.restart_idle_on_update,
             },
             diff,
             editor,
@@ -1948,6 +1949,7 @@ struct HarnessRaw {
     wt_session_claude_args: Vec<String>,
     claude_env: BTreeMap<String, String>,
     close_idle_landed_after: Option<String>,
+    restart_idle_on_update: bool,
 }
 
 /// Why a `harness.claude_env` entry is refused. Account-selecting names would
