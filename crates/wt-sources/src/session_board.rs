@@ -385,7 +385,7 @@ fn compose(
             // handle, so they stay on all activity; the session's state
             // says when it needs a person.
             board.activity.push(wt_tui::ActivityLine {
-                number: None,
+                id: None,
                 at_ms,
                 level: level.into(),
                 channel: "activity".into(),

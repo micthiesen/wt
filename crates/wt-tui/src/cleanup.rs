@@ -168,8 +168,8 @@ impl KeptGroup {
 pub(crate) struct ReviewRow {
     /// What the board calls the row.
     pub(crate) title: String,
-    /// The worktree's number, drawn in the list's number column.
-    pub(crate) number: Option<wt_core::WorktreeId>,
+    /// The worktree's ID, drawn in the list's ID column.
+    pub(crate) id: Option<wt_core::WorktreeId>,
     /// The host's label, for a row on another host.
     pub(crate) host: Option<String>,
     pub(crate) mark: CleanupMark,
@@ -406,7 +406,7 @@ pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
                 !due,
                 ReviewRow {
                     title,
-                    number: row.number,
+                    id: row.id,
                     host,
                     mark: CleanupMark::from_reason(&reason),
                     phrases,
@@ -416,7 +416,7 @@ pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
         } else {
             review.remove.push(ReviewRow {
                 title,
-                number: row.number,
+                id: row.id,
                 host,
                 mark: CleanupMark::Remove,
                 phrases: vec![safe_phrase(row)],

@@ -70,7 +70,7 @@ pub(crate) fn worktree_name<'a>(
     id: Option<WorktreeId>,
     label: &'a str,
 ) -> Who<'a> {
-    match row.and_then(|row| row.number).or(id) {
+    match row.and_then(|row| row.id).or(id) {
         Some(id) => Who::Id(id),
         None => Who::Unnamed(label),
     }
@@ -1167,7 +1167,7 @@ mod tests {
                     .map(|(index, slug)| BoardRow {
                         key: (*slug).into(),
                         slug: (*slug).into(),
-                        number: Some(id(&format!("B{}", index + 2))),
+                        id: Some(id(&format!("B{}", index + 2))),
                         issue_id: Some(format!("COZ-{index}")),
                         ..Default::default()
                     })
@@ -1259,7 +1259,7 @@ mod tests {
                     },
                 ),
                 AttentionLine {
-                    number: Some(id("K7")),
+                    id: Some(id("K7")),
                     ..AttentionLine::of(3_000, "a-removed-worktree", FeedEvent::Removed)
                 },
                 AttentionLine::of(4_000, "an-old-worktree-with-no-id", FeedEvent::Removed),

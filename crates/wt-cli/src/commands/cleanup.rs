@@ -83,7 +83,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         });
         let pr = pr_number(&plan.removed_snapshot.extra);
         let label =
-            wt_ops::commands::resolve::id_label(wt_store::stored_worktree_id(&state, slug), slug);
+            wt_core::worktree_display_name(wt_store::stored_worktree_id(&state, slug), slug);
         match keeping(slug, kept, &plan.hazards, base, pr, &owed) {
             Kept::Listed(line) => println!(
                 "{}",
@@ -116,7 +116,7 @@ pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
         let slug = plan.row.target.slug();
         println!(
             "  {}  {safe}  {}",
-            wt_ops::commands::resolve::id_label(wt_store::stored_worktree_id(&state, slug), slug),
+            wt_core::worktree_display_name(wt_store::stored_worktree_id(&state, slug), slug),
             plan.row.target.branch
         );
     }

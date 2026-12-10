@@ -119,14 +119,14 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
 /// array: the same object either way.
 fn row_json(
     slug: &str,
-    number: Option<wt_core::WorktreeId>,
+    id: Option<wt_core::WorktreeId>,
     kind: &str,
     owed: &RowOwed,
     clock: LocalClock,
 ) -> Value {
     json!({
         "slug": slug,
-        "id": number,
+        "id": id,
         "kind": kind,
         "landing": owed.landing.word(),
         "owed_phase": phase_json(owed.phase),
@@ -545,10 +545,7 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalCloc
         .iter()
         .map(|(slug, ..)| {
             let number = wt_store::last_worktree_id(state, slug);
-            (
-                slug.as_str(),
-                wt_ops::commands::resolve::id_label(number, slug),
-            )
+            (slug.as_str(), wt_core::worktree_display_name(number, slug))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     let labels = &labels;

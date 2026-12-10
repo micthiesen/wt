@@ -2176,7 +2176,7 @@ async fn live_json(
 
 fn removed_json(
     entry: wt_store::RemovedWorktree,
-    number: Option<wt_core::WorktreeId>,
+    id: Option<wt_core::WorktreeId>,
     separate_production: bool,
 ) -> Value {
     let clock = super::watch::clock();
@@ -2184,7 +2184,7 @@ fn removed_json(
     let work_state = entry.work.as_ref().map(|work| work.state.as_str());
     let verification_owed = wt_store::verification_owed_at_removal(&entry);
     let merged = wt_store::is_merged_removal(&entry);
-    json!({"slug":entry.slug,"id":number,"branch":entry.branch,"kind":if merged {"merged"} else {"removed"},"pr":entry.extra.get("prNumber").cloned().unwrap_or(Value::Null),"pr_url":entry.extra.get("prUrl").cloned().unwrap_or(Value::Null),"title":entry.extra.get("title").cloned().unwrap_or(Value::Null),"archived_at":entry.removed_at,"work_state":work_state,"verify_in":entry.work.as_ref().and_then(|work|work.verify_after_merge.as_ref().map(|_|VerifyStage::of_stored(work.verify_in.as_deref()).as_str())),"verify_after_merge":entry.work.as_ref().and_then(|work|work.verify_after_merge.as_deref()),"verification_owed":verification_owed,"owes":super::owed::owes_json(&owed.items, clock),"owed_phase":super::owed::phase_json(owed.phase),"landing":owed.landing.word()})
+    json!({"slug":entry.slug,"id":id,"branch":entry.branch,"kind":if merged {"merged"} else {"removed"},"pr":entry.extra.get("prNumber").cloned().unwrap_or(Value::Null),"pr_url":entry.extra.get("prUrl").cloned().unwrap_or(Value::Null),"title":entry.extra.get("title").cloned().unwrap_or(Value::Null),"archived_at":entry.removed_at,"work_state":work_state,"verify_in":entry.work.as_ref().and_then(|work|work.verify_after_merge.as_ref().map(|_|VerifyStage::of_stored(work.verify_in.as_deref()).as_str())),"verify_after_merge":entry.work.as_ref().and_then(|work|work.verify_after_merge.as_deref()),"verification_owed":verification_owed,"owes":super::owed::owes_json(&owed.items, clock),"owed_phase":super::owed::phase_json(owed.phase),"landing":owed.landing.word()})
 }
 
 #[cfg(test)]
@@ -2789,10 +2789,10 @@ mod tests {
     #[test]
     fn a_status_line_names_its_worktree_and_who_set_it_by_id() {
         let id = |text| wt_core::WorktreeId::parse(text).unwrap();
-        let numbers = [("one".to_owned(), id("B4")), ("lead".to_owned(), id("H7"))]
+        let ids = [("one".to_owned(), id("B4")), ("lead".to_owned(), id("H7"))]
             .into_iter()
             .collect();
-        let inventory = Inventory::of(Vec::new(), std::path::Path::new("/")).with_ids(numbers);
+        let inventory = Inventory::of(Vec::new(), std::path::Path::new("/")).with_ids(ids);
         let mut record = WorkStatusRecord::new(WorkState::Ready, "2026-10-09T00:00:00Z");
         record.by = Some("two".into());
         assert!(describe(&inventory, "one", Some(&record), None, 0).starts_with("B4 one  ready"));

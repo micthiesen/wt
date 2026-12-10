@@ -17,11 +17,11 @@ pub async fn run(context: &AppContext, args: &OpenArgs) -> Result<i32> {
         println!("No worktrees.");
         return Ok(1);
     }
-    let numbers = wt_ops::commands::resolve::stored_worktree_ids(context).await;
+    let ids = wt_ops::commands::resolve::stored_worktree_ids(context).await;
     let matches = if let Some(query) = &args.query {
         let numbered = wt_core::parse_worktree_id(query).and_then(|number| {
             rows.iter()
-                .find(|row| numbers.get(row.target.slug()) == Some(&number))
+                .find(|row| ids.get(row.target.slug()) == Some(&number))
         });
         if let Some(exact) = rows
             .iter()
@@ -56,7 +56,7 @@ pub async fn run(context: &AppContext, args: &OpenArgs) -> Result<i32> {
             .iter()
             .map(|row| {
                 let slug = row.target.slug();
-                wt_ops::commands::resolve::id_label(numbers.get(slug).copied(), slug)
+                wt_core::worktree_display_name(ids.get(slug).copied(), slug)
             })
             .collect::<Vec<_>>();
         let Some(index) =

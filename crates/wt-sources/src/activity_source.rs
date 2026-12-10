@@ -220,7 +220,7 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
             wt_ops::commands::manager::ReportLevel::Err => "ERROR",
         };
         activity.push(ActivityLine {
-            number: None,
+            id: None,
             at_ms,
             level: level.into(),
             channel: "attention".into(),
@@ -452,7 +452,7 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         at_ms,
         level,
         channel,
-        number,
+        id: number,
         source: wt_core::sanitize_terminal_text(&source),
         text: wt_core::sanitize_terminal_text(&text),
         event,
@@ -503,7 +503,7 @@ fn attention_from_activity(activity: &[ActivityLine]) -> Vec<AttentionLine> {
                 attention.push(AttentionLine {
                     at_ms: event.at_ms,
                     source: event.source.clone(),
-                    number: event.number,
+                    id: event.id,
                     text: event.text.clone(),
                     event: feed,
                 });
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn a_resolved_failure_leaves_the_attention_feed() {
         let line = |at_ms, channel: &str, source: &str, text: &str| ActivityLine {
-            number: None,
+            id: None,
             at_ms,
             level: "WARN".into(),
             channel: channel.into(),
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn one_event_reported_twice_is_one_line_and_a_later_repeat_stays() {
         let line = |at_ms, text: &str| ActivityLine {
-            number: None,
+            id: None,
             at_ms,
             level: "ERROR".into(),
             channel: "activity".into(),
@@ -736,14 +736,14 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.event.as_ref(), Some(&event));
         // The worktree's ID rides with the line, so it outlives the row.
-        assert_eq!(parsed.number, wt_core::WorktreeId::parse("B4"));
+        assert_eq!(parsed.id, wt_core::WorktreeId::parse("B4"));
         // An older build logged progress on the attention channel; the feed
         // keeps to today's policy, and all activity still shows it.
         let working = parse_app_log_line(&record("attention", "→ working", None)).unwrap();
         let attention = attention_from_activity(&[parsed, working]);
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].event, event);
-        assert_eq!(attention[0].number, wt_core::WorktreeId::parse("B4"));
+        assert_eq!(attention[0].id, wt_core::WorktreeId::parse("B4"));
     }
 
     #[test]
@@ -763,7 +763,7 @@ mod tests {
     fn bounded_feed_keeps_independent_attention_tail() {
         let activity = (0..MAX_ACTIVITY + 10)
             .map(|at_ms| ActivityLine {
-                number: None,
+                id: None,
                 at_ms: at_ms as u64,
                 level: if at_ms % 2 == 0 { "ERROR" } else { "INFO" }.into(),
                 channel: "activity".into(),
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn duplicate_attention_from_multiple_processes_collapses_only_nearby_lines() {
         let line = |at_ms| ActivityLine {
-            number: None,
+            id: None,
             at_ms,
             level: "INFO".into(),
             channel: "attention".into(),

@@ -14,7 +14,7 @@ fn title_carries_its_source_and_the_border_names_the_slug() {
     assert!(!find(&lines, "Fix the flaky login test").contains("(agent)"));
     // A worktree with an ID: the border names it bare, as the list does.
     let numbered = BoardRow {
-        number: wt_core::WorktreeId::parse("B4"),
+        id: wt_core::WorktreeId::parse("B4"),
         ..row()
     };
     let marker = badges::marker(&numbered, &DisplayPolicy::default());

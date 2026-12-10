@@ -58,7 +58,7 @@ async fn select_rows(
             .collect::<Heads>()
     };
     let mut records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = wt_ops::commands::resolve::worktree_ids(ctx).await?;
+    let ids = wt_ops::commands::resolve::worktree_ids(ctx).await?;
     records.retain(|record| !record.is_main);
     let heads = heads(&mut records.iter());
     if wanted.is_empty() {
@@ -75,7 +75,7 @@ async fn select_rows(
             || (!slugs.contains(name)
                 && (record.target.branch == *name
                     || wt_core::parse_worktree_id(name)
-                        .is_some_and(|number| numbers.get(record.target.slug()) == Some(&number))))
+                        .is_some_and(|number| ids.get(record.target.slug()) == Some(&number))))
     };
     let unknown = wanted
         .iter()

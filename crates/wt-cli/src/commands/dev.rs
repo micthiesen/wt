@@ -5,9 +5,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use wt_app_core::{context::AppContext, dev};
 use wt_dev::{DevServerStatus, DevStartOptions, DevWorktree, ReadyOutcome, WaitOutcome};
-use wt_ops::commands::resolve::{
-    WorktreeIds, id_label, resolve_worktree, worktree_ids, worktree_label,
-};
+use wt_ops::commands::resolve::{WorktreeIds, resolve_worktree, worktree_ids, worktree_label};
 
 const SLOT_FULL: i32 = 75;
 
@@ -305,7 +303,7 @@ async fn run_status(
     let service = dev::service(context)?;
     if all {
         let records = context.repository.inventory(&context.cancellation).await?;
-        let numbers = worktree_ids(context).await?;
+        let ids = worktree_ids(context).await?;
         let records = records
             .into_iter()
             .filter(|record| !record.is_main)
@@ -323,7 +321,7 @@ async fn run_status(
             } else {
                 None
             };
-            rows.push(json!({"slug":record.target.slug(),"id":numbers.get(record.target.slug()),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
+            rows.push(json!({"slug":record.target.slug(),"id":ids.get(record.target.slug()),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
         }
         let value = json!({"worktrees":rows,"slots":snapshot.slots,"queue":snapshot.slots.waiters});
         if as_json {
@@ -339,7 +337,7 @@ async fn run_status(
                     limit
                 );
             }
-            print_queue(&snapshot.slots.waiters, &numbers);
+            print_queue(&snapshot.slots.waiters, &ids);
         }
     } else {
         let record = resolve_worktree(context, slug).await?;
@@ -370,7 +368,7 @@ async fn run_status(
             );
         } else {
             print_status(
-                &id_label(number, record.target.slug()),
+                &wt_core::worktree_display_name(number, record.target.slug()),
                 record.target.slug(),
                 &status,
             );
@@ -425,13 +423,13 @@ async fn run_queue(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let numbers = wt_ops::commands::resolve::stored_worktree_ids(context).await;
-        print_queue(&report.waiters, &numbers);
+        let ids = wt_ops::commands::resolve::stored_worktree_ids(context).await;
+        print_queue(&report.waiters, &ids);
     }
     Ok(0)
 }
 
-fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeIds) {
+fn print_queue(waiters: &[wt_dev::DevWaiter], ids: &WorktreeIds) {
     if waiters.is_empty() {
         println!("dev-server queue: empty");
         return;
@@ -441,7 +439,7 @@ fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeIds) {
         println!(
             "  #{} {}{}",
             rank + 1,
-            id_label(numbers.get(&waiter.slug).copied(), &waiter.slug),
+            wt_core::worktree_display_name(ids.get(&waiter.slug).copied(), &waiter.slug),
             if waiter.priority > 0 { " (first)" } else { "" }
         );
     }
@@ -456,7 +454,7 @@ fn print_status_row(row: &serde_json::Value) {
     if let Ok(status) =
         serde_json::from_value::<DevServerStatus>(row.get("status").cloned().unwrap_or_default())
     {
-        print_status(&id_label(number, slug), slug, &status);
+        print_status(&wt_core::worktree_display_name(number, slug), slug, &status);
     }
 }
 

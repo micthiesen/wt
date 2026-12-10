@@ -381,7 +381,7 @@ fn day_rule(label: &str, width: usize) -> Line<'static> {
 fn history_row(
     row: &crate::RemovedHistoryRow,
     selected: bool,
-    numbers: bool,
+    ids: bool,
     width: usize,
 ) -> Line<'static> {
     let background = selected.then_some(theme::SELECTED_BG);
@@ -406,9 +406,8 @@ fn history_row(
     let remote = row.host.is_some();
     // One cell of padding each side and the three-cell marker slot.
     // The ID the worktree held, in the list's ID column.
-    let number_cells = if numbers { badges::ID_CELLS } else { 0 };
-    let budget =
-        width.saturating_sub(2 + 3 + number_cells + if remote { 2 } else { 0 } + right_width);
+    let id_cells = if ids { badges::ID_CELLS } else { 0 };
+    let budget = width.saturating_sub(2 + 3 + id_cells + if remote { 2 } else { 0 } + right_width);
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
@@ -416,8 +415,8 @@ fn history_row(
     spans.extend(badges::prefix(
         marker.glyph,
         style(marker.color),
-        row.number,
-        numbers,
+        row.id,
+        ids,
         style(theme::FG_DIM),
     ));
     if remote {
@@ -456,7 +455,7 @@ fn history_lines(
 ) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut row_count = 0;
-    let numbers = crate::render::shows_ids(width) && rows.iter().any(|row| row.number.is_some());
+    let ids = crate::render::shows_ids(width) && rows.iter().any(|row| row.id.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
@@ -479,7 +478,7 @@ fn history_lines(
             }
             lines.push(day_rule(day, width));
         }
-        lines.push(history_row(row, index == selected, numbers, width));
+        lines.push(history_row(row, index == selected, ids, width));
         row_count += 1;
         previous_day = day;
     }
@@ -554,7 +553,7 @@ fn record_lines(
     let marker = status_badge(row);
     let mut lines = Vec::new();
     // Named as the list names it: its prefix, with the ID it held.
-    let ids = row.number.is_some();
+    let ids = row.id.is_some();
     let lead_cells = badges::prefix_cells(ids);
     for (index, text) in wrap(&row.title, width.saturating_sub(lead_cells))
         .into_iter()
@@ -564,7 +563,7 @@ fn record_lines(
             badges::prefix(
                 marker.glyph,
                 theme::fg(marker.color),
-                row.number,
+                row.id,
                 ids,
                 theme::fg(theme::FG_DIM),
             )
@@ -751,7 +750,7 @@ mod tests {
             key: slug.into(),
             slug: slug.into(),
             title: format!("{slug} title"),
-            number: id.and_then(wt_core::WorktreeId::parse),
+            id: id.and_then(wt_core::WorktreeId::parse),
             day_label: Some("today".into()),
             age: Some("2d".into()),
             ..Default::default()

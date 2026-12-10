@@ -156,11 +156,11 @@ pub(super) fn rows(
         .max()
         .unwrap_or(0);
     let titles = title_width(review);
-    let numbers = review
+    let ids = review
         .remove
         .iter()
         .chain(review.kept.iter().flat_map(|(_, rows)| rows))
-        .any(|row| row.number.is_some());
+        .any(|row| row.id.is_some());
     // Reasons are what the review is for: past half the room a title
     // gives way before a reason does.
     let column = if titles + GAP + widest_reason <= room {
@@ -221,7 +221,7 @@ pub(super) fn rows(
                 truncate_end(&group.heading(*count), width.max(1)),
                 theme::bold(heading_color(*group)),
             )],
-            ReviewEntry::Row(row) => row_lines(row, numbers, column, room, review.expanded),
+            ReviewEntry::Row(row) => row_lines(row, ids, column, room, review.expanded),
             ReviewEntry::More(count) => vec![Line::styled(
                 format!("{}+{count} more · V shows all", " ".repeat(LEAD)),
                 theme::dim(),
@@ -249,13 +249,13 @@ fn heading_color(group: KeptGroup) -> Color {
 
 fn row_lines(
     row: &ReviewRow,
-    numbers: bool,
+    ids: bool,
     column: usize,
     room: usize,
     expanded: bool,
 ) -> Vec<Line<'static>> {
     // The ID column, as the list draws it, comes out of the title's room.
-    let room = room.saturating_sub(if numbers { crate::badges::ID_CELLS } else { 0 });
+    let room = room.saturating_sub(if ids { crate::badges::ID_CELLS } else { 0 });
     let remove = row.mark == CleanupMark::Remove;
     let (glyph, title_style, reason_style) = if remove {
         (
@@ -277,8 +277,8 @@ fn row_lines(
     let mut spans = crate::badges::prefix(
         glyph,
         theme::fg(row.mark.color()),
-        row.number,
-        numbers,
+        row.id,
+        ids,
         theme::fg(theme::FG_DIM),
     )
     .to_vec();

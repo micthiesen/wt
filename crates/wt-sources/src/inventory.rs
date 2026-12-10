@@ -36,7 +36,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
             is_main: snapshot.worktree.is_main,
             detached: snapshot.worktree.detached,
             slug: clean_text(target.slug()),
-            number: wt_store::stored_worktree_id(state, target.slug()),
+            id: wt_store::stored_worktree_id(state, target.slug()),
             title: clean_text(&title),
             title_source,
             branch: clean_text(&target.branch),

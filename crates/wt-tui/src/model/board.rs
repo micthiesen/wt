@@ -303,8 +303,8 @@ pub struct ActivityLine {
     pub channel: String,
     pub source: String,
     /// The ID of the worktree `source` names, as its producer logged it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<wt_core::WorktreeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "number")]
+    pub id: Option<wt_core::WorktreeId>,
     pub text: String,
     /// What the line says as data, when its producer logged it; see
     /// [`ActivityLine::feed_event`].
@@ -344,8 +344,8 @@ pub struct AttentionLine {
     pub source: String,
     /// The worktree's ID, as its producer logged it: what names the
     /// worktree once its row is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<wt_core::WorktreeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "number")]
+    pub id: Option<wt_core::WorktreeId>,
     /// [`wt_core::feed::FeedEvent::text`] of `event`: what the log says.
     pub text: String,
     pub event: wt_core::feed::FeedEvent,
@@ -357,7 +357,7 @@ impl AttentionLine {
         Self {
             at_ms,
             source: source.into(),
-            number: None,
+            id: None,
             text: event.text(),
             event,
         }
@@ -374,7 +374,7 @@ impl AttentionLine {
         Self {
             at_ms,
             source: source.into(),
-            number: None,
+            id: None,
             event: wt_core::feed::FeedEvent::classify(level, &text),
             text,
         }
@@ -685,7 +685,7 @@ pub struct RemovedHistorySnapshot {
 impl RemovedHistoryRow {
     /// `B4 eng-12-fix`, or the slug alone.
     pub fn name(&self) -> String {
-        wt_core::worktree_display_name(self.number, &self.slug)
+        wt_core::worktree_display_name(self.id, &self.slug)
     }
 }
 
@@ -695,8 +695,8 @@ pub struct RemovedHistoryRow {
     pub host: Option<String>,
     pub slug: String,
     /// The ID the worktree held when it was removed.
-    #[serde(default)]
-    pub number: Option<wt_core::WorktreeId>,
+    #[serde(default, rename = "number")]
+    pub id: Option<wt_core::WorktreeId>,
     pub branch: String,
     pub title: String,
     pub removed_at: String,
@@ -1386,7 +1386,7 @@ impl BoardRow {
     /// `B4 eng-12-fix`, or the slug alone when it has no ID. Where a glyph
     /// can be drawn, `badges::prefix` names it instead.
     pub fn name(&self) -> String {
-        wt_core::worktree_display_name(self.number, &self.slug)
+        wt_core::worktree_display_name(self.id, &self.slug)
     }
 }
 
@@ -1406,10 +1406,11 @@ pub struct BoardRow {
     pub slug: String,
     /// The worktree's ID (`B4`), an alias of its slug.
     /// `None` for a row being created, one known only from a removal
-    /// record, or a remote host's row. Named `number` from when IDs were
-    /// numbers.
-    #[serde(default)]
-    pub number: Option<wt_core::WorktreeId>,
+    /// record, or a remote host's row.
+    #[serde(default, rename = "number")]
+    pub id: Option<wt_core::WorktreeId>,
+    /// The title exactly as named. Issue identity, removal progress and
+    /// other status belong to the marker, badges and details, never the title.
     pub title: String,
     pub branch: String,
     pub base_branch: Option<String>,

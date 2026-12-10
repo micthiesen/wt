@@ -115,7 +115,7 @@ pub(super) fn landed_lines(
     }
     // Under the title, as the block's rows draw their prefix.
     let indent = badges::prefix_cells(
-        super::list::shows_ids(row_width) && board.rows.iter().any(|row| row.number.is_some()),
+        super::list::shows_ids(row_width) && board.rows.iter().any(|row| row.id.is_some()),
     );
     let row_extras = |lines: &mut Vec<Line<'static>>, index: usize, reasons: bool| {
         if reasons && let Some(phrase) = &kept[index] {

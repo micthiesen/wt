@@ -493,7 +493,7 @@ fn present(
         key: entry.slug.clone(),
         host: None,
         slug: sanitize_terminal_text(&entry.slug),
-        number: entry
+        id: entry
             .extra
             .get("id")
             .and_then(Value::as_str)

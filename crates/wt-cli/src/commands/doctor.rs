@@ -27,7 +27,8 @@ pub struct DoctorArgs {
 #[derive(Serialize)]
 struct Report {
     slug: String,
-    number: Option<wt_core::WorktreeId>,
+    #[serde(rename = "number")]
+    id: Option<wt_core::WorktreeId>,
     path: String,
     status: CheckStatus,
     checks: Vec<Check>,
@@ -71,8 +72,8 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         return Ok(2);
     }
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = wt_ops::commands::resolve::worktree_ids(ctx).await?;
-    let selected = select_rows(records, &numbers, args, &ctx.cwd)?;
+    let ids = wt_ops::commands::resolve::worktree_ids(ctx).await?;
+    let selected = select_rows(records, &ids, args, &ctx.cwd)?;
     let branches = selected
         .iter()
         .filter(|record| !record.target.branch.is_empty())
@@ -148,7 +149,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         }
         reports.push(Report {
             slug: row.target.slug().to_owned(),
-            number: numbers.get(row.target.slug()).copied(),
+            id: ids.get(row.target.slug()).copied(),
             path: row.target.path.clone(),
             status: worst(&checks),
             checks,
@@ -161,7 +162,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         for report in &reports {
             println!(
                 "{}  {}",
-                wt_ops::commands::resolve::id_label(report.number, &report.slug),
+                wt_core::worktree_display_name(report.id, &report.slug),
                 display_status(report.status)
             );
             for check in &report.checks {
@@ -842,7 +843,7 @@ fn check(name: &str, status: CheckStatus, message: String) -> Check {
 /// linked worktree. The main clone is never a diagnosis subject.
 fn select_rows(
     records: Vec<wt_vcs::WorktreeRecord>,
-    numbers: &wt_ops::commands::resolve::WorktreeIds,
+    ids: &wt_ops::commands::resolve::WorktreeIds,
     args: &DoctorArgs,
     cwd: &Path,
 ) -> Result<Vec<wt_vcs::WorktreeRecord>> {
@@ -851,7 +852,7 @@ fn select_rows(
     }
     if let Some(target) = &args.target {
         return Ok(vec![wt_ops::commands::resolve::resolve_from_inventory(
-            &records, numbers, target, true,
+            &records, ids, target, true,
         )?]);
     }
     if let Some(row) = worktree_at_cwd(&records, cwd).filter(|row| !row.is_main) {

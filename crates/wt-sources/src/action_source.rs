@@ -966,7 +966,7 @@ fn project(
                     last_runs = data; last_error = error;
                     if let Some(history) = snapshot.data() {
                         if let Some(state) = metadata.borrow().data() {
-                            tracker.numbers = wt_store::last_worktree_ids(state.as_ref());
+                            tracker.ids = wt_store::last_worktree_ids(state.as_ref());
                         }
                         for run in tracker.observe(&history.runs, tokio::time::Instant::now()) {
                             targets.completed(run);
@@ -1103,9 +1103,9 @@ struct Tracker {
     running: BTreeMap<String, IssueExpectation>,
     settled: BTreeSet<String>,
     attention: VecDeque<wt_tui::AttentionLine>,
-    /// Each worktree's number (or the one it held last), from the last
+    /// Each worktree's ID (or the one it held last), from the last
     /// state read, so a run's line names its worktree after it is gone.
-    numbers: BTreeMap<String, wt_core::WorktreeId>,
+    ids: BTreeMap<String, wt_core::WorktreeId>,
     /// Ids of actions with `retry_on_failure`. An automation's failed run
     /// of one is reported by the automation engine, once, when it gives up.
     retrying: BTreeSet<String>,
@@ -1124,7 +1124,7 @@ impl Tracker {
             running: BTreeMap::new(),
             settled: BTreeSet::new(),
             attention: VecDeque::new(),
-            numbers: BTreeMap::new(),
+            ids: BTreeMap::new(),
             retrying: BTreeSet::new(),
         }
     }
@@ -1181,11 +1181,9 @@ impl Tracker {
                 if retried {
                     let text = wt_core::sanitize_terminal_text(&event.text());
                     tracing::info!(slug = %meta.slug, %text, "failed automation run left to its retry");
-                } else if let Some(line) = wt_app_core::feeds::record(
-                    &meta.slug,
-                    self.numbers.get(&meta.slug).copied(),
-                    event,
-                ) {
+                } else if let Some(line) =
+                    wt_app_core::feeds::record(&meta.slug, self.ids.get(&meta.slug).copied(), event)
+                {
                     self.attention.push_back(line);
                 }
                 while self.attention.len() > 10 {
@@ -1445,7 +1443,7 @@ fn compose(
             line.at_ms == event.at_ms && line.source == event.source && line.text == event.text
         }) {
             data.activity.push(wt_tui::ActivityLine {
-                number: None,
+                id: None,
                 at_ms: event.at_ms,
                 level: "INFO".into(),
                 channel: "attention".into(),

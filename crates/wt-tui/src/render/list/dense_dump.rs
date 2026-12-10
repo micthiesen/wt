@@ -21,7 +21,7 @@ fn row(key: &str, id: &str, title: &str) -> BoardRow {
         slug: key.into(),
         title: title.into(),
         // The alphabet has no 0 or 1.
-        number: wt_core::WorktreeId::parse(&id.replace('1', "9").replace('0', "8")),
+        id: wt_core::WorktreeId::parse(&id.replace('1', "9").replace('0', "8")),
         git: GitPresentation {
             tracked_changes: Some(0),
             untracked_files: Some(0),
@@ -524,7 +524,7 @@ fn glyph_width_dump() {
         key: slug.into(),
         slug: slug.into(),
         title: format!("Removed {slug}"),
-        number: id.and_then(wt_core::WorktreeId::parse),
+        id: id.and_then(wt_core::WorktreeId::parse),
         day_label: Some(day.into()),
         age: Some("2d".into()),
         git_state: Some(git.into()),
@@ -541,7 +541,7 @@ fn glyph_width_dump() {
     ];
     let attention = |at: u64, source: &str, id: Option<&str>, level: &str, text: &str| {
         let mut line = crate::AttentionLine::from_text(at, source, level, text);
-        line.number = id.and_then(wt_core::WorktreeId::parse);
+        line.id = id.and_then(wt_core::WorktreeId::parse);
         line
     };
     board.attention = vec![

@@ -295,9 +295,9 @@ struct TransitionTracker {
     /// The manager's session and whether it waits on a person.
     manager: Option<(String, bool)>,
     comments: BTreeMap<String, String>,
-    /// Each worktree's number (or the one it held last), from the last
+    /// Each worktree's ID (or the one it held last), from the last
     /// state read, for lines whose producer has no state at hand.
-    numbers: BTreeMap<String, wt_core::WorktreeId>,
+    ids: BTreeMap<String, wt_core::WorktreeId>,
     events: VecDeque<wt_tui::AttentionLine>,
     /// Every event narrated, attention or not, for tests to read.
     #[cfg(test)]
@@ -311,10 +311,10 @@ impl TransitionTracker {
 
     /// An event about one worktree or feed (`source`). Every event is
     /// logged; only those that want a person reach the attention feed.
-    fn push_from(&mut self, source: &str, number: Option<wt_core::WorktreeId>, event: FeedEvent) {
+    fn push_from(&mut self, source: &str, id: Option<wt_core::WorktreeId>, event: FeedEvent) {
         #[cfg(test)]
         self.narrated.push(event.clone());
-        let Some(line) = wt_app_core::feeds::record(source, number, event) else {
+        let Some(line) = wt_app_core::feeds::record(source, id, event) else {
             return;
         };
         self.events.push_back(line);
@@ -324,7 +324,7 @@ impl TransitionTracker {
     }
 
     fn metadata(&mut self, state: &Value) {
-        self.numbers = wt_store::last_worktree_ids(state);
+        self.ids = wt_store::last_worktree_ids(state);
         let number = |slug: &str| wt_store::last_worktree_id(state, slug);
         let next_statuses = local_statuses(state);
         let next_sections = sections(state);
@@ -405,7 +405,7 @@ impl TransitionTracker {
             if status.crashed && next.get(&row.slug) == Some(&false) {
                 self.push_from(
                     &wt_core::worktree_ledger_label(&row.slug),
-                    self.numbers.get(&row.slug).copied(),
+                    self.ids.get(&row.slug).copied(),
                     FeedEvent::DevCrashed,
                 );
             }
@@ -461,7 +461,7 @@ impl TransitionTracker {
             let label = row
                 .map(|row| wt_core::worktree_ledger_label(&row.key))
                 .unwrap_or_else(|| branch.clone());
-            let number = row.and_then(|row| row.number);
+            let number = row.and_then(|row| row.id);
             for line in comment_lines(&fresh) {
                 self.push_from(&label, number, line);
             }

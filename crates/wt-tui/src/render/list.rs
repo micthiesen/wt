@@ -37,9 +37,8 @@ const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
 const MAX_GUTTER: usize = 3;
 /// The ID's cells beyond the marker slot (see [`badges::prefix`]).
-const NUMBER_CELLS: usize = badges::ID_CELLS;
-/// Narrowest pane that draws the number column; below it the title keeps
-/// the room, and the details pane still names the number.
+/// Narrowest pane that draws the ID column; below it the title keeps
+/// the room, and the details pane still names the ID.
 pub(super) const NUMBER_MIN_WIDTH: usize = 36;
 
 /// Whether a list pane `width` cells wide inside its border draws the ID
@@ -235,7 +234,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         model,
         width,
         gutter,
-        numbers: shows_ids(width) && board.rows.iter().any(|row| row.number.is_some()),
+        ids: shows_ids(width) && board.rows.iter().any(|row| row.id.is_some()),
         cleanup: model.cleanup_preview(),
         margin: 1,
         tail: badges::TailColumns::of(&board.rows, &board.display),
@@ -292,9 +291,9 @@ struct RowContext<'a> {
     model: &'a Model,
     width: usize,
     gutter: usize,
-    /// Whether rows draw the number column; a row with no number leaves it
+    /// Whether rows draw the ID column; a row with no ID leaves it
     /// blank so the titles stay aligned.
-    numbers: bool,
+    ids: bool,
     cleanup: Option<CleanupPreview<'a>>,
     /// Cells of padding on each side of a row: one in the list, none where
     /// another pane draws the rows inside its own padding.
@@ -437,14 +436,14 @@ impl RowContext<'_> {
         let remote = row.host.is_some();
         // With IDs drawn, a remote row has none and its host glyph takes
         // the ID's cells.
-        let remote_cells = if remote && !self.numbers { 3 } else { 0 };
-        let number_cells = if self.numbers { NUMBER_CELLS } else { 0 };
+        let remote_cells = if remote && !self.ids { 3 } else { 0 };
+        let id_cells = if self.ids { badges::ID_CELLS } else { 0 };
         // The padding on each side, the rail gutter, the three-cell marker
-        // slot and the number column.
+        // slot and the ID column.
         let fixed = 2 * self.margin
             + self.gutter
             + badges::MARKER_CELLS
-            + number_cells
+            + id_cells
             + remote_cells
             + pending_width;
         let waits = landed
@@ -458,7 +457,7 @@ impl RowContext<'_> {
         // spare: lining up never cuts a title.
         let compact = badges::cluster(row, policy);
         let aligned = self.tail.align(&compact);
-        let title_cells = row_label(row).width()
+        let title_cells = row.title.width()
             + row
                 .split_parent_section
                 .as_ref()
@@ -491,7 +490,7 @@ impl RowContext<'_> {
             .map(|section| format!("{REF_ARROW}{}", truncate_end(section, reference_room)))
             .unwrap_or_default();
         let label_room = budget.saturating_sub(reference.width());
-        let label = truncate_end(&row_label(row), label_room);
+        let label = truncate_end(&row.title, label_room);
         let filler = budget.saturating_sub(label.width() + reference.width());
 
         let pad = " ".repeat(self.margin);
@@ -503,7 +502,7 @@ impl RowContext<'_> {
             ));
         }
         let marker = badges::marker(row, policy);
-        if remote && self.numbers {
+        if remote && self.ids {
             spans.push(Span::styled(marker.glyph, style(marker.color)));
             spans.push(Span::styled(
                 format!("{}  ", badges::REMOTE_HOST.glyph),
@@ -517,12 +516,12 @@ impl RowContext<'_> {
             spans.extend(badges::prefix(
                 marker.glyph,
                 style(marker.color),
-                row.number,
-                self.numbers,
+                row.id,
+                self.ids,
                 style(theme::FG_DIM),
             ));
         }
-        if remote && !self.numbers {
+        if remote && !self.ids {
             spans.push(Span::styled(
                 format!("{}  ", badges::REMOTE_HOST.glyph),
                 style(if being_removed(row) {
@@ -596,7 +595,7 @@ pub(crate) fn landed_row_lines(
         model,
         width,
         gutter: 0,
-        numbers: shows_ids(width) && model.board.rows.iter().any(|row| row.number.is_some()),
+        ids: shows_ids(width) && model.board.rows.iter().any(|row| row.id.is_some()),
         cleanup: model.cleanup_preview(),
         margin: 0,
         tail: badges::TailColumns::of(&model.board.rows, &model.board.display),
@@ -774,12 +773,6 @@ fn landed_labels(title: &str, rows: &[&BoardRow]) -> Vec<LandedLabel> {
         return vec![named(false)];
     }
     vec![named(false), named(true), short]
-}
-
-/// The row's title exactly as named. Issue identity, removal progress and
-/// other status belong to the marker, badges and details, never the title.
-pub(crate) fn row_label(row: &BoardRow) -> String {
-    row.title.clone()
 }
 
 /// The rail in the shared gutter: its trailing (deepest) columns when it
@@ -1142,7 +1135,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1203,7 +1196,7 @@ mod tests {
             model: &filed,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1219,7 +1212,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1242,7 +1235,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1284,7 +1277,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1366,7 +1359,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: Some(preview),
             margin: 1,
             tail: Default::default(),
@@ -1394,7 +1387,7 @@ mod tests {
             model: &model,
             width: 60,
             gutter: 0,
-            numbers: false,
+            ids: false,
             cleanup: None,
             margin: 1,
             tail: Default::default(),
@@ -1513,7 +1506,7 @@ mod tests {
                     model: &model,
                     width,
                     gutter: 0,
-                    numbers: false,
+                    ids: false,
                     cleanup: None,
                     margin: 1,
                     tail: Default::default(),
@@ -1535,31 +1528,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn labels_are_the_title_without_identity_or_status() {
-        let row = BoardRow {
-            title: "Fix the thing".into(),
-            issue_id: Some("ENG-1234".into()),
-            ..Default::default()
-        };
-        assert_eq!(row_label(&row), "Fix the thing");
-        let incidental = BoardRow {
-            title: "Christian meetings bugs".into(),
-            issue_id: Some("2".into()),
-            removal: Some(crate::RemovalView {
-                error: Some("denied".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert_eq!(row_label(&incidental), "Christian meetings bugs");
-        let plain = BoardRow {
-            title: "Fix".into(),
-            ..Default::default()
-        };
-        assert_eq!(row_label(&plain), "Fix");
     }
 
     /// A landed row as the owed overlay files it.
@@ -1675,11 +1643,11 @@ mod tests {
     #[test]
     fn rows_draw_their_ids_in_one_column_a_narrow_pane_drops() {
         let id = wt_core::WorktreeId::parse;
-        let row = |key: &str, number: Option<wt_core::WorktreeId>| BoardRow {
+        let row = |key: &str, id: Option<wt_core::WorktreeId>| BoardRow {
             key: key.into(),
             slug: key.into(),
             title: format!("Title {key}"),
-            number,
+            id,
             ..BoardRow::default()
         };
         let board = crate::Board {
@@ -1721,7 +1689,7 @@ mod tests {
                     !text.contains("B4") && !text.contains("NH"),
                     "{width}: {text}"
                 );
-                assert_eq!(title_at(&text), wide - NUMBER_CELLS, "{width}: {text}");
+                assert_eq!(title_at(&text), wide - badges::ID_CELLS, "{width}: {text}");
                 assert!(line.line.width() <= width, "{width}: {text}");
             }
         }
@@ -2085,7 +2053,7 @@ mod tests {
             key: key.into(),
             slug: key.into(),
             title: title.into(),
-            number: wt_core::WorktreeId::parse("B4"),
+            id: wt_core::WorktreeId::parse("B4"),
             git: crate::GitPresentation {
                 tracked_changes: Some(1),
                 untracked_files: Some(0),
@@ -2145,7 +2113,7 @@ mod tests {
                 BoardRow {
                     key: "local".into(),
                     title: "Title local".into(),
-                    number: wt_core::WorktreeId::parse("B4"),
+                    id: wt_core::WorktreeId::parse("B4"),
                     ..BoardRow::default()
                 },
                 BoardRow {

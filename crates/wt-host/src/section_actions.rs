@@ -1490,7 +1490,7 @@ mod tests {
             row.key = (*key).into();
             row.slug = (*key).into();
             row.branch = format!("feature/{key}");
-            row.number = None;
+            row.id = None;
             if let Some(reference) = wt_core::parse_worktree_ledger_key(key)
                 && let wt_core::WorktreeRef::Remote { host, .. } = reference
             {

@@ -71,7 +71,7 @@ pub fn append_activity_at(
     text: &str,
 ) {
     let event = ActivityLine {
-        number: None,
+        id: None,
         at_ms,
         level: level.into(),
         channel: "activity".into(),
@@ -101,7 +101,7 @@ pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, 
         return;
     }
     board.activity.push(ActivityLine {
-        number: None,
+        id: None,
         at_ms,
         level: "ERROR".into(),
         channel: "attention".into(),
@@ -118,14 +118,14 @@ pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, 
 
 /// Log one feed event about `source` on the channel it belongs to, at its
 /// level, its text derived from it and the event itself carried as JSON, so
-/// the log reads well and the feeds read back the structure. `number` is the worktree's
+/// the log reads well and the feeds read back the structure. `id` is the worktree's
 /// ID when `source` is one, logged beside it so a line about a worktree
 /// removed since still names it, and so the log greps by either.
 /// Returns the line the attention feed shows, or `None` when the event
 /// belongs on all activity only.
 pub fn record(
     source: &str,
-    number: Option<wt_core::WorktreeId>,
+    id: Option<wt_core::WorktreeId>,
     event: FeedEvent,
 ) -> Option<AttentionLine> {
     let at_ms = epoch_ms();
@@ -134,7 +134,7 @@ pub fn record(
     let text = event.text();
     let data = serde_json::to_string(&event).unwrap_or_default();
     let channel = event.channel();
-    let worktree = number.map(|number| format!("{number} {source}"));
+    let worktree = id.map(|id| format!("{id} {source}"));
     macro_rules! log {
         ($level:expr) => {
             tracing::event!(
@@ -145,7 +145,7 @@ pub fn record(
                 event_source = %source,
                 event_text = %text,
                 event_data = %data,
-                event_id = number.map(tracing::field::display),
+                event_id = id.map(tracing::field::display),
                 event_worktree = worktree,
                 "feed event"
             )
@@ -160,7 +160,7 @@ pub fn record(
     wanted.then_some(AttentionLine {
         at_ms,
         source,
-        number,
+        id,
         text,
         event,
     })

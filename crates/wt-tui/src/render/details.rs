@@ -81,8 +81,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             badges::prefix(
                 marker.glyph,
                 theme::fg(marker.color),
-                row.number,
-                row.number.is_some(),
+                row.id,
+                row.id.is_some(),
                 theme::fg(theme::FG_DIM),
             )
             .to_vec()

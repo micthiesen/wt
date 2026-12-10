@@ -388,7 +388,7 @@ fn compose(
         let text = wt_core::sanitize_terminal_text(error);
         let at_ms = failures.at("attention", "activity feed", &text);
         board.activity.push(wt_tui::ActivityLine {
-            number: None,
+            id: None,
             at_ms,
             level: "ERROR".into(),
             channel: "activity".into(),
@@ -760,7 +760,7 @@ mod tests {
         inputs.activity.publish_live(
             crate::activity_source::ActivitySnapshot {
                 activity: vec![wt_tui::ActivityLine {
-                    number: None,
+                    id: None,
                     at_ms: 1,
                     level: "INFO".into(),
                     channel: "attention".into(),

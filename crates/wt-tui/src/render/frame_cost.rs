@@ -164,7 +164,7 @@ pub(crate) fn busy_board(rows: usize) -> Board {
         },
         activity: (0..500)
             .map(|index| ActivityLine {
-                number: None,
+                id: None,
                 at_ms: 1_800_000_000_000 + index * 1000,
                 level: "info".into(),
                 channel: "activity".into(),

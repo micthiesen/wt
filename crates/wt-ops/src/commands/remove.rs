@@ -61,12 +61,12 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
             eprintln!("Picking a worktree requires a TTY.");
             return Ok(2);
         }
-        let numbers = super::resolve::stored_worktree_ids(ctx).await;
+        let ids = super::resolve::stored_worktree_ids(ctx).await;
         let choices = rows
             .iter()
             .map(|row| {
                 let slug = row.target.slug();
-                let label = super::resolve::id_label(numbers.get(slug).copied(), slug);
+                let label = wt_core::worktree_display_name(ids.get(slug).copied(), slug);
                 format!("{label}  {}", row.target.branch)
             })
             .collect::<Vec<_>>();

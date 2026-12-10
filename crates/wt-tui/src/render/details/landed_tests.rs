@@ -66,7 +66,7 @@ fn the_landed_blocks_pane_lists_what_its_header_counts() {
     }];
     let mut dirty = filed("dirty", OwedBlock::Done, Vec::new());
     dirty.git.tracked_changes = Some(2);
-    dirty.number = wt_core::WorktreeId::parse("C7");
+    dirty.id = wt_core::WorktreeId::parse("C7");
     let rows = vec![
         filed("done", OwedBlock::Done, Vec::new()),
         dirty,

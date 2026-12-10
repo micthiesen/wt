@@ -184,7 +184,7 @@ async fn move_members(
         Some(resolve_section(state, section_arg).unwrap_or_else(|| section_arg.trim().to_owned()))
     };
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = crate::commands::resolve::worktree_ids(ctx).await?;
+    let ids = crate::commands::resolve::worktree_ids(ctx).await?;
     let worktrees = records.iter().filter(|w| !w.is_main).collect::<Vec<_>>();
     // The stacks as the board draws them, so a move here and one in the TUI
     // take the same rows along: a row being removed is in no stack, and a
@@ -215,7 +215,7 @@ async fn move_members(
     let mut named = Vec::new();
     let mut unresolved = Vec::new();
     for arg in &positionals[..positionals.len() - 1] {
-        match resolve_from_inventory(&records, &numbers, arg, true) {
+        match resolve_from_inventory(&records, &ids, arg, true) {
             Ok(w) => named.push(w.target.slug().to_owned()),
             // Each refusal names the input it refused.
             Err(error) => unresolved.push(error.to_string()),

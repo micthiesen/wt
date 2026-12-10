@@ -310,7 +310,7 @@ impl Model {
                         &FeedEntry {
                             time: self.display_time(event.at_ms),
                             label: &event.source,
-                            id: event.number,
+                            id: event.id,
                             row,
                             event: &event.event,
                             repeats,
@@ -541,7 +541,7 @@ impl Model {
                         &FeedEntry {
                             time: self.display_time(line.at_ms),
                             label: &line.source,
-                            id: line.number,
+                            id: line.id,
                             row,
                             event: &event,
                             repeats: entry.repeats,

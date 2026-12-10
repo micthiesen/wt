@@ -398,7 +398,7 @@ fn member_line(
     let gap = if right_cells > 0 { MEMBER_GAP } else { 0 };
     // The title takes everything the status columns, flush right as in the
     // list, leave.
-    let ids = row.number.is_some() && super::list::shows_ids(width);
+    let ids = row.id.is_some() && super::list::shows_ids(width);
     let room = width.saturating_sub(badges::prefix_cells(ids) + gap + right_cells);
     let label = truncate_end(label, room);
     let pad = room.saturating_sub(label.width()) + gap;
@@ -410,7 +410,7 @@ fn member_line(
     let mut spans = badges::prefix(
         marker.glyph,
         theme::fg(marker.color),
-        row.number,
+        row.id,
         ids,
         theme::fg(theme::FG_DIM),
     )
@@ -431,7 +431,7 @@ const MEMBER_GAP: usize = 2;
 const TITLE_MIN_CELLS: usize = 8;
 
 fn labels(rows: &[&BoardRow]) -> Vec<String> {
-    rows.iter().map(|row| super::list::row_label(row)).collect()
+    rows.iter().map(|row| row.title.clone()).collect()
 }
 
 /// Any other row shows its risk once ready, then the badges the list gives

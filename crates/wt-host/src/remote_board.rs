@@ -158,7 +158,7 @@ fn compose(
             for line in wt_ops::managed::notices(&status.report) {
                 let text = wt_core::sanitize_terminal_text(&line);
                 board.activity.push(wt_tui::ActivityLine {
-                    number: None,
+                    id: None,
                     at_ms: status.at_ms,
                     level: "WARN".into(),
                     channel: "attention".into(),
@@ -226,7 +226,7 @@ fn compose(
                 // The host gives its rows IDs from its own store; IDs on
                 // this board name this controller's worktrees only, so a
                 // remote row shows its slug where an ID would go.
-                row.number = None;
+                row.id = None;
                 row.badge = format!("▣ {label} {}", row.badge);
                 row.details.insert(0, format!("Host: {label}"));
                 if let Some(error) = &error {
@@ -434,7 +434,7 @@ fn compose(
                         line.source =
                             format!("{label}: {}", wt_core::sanitize_terminal_text(&line.source));
                         line.text = wt_core::sanitize_terminal_text(&line.text);
-                        line.number = None;
+                        line.id = None;
                         line
                     }));
                 board
@@ -443,7 +443,7 @@ fn compose(
                         line.source =
                             format!("{label}: {}", wt_core::sanitize_terminal_text(&line.source));
                         line.text = wt_core::sanitize_terminal_text(&line.text);
-                        line.number = None;
+                        line.id = None;
                         line
                     }));
                 // Usage describes the account, which the local header already shows.
@@ -492,7 +492,7 @@ fn compose(
             let text = wt_core::sanitize_terminal_text(&error);
             let at_ms = failures.at("attention", &label, &text);
             board.activity.push(wt_tui::ActivityLine {
-                number: None,
+                id: None,
                 at_ms,
                 level: "ERROR".into(),
                 channel: "attention".into(),
@@ -1149,7 +1149,7 @@ mod tests {
             key: "one".into(),
             slug: "one".into(),
             branch: "feature/one".into(),
-            number: wt_core::WorktreeId::parse("B4"),
+            id: wt_core::WorktreeId::parse("B4"),
             ..Default::default()
         };
         let local = ready(Board {
@@ -1163,7 +1163,7 @@ mod tests {
             ..Default::default()
         };
         let mut line = wt_tui::AttentionLine::of(1, "one", wt_core::feed::FeedEvent::Removed);
-        line.number = wt_core::WorktreeId::parse("B4");
+        line.id = wt_core::WorktreeId::parse("B4");
         let source = host(HostSnapshot {
             board: Some(Board {
                 rows: vec![row],
@@ -1173,7 +1173,7 @@ mod tests {
                     level: "INFO".into(),
                     channel: "attention".into(),
                     source: "one".into(),
-                    number: wt_core::WorktreeId::parse("B4"),
+                    id: wt_core::WorktreeId::parse("B4"),
                     text: line.text.clone(),
                     event: None,
                     folded: 0,
@@ -1197,15 +1197,15 @@ mod tests {
         let numbered: Vec<_> = board
             .rows
             .iter()
-            .filter_map(|row| Some((row.number?, row.host.clone())))
+            .filter_map(|row| Some((row.id?, row.host.clone())))
             .collect();
         assert_eq!(
             numbered,
             [(wt_core::WorktreeId::parse("B4").unwrap(), None)],
             "only the local row is B4"
         );
-        assert!(board.attention.iter().all(|line| line.number.is_none()));
-        assert!(board.activity.iter().all(|line| line.number.is_none()));
+        assert!(board.attention.iter().all(|line| line.id.is_none()));
+        assert!(board.activity.iter().all(|line| line.id.is_none()));
         fixture.close().await.unwrap();
     }
 

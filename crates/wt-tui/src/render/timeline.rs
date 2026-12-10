@@ -990,10 +990,10 @@ fn header(
             .owed_phase
             .map(|phase| (phase, row.owes.iter().any(|item| item.overdue)));
         let marker = badges::marker(row, &board.display);
-        lead.extend(prefix(marker, row.number));
+        lead.extend(prefix(marker, row.id));
         (row.title.as_str(), row.slug.as_str())
     } else if let Some(row) = board.removed_history.rows.iter().find(|row| row.key == key) {
-        lead.extend(prefix(crate::history::status_badge(row), row.number));
+        lead.extend(prefix(crate::history::status_badge(row), row.id));
         (row.title.as_str(), row.slug.as_str())
     } else {
         // The row left the board while its history was open.

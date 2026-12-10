@@ -62,9 +62,9 @@ impl Inventory {
     }
 
     /// How a command names the worktree with this slug to a person:
-    /// [`id_label`] with its ID.
+    /// [`wt_core::worktree_display_name`] with its ID.
     pub fn label(&self, slug: &str) -> String {
-        id_label(self.id(slug), slug)
+        wt_core::worktree_display_name(self.id(slug), slug)
     }
 
     /// Every row, the main clone first.
@@ -167,7 +167,7 @@ pub async fn backfill_worktree_ids(
 /// How a command names a worktree to a person: `B4 <slug>`, or the
 /// slug alone when the ID cannot be read or it has none.
 pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
-    id_label(stored_worktree_id(ctx, slug).await, slug)
+    wt_core::worktree_display_name(stored_worktree_id(ctx, slug).await, slug)
 }
 
 /// The worktree a message from wt is about, for the session to read as
@@ -202,7 +202,7 @@ pub async fn stored_worktree_ids(ctx: &AppContext) -> WorktreeIds {
 /// [`worktree_label`] of a worktree that may have been removed: a removed
 /// worktree is named by the ID it held last.
 pub async fn last_worktree_label(ctx: &AppContext, slug: &str) -> String {
-    id_label(last_worktree_id(ctx, slug).await, slug)
+    wt_core::worktree_display_name(last_worktree_id(ctx, slug).await, slug)
 }
 
 /// The ID the worktree with this slug holds, or held last when it has
@@ -231,11 +231,6 @@ pub async fn slug_of_last_id(ctx: &AppContext, input: &str) -> Option<String> {
         .await
         .ok()
         .flatten()
-}
-
-/// `B4 <slug>`, or the slug alone when it has no ID.
-pub fn id_label(id: Option<WorktreeId>, slug: &str) -> String {
-    wt_core::worktree_display_name(id, slug)
 }
 
 pub fn resolve_exact_from_inventory(
@@ -372,7 +367,7 @@ fn labels(ids: &WorktreeIds, records: &[&WorktreeRecord]) -> String {
         .iter()
         .map(|record| {
             let slug = record.target.slug();
-            id_label(ids.get(slug).copied(), slug)
+            wt_core::worktree_display_name(ids.get(slug).copied(), slug)
         })
         .collect::<Vec<_>>()
         .join(", ")
