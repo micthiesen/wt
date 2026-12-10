@@ -299,6 +299,29 @@ fn unlisted_order(store: &mut Store, unlisted: &[(String, Option<String>)]) -> V
     placed.into_iter().map(|(_, _, unit)| unit).collect()
 }
 
+/// The state a pass leaves when every unit of the section has an order of
+/// its own, no two alike, and no unit's lies between the pair's: the pair
+/// exchange orders and nothing else is written.
+fn traded(before: &Value, units: &[String], at: usize, past: usize) -> Option<Value> {
+    let orders = units
+        .iter()
+        .map(|unit| stored_order(before, unit))
+        .collect::<Option<Vec<f64>>>()?;
+    let (unit, other) = (orders[at], orders[past]);
+    let (low, high) = (unit.min(other), unit.max(other));
+    let mut sorted = orders.clone();
+    sorted.sort_by(f64::total_cmp);
+    if sorted.windows(2).any(|pair| pair[0] >= pair[1])
+        || sorted.iter().any(|order| low < *order && *order < high)
+    {
+        return None;
+    }
+    let mut expected = before.clone();
+    expected["slugs"][&units[at]]["order"] = json!(other);
+    expected["slugs"][&units[past]]["order"] = json!(unit);
+    Some(expected)
+}
+
 fn run(layout: Layout, presses: Vec<Press>) -> Result<(), TestCaseError> {
     let (_temp, mut store, mut board, unlisted) = open(&layout);
     let unlisted: Vec<(String, Option<String>)> = {
@@ -336,6 +359,7 @@ fn run(layout: Layout, presses: Vec<Press>) -> Result<(), TestCaseError> {
                 if board.bands[&units[at]] != board.bands[&units[past]] {
                     continue;
                 }
+                let traded = traded(&before, &units, at, past);
                 let outcome = store
                     .swap_shown_units(
                         ShownSection {
@@ -354,6 +378,15 @@ fn run(layout: Layout, presses: Vec<Press>) -> Result<(), TestCaseError> {
                     &units[past],
                     units
                 );
+                if let Some(expected) = traded {
+                    prop_assert_eq!(
+                        &store.read_wt_state().unwrap(),
+                        &expected,
+                        "{} past {} rewrote more than their orders",
+                        &units[at],
+                        &units[past]
+                    );
+                }
                 board.listed[section].swap(at, past);
             }
             Press::Cross {

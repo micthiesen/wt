@@ -34,10 +34,6 @@ impl WorktreeId {
         (index < WORKTREE_ID_COUNT).then_some(Self(index))
     }
 
-    pub fn index(self) -> u16 {
-        self.0
-    }
-
     /// The ID issued after this one when it is free: a fixed permutation
     /// of every ID, so neighbours look nothing alike.
     pub fn next(self) -> Self {

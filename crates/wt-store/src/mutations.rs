@@ -328,18 +328,6 @@ impl Store {
             .and_then(|port| u16::try_from(port).ok()))
     }
 
-    pub fn read_section_order(&mut self) -> Result<Vec<String>, StoreError> {
-        let state = self.read_wt_state()?;
-        Ok(state
-            .get("sectionsOrder")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flat_map(|items| items.iter())
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect())
-    }
-
     pub fn read_removed_worktrees(&mut self) -> Result<Vec<RemovedWorktree>, StoreError> {
         let state = self.read_wt_state()?;
         let removed: Vec<RemovedWorktree> = state
@@ -997,18 +985,7 @@ impl Store {
             if key == past_key {
                 return Ok((Ok(false), false));
             }
-            let mut order = seed_visual_stacks(&current, shown);
-            for candidate in [key, past_key] {
-                if !order.iter().any(|entry| entry == candidate)
-                    && candidate.starts_with(STACK_PREFIX)
-                {
-                    if order.first().is_some_and(|entry| entry == GROUP_INBOX) {
-                        order.insert(1, candidate.to_owned());
-                    } else {
-                        order.insert(0, candidate.to_owned());
-                    }
-                }
-            }
+            let mut order = current.clone();
             if !order.iter().any(|entry| entry == key) {
                 return Ok((Ok(false), false));
             }
@@ -3369,24 +3346,6 @@ fn layout_refs_for_section(state: &Value, section: &str) -> Vec<(bool, String, f
             )
         });
     local.chain(remote).collect()
-}
-
-fn seed_visual_stacks(order: &[String], visual_order: &[String]) -> Vec<String> {
-    let mut out = order.to_vec();
-    for (index, group) in visual_order.iter().enumerate() {
-        if out.contains(group) || !group.starts_with(STACK_PREFIX) {
-            continue;
-        }
-        let mut anchor = usize::from(out.first().is_some_and(|entry| entry == GROUP_INBOX));
-        for previous in visual_order[..index].iter().rev() {
-            if let Some(previous_index) = out.iter().position(|entry| entry == previous) {
-                anchor = previous_index + 1;
-                break;
-            }
-        }
-        out.insert(anchor, group.clone());
-    }
-    out
 }
 
 fn percent_decode(input: &str) -> Option<String> {

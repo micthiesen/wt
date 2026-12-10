@@ -57,6 +57,8 @@ mod events_tests;
 #[cfg(test)]
 mod owed_tests;
 #[cfg(test)]
+mod reorder_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod watches_tests;

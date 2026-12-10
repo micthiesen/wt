@@ -1896,3 +1896,140 @@ fn work_that_landed_without_a_pull_request_keeps_its_check_by_its_head() {
             .starts_with("0123456 staging check: open the page\n")
     );
 }
+
+#[test]
+fn heal_keeps_only_a_production_landing_of_a_merged_removal_that_owes_a_check() {
+    // Removed after landing on base, and history holds no production landing.
+    let (_base_temp, mut base) = store_with_base_only();
+    assert_eq!(base.heal_removed_landings().unwrap(), 0);
+    assert!(!crate::removed_landing(&removed(&mut base), true).production);
+
+    // Removed unlanded: history may say production, but the removal is not
+    // a merge to heal.
+    let (_temp, mut store) = store();
+    assert_status(
+        &mut store,
+        status("ready").with_check(PRODUCTION, "watch the logs"),
+    );
+    store
+        .record_removed_worktrees(&[removal(false)], NOON)
+        .unwrap();
+    store
+        .append_worktree_event(
+            "one",
+            u64::try_from(NOON).unwrap(),
+            &WorktreeEventKind::Landed {
+                on: wt_core::LandedOn::Production,
+                head: None,
+                landed_at_ms: None,
+            },
+        )
+        .unwrap();
+    assert!(!removed(&mut store).open_checks().is_empty());
+    assert_eq!(store.heal_removed_landings().unwrap(), 0);
+}
+
+#[test]
+fn a_removal_with_no_status_owes_no_check() {
+    let entry = removal(true);
+    assert!(!crate::verification_owed_at_removal(&entry));
+    let owed = RemovedWorktree {
+        work: Some(status("ready").with_check(STAGING, "open the page")),
+        ..removal(true)
+    };
+    assert!(crate::verification_owed_at_removal(&owed));
+}
+
+#[test]
+fn a_restored_removal_record_older_than_the_history_keeps_is_not_kept() {
+    let (_temp, mut store) = store();
+    let old = RemovedWorktree {
+        removed_at: "2020-01-01T00:00:00Z".into(),
+        ..removal(true)
+    };
+    assert!(
+        store
+            .restore_removed_worktree_if_absent("one", &old)
+            .unwrap()
+    );
+    assert!(store.read_removed_worktrees().unwrap().is_empty());
+}
+
+#[test]
+fn a_stamp_records_who_started_it_unless_that_is_nobody_or_the_human() {
+    let (_temp, mut store) = store();
+    let by = |store: &mut Store, by: Option<&str>| {
+        store.set_pending_stamp("one", "check", by).unwrap();
+        store.read_wt_state().unwrap()["slugs"]["one"][wt_core::STAMP_PENDING_KEY]
+            .get("by")
+            .cloned()
+    };
+    assert_eq!(by(&mut store, Some(" agent ")), Some(json!("agent")));
+    assert_eq!(by(&mut store, Some("human")), None);
+    assert_eq!(by(&mut store, Some("  ")), None);
+    assert_eq!(by(&mut store, None), None);
+}
+
+#[test]
+fn clearing_a_stamp_that_was_only_pending_forgets_it() {
+    let (_temp, mut store) = store();
+    assert_status(&mut store, status("working"));
+    store.set_pending_stamp("one", "check", None).unwrap();
+    assert_eq!(store.clear_stamp("one").unwrap(), None);
+    assert_eq!(
+        crate::stored_pending_stamp(&store.read_wt_state().unwrap(), "one"),
+        None
+    );
+}
+
+#[test]
+fn a_stage_this_build_cannot_name_is_kept_while_the_mirror_stays() {
+    let mut record = WorkStatusRecord {
+        verify_after_merge: Some("open the page".into()),
+        verify_in: Some("moon".into()),
+        ..status("ready")
+    };
+    record.normalize();
+    assert_eq!(record.verify_in.as_deref(), Some("moon"));
+    assert_eq!(stages(&record.open_checks()), [(STAGING, "open the page")]);
+}
+
+#[test]
+fn owing_the_same_steps_again_keeps_the_check_and_new_steps_replace_it() {
+    let mut record = status("ready").with_check(STAGING, "open the page");
+    assert!(record.defer_check(STAGING, Some(NOON)));
+    record.set_check(STAGING, "open the page");
+    assert_eq!(
+        record.open_check(STAGING).unwrap().not_before_ms,
+        Some(NOON)
+    );
+    record.set_check(STAGING, "open the other page");
+    let check = record.open_check(STAGING).unwrap();
+    assert_eq!(
+        (check.steps.as_str(), check.not_before_ms),
+        ("open the other page", None)
+    );
+}
+
+#[test]
+fn a_removed_live_row_owes_what_an_older_build_left_in_its_status() {
+    // The checks beside the status say production; the status an older
+    // build wrote still names a staging check in its legacy field.
+    let entry = RemovedWorktree {
+        work: Some(WorkStatusRecord {
+            verify_after_merge: Some("open the page".into()),
+            ..status("ready")
+        }),
+        extra: [(
+            crate::types::CHECKS.to_owned(),
+            json!({"production": {"steps": "watch the logs"}}),
+        )]
+        .into_iter()
+        .collect(),
+        ..removal(true)
+    };
+    assert_eq!(
+        stages(&entry.open_checks()),
+        [(STAGING, "open the page"), (PRODUCTION, "watch the logs")]
+    );
+}

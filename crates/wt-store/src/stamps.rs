@@ -208,3 +208,21 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{PENDING_STAMP_MS, pending_stamp_at};
+
+    #[test]
+    fn a_pending_stamp_is_good_for_exactly_a_day() {
+        let state = json!({"slugs": {"one": {wt_core::STAMP_PENDING_KEY: {
+            "skill": "check", "at": "2026-11-24T12:00:00Z",
+        }}}});
+        let at = wt_core::parse_iso_millis("2026-11-24T12:00:00Z").unwrap();
+        let pending = |now| pending_stamp_at(&state, "one", now);
+        assert_eq!(pending(at + PENDING_STAMP_MS).as_deref(), Some("check"));
+        assert_eq!(pending(at + PENDING_STAMP_MS + 1), None);
+    }
+}

@@ -742,6 +742,15 @@ fn removal_revision_proof_overrides_historical_pr_state() {
     }))
     .unwrap();
     assert!(crate::is_merged_removal(&row));
+    // Either historical field alone is enough.
+    for (field, value) in [("prState", "MERGED"), ("gitState", "merged")] {
+        let mut one = row.clone();
+        one.extra.retain(|key, _| key == field);
+        assert!(crate::is_merged_removal(&one), "{field}");
+        one.extra
+            .insert(field.into(), json!(value.to_lowercase() + "?"));
+        assert!(!crate::is_merged_removal(&one), "{field}");
+    }
     for (proof, expected) in [
         ("unlanded", false),
         ("unknown-future-proof", false),
