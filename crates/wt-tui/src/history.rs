@@ -214,7 +214,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
         .map(|row| {
             let width = inner.width as usize;
             let history = crate::render::timeline::record_block(&model.board, &row.key, width);
-            record_lines(row, history, width)
+            // A blank row opens the record, as one opens the details pane.
+            let mut lines = vec![Line::default()];
+            lines.extend(record_lines(row, history, width));
+            lines
         })
         .unwrap_or_else(|| {
             vec![
@@ -468,8 +471,9 @@ fn history_lines(
         if let Some(day) = day
             && Some(day) != previous_day
         {
-            // A blank row separates day groups, as sections do in the list.
-            let spaced = !lines.is_empty();
+            // A blank row separates day groups, and opens the list, as
+            // sections do in the list.
+            let spaced = !lines.is_empty() || index == 0;
             if lines.len() + 1 + usize::from(spaced) >= height {
                 break;
             }
@@ -763,7 +767,7 @@ mod tests {
                 .collect()
         };
         let (lines, _) = history_lines(&rows, 0, 0, 20, 60);
-        let (with, without) = (text(&lines[1]), text(&lines[2]));
+        let (with, without) = (text(&lines[2]), text(&lines[3]));
         let glyph = status_badge(&rows[0]).glyph;
         assert!(
             with.starts_with(&format!(" {glyph}B4 kept-its-id title")),
@@ -813,6 +817,9 @@ mod tests {
                 .map(|span| span.content.as_ref())
                 .collect()
         };
+        // A blank row opens the list, as it opens the board's.
+        assert!(lines[0].spans.is_empty(), "blank row above the first day");
+        let lines = &lines[1..];
         assert!(text(&lines[0]).contains("── today ─"));
         assert_eq!(lines[1].spans[1].content, glyphs::MERGE);
         assert_eq!(lines[1].spans[1].style.fg, Some(theme::OK));

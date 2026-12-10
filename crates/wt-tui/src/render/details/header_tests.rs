@@ -647,7 +647,7 @@ fn a_short_pane_folds_the_rows_it_cannot_show_and_keeps_its_keys() {
     // 7 rows, +11 more, a blank, the keys on the bottom edge.
     assert_eq!(lines.len(), 14, "{}", lines.join("\n"));
     assert_eq!(lines[11], "+11 more");
-    assert_eq!(lines[13], "TAB expand · V notes · c cleans up");
+    assert_eq!(lines[13], "tab expand · V notes · c clean up");
     find_line(&lines, "due production");
     assert!(!lines.join("\n").contains("Docs typo"));
     // Too narrow for one line, the counts keep their words over two.
@@ -870,7 +870,7 @@ fn expanded_notes_scroll_when_taller_than_the_pane() {
         lines
             .last()
             .unwrap()
-            .starts_with("TAB expand · V hide notes"),
+            .starts_with("tab expand · V hide notes"),
         "{}",
         lines.join("\n")
     );
@@ -1143,7 +1143,7 @@ fn a_short_pane_still_shows_a_row() {
             "{height}:\n{text}"
         );
         assert!(
-            lines.last().unwrap().starts_with("TAB expand"),
+            lines.last().unwrap().starts_with("tab expand"),
             "{height}:\n{text}"
         );
     }
@@ -1473,7 +1473,7 @@ fn v_in_a_short_pane_keeps_the_blocked_count() {
         ));
         let keys = lines.last().unwrap().replace('\u{a0}', " ");
         assert!(
-            keys.starts_with("TAB expand · V hide notes"),
+            keys.starts_with("tab expand · V hide notes"),
             "{height}: {keys}"
         );
         assert!(

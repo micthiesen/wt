@@ -95,19 +95,15 @@ pub(super) fn section_lines(
     lines
 }
 
-/// The key line with `counts` after its first two keys (`TAB` and `V`),
+/// The key line with `counts` after its first two keys (`tab` and `V`),
 /// dropping whole items from the end to fit.
 fn key_line_with(keys: &[&str], counts: Vec<Spans>, width: usize) -> Line<'static> {
-    if counts.is_empty() {
-        return key_line(keys, width);
-    }
-    let key = |text: &str| vec![Span::styled(text.to_owned(), theme::dim())];
     let lead = keys.len().min(2);
     let items: Vec<Spans> = keys[..lead]
         .iter()
-        .map(|text| key(text))
+        .map(|text| key_chip(text))
         .chain(counts)
-        .chain(keys[lead..].iter().map(|text| key(text)))
+        .chain(keys[lead..].iter().map(|text| key_chip(text)))
         .collect();
     let mut spans: Spans = Vec::new();
     for item in items {
@@ -121,7 +117,10 @@ fn key_line_with(keys: &[&str], counts: Vec<Spans>, width: usize) -> Line<'stati
         spans.extend(item);
     }
     if spans.is_empty() {
-        return key_line(keys, width);
+        return Line::styled(
+            truncate_end(keys.first().copied().unwrap_or_default(), width),
+            theme::dim(),
+        );
     }
     Line::from(spans)
 }
@@ -748,9 +747,9 @@ pub(super) fn section_keys(
     let mut keys = Vec::new();
     if fixed || !section.rows.is_empty() {
         keys.push(if section.folded {
-            "TAB expand"
+            "tab expand"
         } else {
-            "TAB fold"
+            "tab fold"
         });
         match notes {
             Some(false) => keys.push("V notes"),
@@ -759,10 +758,10 @@ pub(super) fn section_keys(
         }
     }
     if landed && super::list::landed_counts(members)[3] > 0 {
-        keys.push("c cleans up");
+        keys.push("c clean up");
     }
     if fixed || !section.rows.is_empty() {
-        keys.push("y yank");
+        keys.push("y copy");
     }
     if !fixed {
         keys.extend(["L rename", "D delete", "J/K move"]);
@@ -772,22 +771,17 @@ pub(super) fn section_keys(
 
 /// `keys` joined, dropping whole keys from the end rather than cutting one.
 pub(super) fn key_line(keys: &[&str], width: usize) -> Line<'static> {
-    let mut text = String::new();
-    for key in keys {
-        let next = if text.is_empty() {
-            (*key).to_owned()
-        } else {
-            format!("{text} · {key}")
-        };
-        if next.width() > width {
-            break;
-        }
-        text = next;
-    }
-    if text.is_empty() {
-        text = truncate_end(keys.first().copied().unwrap_or_default(), width);
-    }
-    Line::styled(text, theme::dim())
+    key_line_with(keys, Vec::new(), width)
+}
+
+/// `L rename` as the key chips every hint line draws: the key bold in the
+/// accent colour, what it does dim.
+fn key_chip(text: &str) -> Spans {
+    let (key, label) = text.split_once(' ').unwrap_or((text, ""));
+    vec![
+        Span::styled(key.to_owned(), theme::bold(theme::ACCENT)),
+        Span::styled(format!(" {label}"), theme::dim()),
+    ]
 }
 
 /// Summary lines and every row's notes, for tests that read them without a

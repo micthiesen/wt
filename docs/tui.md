@@ -22,7 +22,8 @@ touching it, dim, and one space before the title (`◆B4 Title`), so every
 title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
 its place; and left out on every
-row, the marker keeping two blanks, when the pane is narrower than 36 cells),
+row, the marker keeping two blanks, the first of them a remote row's server
+glyph, when the pane is narrower than 36 cells),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
@@ -192,8 +193,10 @@ the same head the pane keeps collapsed (a short pane keeps the notes in view
 rather than the facts), and the pane scrolls with `Ctrl+J`/`Ctrl+K` (with a scrollbar when it overflows).
 `V` again hides them, and they hide whenever the pane shows another row,
 header or review request, whether the cursor moved or a refresh moved it. With nothing to show, `V` says so and changes nothing. The key
-hint sits on the pane's bottom edge, says `V notes` or `V hide notes` when
-there are notes, and drops whole keys rather than cut one.
+hint sits on the pane's bottom edge in the key chips every hint line uses
+(`tab fold · V notes · y copy · L rename · D delete · J/K move`, each key
+bold), says `V notes` or `V hide notes` when there are notes, and drops
+whole keys rather than cut one.
 
 #### The Landed block's pane
 
@@ -230,7 +233,7 @@ run most urgent first in one list), then folds rows into `+N more`, as other
 section panes do. What a row owes is listed in its own pane, and beneath it
 here after `V`. There is no rollup of asserted states or risks, no attention
 count and no "blocked on" group: those describe rows before they merge. The
-keys add `c cleans up` while a row owes nothing.
+keys add `c clean up` while a row owes nothing.
 
 The block cannot be renamed, deleted or used as a move target, and a row in
 it cannot be moved or reordered: the notice reads `Landed is derived from
@@ -566,7 +569,7 @@ rules the list uses; `/` filters with a match count and highlights hits.
 History rows are prepared in the background and retained when the pane closes.
 `h` shows them immediately while tracker and landing facts refresh.
 When `h` opens removed-worktree history, the list pane reads `removed · N`
-and groups rows under day rules, each day starting at 04:00AM local time. A row
+and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
 shows a marker (the work-status color when a landing is proved, otherwise
 merged, closed, dropped, gone, open, or a dim trash glyph) with the ID it held
 touching it, as the list draws a row (a record from before IDs existed keeps
@@ -958,7 +961,7 @@ block's `human` count), `Still owed` (what is due first), `Local changes`, `Anot
 branch has a PR`, `Never landed · N · remove with d`, `Landing not proven`,
 `In progress` (an operation, an agent or a read under way, which clears on
 its own) and `Cannot be read` (the host, checkout or Git state, which needs
-fixing). A row whose checkout was on another branch with an open pull
+fixing). A kept row's reason wears its group heading's colour. A row whose checkout was on another branch with an open pull
 request (or one GitHub has not answered for) is kept rather than offered:
 removal refuses it, so confirming never sends a removal the host turns
 down. Unpushed commits are left to the host: the board counts commits ahead

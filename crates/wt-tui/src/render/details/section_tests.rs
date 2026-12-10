@@ -95,11 +95,11 @@ fn folded_section_lists_needs_human_notes_and_ranks_states() {
     assert!(ready < human && human < working, "{rollup}");
     find(
         &lines,
-        "TAB expand · V notes · y yank · L rename · D delete · J/K move",
+        "tab expand · V notes · y copy · L rename · D delete · J/K move",
     );
 
     // A block wt derives is named and ordered by wt too.
     let derived = section_screen(vec![row()], crate::LANDED_SECTION);
     assert!(!derived.join("\n").contains("J/K move"));
-    find(&derived, "TAB expand · V notes · y yank");
+    find(&derived, "tab expand · V notes · y copy");
 }

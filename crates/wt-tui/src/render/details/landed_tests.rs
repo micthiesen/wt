@@ -143,7 +143,7 @@ fn the_landed_blocks_pane_lists_what_its_header_counts() {
             format!("{merge}C7 Title of dirty                           done    {pencil}    3d"),
             "    kept: 2 files changed".to_owned(),
             String::new(),
-            "TAB expand · V notes · c cleans up · y yank".to_owned(),
+            "tab expand · V notes · c clean up · y copy".to_owned(),
         ]
     );
     // The rows are the block's own: the list draws the same line.

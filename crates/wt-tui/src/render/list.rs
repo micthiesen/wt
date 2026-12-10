@@ -434,18 +434,10 @@ impl RowContext<'_> {
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
         let pending_width = if pending.is_some() { 3 } else { 0 };
         let remote = row.host.is_some();
-        // With IDs drawn, a remote row has none and its host glyph takes
-        // the ID's cells.
-        let remote_cells = if remote && !self.ids { 3 } else { 0 };
         let id_cells = if self.ids { badges::ID_CELLS } else { 0 };
         // The padding on each side, the rail gutter, the three-cell marker
         // slot and the ID column.
-        let fixed = 2 * self.margin
-            + self.gutter
-            + badges::MARKER_CELLS
-            + id_cells
-            + remote_cells
-            + pending_width;
+        let fixed = 2 * self.margin + self.gutter + badges::MARKER_CELLS + id_cells + pending_width;
         let waits = landed
             .is_some()
             .then(|| waits_for(row, &self.model.board))
@@ -502,10 +494,18 @@ impl RowContext<'_> {
             ));
         }
         let marker = badges::marker(row, policy);
-        if remote && self.ids {
+        if remote {
+            // A remote row has no ID: its host glyph takes the ID's cells,
+            // or without IDs the marker's first blank (a no-break space
+            // after it, as `badges::prefix` explains), so its title starts
+            // where every other title does.
             spans.push(Span::styled(marker.glyph, style(marker.color)));
             spans.push(Span::styled(
-                format!("{}  ", badges::REMOTE_HOST.glyph),
+                if self.ids {
+                    format!("{}  ", badges::REMOTE_HOST.glyph)
+                } else {
+                    format!("{}\u{a0}", badges::REMOTE_HOST.glyph)
+                },
                 style(if being_removed(row) {
                     theme::FG_DIM
                 } else {
@@ -519,16 +519,6 @@ impl RowContext<'_> {
                 row.id,
                 self.ids,
                 style(theme::FG_DIM),
-            ));
-        }
-        if remote && !self.ids {
-            spans.push(Span::styled(
-                format!("{}  ", badges::REMOTE_HOST.glyph),
-                style(if being_removed(row) {
-                    theme::FG_DIM
-                } else {
-                    badges::REMOTE_HOST.color
-                }),
             ));
         }
         let mut title_style = style(if selected {
@@ -2131,6 +2121,14 @@ mod tests {
         let marker = badges::marker(&board.rows[1], &board.display).glyph;
         assert!(
             texts[1].contains(&format!("{marker}{}  Title", badges::REMOTE_HOST.glyph)),
+            "{}",
+            texts[1]
+        );
+        // Too narrow for IDs, it takes the marker's first blank instead.
+        let texts: Vec<String> = drawn(&board, 30).iter().map(plain).collect();
+        assert_eq!(title(&texts[0]), title(&texts[1]), "{texts:#?}");
+        assert!(
+            texts[1].contains(&format!("{marker}{}\u{a0}Title", badges::REMOTE_HOST.glyph)),
             "{}",
             texts[1]
         );
