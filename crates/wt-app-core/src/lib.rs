@@ -21,6 +21,7 @@ pub mod harness;
 pub mod host_errors;
 pub mod host_protocol;
 pub mod host_routing;
+pub mod instance;
 pub mod issue_identity;
 pub mod issue_tracker;
 pub mod lanes;

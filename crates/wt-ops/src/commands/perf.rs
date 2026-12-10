@@ -144,9 +144,10 @@ fn process_listing_denied(error: &anyhow::Error) -> bool {
 
 /// Reusable bounded process snapshot for both `wt perf` and the TUI P overlay.
 /// wt's load is what descends from this process, from this instance's tmux
-/// server, and from processes running this build or one from the same
-/// install. `root_at_wt_instances` widens that to any process named `wt`, for
-/// the one-shot CLI, which may be asked about a board launched by bare name.
+/// server, from this repository's service and from the boards attached to
+/// this process. `root_at_wt_instances` widens that to any process named
+/// `wt`, for the one-shot CLI, which may be asked about a board launched by
+/// bare name.
 pub async fn snapshot(ctx: &AppContext, root_at_wt_instances: bool) -> Result<Snapshot> {
     let mut spec = CommandSpec::new("ps").args(["-Ao", "pid=,ppid=,pcpu=,rss=,etime=,args="]);
     spec.timeout = Duration::from_secs(10);
@@ -176,14 +177,16 @@ pub async fn snapshot(ctx: &AppContext, root_at_wt_instances: bool) -> Result<Sn
     let panes = tmux_panes(ctx).await;
     let server_pid = tmux_server_pid(ctx).await;
     let owned = launchd_owned_pids(ctx).await;
+    let mut instance = instance_pids(&rows, ctx);
+    instance.extend(server_pid);
     classify_process_tree(
         &mut rows,
         panes.as_ref().unwrap_or(&HashMap::new()),
-        server_pid,
         &executable,
         source,
         root_at_wt_instances,
         own_pid,
+        &instance,
     );
     classify_orphans(&mut rows, &executable, source, owned.as_ref());
     let mut downstream = rows
@@ -714,11 +717,11 @@ fn process_weight(a: &ProcessRow, b: &ProcessRow) -> std::cmp::Ordering {
 fn classify_process_tree(
     rows: &mut [ProcessRow],
     panes: &HashMap<u32, String>,
-    server_pid: Option<u32>,
     executable: &Option<PathBuf>,
     source: Option<&Path>,
     root_at_wt_instances: bool,
     own_pid: u32,
+    instance: &[u32],
 ) {
     let children = child_index(rows);
     for (pane, session) in panes {
@@ -729,21 +732,7 @@ fn classify_process_tree(
         }
     }
     let mut roots = vec![own_pid];
-    if let Some(server_pid) = server_pid {
-        roots.push(server_pid);
-    }
-    // This instance's other processes: its service and boards run this
-    // build, or another version from the same install once one updates.
-    // A wt of another install or checkout (a fixture beside the live
-    // instance) is someone else's load.
-    roots.extend(
-        rows.iter()
-            .filter(|row| row.ppid != 1 || is_service(row))
-            .filter(|row| {
-                is_wt_identity(row, executable, source) || same_install(row, executable.as_deref())
-            })
-            .map(|row| row.pid),
-    );
+    roots.extend(instance);
     if root_at_wt_instances {
         // A TUI launched as bare `wt` through PATH has no absolute argv[0]
         // to prove its identity; rooting at a lookalike only widens "us".
@@ -764,6 +753,19 @@ fn classify_process_tree(
             row.category = "wt";
         }
     }
+}
+
+/// This repository's service, when the PID its state records is still a wt
+/// process, and the boards attached to this process.
+fn instance_pids(rows: &[ProcessRow], ctx: &AppContext) -> Vec<u32> {
+    let mut pids = wt_app_core::instance::attached_boards();
+    pids.extend(
+        wt_app_core::instance::recorded_service_pid(&ctx.home, &ctx.config.repo_id).filter(|pid| {
+            rows.iter()
+                .any(|row| row.pid == *pid && row.category == "wt")
+        }),
+    );
+    pids
 }
 
 fn classify_orphans(
@@ -810,21 +812,6 @@ fn is_wt_identity(row: &ProcessRow, executable: &Option<PathBuf>, source: Option
             && (argv0.ends_with("bun") || argv0.ends_with("node") || argv0.ends_with("deno"))
     });
     same_executable || source_main
-}
-
-fn same_install(row: &ProcessRow, executable: Option<&Path>) -> bool {
-    let argv0 = Path::new(row.command.split_whitespace().next().unwrap_or(""));
-    install_root(argv0).is_some_and(|root| executable.and_then(install_root) == Some(root))
-}
-
-/// `<root>` of an installed build at `<root>/versions/<version>/bin/wt`.
-fn install_root(path: &Path) -> Option<&Path> {
-    let bin = path.parent().filter(|bin| bin.ends_with("bin"))?;
-    let versions = bin
-        .parent()?
-        .parent()
-        .filter(|dir| dir.ends_with("versions"))?;
-    versions.parent()
 }
 
 fn child_index(rows: &[ProcessRow]) -> HashMap<u32, Vec<u32>> {
@@ -1094,11 +1081,11 @@ mod tests {
         classify_process_tree(
             &mut rows,
             &HashMap::new(),
-            None,
             &Some(executable),
             None,
             true,
             999_999,
+            &[],
         );
         assert!(rows[0].downstream && rows[1].downstream);
         assert!(!rows[2].downstream);
@@ -1120,11 +1107,11 @@ mod tests {
         classify_process_tree(
             &mut rows,
             &HashMap::from([(30, "one".to_owned())]),
-            Some(20),
             &executable,
             None,
             false,
             10,
+            &[20],
         );
         let owned = HashSet::from([41]);
         classify_orphans(&mut rows, &executable, None, Some(&owned));
@@ -1153,7 +1140,7 @@ mod tests {
             rows.iter().map(|row| row.pid).collect::<Vec<_>>(),
             [10, 12, 13]
         );
-        classify_process_tree(&mut rows, &HashMap::new(), None, &None, None, false, 13);
+        classify_process_tree(&mut rows, &HashMap::new(), &None, None, false, 13, &[]);
         assert_eq!(rows[2].category, "wt");
         assert!(rows[2].downstream);
     }
@@ -1166,34 +1153,38 @@ mod tests {
             parse_process("20 1 1.0 100 00:01 wt").unwrap(),
             parse_process("21 20 9.0 100 00:01 vitest").unwrap(),
         ];
-        classify_process_tree(&mut rows, &HashMap::new(), None, &None, None, true, 999_999);
+        classify_process_tree(&mut rows, &HashMap::new(), &None, None, true, 999_999, &[]);
         assert!(rows[0].downstream && rows[1].downstream);
         assert!(!rows[2].downstream && !rows[3].downstream);
     }
 
+    /// Every repository's service runs the same install, so only the
+    /// service this repository recorded and the boards attached to this
+    /// process are this instance.
     #[test]
-    fn the_overlay_counts_its_own_install_and_not_another_instance() {
+    fn another_repositorys_service_of_the_same_install_is_not_this_load() {
         let installed = "/u/.local/share/wt/versions/v2/bin/wt";
         let rows = || {
             [
                 parse_process(&format!("10 1 2.0 100 01:00 {installed} service run")).unwrap(),
                 parse_process("11 10 9.0 100 00:10 git status").unwrap(),
                 parse_process("20 5 3.0 100 01:00 /u/.local/share/wt/versions/v1/bin/wt").unwrap(),
-                parse_process("30 1 2.0 100 01:00 /src/wt/target/debug/wt service run").unwrap(),
+                parse_process(&format!("30 1 2.0 100 01:00 {installed} service run")).unwrap(),
                 parse_process("31 30 40.0 100 00:10 git fetch").unwrap(),
-                parse_process("32 5 3.0 100 01:00 /src/wt/target/debug/wt").unwrap(),
+                parse_process(&format!("32 5 3.0 100 01:00 {installed}")).unwrap(),
+                parse_process(&format!("99 6 1.0 100 00:01 {installed} perf")).unwrap(),
             ]
         };
-        let downstream = |executable: &str, own_pid| {
+        let downstream = |own_pid, instance: &[u32]| {
             let mut rows = rows();
             classify_process_tree(
                 &mut rows,
                 &HashMap::new(),
-                None,
-                &Some(PathBuf::from(executable)),
+                &Some(PathBuf::from(installed)),
                 None,
                 false,
                 own_pid,
+                instance,
             );
             rows.iter()
                 .filter(|row| row.downstream)
@@ -1201,11 +1192,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            downstream(installed, 10),
+            downstream(10, &[20]),
             [10, 11, 20],
-            "a board from before an update is still this install's"
+            "the overlay, sampled in this repository's service with its board attached"
         );
-        assert_eq!(downstream("/src/wt/target/debug/wt", 30), [30, 31, 32]);
+        assert_eq!(
+            downstream(99, &[10]),
+            [10, 11, 99],
+            "another process of this repository, finding the service it recorded"
+        );
     }
 
     /// The wt service is reparented to init on purpose once the board that
@@ -1226,11 +1221,11 @@ mod tests {
         classify_process_tree(
             &mut rows,
             &HashMap::new(),
-            None,
             &executable,
             None,
             true,
             999_999,
+            &[],
         );
         classify_orphans(&mut rows, &executable, None, Some(&HashSet::new()));
         assert!(

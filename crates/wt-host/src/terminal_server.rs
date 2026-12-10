@@ -354,6 +354,7 @@ impl TerminalServer {
             return;
         }
         let _seat = BoardSeat::take(&self.inner.boards);
+        let _board = wt_app_core::instance::AttachedBoard::attach(hello.pid);
         tracing::info!(
             terminal = attached.id.get(),
             pid = hello.pid,

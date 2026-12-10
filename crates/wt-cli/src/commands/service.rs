@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use wt_app_core::service_lifecycle::{self, Idle, Skew, SkewInput, Target};
 use wt_app_core::terminal_protocol::{
@@ -139,7 +138,7 @@ const SUCCESSOR_GRACE: Duration = Duration::from_secs(wt_launcher::PROBE_TIMEOUT
 
 impl ServicePaths {
     pub fn new(home: &Path, repo_id: &str) -> Self {
-        Self::from_dir(services_root(home).join(short_digest(repo_id.as_bytes())))
+        Self::from_dir(wt_app_core::instance::service_dir(home, repo_id))
     }
 
     /// The paths of the service whose state directory is `dir`.
@@ -168,13 +167,7 @@ impl ServicePaths {
 }
 
 /// Where every repository's service directory lives.
-fn services_root(home: &Path) -> PathBuf {
-    home.join(".local/state/wt/service")
-}
-
-fn short_digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))[..16].to_owned()
-}
+use wt_app_core::instance::{services_root, short_digest};
 
 fn short_socket_dir() -> PathBuf {
     // SAFETY: getuid has no preconditions and cannot fail.
