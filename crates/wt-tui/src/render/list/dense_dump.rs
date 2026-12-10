@@ -629,6 +629,13 @@ fn glyph_width_dump() {
         attention(6_000, "c3", Some("C3"), "INFO", "ready: risk medium"),
     ];
     board.attention_seen_ms = 1_500;
+    board.local_times = board
+        .attention
+        .iter()
+        .map(|line| line.at_ms)
+        .chain([1_500])
+        .map(|at| (at, "02:29PM".to_owned()))
+        .collect();
     let said =
         |at_ms: u64, source: &str, id: Option<&str>, level: &str, text: &str| crate::ActivityLine {
             at_ms,
@@ -681,6 +688,15 @@ fn glyph_width_dump() {
         )
         .unwrap();
         model.output.toggle_feed();
+        // `x` pending: the watermark is a stamp with no label yet.
+        let settled = std::sync::Arc::clone(&model.board);
+        std::sync::Arc::make_mut(&mut model.board).attention_seen_ms = 5_500;
+        std::fs::write(
+            format!("{dir}/seen-pending-{width}x{height}.ans"),
+            ansi(&mut model, width, height),
+        )
+        .unwrap();
+        model.board = settled;
         model.history.active = true;
         model.history.selected = 1;
         std::fs::write(

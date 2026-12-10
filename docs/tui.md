@@ -532,7 +532,9 @@ read at least as clearly as other lines, and no text moves as the selection
 changes. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its
 first, in order, with `…` on the last one the pane has room for. Entries already marked seen are dimmed (their glyphs
-keep their colour) above a `SEEN` row carrying the watermark's time; when
+keep their colour) above a `SEEN` row carrying the watermark's time (blank
+for the moment after `x` before that time's local label arrives; every row
+keeps its columns); when
 nothing new follows it and the feed overflows the pane, that row takes the
 bottom row, and an empty attention feed reads "nothing needs you". The
 attention watermark is saved and `x` or `X` marks the current feed as seen.

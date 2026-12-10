@@ -217,7 +217,7 @@ impl Model {
                     let seen = seen_ms > 0 && event.at_ms <= seen_ms;
                     if seen_ms > 0 && !marked && !seen {
                         if !lines.is_empty() {
-                            lines.push(layout.seen_rule(&self.display_time(seen_ms)));
+                            lines.push(layout.seen_rule(&self.seen_time(seen_ms)));
                         }
                         marked = true;
                     }
@@ -240,7 +240,7 @@ impl Model {
                     entries.push((start, lines.len()));
                 }
                 if seen_ms > 0 && !marked && !events.is_empty() {
-                    lines.push(layout.seen_rule(&self.display_time(seen_ms)));
+                    lines.push(layout.seen_rule(&self.seen_time(seen_ms)));
                 }
                 if events.is_empty() {
                     lines.push(Line::from(vec![
@@ -368,6 +368,19 @@ impl Model {
                 .collect()
         };
         (format!("all activity{}", self.output.hint()), lines)
+    }
+
+    /// The watermark's time. `x` stamps it with the current instant, which
+    /// the display-time overlay labels only once the service's board carries
+    /// it; until then the rule's time stands blank rather than showing a UTC
+    /// clock that the local label then replaces. A board with no labels at
+    /// all keeps the UTC fallback.
+    fn seen_time(&self, at_ms: u64) -> String {
+        match self.board.local_times.get(&at_ms) {
+            Some(label) => label.clone(),
+            None if !self.board.local_times.is_empty() => String::new(),
+            None => self.display_time(at_ms),
+        }
     }
 
     fn display_time(&self, at_ms: u64) -> String {
@@ -856,6 +869,75 @@ mod tests {
         assert!(shown[1].contains("SEEN"), "{shown:#?}");
         assert!(shown[2].contains("newer"), "{shown:#?}");
         assert!(shown[2].starts_with("09:00AM"), "{shown:#?}");
+    }
+
+    /// `x` stamps the watermark with now, which has no local label until
+    /// the service's board carries it. Before, pending and settled, the rule
+    /// and every row keep their columns.
+    #[test]
+    fn marking_seen_moves_no_column_while_the_stamp_waits_for_its_label() {
+        let line = |at_ms, text: &str| crate::AttentionLine::from_text(at_ms, "wt", "ERROR", text);
+        let labels = |extra: &[(u64, &str)]| {
+            [(1_000, "01:05AM"), (61_000, "12:05PM"), (30_000, "01:05AM")]
+                .iter()
+                .chain(extra)
+                .map(|(at, label)| (*at, (*label).to_owned()))
+                .collect()
+        };
+        let mut model = Model {
+            board: Arc::new(crate::Board {
+                attention: vec![line(1_000, "older"), line(61_000, "newer")],
+                attention_seen_ms: 30_000,
+                local_times: labels(&[]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let columns = |model: &mut Model| -> Vec<(String, usize)> {
+            model
+                .output_view(10, 80)
+                .1
+                .iter()
+                .map(|line| {
+                    let row = text(line);
+                    let at = ["SEEN", "older", "newer"]
+                        .iter()
+                        .find_map(|word| row.find(word))
+                        .unwrap_or_default();
+                    (
+                        row[at..]
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        row[..at].width(),
+                    )
+                })
+                .collect()
+        };
+        let before = columns(&mut model);
+        assert_eq!(before[1].0, "SEEN", "{before:?}");
+        // Pending: the optimistic watermark is now, not yet labelled.
+        Arc::make_mut(&mut model.board).attention_seen_ms = 90_000;
+        let pending = columns(&mut model);
+        Arc::make_mut(&mut model.board).local_times = labels(&[(90_000, "12:06PM")]);
+        let settled = columns(&mut model);
+        assert_eq!(pending[2].0, "SEEN", "{pending:?}");
+        for shown in [&pending, &settled] {
+            let cells: Vec<usize> = shown.iter().map(|(_, cells)| *cells).collect();
+            assert!(
+                cells.iter().all(|cell| *cell == before[0].1),
+                "{before:?} {shown:?}"
+            );
+        }
+        let rule = |model: &mut Model| text(&model.output_view(10, 80).1[2]);
+        assert!(rule(&mut model).starts_with("12:06PM"));
+        Arc::make_mut(&mut model.board).local_times = labels(&[]);
+        assert!(
+            !rule(&mut model).contains('Z'),
+            "an unlabelled stamp shows no UTC clock: {:?}",
+            rule(&mut model)
+        );
     }
 
     #[test]

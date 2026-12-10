@@ -920,6 +920,15 @@ impl FeedLayout {
         Self { width, time, ids }
     }
 
+    /// The time column and the gap after it, always the column's width: a
+    /// time narrower than the pane's sample (a stamp not yet labelled, a
+    /// clock of another form) must not pull the rest of its row left.
+    fn time_cell(&self, time: &str) -> String {
+        let time = truncate_end(time, self.time);
+        let pad = self.time.saturating_sub(time.width());
+        format!("{time}{} ", " ".repeat(pad))
+    }
+
     /// Where the message starts.
     fn prefix(&self) -> usize {
         self.time + 1 + badges::prefix_cells(self.ids)
@@ -927,10 +936,7 @@ impl FeedLayout {
 
     /// The time, then the kind's glyph and the ID as one prefix.
     fn columns(&self, time: &str, glyph: Badge, id: Option<WorktreeId>) -> Vec<Span<'static>> {
-        let mut spans = vec![Span::styled(
-            format!("{} ", truncate_end(time, self.time)),
-            theme::dim(),
-        )];
+        let mut spans = vec![Span::styled(self.time_cell(time), theme::dim())];
         spans.extend(badges::prefix(
             glyph.glyph,
             theme::fg(glyph.color),
@@ -949,7 +955,7 @@ impl FeedLayout {
         let label = "SEEN ";
         let rule = self.width.saturating_sub(self.prefix() + label.len());
         let mut spans = vec![
-            Span::styled(format!("{} ", truncate_end(time, self.time)), theme::dim()),
+            Span::styled(self.time_cell(time), theme::dim()),
             Span::styled(" ".repeat(badges::prefix_cells(self.ids)), theme::dim()),
             Span::styled(label, theme::dim()),
             Span::styled("─".repeat(rule), theme::fg(theme::BORDER)),
