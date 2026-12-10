@@ -139,8 +139,7 @@ fn glyph_span(glyph: &str, color: Color) -> Span<'static> {
     Span::styled(format!("{glyph}{GAP}"), theme::fg(color))
 }
 
-/// Whether a span is a glyph slot: handled lines dim their words, never
-/// their glyphs.
+/// Whether a span is a glyph slot.
 fn is_glyph(span: &Span<'_>) -> bool {
     span.content
         .chars()
@@ -1070,21 +1069,26 @@ impl FeedLayout {
             .collect()
     }
 
-    /// Cut to the pane, then dim a handled line (its glyphs keep their
-    /// colour), and lead with the pane's padding cell. A line about the
-    /// worktree selected in the list wears an accent bar in that cell, on
-    /// every row it wraps to, and its time and ID brighten. Nothing sits
+    /// Cut to the pane, then mute a handled line whole, glyphs included,
+    /// and lead with the pane's padding cell. A line about the worktree
+    /// selected in the list wears an accent bar in that cell, on every row
+    /// it wraps to; unseen, its time and ID brighten too. Nothing sits
     /// behind its text, so it reads at least as clearly as any other line,
     /// and nothing moves when the selection changes.
     fn finish(&self, line: Line<'static>, entry: &FeedEntry<'_>, first: bool) -> Line<'static> {
         let mut spans = fit(line.spans, self.width);
+        // A handled line is muted whole, whatever its spans are; the
+        // selected worktree's mark below is the one thing that stays lit.
         if entry.seen {
-            for span in spans.iter_mut().filter(|span| !is_glyph(span)) {
+            for span in &mut spans {
                 span.style = theme::dim();
             }
         }
         let lead = if entry.selected {
-            if first && let [time, _glyph, id, ..] = spans.as_mut_slice() {
+            if first
+                && !entry.seen
+                && let [time, _glyph, id, ..] = spans.as_mut_slice()
+            {
                 time.style = theme::fg(theme::FG_BRIGHT);
                 id.style = theme::fg(theme::ACCENT).add_modifier(Modifier::BOLD);
             }
@@ -1951,33 +1955,53 @@ mod tests {
         assert!(marked(&lines[2]));
     }
 
-    /// A handled line dims its words and keeps its glyphs' colours, so the
-    /// kinds still read above the watermark.
+    /// A handled line is muted whole: every span of it, glyphs, facts and
+    /// emphasis included, takes the dim style. A seen line about the
+    /// selected worktree keeps only its bar; an unseen one keeps the whole
+    /// mark and its colours.
     #[test]
-    fn a_seen_line_dims_its_words_and_keeps_its_glyphs() {
-        let mut model = model(vec![AttentionLine::of(1_000, "one", ready())], &["one"]);
-        Arc::make_mut(&mut model.board).attention_seen_ms = 2_000;
-        let lines = model.output_view(5, 200).1;
-        let seen = &lines[0];
-        let colour = |glyph: &str| {
-            seen.spans
-                .iter()
-                .find(|span| span.content.starts_with(glyph))
-                .and_then(|span| span.style.fg)
+    fn a_seen_line_is_muted_whole_and_keeps_only_the_selected_bar() {
+        let failed = |at_ms, why: &str| {
+            AttentionLine::from_text(at_ms, "two", "ERROR", format!("action failed: {why}"))
         };
-        assert_eq!(colour(glyphs::MERGE), Some(theme::OK));
-        assert_eq!(colour(glyphs::RISK_MEDIUM), Some(theme::WARN));
-        for span in &seen.spans {
-            let glyph = span
-                .content
-                .chars()
-                .next()
-                .is_some_and(|ch| ch as u32 >= 0xE000);
-            if !glyph && !span.content.trim().is_empty() {
-                assert_eq!(span.style.fg, Some(theme::FG_DIM), "{span:?}");
+        let warned =
+            AttentionLine::from_text(1_200, "config", "WARN", "config warning: unknown key");
+        let mut model = model(
+            vec![
+                AttentionLine::of(1_000, "one", ready()),
+                failed(1_100, "restack conflict"),
+                warned,
+                failed(3_000, "push rejected"),
+            ],
+            &["one", "two"],
+        );
+        Arc::make_mut(&mut model.board).attention_seen_ms = 2_000;
+        model.selected = Some(1);
+        let lines = model.output_view(10, 200).1;
+        assert_eq!(lines.len(), 5, "{lines:#?}");
+        assert!(text(&lines[3]).contains("SEEN"), "{lines:#?}");
+        let muted = |line: &Line<'_>, from: usize| {
+            for span in line.spans[from..]
+                .iter()
+                .filter(|span| !span.content.trim().is_empty())
+            {
+                assert_eq!(span.style, theme::dim(), "{span:?} in {line:?}");
             }
-        }
+        };
+        muted(&lines[0], 0);
+        muted(&lines[2], 0);
+        // The seen related line: the bar, and nothing else lit.
+        assert_eq!(lines[1].spans[0].content, super::RELATED);
+        assert_eq!(lines[1].spans[0].style.fg, Some(theme::ACCENT));
+        muted(&lines[1], 1);
+        // The unseen related line keeps the whole mark and its colours.
+        let fresh = &lines[4];
+        assert_eq!(fresh.spans[0].content, super::RELATED);
+        assert_eq!(fresh.spans[1].style.fg, Some(theme::FG_BRIGHT));
+        assert_eq!(fresh.spans[2].style.fg, Some(theme::ERR));
+        assert_eq!(fresh.spans[3].style.fg, Some(theme::ACCENT));
     }
+
     #[test]
     fn a_wrapped_entry_shows_every_word_once_at_any_width() {
         let ask = "ASK: Move 4 senders to the new endpoint: the Cloud Run job, the data monitor, the feedback relay (5 QA channels) and the bot. Which first?";

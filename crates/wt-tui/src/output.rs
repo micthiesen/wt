@@ -771,16 +771,14 @@ mod tests {
         assert_eq!(lines.len(), 3);
         let info = glyphs::NOTICE_INFO;
         assert_eq!(text(&lines[0]), format!("00:00:01 {info}    old  handled"));
-        // A handled line is dim but for its glyph.
+        // A handled line is dim throughout, its glyph included.
         assert!(
             lines[0]
                 .spans
                 .iter()
-                .enumerate()
                 .skip(1)
-                .all(|(index, span)| index == 2 || span.style.fg == Some(theme::FG_DIM))
+                .all(|span| span.style.fg == Some(theme::FG_DIM))
         );
-        assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
         assert!(
             text(&lines[1]).starts_with("00:00:02 ──── SEEN ──"),
             "{:?}",

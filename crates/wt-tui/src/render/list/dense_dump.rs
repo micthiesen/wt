@@ -603,6 +603,42 @@ fn glyph_width_dump() {
             },
         ),
         event(600, "k2", Some("K2"), wt_core::feed::FeedEvent::Removed),
+        event(
+            610,
+            "l3",
+            Some("L3"),
+            wt_core::feed::FeedEvent::Status {
+                state: WorkState::Ready,
+                risk: Some(wt_core::WorkRisk::High),
+                blocked_on: None,
+                checks: vec![wt_core::feed::OwedCheckLine {
+                    stage: "production".into(),
+                    headline: "the probe answers".into(),
+                }],
+                note: Some("ships the cutover".into()),
+            },
+        ),
+        attention(
+            620,
+            "m4",
+            Some("M4"),
+            "ERROR",
+            "action failed: restack conflict",
+        ),
+        attention(
+            630,
+            "config",
+            None,
+            "WARN",
+            "config warning: unknown key ui.foo",
+        ),
+        attention(
+            900,
+            "a1",
+            Some("A2"),
+            "ERROR",
+            "action failed: restack conflict",
+        ),
         attention(1_000, "a1", Some("A2"), "INFO", "ready: risk low"),
         attention(
             2_000,

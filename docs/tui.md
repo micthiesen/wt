@@ -534,8 +534,9 @@ bright and their ID in the accent colour. Nothing fills behind them, so they
 read at least as clearly as other lines, and no text moves as the selection
 changes. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its
-first, in order, with `…` on the last one the pane has room for. Entries already marked seen are dimmed (their glyphs
-keep their colour) above a `SEEN` row carrying the watermark's time (blank
+first, in order, with `…` on the last one the pane has room for. Entries already marked seen are muted whole, glyphs and
+emphasis included (a line about the selected worktree keeps its bar, time
+and ID), above a `SEEN` row carrying the watermark's time (blank
 for the moment after `x` before that time's local label arrives; every row
 keeps its columns); when
 nothing new follows it and the feed overflows the pane, that row takes the
