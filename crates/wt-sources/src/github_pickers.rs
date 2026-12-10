@@ -213,7 +213,7 @@ impl GithubPickers {
         // The host requests a direct GitHub read for accepted GitHub writes.
         Ok(UiReply::accepted(
             format!(
-                "edited reviewers for PR #{pr_number}: {}",
+                "Edited reviewers for PR #{pr_number}: {}",
                 changes.join("; ")
             ),
             at,

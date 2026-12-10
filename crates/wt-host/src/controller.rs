@@ -1675,7 +1675,10 @@ pub async fn handoff_navigable(
         }
     }
     result?;
-    Ok(UiReply::message("Returned from session"))
+    Ok(UiReply::message(match &navigation {
+        Some(navigation) => format!("Returned from {}", navigation.shown().await),
+        None => "Returned from session".to_owned(),
+    }))
 }
 
 fn exit_failure(exit: &wt_tui::HandoffExit) -> anyhow::Error {

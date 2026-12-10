@@ -94,7 +94,7 @@ pub async fn execute(
                 crate::host_service::complete_local(
                     &effect,
                     UiReply {
-                        message: "Attention marked seen".into(),
+                        message: "Marked attention seen".into(),
                         ..Default::default()
                     },
                 )

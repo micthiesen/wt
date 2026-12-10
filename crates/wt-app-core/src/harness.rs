@@ -277,6 +277,8 @@ pub struct SessionNavigation<'a> {
     /// The attached agent slot and the tmux listing taken at attach, kept
     /// until the worktree is known and `agent` can be built from them.
     attached: Option<(String, Vec<SessionInfo>)>,
+    /// The slot the person is in now; session keys change it.
+    target: SessionTarget,
 }
 
 impl<'a> SessionNavigation<'a> {
@@ -298,6 +300,7 @@ impl<'a> SessionNavigation<'a> {
             worktree: None,
             agent: None,
             attached: None,
+            target,
         };
         if target == SessionTarget::Harness && navigation.key.is_some() {
             match navigation.attached_slot(prepared).await {
@@ -330,6 +333,7 @@ impl<'a> SessionNavigation<'a> {
             worktree,
             agent: None,
             attached: None,
+            target,
         };
         if target == SessionTarget::Harness && navigation.key.is_some() {
             let retained = match (&navigation.worktree, &slot) {
@@ -378,6 +382,52 @@ impl<'a> SessionNavigation<'a> {
         Ok((slot, live))
     }
 
+    /// Where the person was when the session gave the terminal back, for the
+    /// board's toast: `B4 slug · shell`, or a slot with no worktree alone
+    /// (`manager`).
+    pub async fn shown(&self) -> String {
+        let slot = match self.target {
+            SessionTarget::Harness => self
+                .agent
+                .as_ref()
+                .map_or("agent", |agent| wt_tui::harness_label(agent.harness)),
+            SessionTarget::Shell => "shell",
+            SessionTarget::Diff => "diff",
+            SessionTarget::Manager => "manager",
+            SessionTarget::Main => "main",
+            SessionTarget::WtSource => "wt source",
+            SessionTarget::Dotfiles => "dotfiles",
+        };
+        let slug = match (&self.worktree, &self.key) {
+            (Some(worktree), _) => Some(worktree.slug.clone()),
+            (None, Some(key)) => match wt_core::parse_worktree_ledger_key(key) {
+                Some(
+                    wt_core::WorktreeRef::Local { slug }
+                    | wt_core::WorktreeRef::Remote { slug, .. },
+                ) => Some(slug),
+                None => None,
+            },
+            (None, None) => None,
+        };
+        let Some(slug) = slug else {
+            return slot.to_owned();
+        };
+        let lookup = slug.clone();
+        let id = self
+            .context
+            .database
+            .call(move |store| {
+                Ok(wt_store::stored_worktree_id(
+                    &store.read_wt_state()?,
+                    &lookup,
+                ))
+            })
+            .await
+            .ok()
+            .flatten();
+        format!("{} · {slot}", wt_core::worktree_display_name(id, &slug))
+    }
+
     /// The handoff's worktree, read from Git the first time it is needed.
     async fn worktree(&mut self) -> Result<AgentTarget> {
         if let Some(worktree) = &self.worktree {
@@ -405,6 +455,7 @@ impl<'a> SessionNavigation<'a> {
             return Ok(None);
         };
         let worktree = self.worktree().await?;
+        self.target = target;
         // The board cannot remove this checkout during its own handoff, but
         // `wt rm` from another process can, and tmux would start a session
         // for a missing directory somewhere else.

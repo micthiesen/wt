@@ -172,7 +172,7 @@ impl GithubActions {
         let Some(pr) = pr else {
             return Ok(UiReply {
                 notice: true,
-                ..UiReply::no_change("no PR for this row")
+                ..UiReply::no_change("no PR for this branch")
             });
         };
         if pr.state != "OPEN" {
@@ -226,7 +226,7 @@ impl GithubActions {
         }
         let at = self.ledger.accepted(write);
         Ok(UiReply::accepted(
-            format!("marked PR #{number} ready for review"),
+            format!("Marked PR #{number} ready for review"),
             at,
         ))
     }
@@ -245,7 +245,7 @@ impl GithubActions {
             Guard::Send => {}
             Guard::AlreadyDone => {
                 return Ok(UiReply::no_change(format!(
-                    "merge when ready is already armed for PR #{number}"
+                    "Merge when ready is already armed for PR #{number}"
                 )));
             }
             Guard::Unconfirmed => return Ok(UiReply::failure(UNCONFIRMED_ENABLE)),
@@ -267,7 +267,7 @@ impl GithubActions {
             let at = self.ledger.accepted(write);
             self.record_armed(owner, &target, &result).await;
             return Ok(UiReply::accepted(
-                format!("merge when ready armed for PR #{number}"),
+                format!("Armed merge when ready for PR #{number}"),
                 at,
             ));
         }
@@ -325,7 +325,7 @@ impl GithubActions {
             // left to report.
             self.record_cancelled(owner).await;
             return Ok(UiReply::no_change(format!(
-                "merge when ready is not armed for PR #{number}"
+                "Merge when ready is not armed for PR #{number}"
             )));
         }
         let reply = self.disable(pr, branch).await?;
@@ -358,7 +358,7 @@ impl GithubActions {
         }
         let at = self.ledger.accepted(write);
         Ok(UiReply::accepted(
-            format!("cancelled merge-when-ready for PR #{number}"),
+            format!("Cancelled merge when ready for PR #{number}"),
             at,
         ))
     }
@@ -373,7 +373,7 @@ impl GithubActions {
         match cancellation {
             RetryCancel::NotPending => None,
             RetryCancel::Cancelled => Some(UiReply::no_change(format!(
-                "cancelled pending merge-when-ready arm for PR #{number}"
+                "Cancelled the pending merge when ready for PR #{number}"
             ))),
             RetryCancel::Armed => {
                 // Cancellation raced with a successful in-flight request. Wait
@@ -403,7 +403,9 @@ impl GithubActions {
                 }
                 let at = self.ledger.accepted(write);
                 Some(UiReply::accepted(
-                    format!("cancelled pending arm and disarmed merge-when-ready for PR #{number}"),
+                    format!(
+                        "Cancelled the pending arm and disarmed merge when ready for PR #{number}"
+                    ),
                     at,
                 ))
             }
@@ -411,7 +413,7 @@ impl GithubActions {
                 "pending merge request for PR #{number} ended while cancellation was in flight: {error}; refresh GitHub to inspect its state"
             ))),
             RetryCancel::GaveUp => Some(UiReply::no_change(format!(
-                "pending merge-when-ready retry for PR #{number} stopped waiting"
+                "Stopped retrying merge when ready for PR #{number}"
             ))),
         }
     }
@@ -533,7 +535,7 @@ impl GithubActions {
             let ambiguous = result.ambiguous;
             let mut message = result.error.unwrap_or_else(|| "auto-merge failed".into());
             if progress.marked_ready {
-                message = format!("marked PR #{number} ready, but arming failed: {message}");
+                message = format!("Marked PR #{number} ready, but arming failed: {message}");
             }
             return ControlFlow::Break(self.write_failed(write, message, ambiguous));
         }
@@ -603,7 +605,7 @@ fn disarmed(reply: &UiReply) -> bool {
 
 /// The final ship reply once every step that ran succeeded.
 fn ship_reply(number: u64, progress: ShipProgress) -> UiReply {
-    let message = format!("shipped PR #{number}");
+    let message = format!("Shipped PR #{number}");
     match progress.at {
         Some(at) => UiReply::accepted(message, at),
         None => UiReply::no_change(message),

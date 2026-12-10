@@ -350,9 +350,11 @@ async fn a_handoff_runs_navigates_and_ends() {
             }
         }
     }
-    assert_eq!(
-        answer(&mut a.actions, 7).await.message,
-        "Returned from session"
+    // Named for where the navigation ended: the diff of worktree "one".
+    let returned = answer(&mut a.actions, 7).await.message;
+    assert!(
+        returned.starts_with("Returned from ") && returned.ends_with(" one · diff"),
+        "{returned}"
     );
     let ran = runner.ran.take();
     assert_eq!(ran.len(), 2, "{ran:?}");

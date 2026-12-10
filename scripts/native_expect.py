@@ -54,12 +54,13 @@ def squeezed(text: str) -> bytes:
 
 
 # The board.
-RETURNED = "Returned from session"
+# Followed by where: `B4 slug · shell`, or a slot such as `manager`.
+RETURNED = "Returned from "
 NEW_NAME_PROMPT = "New worktree name:"
 STILL_CREATING = "worktree is still being created"
 REMOVAL_REVIEW = "Review removal hazards"
 CLEAR_CACHES_CONFIRM = "Clear derived caches?"
-CACHES_CLEARED = "Caches cleared"
+CACHES_CLEARED = "Cleared caches"
 # The history pane's heading over removed worktrees: `removed · 3`.
 HISTORY_REMOVED = "removed · "
 OTHER_SESSIONS = "other sessions"

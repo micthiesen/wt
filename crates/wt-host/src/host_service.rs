@@ -333,7 +333,7 @@ impl HostService {
                 .await
                 .map_err(anyhow::Error::msg)?;
             return Ok(UiReply {
-                message: "Caches cleared; refreshing…".into(),
+                message: "Cleared caches; refreshing…".into(),
                 ..Default::default()
             });
         }
@@ -441,7 +441,7 @@ impl HostService {
                     .dismiss(&url, &updated_at)
                     .await?;
                 UiReply {
-                    message: "Review request dismissed until it changes".into(),
+                    message: "Dismissed the review request until it changes".into(),
                     ..Default::default()
                 }
             }

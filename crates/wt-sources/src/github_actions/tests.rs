@@ -355,7 +355,7 @@ async fn covered_absence_is_no_pr_but_cannot_match_a_visible_pr_pin() {
             .await
             .unwrap();
         assert!(!reply.failed);
-        assert_eq!(reply.message, "no PR for this row");
+        assert_eq!(reply.message, "no PR for this branch");
         assert_eq!(reply.outcome, Some(ReplyOutcome::NoChange));
     }
     let error = fake

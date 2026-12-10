@@ -356,9 +356,6 @@ pub async fn worker(
     }
 }
 
-/// Say how the run ended, for its row and the attention feed. `skipped`:
-/// it did nothing on purpose (`S` keeping a stack whose agent is at work),
-/// recorded as a skipped run rather than a success or a failure.
 /// What a finished restack did, for the row's `Action:` line: a run that
 /// moved nothing would otherwise read only as `succeeded`.
 fn complete_label(replayed: usize, total: usize) -> String {
@@ -370,6 +367,9 @@ fn complete_label(replayed: usize, total: usize) -> String {
     }
 }
 
+/// Say how the run ended, for its row and the attention feed. `skipped`:
+/// it did nothing on purpose (`S` keeping a stack whose agent is at work),
+/// recorded as a skipped run rather than a success or a failure.
 fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>, skipped: bool) {
     wt_actions::report_outcome(&wt_actions::ActionOutcome {
         label: label.to_owned(),

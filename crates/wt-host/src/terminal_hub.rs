@@ -746,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             answer(&mut b.actions, 5).await.message,
-            "Returned from session"
+            "Returned from main"
         );
         // A is still in its session: B's decline did not end it.
         while let Ok(reply) = a.actions.replies.try_recv() {
@@ -765,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             answer(&mut a.actions, 5).await.message,
-            "Returned from session"
+            "Returned from main"
         );
         running.finish().await;
     }

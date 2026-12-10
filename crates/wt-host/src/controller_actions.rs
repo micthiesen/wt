@@ -268,9 +268,9 @@ pub async fn execute_with_shutdown(
                 })
                 .await?;
             Ok(message(if paused {
-                "Automations paused"
+                "Paused automations"
             } else {
-                "Automations resumed"
+                "Resumed automations"
             }))
         }
         UiAction::OnHost { .. } => bail!("host routing must be resolved before local dispatch"),
@@ -280,7 +280,7 @@ pub async fn execute_with_shutdown(
                 .kill_run(&action_key, &run_id, &ctx.cancellation)
                 .await?;
             Ok(message(if killed {
-                "Action stopped"
+                "Stopped the action"
             } else {
                 "That action is no longer running"
             }))

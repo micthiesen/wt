@@ -32,7 +32,7 @@ pub async fn restore(
     Ok(UiReply {
         message: wt_core::sanitize_terminal_text(&format!(
             "Restored {} at {}",
-            result.target.slug(),
+            wt_ops::commands::resolve::worktree_label(ctx, result.target.slug()).await,
             result.target.path
         )),
         select_when_visible: Some(wt_core::worktree_target_key(&result.target)),
@@ -48,6 +48,7 @@ pub async fn toggle_automations_paused_seen(
     seen: Option<Seen<bool>>,
 ) -> Result<UiReply> {
     let slug = local_slug(key)?;
+    let label = wt_ops::commands::resolve::last_worktree_label(ctx, &slug).await;
     let seen = seen.map(|Seen(seen)| seen);
     let changed = ctx
         .database
@@ -64,11 +65,10 @@ pub async fn toggle_automations_paused_seen(
         None => bail!("removed history entry is no longer available"),
     };
     Ok(UiReply {
-        message: if paused {
-            "Automations paused for this removed worktree".into()
-        } else {
-            "Automations resumed for this removed worktree".into()
-        },
+        message: format!(
+            "{} automations for removed {label}",
+            if paused { "Paused" } else { "Resumed" }
+        ),
         ..UiReply::default()
     })
 }
@@ -137,7 +137,13 @@ mod tests {
         let paused = toggle_automations_paused_seen(&fixture.ctx, "archived", None)
             .await
             .unwrap();
-        assert!(paused.message.contains("paused"));
+        assert!(
+            paused
+                .message
+                .starts_with("Paused automations for removed "),
+            "{}",
+            paused.message
+        );
         let records = fixture
             .ctx
             .database
