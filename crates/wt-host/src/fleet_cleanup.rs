@@ -32,6 +32,7 @@ pub async fn cleanup_targets(
     };
     let local = std::mem::take(&mut partition.local);
     let remote = std::mem::take(&mut partition.remote);
+    let remote_hosts = remote.len();
 
     let mut tasks = JoinSet::new();
     if !local.is_empty() {
@@ -40,7 +41,7 @@ pub async fn cleanup_targets(
         let hold = hold.clone();
         tasks.spawn(async move {
             (
-                "This machine".to_owned(),
+                THIS_MACHINE.to_owned(),
                 revisions.len(),
                 service
                     .execute_with_shutdown(
@@ -130,8 +131,18 @@ pub async fn cleanup_targets(
         }
     }
 
-    summary.reply(lines.join("\n"))
+    // Only this machine answered: its answer needs no host to tell it apart.
+    let message = match lines.as_slice() {
+        [only] if remote_hosts == 0 => only
+            .strip_prefix(&format!("{THIS_MACHINE}: "))
+            .unwrap_or(only)
+            .to_owned(),
+        _ => lines.join("\n"),
+    };
+    summary.reply(message)
 }
+
+const THIS_MACHINE: &str = "This machine";
 
 /// What the owning hosts answered, folded into the one reply the pending
 /// removal settles on. Each host classified its own write; this only combines

@@ -232,7 +232,7 @@ def main():
         os.write(terminal, b"j")
         wait_for(lambda data: SELECTED_ROW in data)
         os.write(terminal, b"t\x15After session\r")
-        wait_for(lambda data: expect.squeezed(expect.TITLE_SAVED) in expect.compact(data))
+        wait_for(lambda data: expect.renamed("After session").search(expect.compact(data)))
         os.write(terminal, b"q")
         status = None
         deadline = time.monotonic() + 10

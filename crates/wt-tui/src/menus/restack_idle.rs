@@ -26,6 +26,23 @@ use crate::{
 };
 use wt_core::session_state::{KeptReason, PendingUnknown};
 
+/// What `R` on `key` would find when the board shows every live member
+/// of its stack on its base: the toast that says so instead of starting a
+/// run. `None` when anything is unread or behind, or the row is landed: the
+/// host decides those.
+pub(crate) fn restack_nothing_to_do(board: &Board, key: &str) -> Option<String> {
+    let row = board.rows.iter().find(|row| row.key == key)?;
+    if row.is_main || landed(row) {
+        return None;
+    }
+    let (units, _) = units(board, &[row]);
+    let unit = units.into_iter().next()?;
+    (unit.verdict == Verdict::UpToDate).then(|| match unit.rows.len() {
+        1 => "Restack: nothing to do, 1 worktree already on its base".to_owned(),
+        count => format!("Restack: nothing to do, {count} worktrees already on their base"),
+    })
+}
+
 /// How a whole stack is judged.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -579,6 +596,26 @@ mod tests {
     fn current(row: &mut BoardRow) {
         row.git.base_behind = Some(0);
         row.git.ahead = Some(0);
+    }
+
+    /// `R` on a stack the board shows current says so instead of starting
+    /// a run; one member behind, or a landed row, leaves it to the host.
+    #[test]
+    fn r_on_a_current_stack_says_there_is_nothing_to_do() {
+        let mut board = board();
+        current(&mut board.rows[0]);
+        assert_eq!(restack_nothing_to_do(&board, "child"), None);
+        current(&mut board.rows[1]);
+        let said = Some("Restack: nothing to do, 2 worktrees already on their base".to_owned());
+        assert_eq!(restack_nothing_to_do(&board, "child"), said);
+        assert_eq!(restack_nothing_to_do(&board, "root"), said);
+        current(&mut board.rows[2]);
+        assert_eq!(
+            restack_nothing_to_do(&board, "solo").as_deref(),
+            Some("Restack: nothing to do, 1 worktree already on its base")
+        );
+        current(&mut board.rows[5]);
+        assert_eq!(restack_nothing_to_do(&board, "landed"), None);
     }
 
     /// A stack the board shows current is counted up to date and not

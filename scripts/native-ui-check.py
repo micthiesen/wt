@@ -545,7 +545,7 @@ def main():
         # Editing a title is a real controller command and durable write. Check
         # the resulting store, rather than mistaking input echo for success.
         os.write(master, b"t\x15Native UI title\r")
-        wait_for(lambda data: expect.TITLE_SAVED.encode() in data)
+        wait_for(lambda data: expect.renamed("Native UI title").search(expect.compact(data)))
         with sqlite3.connect(f"file:{root / 'state/wt.sqlite'}?mode=ro", uri=True) as state:
             records = [json.loads(row[0]) for row in state.execute("SELECT data FROM repository_state")]
         assert any(record.get("slugs", {}).get("bench-001", {}).get("manualTitle") == "Native UI title"

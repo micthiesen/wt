@@ -21,6 +21,7 @@ pub(crate) mod notify;
 pub(crate) mod palette;
 mod remove;
 mod restack_idle;
+pub(crate) use restack_idle::restack_nothing_to_do;
 mod section;
 #[cfg(test)]
 mod session_renders;

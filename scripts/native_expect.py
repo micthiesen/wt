@@ -48,7 +48,6 @@ def squeezed(text: str) -> bytes:
 
 # The board.
 RETURNED = "Returned from session"
-TITLE_SAVED = "Title saved"
 NEW_NAME_PROMPT = "New worktree name:"
 STILL_CREATING = "worktree is still being created"
 REMOVE_CONFIRM = "Remove worktree?"
@@ -77,6 +76,12 @@ def closed_session(harness: str) -> str:
 
 def move_to_section(worktree: str) -> str:
     return f"Move {worktree} to section"
+
+
+def renamed(title: str) -> re.Pattern[bytes]:
+    """The toast after `t` renames a worktree to `title` (`Renamed B4 slug to
+    title`), matched against `compact` output."""
+    return re.compile(rb"Renamed(?:" + ID.encode() + rb")?\S*?to" + re.escape(squeezed(title)))
 
 
 def created(slug: str) -> re.Pattern[str]:

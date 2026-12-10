@@ -421,7 +421,7 @@ pub fn start(
                         } else if active.request_id != 0 && active.started.elapsed() >= Duration::from_secs(3) {
                             active.terminal.offer(progress_reply(
                                 active.request_id, active.generation,
-                                format!("{} on {}: running ({})", active.name, lane_host(&active.lane), elapsed(active.started.elapsed())),
+                                format!("{} on {}: running ({})", sentence(&active.name), shown_host(&active.lane), elapsed(active.started.elapsed())),
                             ));
                         }
                     }
@@ -438,7 +438,7 @@ pub fn start(
                             let reason = waiting_reason(&busy, &task_lanes, &pending, index);
                             terminal.offer(progress_reply(
                                 request.id, request.generation,
-                                format!("{}: {reason} ({})", action_name(&request.action), elapsed(accepted_at.elapsed())),
+                                format!("{}: {reason} ({})", sentence(&action_name(&request.action)), elapsed(accepted_at.elapsed())),
                             ));
                         }
                     }
@@ -548,14 +548,14 @@ fn waiting_reason(
         return format!(
             "waiting for {}{target} on {}",
             active.name,
-            lane_host(&active.lane)
+            shown_host(&active.lane)
         );
     }
     match Admission::ahead(pending, index) {
         Some((earlier_lane, earlier)) => format!(
             "waiting behind queued {} on {}",
             action_name(&earlier.request.action),
-            lane_host(earlier_lane)
+            shown_host(earlier_lane)
         ),
         None => "waiting for command capacity".to_owned(),
     }
@@ -950,6 +950,22 @@ fn cleanup_target_summary(action: &wt_tui::UiAction) -> Option<String> {
 }
 
 const LOCAL_HOST: &str = "local host";
+
+/// The host a toast names: logs say `local host`, the board `this machine`.
+fn shown_host(lane: &Lane) -> &str {
+    match lane_host(lane) {
+        LOCAL_HOST => "this machine",
+        host => host,
+    }
+}
+
+/// An operation's name opening a toast.
+fn sentence(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        format!("{}{}", first.to_uppercase(), chars.as_str())
+    })
+}
 
 fn lane_host(lane: &Lane) -> &str {
     match lane {
@@ -2560,7 +2576,7 @@ pub(crate) mod tests {
         // behind the whole-host request that arrived first.
         assert_eq!(
             waiting_reason(&busy, &running, &pending, 1),
-            "waiting behind queued restack on local host"
+            "waiting behind queued restack on this machine"
         );
     }
 

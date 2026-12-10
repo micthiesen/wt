@@ -1682,19 +1682,24 @@ where
     if !kept.is_empty() {
         if uncertain {
             return Err(crate::commands::_destroy::RemovalUncertain(format!(
-                "Removed {removed}; unresolved: {}",
+                "Removed {}; unresolved: {}",
+                worktrees(removed),
                 kept.join("; ")
             ))
             .into());
         }
-        let message = format!("Removed {removed}; kept {}", kept.join("; "));
+        let message = format!("Removed {}; kept {}", worktrees(removed), kept.join("; "));
         // Callers that retry later need to know nothing else went wrong.
         if only_agents_busy {
             return Err(crate::commands::_destroy::AgentNotIdle(message).into());
         }
         bail!("{message}");
     }
-    Ok(format!("Removed {removed} worktrees"))
+    Ok(format!("Removed {}", worktrees(removed)))
+}
+
+fn worktrees(count: usize) -> String {
+    format!("{count} worktree{}", if count == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]
@@ -2874,7 +2879,10 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(refused.starts_with("Removed 0; kept "), "{refused}");
+        assert!(
+            refused.starts_with("Removed 0 worktrees; kept "),
+            "{refused}"
+        );
         // The readable row was judged on its own evidence, in the order asked.
         let (first, second) = refused.split_once("; two: ").expect(&refused);
         assert!(
@@ -3007,7 +3015,7 @@ mod tests {
         assert_eq!(planned, ["a", "b", "c"]);
         assert_eq!(
             outcome,
-            "Removed 2; kept c: cannot read the checkout; \
+            "Removed 2 worktrees; kept c: cannot read the checkout; \
              d: no longer present or identity changed; \
              gone: no longer present or identity changed"
         );
@@ -3406,7 +3414,7 @@ mod tests {
             .expect("the cleanup reports that it cannot tell");
         assert_eq!(
             uncertain.0,
-            "Removed 1; unresolved: b: removal job did not report holding the worktree"
+            "Removed 1 worktree; unresolved: b: removal job did not report holding the worktree"
         );
         fixture.close().await.unwrap();
     }
@@ -3552,7 +3560,7 @@ mod tests {
                 .downcast_ref::<crate::commands::_destroy::RemovalUncertain>()
                 .unwrap()
                 .0,
-            "Removed 1; unresolved: b: uncommitted changes; \
+            "Removed 1 worktree; unresolved: b: uncommitted changes; \
              c: removal job did not report holding the worktree"
         );
         fixture.close().await.unwrap();

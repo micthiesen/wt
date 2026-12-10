@@ -355,20 +355,23 @@ impl Model {
                 && completed_request.is_some()
             {
                 if reply.failed {
-                    "command failed; see attention".into()
+                    "Command failed; see attention".into()
                 } else if filled.is_some() {
-                    "nothing to show".into()
+                    "Nothing to show".into()
                 } else {
-                    "done".into()
+                    // A success with nothing to say shows itself on the
+                    // board (a swap within a section); its "working…" goes.
+                    String::new()
                 }
             } else {
                 reply.message
             };
-            self.toast = Some(match earlier_failure {
-                Some(failure) if message.trim().is_empty() => (failure, ToastTone::Failed),
-                Some(failure) => (format!("{failure}; {message}"), ToastTone::Failed),
-                None => (message, tone),
-            });
+            self.toast = match earlier_failure {
+                Some(failure) if message.trim().is_empty() => Some((failure, ToastTone::Failed)),
+                Some(failure) => Some((format!("{failure}; {message}"), ToastTone::Failed)),
+                None if message.trim().is_empty() && !reply.failed => None,
+                None => Some((message, tone)),
+            };
         }
         self.interaction = match reply.modal.filter(|_| presentation_current) {
             Some(UiModal::Reviewers {

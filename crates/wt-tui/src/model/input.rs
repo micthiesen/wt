@@ -532,7 +532,15 @@ impl Model {
                 });
                 InputResult::Draw
             }
-            KeyCode::Char('R') if !control => self.row_action(|key| UiAction::Restack { key }),
+            KeyCode::Char('R') if !control => {
+                if let Some(text) = self
+                    .actionable_row()
+                    .and_then(|row| crate::menus::restack_nothing_to_do(&self.board, &row.key))
+                {
+                    return self.notify(text);
+                }
+                self.row_action(|key| UiAction::Restack { key })
+            }
             KeyCode::Char('e' | 'E') if !control => {
                 let ship = key.code == KeyCode::Char('E');
                 self.row_action(|key| UiAction::PrepareGithub { key, ship })

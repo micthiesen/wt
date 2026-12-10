@@ -150,8 +150,8 @@ async fn enqueue(
     {
         Ok(_start) => Ok(UiReply {
             message: format!(
-                "Restack started for {}. Progress and logs are on the worktree row.",
-                row.target.branch
+                "Started restacking {}; progress and logs are on its row",
+                crate::commands::resolve::worktree_label(context, row.target.slug()).await
             ),
             ..UiReply::default()
         }),
@@ -260,6 +260,12 @@ pub async fn worker(
         RestackOutcome::Complete { replayed, total } => {
             record_outcome(context, branch, None, &outcome).await;
             println!("restacked {branch} ({replayed}/{total} worktrees)");
+            report(
+                &complete_label(*replayed, *total),
+                String::new(),
+                Vec::new(),
+                false,
+            );
             Ok(0)
         }
         RestackOutcome::Conflict {
@@ -353,6 +359,17 @@ pub async fn worker(
 /// Say how the run ended, for its row and the attention feed. `skipped`:
 /// it did nothing on purpose (`S` keeping a stack whose agent is at work),
 /// recorded as a skipped run rather than a success or a failure.
+/// What a finished restack did, for the row's `Action:` line: a run that
+/// moved nothing would otherwise read only as `succeeded`.
+fn complete_label(replayed: usize, total: usize) -> String {
+    let worktrees = |count: usize| format!("{count} worktree{}", if count == 1 { "" } else { "s" });
+    match (replayed, total) {
+        (0, 1) => "nothing to do, 1 worktree already on its base".to_owned(),
+        (0, total) => format!("nothing to do, {} already on their base", worktrees(total)),
+        (replayed, total) => format!("restacked {replayed} of {}", worktrees(total)),
+    }
+}
+
 fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>, skipped: bool) {
     wt_actions::report_outcome(&wt_actions::ActionOutcome {
         label: label.to_owned(),

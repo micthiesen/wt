@@ -308,17 +308,18 @@ pub async fn execute_with_shutdown(
             crate::section_actions::delete(ctx, section, seen, board).await
         }
         UiAction::FoldSection { key, folded } => {
+            let stored = key.clone();
             ctx.database
                 .call(move |store| {
-                    store.set_section_folded(&key, folded)?;
+                    store.set_section_folded(&stored, folded)?;
                     Ok(())
                 })
                 .await?;
-            Ok(message(if folded {
-                "Section folded"
-            } else {
-                "Section expanded"
-            }))
+            Ok(message(format!(
+                "{} section {}",
+                if folded { "Folded" } else { "Expanded" },
+                crate::section_actions::section_name(board, &key)
+            )))
         }
         UiAction::CyclePrimary => {
             let app = wt_app_core::harness::AppHarness::new(ctx);
@@ -346,6 +347,12 @@ pub async fn execute_with_shutdown(
         }
         UiAction::SetTitle { key, title } => {
             let slug = checkout(ctx, board, &key).await?.slug;
+            let label = wt_ops::commands::resolve::worktree_label(ctx, &slug).await;
+            let renamed = if title.trim().is_empty() {
+                format!("Cleared the name of {label}")
+            } else {
+                format!("Renamed {label} to {}", title.trim())
+            };
             ctx.database
                 .call(move |store| {
                     // The TUI rename is the user's, and final.
@@ -353,7 +360,7 @@ pub async fn execute_with_shutdown(
                     Ok(())
                 })
                 .await?;
-            Ok(message("Title saved"))
+            Ok(message(renamed))
         }
         UiAction::Copy { value, label } => {
             #[cfg(target_os = "macos")]
@@ -595,13 +602,19 @@ pub async fn execute_with_shutdown(
                 bail!("Issue ID must look like ENG-123, or be empty for no issue");
             }
             let slug = checkout(ctx, board, &key).await?.slug;
+            let label = wt_ops::commands::resolve::worktree_label(ctx, &slug).await;
+            let set = if value.is_empty() {
+                format!("Cleared the issue of {label}")
+            } else {
+                format!("Set the issue of {label} to {value}")
+            };
             ctx.database
                 .call(move |store| {
                     store.set_slug_issue_id(&slug, Some(&value))?;
                     Ok(())
                 })
                 .await?;
-            Ok(message("Issue updated"))
+            Ok(message(set))
         }
         UiAction::OpenUrl { key, kind } => {
             // The link is the one the board shows; nothing here depends on
@@ -894,7 +907,9 @@ async fn set_status(
                 ..
             }) => {
                 if remaining.is_empty() {
-                    return Ok(message("Work status updated"));
+                    return Ok(message(
+                        status_set(ctx, &slug, Some(wt_core::WorkState::Verified)).await,
+                    ));
                 }
                 let lines = wt_ops::status_checks::checks_closed_lines(
                     &slug,
@@ -918,6 +933,7 @@ async fn set_status(
     let utc_offset_minutes =
         wt_app_core::display_time::local_utc_offset_minutes(wt_app_core::feeds::epoch_ms())
             .unwrap_or(0);
+    let label_slug = slug.clone();
     let (displaced, started) = ctx
         .database
         .call(move |store| {
@@ -994,9 +1010,10 @@ async fn set_status(
         })
         .await?;
     // Said like a kept check: nothing the pick changed goes unseen.
+    let updated = status_set(ctx, &label_slug, state).await;
     let updated = match started {
-        Some(notice) => format!("Work status updated; {notice}"),
-        None => "Work status updated".to_owned(),
+        Some(notice) => format!("{updated}; {notice}"),
+        None => updated,
     };
     if displaced.is_empty() {
         return Ok(message(updated));
@@ -1022,8 +1039,30 @@ async fn set_base(
     base: Option<String>,
     seen: Option<wt_tui::Seen<Option<String>>>,
 ) -> Result<UiReply> {
+    let set = base.clone();
     wt_ops::fork_base::set(ctx, key, base, seen.map(|seen| seen.0)).await?;
-    Ok(message("Fork base updated"))
+    let label = match wt_core::parse_worktree_ledger_key(key) {
+        Some(wt_core::WorktreeRef::Local { slug } | wt_core::WorktreeRef::Remote { slug, .. }) => {
+            wt_ops::commands::resolve::worktree_label(ctx, &slug).await
+        }
+        None => key.to_owned(),
+    };
+    Ok(message(match set {
+        Some(base) => format!(
+            "Set the base of {label} to {}",
+            base.strip_prefix("origin/").unwrap_or(&base)
+        ),
+        None => format!("Set the base of {label} to {}", ctx.config.branch.base),
+    }))
+}
+
+/// `Set B4 slug to working`, or that its status was cleared.
+async fn status_set(ctx: &AppContext, slug: &str, state: Option<wt_core::WorkState>) -> String {
+    let label = wt_ops::commands::resolve::worktree_label(ctx, slug).await;
+    match state {
+        Some(state) => format!("Set {label} to {}", state.as_str()),
+        None => format!("Cleared the status of {label}"),
+    }
 }
 
 fn ui_revision(revision: &wt_lifecycle::RemovalRevision) -> UiRemovalRevision {
@@ -1172,7 +1211,8 @@ mod tests {
         let reply = set_status(ctx, None, &key, ready("open the page twice"))
             .await
             .unwrap();
-        assert_eq!(reply.message, "Work status updated");
+        let one = wt_ops::commands::resolve::worktree_label(ctx, "one").await;
+        assert_eq!(reply.message, format!("Set {one} to ready"));
         let state = ctx
             .database
             .call(|store| Ok(store.read_wt_state()?))
@@ -1229,9 +1269,10 @@ mod tests {
         gated(wt_core::WorkState::Todo, "secrets land")
             .await
             .unwrap();
+        let one = wt_ops::commands::resolve::worktree_label(ctx, "one").await;
         assert_eq!(
             pick("working").await,
-            "Work status updated; start gate cleared (was: secrets land)"
+            format!("Set {one} to working; start gate cleared (was: secrets land)")
         );
         assert_eq!(gate().await, None);
 
@@ -1239,7 +1280,11 @@ mod tests {
             .await
             .unwrap();
         for state in ["todo", "working", "ready"] {
-            assert_eq!(pick(state).await, "Work status updated", "{state}");
+            assert_eq!(
+                pick(state).await,
+                format!("Set {one} to {state}"),
+                "{state}"
+            );
             assert_eq!(gate().await.as_deref(), Some("the release"), "{state}");
         }
     }

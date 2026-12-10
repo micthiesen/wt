@@ -229,7 +229,7 @@ fn an_answer_without_content_closes_the_overlay_and_says_why() {
     assert!(matches!(model.interaction, Interaction::None));
     assert_eq!(
         model.toast,
-        Some(("nothing to show".into(), ToastTone::Info))
+        Some(("Nothing to show".into(), ToastTone::Info))
     );
 }
 

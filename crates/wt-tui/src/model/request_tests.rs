@@ -282,7 +282,7 @@ fn another_requests_failure_is_said_and_outlives_the_pending_requests_feedback()
     });
     assert_eq!(
         model.toast,
-        Some(("unrelated failure; done".into(), ToastTone::Failed))
+        Some(("unrelated failure".into(), ToastTone::Failed))
     );
     // A failure toast the terminal put up itself is not an earlier request's
     // failure: the next request's result replaces it.

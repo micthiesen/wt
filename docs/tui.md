@@ -246,7 +246,12 @@ all draw it; a row with no ID keeps the ID's two cells blank so titles stay
 in one column, and a pane too narrow for IDs draws the glyph and two spaces.
 Every menu, confirmation and toast that names a worktree in plain text says
 `B4 eng-12-fix` (`Status for B4 eng-12-fix`, `Removed B4 eng-12-fix`), and
-help's row badges explain the ID. One blank row always separates the
+help's row badges explain the ID. A toast reporting a result is one
+sentence-case line in the past tense that names what it acted on (`Moved
+B4 eng-12-fix to Fan`, `Set B4 eng-12-fix to ready`, `Removed 2 worktrees`);
+progress names the local host `this machine`, and a success the board
+already shows, such as a swap within a section, clears the toast instead of
+saying `done`. One blank row always separates the
 border from the title, which wraps in full; only a title a person set is
 tagged, with a dim `(user)` (see [Worktree titles](#worktree-titles)).
 The work-status banner follows: a header line, then the note behind a rail in
@@ -876,14 +881,14 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `i` / `I` | Open the preferred issue / primary tracker issue |
 | `s` | Open the dev server URL when one is running |
 | `z` | Open the row's change guide. Only with `[guides] enabled`; without it the footer says guides are not configured. See [configuration.md](configuration.md#guides--change-guides) |
-| `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Work status updated; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
+| `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Set B4 <slug> to working; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
 | `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
 | `y` | Copy a worktree field: `b` branch, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
 | `l` / `L` | Move to a section (`l l` confirms, `l n` creates a new section; `Esc` returns to the picker) / rename the section. The picker lists every section in board order with its size |
 | `D` | Delete the current section; its worktrees move to the Inbox (confirmation when it has any) |
 | `J` / `K` | Reorder the selected row, stack, or folded or empty section. The move shows at the keypress; the cursor follows the row across sections, including into an empty one on screen, never into a hidden group. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
 | `b` | Record a fork base without rebasing: another worktree's branch (never the row, its descendants or a row being removed) or none; `b b` confirms |
-| `R` | Restack or rebase the selected branch |
+| `R` | Restack or rebase the selected branch. When the board shows every live member of its stack on its base, it toasts `Restack: nothing to do, 4 worktrees already on their base` and starts no run; a finished run's `Action:` line says what it did (`restacked 2 of 4 worktrees`, or `nothing to do, …`) |
 | `S` | Restack every stack that needs it (behind or off its base, or with commits origin lacks) and no agent is working in, after confirmation; up-to-date stacks are counted, not restacked: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `S S` takes the section and never widens to the board. See [stacked-prs.md](stacked-prs.md#restacking-idle-stacks) |
 | `H` | Open the selected row's history: a timeline of how it got here. `j`/`k`, arrows, page keys and `g`/`G` scroll; `H`, `Esc` or `q` closes |
 | `h` | Open removed-worktree history; `H` there opens the selected removed row's timeline |

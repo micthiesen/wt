@@ -149,7 +149,7 @@ pub async fn move_row(
     Ok(UiReply {
         message: format!(
             "Moved {} to {}",
-            row.slug,
+            row.name(),
             destination.as_deref().unwrap_or("Inbox")
         ),
         ..Default::default()
@@ -306,19 +306,43 @@ pub async fn reorder(
             Err(wt_app_core::host_errors::notice("section did not move"))
         }
         ReorderWritten::Section(true) => Ok(UiReply {
-            message: format!("moved section {}", if down { "down" } else { "up" }),
+            message: format!(
+                "Moved section {} {}",
+                section_name(Some(board), &section),
+                if down { "down" } else { "up" }
+            ),
             ..Default::default()
         }),
         // A swap within the section shows itself; no toast, as in TS.
         ReorderWritten::Pass => Ok(UiReply::default()),
         ReorderWritten::Cross { moved, to } => {
             tracing::info!(slugs = ?moved, section = %to, "moved a unit across a section edge");
+            let pressed = key
+                .as_deref()
+                .and_then(|key| board.rows.iter().find(|row| row.key == key));
             Ok(UiReply {
-                message: format!("moved to {}", to),
+                message: match pressed {
+                    Some(row) => {
+                        format!("Moved {} to {}", row.name(), section_name(Some(board), &to))
+                    }
+                    None => format!("Moved to {}", section_name(Some(board), &to)),
+                },
                 ..Default::default()
             })
         }
     }
+}
+
+/// A section as its header names it; the Inbox by its title, not its key.
+pub(crate) fn section_name(board: Option<&wt_tui::Board>, key: &str) -> String {
+    if key == wt_sources::board_layout::INBOX {
+        return "Inbox".to_owned();
+    }
+    board
+        .into_iter()
+        .flat_map(|board| &board.sections)
+        .find(|section| section.key == key)
+        .map_or_else(|| key.to_owned(), |section| section.title.clone())
 }
 
 /// One J or K press checked against this host's board, as the store writes
@@ -705,6 +729,7 @@ pub async fn rename(ctx: &AppContext, old: String, new: String) -> Result<UiRepl
     let new = new.trim().to_owned();
     let to = section::resolve_section(&state, &new).unwrap_or(new);
     let target = to.clone();
+    let was = from.clone();
     let members = ["slugs", "remoteLayouts"]
         .into_iter()
         .filter_map(|collection| state[collection].as_object())
@@ -717,7 +742,7 @@ pub async fn rename(ctx: &AppContext, old: String, new: String) -> Result<UiRepl
         .call(move |store| Ok(store.rename_section(&from, &target)?))
         .await?;
     Ok(UiReply {
-        message: format!("Section renamed to {to}"),
+        message: format!("Renamed section {was} to {to}"),
         ..Default::default()
     })
 }
