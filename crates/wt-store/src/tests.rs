@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, thread, time::Duration};
 
 use rusqlite::Connection;
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use tempfile::tempdir;
 
 use crate::{
     CURRENT_WT_STATE_VERSION, LayoutChanged, MergeEdge, RemovedWorktree, RepositoryIdentity,
     SeenToggle, ShownSection, ShownUnit, Store, StoreError, TitleSource, TitleWrite,
-    WorkStatusRecord, WtState, migrate_wt_state,
+    WorkStatusRecord, WtState, migrate_wt_state, raw_wt_state_version,
 };
 
 fn identity(id: &str, path: &str) -> RepositoryIdentity {
@@ -322,6 +322,55 @@ fn wtstate_migrations_preserve_unknown_fields_and_do_not_downgrade() {
     assert_eq!(result.from, 22);
     assert_eq!(result.to, 22);
     assert_eq!(result.value, newer);
+}
+
+#[test]
+fn a_new_repository_reads_as_current_and_empty() {
+    let temp = tempdir().unwrap();
+    let mut store = Store::open(temp.path().join("wt.sqlite"), identity("repo", "/repo")).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["version"], CURRENT_WT_STATE_VERSION);
+    assert_eq!(state["slugs"], json!({}));
+    assert_eq!(state["removed"], json!([]));
+    assert_eq!(state["edges"], json!([]));
+}
+
+#[test]
+fn a_legacy_payload_gains_every_collection_and_keeps_what_it_had() {
+    let migrated = migrate_wt_state(json!({"slugs": {}}));
+    assert_eq!(migrated.from, 0);
+    assert_eq!(migrated.value["attentionSeenTs"], 0);
+    assert_eq!(migrated.value["edges"], json!([]));
+    assert_eq!(migrated.value["remoteLayouts"], json!({}));
+    assert_eq!(migrated.value["reviewRequestDismissals"], json!([]));
+    let kept = migrate_wt_state(json!({
+        "version": 1,
+        "attentionSeenTs": 5,
+        "edges": [{"from": "a", "to": "b"}],
+    }));
+    assert_eq!(kept.value["attentionSeenTs"], 5);
+    assert_eq!(kept.value["edges"], json!([{"from": "a", "to": "b"}]));
+}
+
+/// A version written as a float reads as the whole number it is; anything
+/// else that is not a whole, non-negative number is legacy version 0.
+#[test]
+fn a_float_version_counts_only_when_it_is_a_whole_number() {
+    for (version, read) in [
+        (json!(3.0), 3),
+        (json!(1.5), 0),
+        (json!(-1.0), 0),
+        (json!(-2), 0),
+        (json!(1e30), 0),
+        (json!("3"), 0),
+        (json!(7), 7),
+    ] {
+        assert_eq!(
+            raw_wt_state_version(&json!({"version": version})),
+            read,
+            "{version}"
+        );
+    }
 }
 
 #[test]
@@ -2643,4 +2692,384 @@ fn a_retried_removal_keeps_where_the_row_was_drawn() {
     // An abandoned attempt leaves nothing behind.
     assert!(writer.abandon_removal("one", "retry").unwrap());
     assert!(writer.read_wt_state().unwrap()["removals"]["one"].is_null());
+}
+
+fn fresh_store() -> (tempfile::TempDir, Store) {
+    let temp = tempdir().unwrap();
+    let store = Store::open(temp.path().join("wt.sqlite"), identity("repo", "/repo")).unwrap();
+    (temp, store)
+}
+
+fn removed_at(slug: &str, at: &str) -> RemovedWorktree {
+    RemovedWorktree {
+        slug: slug.into(),
+        branch: format!("feature/{slug}"),
+        removed_at: at.into(),
+        work: None,
+        automations_paused: None,
+        extra: Default::default(),
+    }
+}
+
+/// 2027-01-15T08:00:00Z.
+const JAN_15: i64 = 1_800_000_000_000;
+
+#[test]
+fn reaping_drops_gone_worktrees_and_every_edge_that_touches_one() {
+    let (_temp, mut store) = fresh_store();
+    store
+        .mutate_wt_state(|state| {
+            state["slugs"] = json!({"a": {}, "b": {}});
+            state["edges"] = json!([
+                {"from": "a", "to": "b"},
+                {"from": "a", "to": "gone"},
+                {"from": "gone", "to": "b"},
+            ]);
+            Ok(((), true))
+        })
+        .unwrap();
+    let live = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+    assert!(store.reap_wt_state(&live).unwrap());
+    assert_eq!(
+        store.read_wt_state().unwrap()["edges"],
+        json!([{"from": "a", "to": "b"}])
+    );
+}
+
+#[test]
+fn reaping_a_hosts_layouts_drops_only_its_gone_rows() {
+    let (_temp, mut store) = fresh_store();
+    store
+        .mutate_wt_state(|state| {
+            state["remoteLayouts"] = json!({
+                "@remote/box/feat%2Fa": {"section": null, "order": 1.0},
+                "@remote/box/gone": {"section": null, "order": 2.0},
+                "@remote/other/gone": {"section": null, "order": 3.0},
+            });
+            Ok(((), true))
+        })
+        .unwrap();
+    store
+        .mutate_wt_state(|state| {
+            state["remoteLayouts"]["@remote/box/feat%2fb"] = json!({"section": null});
+            Ok(((), true))
+        })
+        .unwrap();
+    let live = BTreeSet::from(["feat/a".to_owned(), "feat/b".to_owned()]);
+    assert!(store.reap_remote_layouts("box", &live).unwrap());
+    let state = store.read_wt_state().unwrap();
+    let kept: Vec<&String> = state["remoteLayouts"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        kept,
+        [
+            "@remote/box/feat%2Fa",
+            "@remote/box/feat%2fb",
+            "@remote/other/gone"
+        ]
+    );
+    assert!(!store.reap_remote_layouts("box", &live).unwrap());
+}
+
+#[test]
+fn a_base_is_set_and_cleared_and_keeps_only_a_sha_it_was_given() {
+    let (_temp, mut store) = fresh_store();
+    let base = |store: &mut Store| {
+        let slug = &store.read_wt_state().unwrap()["slugs"]["s"];
+        (slug["baseBranch"].clone(), slug["baseSha"].clone())
+    };
+    store
+        .set_slug_base("s", Some(("main", Some("abc"))))
+        .unwrap();
+    assert_eq!(base(&mut store), (json!("main"), json!("abc")));
+    store
+        .set_slug_base("s", Some(("parent", Some(""))))
+        .unwrap();
+    assert_eq!(base(&mut store), (json!("parent"), Value::Null));
+    store.set_slug_base("s", None).unwrap();
+    assert_eq!(base(&mut store), (Value::Null, Value::Null));
+    store.set_slug_base("absent", None).unwrap();
+    assert!(
+        store.read_wt_state().unwrap()["slugs"]
+            .get("absent")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_anchor_advances_only_under_the_parent_it_was_read_with() {
+    let (_temp, mut store) = fresh_store();
+    store
+        .set_slug_base("s", Some(("parent", Some("old"))))
+        .unwrap();
+    let sha = |store: &mut Store| store.read_wt_state().unwrap()["slugs"]["s"]["baseSha"].clone();
+    assert!(store.advance_base_anchor("s", "parent", "new").unwrap());
+    assert_eq!(sha(&mut store), "new");
+    assert!(!store.advance_base_anchor("s", "other", "newer").unwrap());
+    assert_eq!(sha(&mut store), "new");
+    assert!(!store.advance_base_anchor("absent", "parent", "x").unwrap());
+    assert!(
+        store.read_wt_state().unwrap()["slugs"]
+            .get("absent")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_section_folds_and_unfolds_and_says_which() {
+    let (_temp, mut store) = fresh_store();
+    assert!(store.toggle_section_folded("A").unwrap());
+    assert!(store.is_section_folded("A").unwrap());
+    assert!(!store.is_section_folded("B").unwrap());
+    assert!(!store.toggle_section_folded("A").unwrap());
+    assert!(!store.is_section_folded("A").unwrap());
+    assert!(store.set_section_folded("A", true).unwrap());
+    assert!(store.is_section_folded("A").unwrap());
+    assert!(!store.set_section_folded("A", false).unwrap());
+    assert!(!store.is_section_folded("A").unwrap());
+}
+
+#[test]
+fn a_removed_rows_record_can_be_paused_and_cleared_once() {
+    let (_temp, mut store) = fresh_store();
+    let mut row = removed_at("r", "2027-01-15T07:00:00Z");
+    row.extra.insert("note".into(), json!("kept"));
+    store.record_removed_worktrees(&[row], JAN_15).unwrap();
+    assert_eq!(store.read_wt_state().unwrap()["removed"][0]["note"], "kept");
+    assert_eq!(
+        store.toggle_removed_automations_paused("r").unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        store.toggle_removed_automations_paused("r").unwrap(),
+        Some(false)
+    );
+    assert_eq!(store.toggle_removed_automations_paused("x").unwrap(), None);
+    assert!(store.clear_removed_worktree("r").unwrap());
+    assert!(!store.clear_removed_worktree("r").unwrap());
+    assert_eq!(store.read_wt_state().unwrap()["removed"], json!([]));
+}
+
+#[test]
+fn recently_removed_is_two_days_of_gone_rows_newest_first() {
+    let (_temp, mut store) = fresh_store();
+    store
+        .record_removed_worktrees(
+            &[
+                removed_at("old", "2027-01-13T07:59:59Z"),
+                removed_at("edge", "2027-01-13T08:00:00Z"),
+                removed_at("mid", "2027-01-14T08:00:00Z"),
+                removed_at("new", "2027-01-15T07:00:00Z"),
+                removed_at("back", "2027-01-15T07:00:00Z"),
+            ],
+            JAN_15,
+        )
+        .unwrap();
+    let live = BTreeSet::from(["back".to_owned()]);
+    let recent: Vec<String> = store
+        .recently_removed_worktrees(&live, JAN_15)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.slug)
+        .collect();
+    assert_eq!(recent, ["new", "mid", "edge"]);
+}
+
+#[test]
+fn a_title_needs_words_and_no_control_characters() {
+    let (_temp, mut store) = fresh_store();
+    for title in ["", "  ", "a\u{7}b"] {
+        assert!(
+            matches!(
+                store.set_slug_title("s", title, TitleSource::User, None),
+                Err(StoreError::InvalidTitle { .. })
+            ),
+            "{title:?}"
+        );
+    }
+    assert!(store.read_wt_state().unwrap()["slugs"].get("s").is_none());
+}
+
+#[test]
+fn a_removal_retry_keeps_a_landed_row_landed_and_never_makes_one() {
+    let (_temp, mut store) = fresh_store();
+    let landed = |store: &mut Store, key: &str| {
+        store.read_wt_state().unwrap()["removals"][key]["landed"].clone()
+    };
+    for (key, first) in [("plain", false), ("shipped", true)] {
+        assert!(
+            store
+                .begin_removal_of(key, "first", "/x", "x", first)
+                .unwrap()
+        );
+        store.finish_removal(key, "first", Some("busy")).unwrap();
+        assert!(
+            store
+                .begin_removal_of(key, "retry", "/x", "x", false)
+                .unwrap()
+        );
+    }
+    assert_eq!(landed(&mut store, "plain"), Value::Null);
+    assert_eq!(landed(&mut store, "shipped"), json!(true));
+}
+
+#[test]
+fn a_legacy_section_order_gains_the_inbox_and_every_filed_section() {
+    use crate::mutations::normalize_state;
+    let legacy = normalize_state(json!({
+        "sectionsOrder": ["A", "\0stack:x", " "],
+        "slugs": {"s": {"section": "B"}, "t": {"section": "  "}},
+    }));
+    assert_eq!(legacy["sectionsOrder"], json!(["\0inbox", "A", "B"]));
+    let current = normalize_state(json!({"sectionsOrder": ["A", "\0inbox", "\0stack:x"]}));
+    assert_eq!(
+        current["sectionsOrder"],
+        json!(["A", "\0inbox", "\0stack:x"])
+    );
+}
+
+#[test]
+fn a_checked_section_move_writes_only_when_the_check_passes() {
+    let (_temp, mut store) = fresh_store();
+    store.place_slug("a", None, false).unwrap();
+    let keys = ["a".to_owned()];
+    let refused = store
+        .move_worktrees_to_section_checked(&keys, Some("S"), |_| Err("moved"))
+        .unwrap();
+    assert_eq!(refused, Err("moved"));
+    assert!(store.read_wt_state().unwrap()["slugs"]["a"]["section"].is_null());
+    let moved = store
+        .move_worktrees_to_section_checked(&keys, Some("S"), |_| Ok::<(), ()>(()))
+        .unwrap();
+    assert_eq!(moved, Ok(vec!["a".to_owned()]));
+    assert_eq!(store.read_wt_state().unwrap()["slugs"]["a"]["section"], "S");
+}
+
+#[test]
+fn a_remote_row_is_filed_in_the_controllers_layouts_after_the_last_one() {
+    let (_temp, mut store) = fresh_store();
+    for key in ["@remote/box/one", "@remote/box/two"] {
+        store.set_worktree_section(key, Some("S")).unwrap();
+    }
+    store.set_worktree_section("local", Some("S")).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["slugs"]["local"]["section"], "S");
+    assert!(state["remoteLayouts"].get("local").is_none());
+    assert!(state["slugs"].get("@remote/box/one").is_none());
+    let order = |key: &str| state["remoteLayouts"][key]["order"].as_f64().unwrap();
+    assert!(order("@remote/box/one") < order("@remote/box/two"));
+    assert_eq!(state["remoteLayouts"]["@remote/box/two"]["section"], "S");
+}
+
+/// Renaming a section onto one that exists merges them: its rows follow
+/// the existing ones in their own order, and the old name is gone from
+/// the order and the folds.
+#[test]
+fn renaming_onto_an_existing_section_appends_its_rows_in_order() {
+    let (_temp, mut store) = fresh_store();
+    for (slug, section) in [("c", "B"), ("a", "A"), ("b", "A")] {
+        store.place_slug(slug, Some(section), false).unwrap();
+    }
+    store.set_section_folded("A", true).unwrap();
+    store.rename_section("A", " B ").unwrap();
+    let state = store.read_wt_state().unwrap();
+    let order = |slug: &str| state["slugs"][slug]["order"].as_f64().unwrap();
+    for slug in ["a", "b", "c"] {
+        assert_eq!(state["slugs"][slug]["section"], "B", "{slug}");
+    }
+    assert!(order("c") < order("a") && order("a") < order("b"));
+    assert_eq!(state["sectionsOrder"], json!(["\0inbox", "B"]));
+    assert_eq!(state["foldedSections"], json!([]));
+}
+
+#[test]
+fn renaming_a_section_carries_its_rows_place_and_fold() {
+    let (_temp, mut store) = fresh_store();
+    store.place_slug("a", Some("A"), false).unwrap();
+    store.place_slug("z", Some("Z"), false).unwrap();
+    store.set_section_folded("A", true).unwrap();
+    store.rename_section("A", "C").unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["slugs"]["a"]["section"], "C");
+    assert_eq!(state["slugs"]["z"]["section"], "Z");
+    assert_eq!(state["sectionsOrder"], json!(["\0inbox", "C", "Z"]));
+    assert_eq!(state["foldedSections"], json!(["C"]));
+    // A name nobody uses renames nothing, and no name is no rename.
+    store.rename_section("missing", "D").unwrap();
+    store.rename_section("C", "  ").unwrap();
+    assert_eq!(store.read_wt_state().unwrap(), state);
+    // An empty section is renamed in place.
+    store.place_slug("z", None, false).unwrap();
+    store.rename_section("Z", "Y").unwrap();
+    assert_eq!(
+        store.read_wt_state().unwrap()["sectionsOrder"],
+        json!(["\0inbox", "C", "Y"])
+    );
+}
+
+#[test]
+fn a_removal_record_keeps_what_it_owes_from_the_store_not_the_caller() {
+    let (_temp, mut store) = fresh_store();
+    let mut row = removed_at("r", "2027-01-15T07:00:00Z");
+    row.extra.insert(
+        "owed".into(),
+        json!([{"id": "stale", "what": "an old step"}]),
+    );
+    store.record_removed_worktrees(&[row], JAN_15).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_ne!(
+        state["removed"][0].get("owed"),
+        Some(&json!([{"id": "stale", "what": "an old step"}]))
+    );
+}
+
+#[test]
+fn a_store_needs_a_repository_id_and_path() {
+    let temp = tempdir().unwrap();
+    for (id, path) in [("", "/repo"), ("repo", " "), ("", "")] {
+        assert!(
+            matches!(
+                Store::open(temp.path().join("wt.sqlite"), identity(id, path)),
+                Err(StoreError::InvalidIdentity)
+            ),
+            "{id:?} {path:?}"
+        );
+    }
+}
+
+#[test]
+fn abandoning_ends_only_the_named_attempt_while_it_has_not_failed() {
+    let (_temp, mut store) = fresh_store();
+    assert!(
+        store
+            .begin_removal("one", "first", "/one", "feature/one")
+            .unwrap()
+    );
+    assert!(!store.abandon_removal("one", "other").unwrap());
+    store.finish_removal("one", "first", Some("busy")).unwrap();
+    assert!(!store.abandon_removal("one", "first").unwrap());
+    assert_eq!(
+        store.read_wt_state().unwrap()["removals"]["one"]["error"],
+        "busy"
+    );
+    assert!(
+        store
+            .begin_removal("one", "retry", "/one", "feature/one")
+            .unwrap()
+    );
+    assert!(store.abandon_removal("one", "retry").unwrap());
+    assert!(store.read_wt_state().unwrap()["removals"]["one"].is_null());
+}
+
+/// A write that changes nothing still stores a legacy payload migrated,
+/// so the next build reads the version it was migrated to.
+#[test]
+fn any_write_stores_a_legacy_payload_migrated() {
+    let (_temp, mut store) = fresh_store();
+    store
+        .write_repository_state_json(r#"{"version":15,"slugs":{}}"#)
+        .unwrap();
+    store.rename_section("missing", "D").unwrap();
+    let stored: Value =
+        serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
+    assert_eq!(stored["version"], CURRENT_WT_STATE_VERSION);
 }

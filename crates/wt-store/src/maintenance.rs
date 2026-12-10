@@ -389,6 +389,38 @@ mod tests {
         assert!(prunable(&young, &[]).is_empty());
     }
 
+    /// The age is strict: a record exactly as old as the limit stays. A
+    /// status whose checks are empty, in any shape a build wrote, owes
+    /// nothing; one that lists a check owes it.
+    #[test]
+    fn a_record_goes_only_past_its_age_and_only_when_its_checks_are_empty() {
+        let aged = |age: i64| {
+            json!({
+                "createdAt": iso(NOW - age),
+                "work": {"state": "verified", "at": iso(NOW - age)},
+            })
+        };
+        let checks = |checks: Value| {
+            let mut record = old();
+            record["work"]["checks"] = checks;
+            record
+        };
+        let state = json!({"slugs": {
+            "at-the-limit": aged(SLUG_RECORD_MAX_AGE_MS),
+            "past-it": aged(SLUG_RECORD_MAX_AGE_MS + 1000),
+            "null-checks": checks(Value::Null),
+            "no-checks": checks(json!({})),
+            "empty-list": checks(json!([])),
+            "listed-check": checks(json!([{"stage": "staging", "steps": "smoke"}])),
+        }});
+        let mut pruned = prunable(&state, &[]);
+        pruned.sort();
+        assert_eq!(
+            pruned,
+            ["empty-list", "no-checks", "null-checks", "past-it"]
+        );
+    }
+
     #[test]
     fn pruning_writes_only_what_the_rules_allow_and_reports_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -432,6 +464,18 @@ mod tests {
                 },
             })
         };
+        let both = |staging_steps: &str| {
+            json!({
+                "createdAt": iso(NOW - 9 * DAY),
+                "work": {
+                    "state": "ready", "at": iso(NOW - 8 * DAY),
+                    "checks": {
+                        "staging": {"steps": staging_steps, "dueSinceMs": BOOT},
+                        "production": {"steps": "open the page", "dueSinceMs": BOOT},
+                    },
+                },
+            })
+        };
         let mut dated = legacy("production");
         dated["work"]["checks"]["production"]["sinceMs"] = json!(NOW - 8 * DAY);
         let slugs = [
@@ -441,12 +485,19 @@ mod tests {
             "staged",
             "dated",
             "unsaid",
+            "cleared",
+            "staging-closed",
+            "same-time",
+            "both-same",
+            "both-differ",
         ];
         let mut state = store.read_wt_state().unwrap();
         for slug in slugs {
             state["slugs"][slug] = match slug {
                 "staged" => legacy("staging"),
                 "dated" => dated.clone(),
+                "both-same" => both("open the page"),
+                "both-differ" => both("smoke the deploy"),
                 _ => legacy("production"),
             };
         }
@@ -475,6 +526,16 @@ mod tests {
             evidence: None,
             by: None,
             stage: Some("production".into()),
+            when: None,
+            unconfirmed: false,
+        };
+        let staging_closed = Event::Owed {
+            id: None,
+            change: wt_core::OwedChange::Done,
+            what: "smoke".into(),
+            evidence: None,
+            by: None,
+            stage: Some("staging".into()),
             when: None,
             unconfirmed: false,
         };
@@ -514,6 +575,45 @@ mod tests {
                 vec![(8, owes("production")), (4, landed(production))],
             ),
             ("unsaid", vec![(4, landed(production))]),
+            // A cleared status ends what was owed before it.
+            (
+                "cleared",
+                vec![
+                    (8, owes("production")),
+                    (
+                        7,
+                        Event::StatusCleared {
+                            from: None,
+                            by: None,
+                        },
+                    ),
+                    (4, landed(production)),
+                ],
+            ),
+            // Closing the staging check leaves the production one owed.
+            (
+                "staging-closed",
+                vec![
+                    (8, owes("production")),
+                    (6, staging_closed),
+                    (4, landed(production)),
+                ],
+            ),
+            // History agrees with the date it has: nothing moves.
+            (
+                "same-time",
+                vec![(8, owes("production")), (1, landed(production))],
+            ),
+            // Owing both stages, only the production check moves, however
+            // alike the staging one is.
+            (
+                "both-same",
+                vec![(8, owes("production")), (4, landed(production))],
+            ),
+            (
+                "both-differ",
+                vec![(8, owes("production")), (4, landed(production))],
+            ),
         ] {
             store
                 .append_worktree_event(slug, at(9), &Event::Created { base: None })
@@ -524,11 +624,20 @@ mod tests {
         }
 
         let moved = store.redate_checks_from_history().unwrap();
-        let moved: Vec<(&str, i64)> = moved
+        let mut moved: Vec<(&str, i64)> = moved
             .iter()
             .map(|check| (check.slug.as_str(), (NOW - check.to_ms) / DAY))
             .collect();
-        assert_eq!(moved, [("shipped", 4)]);
+        moved.sort();
+        assert_eq!(
+            moved,
+            [
+                ("both-differ", 4),
+                ("both-same", 4),
+                ("shipped", 4),
+                ("staging-closed", 4)
+            ]
+        );
         let due = |store: &mut Store, slug: &str| {
             let state = store.read_wt_state().unwrap();
             let checks = &state["slugs"][slug]["work"]["checks"];
@@ -536,9 +645,27 @@ mod tests {
                 .as_i64()
                 .or(checks["staging"]["dueSinceMs"].as_i64())
         };
-        assert_eq!(due(&mut store, "shipped"), Some(NOW - 4 * DAY));
-        for slug in ["owed-late", "owed-again", "staged", "dated", "unsaid"] {
+        for slug in ["shipped", "staging-closed", "both-same", "both-differ"] {
+            assert_eq!(due(&mut store, slug), Some(NOW - 4 * DAY), "{slug}");
+        }
+        for slug in [
+            "owed-late",
+            "owed-again",
+            "staged",
+            "dated",
+            "unsaid",
+            "cleared",
+            "same-time",
+        ] {
             assert_eq!(due(&mut store, slug), Some(BOOT), "{slug}");
+        }
+        let state = store.read_wt_state().unwrap();
+        for slug in ["both-same", "both-differ"] {
+            assert_eq!(
+                state["slugs"][slug]["work"]["checks"]["staging"]["dueSinceMs"],
+                json!(BOOT),
+                "{slug}"
+            );
         }
 
         // It ran: a check that would qualify now is not touched again.

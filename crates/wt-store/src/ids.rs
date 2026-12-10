@@ -182,7 +182,7 @@ fn retire(state: &mut WtState, slug: &str, now_ms: i64) -> Option<WorktreeId> {
 ///
 /// - A given IDs slug gives its ID back when that ID predates the
 ///   slug's current `createdAt` (the slug was reused by a build that did
-///   not retire it), or when a removal record is newer than the ID
+///   not retire it), or when a removal record is not older than the ID
 ///   (removed by a build that did not retire it). A worktree the listing
 ///   left out keeps its ID: only removal retires one.
 /// - A listed slug without an ID gets one unless a removal of it (a
@@ -430,6 +430,28 @@ mod tests {
         assert_eq!(issue(&mut state, "b", NOW + 29 * DAY), Some(a.next()));
         state[KEY]["last"] = before_a();
         assert_eq!(issue(&mut state, "c", NOW + 30 * DAY), Some(a));
+    }
+
+    /// Retiring prunes holds older than the window, and only those: a
+    /// later removal must not release an earlier one's ID early.
+    #[test]
+    fn retiring_keeps_the_holds_still_running_and_drops_the_expired() {
+        let mut state = empty_state();
+        let a = issue(&mut state, "a", NOW).unwrap();
+        issue(&mut state, "b", NOW).unwrap();
+        issue(&mut state, "c", NOW).unwrap();
+        retire(&mut state, "a", NOW);
+        retire(&mut state, "b", NOW + 29 * DAY);
+        assert_eq!(last_worktree_id(&state, "a"), Some(a));
+        retire(&mut state, "c", NOW + 30 * DAY);
+        assert_eq!(last_worktree_id(&state, "a"), None, "its month is over");
+        let held: Vec<&str> = state[KEY]["retired"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["slug"].as_str())
+            .collect();
+        assert_eq!(held, ["b", "c"]);
     }
 
     #[test]
@@ -705,7 +727,27 @@ mod tests {
         );
         assert_eq!(ids.get("z"), None);
         let state = store.read_wt_state().unwrap();
+        assert_eq!(stored_worktree_id(&state, "z"), None, "z gave its ID back");
         assert_eq!(last_worktree_id(&state, "z"), Some(nth(2)));
+    }
+
+    /// A listed slug is numbered only when its current creation is after
+    /// its last removal: one removed in the same instant it was created is
+    /// that removal, not a new worktree.
+    #[test]
+    fn a_slug_is_numbered_again_only_when_created_after_its_removal() {
+        let mut state = empty_state();
+        state["slugs"] = json!({
+            "again": {"createdAt": "2027-01-15T08:00:00.001Z"},
+            "same": {"createdAt": NOW_ISO},
+        });
+        state["removed"] = json!([
+            {"slug": "again", "removedAt": NOW_ISO},
+            {"slug": "same", "removedAt": NOW_ISO},
+        ]);
+        backfill(&mut state, &live(&["again", "same"]), NOW + DAY);
+        assert_eq!(stored_worktree_id(&state, "again"), Some(nth(1)));
+        assert_eq!(stored_worktree_id(&state, "same"), None);
     }
 
     #[test]
