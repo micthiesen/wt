@@ -6,11 +6,11 @@
 //! while many patched fonts draw them into two. Every glyph slot therefore
 //! reserves two cells (glyph plus a space), and glyph-then-text pairs use two
 //! spaces, so the right half of an icon never overlaps the next character.
-//! The one exception is a worktree's prefix (`badges::prefix`), where the ID
-//! touches the glyph by design: terminals that widen icons (Ghostty) draw an
-//! icon with no space after it in one cell, so it does not overlap the ID.
-//! Where a prefix has no ID, a no-break space follows the glyph, which
-//! Ghostty does not widen into, so the marker stays one cell there too.
+//! Ghostty draws an icon two cells wide only when the cell after it holds a
+//! plain space (or nothing) and the cell before it is not another icon; a
+//! letter, a no-break space or a figure space after it shrinks it to one
+//! cell. So the cell after a glyph is always a plain space, the ID in a
+//! worktree's prefix included (`badges::prefix`).
 
 // Row status markers.
 pub const ROCKET: &str = "\u{F427}"; // busy, non-destructive op
@@ -89,6 +89,12 @@ pub const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 // Octicons, like the list's right group: Font Awesome's lettered circles
 // draw their letters too small to read at cell size.
 pub const SECTION: &str = "\u{F413}"; // folder: moved to a section
+// A status line says what the status asks of the reader, not the row's dot.
+pub const HAND: &str = "\u{F256}"; // raised hand: needs you
+pub const BEAKER: &str = "\u{F499}"; // needs testing
+pub const WRENCH: &str = "\u{F0AD}"; // working
+pub const QUEUED: &str = "\u{F41B}"; // issue-opened circle: todo
+pub const VERIFIED: &str = "\u{F4A1}"; // badge with a check: verified
 pub const PR_COMMENT: &str = "\u{F442}"; // speech bubbles: someone commented
 pub const NOTICE_WARN: &str = "\u{F421}"; // alert triangle: something degraded
 pub const NOTICE_INFO: &str = "\u{F449}"; // info: anything else

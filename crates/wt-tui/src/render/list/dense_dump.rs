@@ -549,7 +549,60 @@ fn glyph_width_dump() {
         line.id = id.and_then(wt_core::WorktreeId::parse);
         line
     };
+    let status = |at: u64, id: &str, state: WorkState, note: Option<&str>| {
+        let mut line = crate::AttentionLine::of(
+            at,
+            id.to_ascii_lowercase(),
+            wt_core::feed::FeedEvent::Status {
+                state,
+                risk: None,
+                blocked_on: None,
+                checks: Vec::new(),
+                note: note.map(Into::into),
+            },
+        );
+        line.id = wt_core::WorktreeId::parse(id);
+        line
+    };
+    let event = |at: u64, source: &str, id: Option<&str>, event| {
+        let mut line = crate::AttentionLine::of(at, source, event);
+        line.id = id.and_then(wt_core::WorktreeId::parse);
+        line
+    };
     board.attention = vec![
+        status(
+            500,
+            "JB",
+            WorkState::NeedsHuman,
+            Some("which deploy window?"),
+        ),
+        status(510, "C3", WorkState::NeedsTesting, None),
+        status(520, "HT", WorkState::Review, None),
+        status(530, "D4", WorkState::Working, None),
+        status(540, "E5", WorkState::Todo, None),
+        status(550, "F6", WorkState::Verified, Some("checked on staging")),
+        status(560, "G7", WorkState::Dropped, None),
+        event(570, "wt", None, wt_core::feed::FeedEvent::ManagerWaiting),
+        event(
+            580,
+            "h8",
+            Some("H8"),
+            wt_core::feed::FeedEvent::PromptUnconfirmed {
+                slug: "h8".into(),
+                prompt: wt_core::feed::Prompt::Check {
+                    stage: "staging".into(),
+                },
+            },
+        ),
+        event(
+            590,
+            "j9",
+            Some("J9"),
+            wt_core::feed::FeedEvent::Moved {
+                section: Some("Review".into()),
+            },
+        ),
+        event(600, "k2", Some("K2"), wt_core::feed::FeedEvent::Removed),
         attention(1_000, "a1", Some("A2"), "INFO", "ready: risk low"),
         attention(
             2_000,
@@ -574,8 +627,19 @@ fn glyph_width_dump() {
         wt_core::Domain::Git,
     ));
     model.selected = Some(0);
-    std::fs::write(format!("{dir}/board.ans"), ansi(&mut model, 150, 45)).unwrap();
-    model.history.active = true;
-    model.history.selected = 1;
-    std::fs::write(format!("{dir}/history.ans"), ansi(&mut model, 150, 45)).unwrap();
+    for (width, height) in [(150, 45), (80, 24)] {
+        model.history.active = false;
+        std::fs::write(
+            format!("{dir}/board-{width}x{height}.ans"),
+            ansi(&mut model, width, height),
+        )
+        .unwrap();
+        model.history.active = true;
+        model.history.selected = 1;
+        std::fs::write(
+            format!("{dir}/history-{width}x{height}.ans"),
+            ansi(&mut model, width, height),
+        )
+        .unwrap();
+    }
 }

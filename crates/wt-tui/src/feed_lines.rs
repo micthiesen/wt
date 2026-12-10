@@ -1,9 +1,9 @@
 //! One feed line (the attention and activity panes) from a [`FeedEvent`].
 //!
 //! Three columns that cannot go ragged: a dim time, the line's kind glyph
-//! with the worktree's two-character ID touching it, as the list draws a
-//! row's prefix (`◆B4`, the ID blank when the line is about no worktree
-//! that has one), then the message. The message reads the way the board
+//! then the worktree's two-character ID, as the list draws a row's prefix
+//! (`◆ B4`, the ID blank when the line is about no worktree that has one),
+//! then the message. The message reads the way the board
 //! does: one bold headline in the kind's colour, then each fact as a compact token wearing the glyph and colour
 //! the list and details give that fact (risk, gate, owed stage, branch,
 //! host), in one order across kinds, and the free-text note last, plain.
@@ -159,7 +159,7 @@ fn dim(words: impl Into<String>) -> Vec<Span<'static>> {
 
 /// The feed's own glyphs for the help legend, each drawn by `shown` from a
 /// sample of its kind so the legend cannot drift from the feed. Glyphs the
-/// list already explains (status dots, PR and check marks) are left out.
+/// list already explains (PR and check marks) are left out.
 pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
     let action = |outcome| FeedEvent::Action {
         outcome,
@@ -172,7 +172,31 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
         level,
         text: String::new(),
     };
+    let status = |state| FeedEvent::Status {
+        state,
+        risk: None,
+        blocked_on: None,
+        checks: Vec::new(),
+        note: None,
+    };
     let mut items: Vec<_> = [
+        (status(WorkState::NeedsHuman), "needs you", "status human"),
+        (
+            status(WorkState::NeedsTesting),
+            "needs testing",
+            "status test",
+        ),
+        (status(WorkState::Ready), "ready to merge", "status ready"),
+        (status(WorkState::Review), "in review", "status review"),
+        (status(WorkState::Working), "working", "status"),
+        (status(WorkState::Todo), "queued (todo)", "status"),
+        (status(WorkState::Verified), "verified", "status"),
+        (status(WorkState::Dropped), "dropped", "status"),
+        (
+            FeedEvent::ManagerWaiting,
+            "the manager is waiting on you",
+            "manager",
+        ),
         (
             FeedEvent::Moved { section: None },
             "moved to a section elsewhere",
@@ -237,8 +261,18 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
                 watches: Vec::new(),
                 unjudged: false,
             },
-            "a watch that fired late, or a prompt not confirmed",
+            "a watch that fired late",
             "watch wake bell",
+        ),
+        (
+            FeedEvent::PromptUnconfirmed {
+                slug: String::new(),
+                prompt: Prompt::Wake {
+                    watch: String::new(),
+                },
+            },
+            "a wake-up or check prompt not confirmed",
+            "watch wake prompt send",
         ),
         (
             FeedEvent::TerminalFailed,
@@ -351,6 +385,20 @@ fn short_branch(branch: &str) -> String {
     format!("{head}…{tail}")
 }
 
+/// A status line's glyph: what the new status asks of the reader.
+fn status_glyph(state: WorkState) -> &'static str {
+    match state {
+        WorkState::NeedsHuman => glyphs::HAND,
+        WorkState::NeedsTesting => glyphs::BEAKER,
+        WorkState::Ready => glyphs::MERGE,
+        WorkState::Review => glyphs::EYE,
+        WorkState::Working => glyphs::WRENCH,
+        WorkState::Todo => glyphs::QUEUED,
+        WorkState::Verified => glyphs::VERIFIED,
+        WorkState::Dropped => glyphs::SLASH,
+    }
+}
+
 fn shown(event: &FeedEvent, source: &str) -> Shown {
     let bold = |words: &str, color| vec![Span::styled(words.to_owned(), theme::bold(color))];
     let mut facts = Vec::new();
@@ -363,9 +411,12 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             checks,
             note,
         } => {
-            // The dot of the state itself; a gate is its own token, so the
-            // headline keeps the state's colour.
-            let glyph = badges::asserted_status_badge(*state, false);
+            // What the status asks of the reader, in the state's colour; a
+            // gate is its own token, so the headline keeps that colour.
+            let glyph = Badge {
+                glyph: status_glyph(*state),
+                color: badges::asserted_status_badge(*state, false).color,
+            };
             let words = match state {
                 WorkState::Dropped => "dropped",
                 other => wt_core::feed::status_words(*other),
@@ -498,7 +549,7 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             facts.push(dim("m to attach"));
             (
                 Badge {
-                    glyph: glyphs::DOT,
+                    glyph: glyphs::MANAGER,
                     color: theme::SESSION_NEEDS,
                 },
                 bold("manager is waiting on you", theme::SESSION_NEEDS),
@@ -610,7 +661,7 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             facts.push(dim("not sent again, check the session"));
             (
                 Badge {
-                    glyph: glyphs::WATCH,
+                    glyph: glyphs::SEND,
                     color: theme::WARN,
                 },
                 bold(words, theme::WARN),
@@ -1186,8 +1237,8 @@ mod tests {
         assert_eq!(
             text(&wide[0]),
             format!(
-                "00:00Z {}B2 ready to merge  {}  medium  {}  deploy window  {}  staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
-                glyphs::DOT,
+                "00:00Z {} B2 ready to merge  {}  medium  {}  deploy window  {}  staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
+                glyphs::MERGE,
                 glyphs::RISK_MEDIUM,
                 glyphs::SLASH,
                 glyphs::DOT_OUTLINE,
@@ -1205,7 +1256,7 @@ mod tests {
         // one green, risk in its colour, the gate in yellow, the owed stage
         // dim, the note in body gray.
         assert_eq!(style_of("B2"), Some(theme::FG_DIM));
-        assert_eq!(style_of(glyphs::DOT), Some(theme::OK));
+        assert_eq!(style_of(glyphs::MERGE), Some(theme::OK));
         assert_eq!(style_of("ready to merge"), Some(theme::OK));
         assert_eq!(style_of(glyphs::RISK_MEDIUM), Some(theme::WARN));
         assert_eq!(style_of("medium"), Some(theme::WARN));
@@ -1275,18 +1326,19 @@ mod tests {
             let lines = model.output_view(10, width).1;
             assert_eq!(lines.len(), 6, "{width}");
             let shown: Vec<String> = lines.iter().map(text).collect();
-            // The kind's glyph, the ID touching it, one space, the message.
+            // The kind's glyph, a blank, the ID, one space, the message.
             let time = "00:00Z ".width();
-            let id = |line: &str| line.chars().skip(time + 1).take(2).collect::<String>();
+            let id = |line: &str| line.chars().skip(time + 2).take(2).collect::<String>();
             for line in &shown {
                 let chars: Vec<char> = line.chars().collect();
                 assert!(chars[time] as u32 >= 0xE000, "{line:?} at {width}");
-                assert_eq!(chars[time + 3], ' ', "{line:?} at {width}");
-                assert_ne!(chars[time + 4], ' ', "{line:?} at {width}");
+                assert_eq!(chars[time + 1], ' ', "{line:?} at {width}");
+                assert_eq!(chars[time + 4], ' ', "{line:?} at {width}");
+                assert_ne!(chars[time + 5], ' ', "{line:?} at {width}");
             }
             assert_eq!(id(&shown[0]), "B2");
             // A system source leaves the ID blank and names itself.
-            assert_eq!(id(&shown[1]), "\u{a0} ");
+            assert_eq!(id(&shown[1]), "  ");
             if width > 60 {
                 assert!(shown[1].contains("mcp-feedback"), "{shown:#?}");
             }
@@ -1294,7 +1346,7 @@ mod tests {
             assert_eq!(id(&shown[2]), "K7");
             assert!(!shown[2].contains("a-removed"));
             // One that never had an ID is named in the message, dim.
-            assert_eq!(id(&shown[3]), "\u{a0} ");
+            assert_eq!(id(&shown[3]), "  ");
             if width > 60 {
                 assert!(
                     shown[3].contains("removed  an-old-worktree-with-no-id"),
@@ -1303,7 +1355,7 @@ mod tests {
             }
             // A tracker change is about the row working on its issue.
             assert_eq!(id(&shown[4]), "B2");
-            assert_eq!(id(&shown[5]), "\u{a0} ");
+            assert_eq!(id(&shown[5]), "  ");
         }
         // Where the list drops its IDs the feed drops them too, and the
         // message follows the glyph after two blanks, as a row's title does.
@@ -1314,9 +1366,51 @@ mod tests {
                 let chars: Vec<char> = line.chars().collect();
                 let time = "00:00Z ".width();
                 assert!(chars[time] as u32 >= 0xE000, "{line:?} at {width}");
-                assert_eq!(&chars[time + 1..time + 3], &['\u{a0}', ' '], "{line:?}");
+                assert_eq!(&chars[time + 1..time + 3], &[' ', ' '], "{line:?}");
                 assert_ne!(chars[time + 3], ' ', "{line:?} at {width}");
             }
+        }
+    }
+
+    #[test]
+    fn a_status_line_wears_what_the_status_asks_not_the_rows_dot() {
+        use wt_core::WorkState;
+        let states = [
+            WorkState::Todo,
+            WorkState::Working,
+            WorkState::Review,
+            WorkState::NeedsTesting,
+            WorkState::NeedsHuman,
+            WorkState::Ready,
+            WorkState::Verified,
+            WorkState::Dropped,
+        ];
+        let shapes: Vec<&str> = states
+            .iter()
+            .map(|state| {
+                let event = FeedEvent::Status {
+                    state: *state,
+                    risk: None,
+                    blocked_on: None,
+                    checks: Vec::new(),
+                    note: None,
+                };
+                let glyph = super::shown(&event, "").glyph;
+                assert_eq!(
+                    glyph.color,
+                    crate::badges::asserted_status_badge(*state, false).color,
+                    "{state:?}"
+                );
+                glyph.glyph
+            })
+            .collect();
+        for (index, shape) in shapes.iter().enumerate() {
+            assert!(
+                ![glyphs::DOT, glyphs::DOT_OUTLINE].contains(shape),
+                "{:?}",
+                states[index]
+            );
+            assert!(!shapes[index + 1..].contains(shape), "{:?}", states[index]);
         }
     }
 
@@ -1352,7 +1446,7 @@ mod tests {
             ),
             (
                 FeedEvent::classify("INFO", "→ verified - shipped"),
-                vec![glyphs::MERGE, "verified", "shipped"],
+                vec![glyphs::VERIFIED, "verified", "shipped"],
             ),
             (
                 FeedEvent::RemovalRefused {
@@ -1419,7 +1513,7 @@ mod tests {
                     },
                 },
                 vec![
-                    glyphs::WATCH,
+                    glyphs::SEND,
                     "check prompt not confirmed",
                     glyphs::DOT_OUTLINE,
                     "staging",
@@ -1577,12 +1671,12 @@ mod tests {
         let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
         assert_eq!(shown.len(), 2, "{shown:#?}");
         assert!(
-            shown[0].starts_with(&format!("00:00Z {}B2 ", glyphs::DOT))
+            shown[0].starts_with(&format!("00:00Z {} B2 ", glyphs::MERGE))
                 && shown[0].contains("ready to merge  ×3"),
             "{shown:#?}"
         );
         assert!(
-            shown[1].starts_with(&format!("00:00Z {}B3 ", glyphs::TRASH))
+            shown[1].starts_with(&format!("00:00Z {} B3 ", glyphs::TRASH))
                 && shown[1].contains("removed  ×2"),
             "{shown:#?}"
         );
@@ -1627,7 +1721,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains(&format!(
-                "{}\u{a0}  MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
+                "{}    MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
                 glyphs::PLUG
             )),
             "{shown:#?}"
@@ -1677,7 +1771,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains(&format!(
-                "{}\u{a0}  issue tracker credential refused  ×2  run `make fix` to sign in again",
+                "{}    issue tracker credential refused  ×2  run `make fix` to sign in again",
                 glyphs::KEY
             )),
             "{shown:#?}"
@@ -1820,7 +1914,7 @@ mod tests {
                 .find(|span| span.content.starts_with(glyph))
                 .and_then(|span| span.style.fg)
         };
-        assert_eq!(colour(glyphs::DOT), Some(theme::OK));
+        assert_eq!(colour(glyphs::MERGE), Some(theme::OK));
         assert_eq!(colour(glyphs::RISK_MEDIUM), Some(theme::WARN));
         for span in &seen.spans {
             let glyph = span

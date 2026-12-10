@@ -17,14 +17,14 @@ glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 
 Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (tinted per
-stack lane, each branch carried on to the row's marker), the work-status marker with the worktree's two-character ID
-touching it, dim, and one space before the title (`◆B4 Title`), so every
+stack lane, each branch carried on to the row's marker), the work-status marker, one blank, the worktree's two-character ID,
+dim, and one space before the title (`◆ B4 Title`), so every
 title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
-its place, and its host's own ID shows in its details border, `◆B4 ▣ slug`,
+its place, and its host's own ID shows in its details border, `B4 ▣ slug`,
 and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every
-row, the marker keeping two blanks, the first of them a remote row's server
-glyph, when the pane is narrower than 36 cells),
+row, the marker keeping two blanks, when the pane is narrower than 36 cells,
+where a remote row's server glyph still takes the ID's cells),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
@@ -223,14 +223,14 @@ keeps each other done row beneath it, in the cleanup review's words:
     1 due · 4 waiting · 2 done
 
     due                                                   landed
-    ◆   Renew the add-on expiry           due staging         3d
+    ◆    Renew the add-on expiry          due staging         3d
     waiting
-    ◆B4 Retire the Edge fallback           production         5d
-    ◆   Rerun the renewal check           Mon 10:53AM        1w
+    ◆ B4 Retire the Edge fallback          production         5d
+    ◆    Rerun the renewal check          Mon 10:53AM        1w
     done · 1 of 2 safe to remove (c)
-    ◆NH Drop the old topic sweep                 done         2d
-    ◆C7 Landed work, then kept going             done  ✎      4h
-        kept: 2 files changed
+    ◆ NH Drop the old topic sweep                done         2d
+    ◆ C7 Landed work, then kept going            done  ✎      4h
+         kept: 2 files changed
 
 A short pane gives up those reasons first, then the headings (the rows then
 run most urgent first in one list), then folds rows into `+N more`, as other
@@ -245,15 +245,18 @@ what landed rows owe; its rows cannot be moved by hand`. The row's stored
 section is untouched. A section whose rows are all drawn in the block keeps its
 header, which says so: `Shipped · 1 landed, shown below`.
 
-Wherever the board names a worktree it draws one prefix: the row's glyph
-with its two-character ID touching it, then one space (`◆B4 eng-12-fix`).
-The list, the history page and its record, the row history modal, section
-panes, the cleanup review and the details pane's border (`◆B4 eng-12-fix`)
-all draw it; a row with no ID keeps the ID's two cells blank so titles stay
-in one column, and a pane too narrow for IDs draws the glyph and two blanks.
-The blank touching a glyph is a no-break space, so Ghostty draws the glyph
-one cell wide, the size it has beside an ID, rather than widening it into
-the blank; copied text has a plain space there.
+Wherever a worktree is a row of its own it draws one prefix: the row's
+glyph, one blank, its two-character ID, then one space (`◆ B4 eng-12-fix`).
+The list, the history list, section panes, the cleanup review and the feeds
+draw it; a row with no ID keeps the ID's cells blank so titles stay in one
+column, and a pane too narrow for IDs draws the glyph and two blanks. The
+cell after a glyph is always a plain space: Ghostty draws a Nerd Font icon
+full size, as wide as the badge cluster's, only when a space (or nothing)
+follows it, and shrinks it to one cell before a letter or a no-break space.
+Where the glyph would only repeat the row the pane was opened from, the
+worktree is named by its bare ID: the details pane's border
+(`B4 eng-12-fix`), the history page's record and the row history modal's
+heading.
 Every menu, confirmation and toast that names a worktree in plain text says
 `B4 eng-12-fix` (`Status for B4 eng-12-fix`, `Removed B4 eng-12-fix`), and
 help's row badges explain the ID. A toast reporting a result is one
@@ -460,7 +463,7 @@ activity.
 Both feeds draw one entry per row in fixed columns: a dim local time to the
 minute (entries keep the order of their instants, and the seen rule falls
 between two entries of one minute by instant), then the kind's glyph in its
-colour with the worktree's two-character ID touching it, the prefix the list
+colour and the worktree's two-character ID, the prefix the list
 draws for a row (the ID blank for anything that is not a worktree, and for a
 worktree removed before it had one; IDs are left out wherever the list
 leaves out its own), then the message. The ID is logged with the line, so a
@@ -468,31 +471,35 @@ worktree removed since keeps it. A message is a bold headline, compact
 glyph-and-word facts, and the note last in body gray:
 
 ```
-04:51PM ●QP ready to merge  ×2  ⛉ medium  ○ production  MCP tag errors name rejected…
-04:49PM ⊗4E clean worktrees  its agent is not idle (running git -c
+04:51PM ⑂ QP ready to merge  ×2  ⛉ medium  ○ production  MCP tag errors name rej…
+04:49PM ⊗ 4E clean worktrees  its agent is not idle (running git -c
     protocol.ext.allow=never fetch)
-04:51PM ↻E5 Restack stack  ⚠ michael/move-webhook-recei…n-delete-them
+04:51PM ↻ E5 Restack stack  ⚠ michael/move-webhook-recei…n-delete-them
     conflict, handed to its agent
-04:48PM ⏻   MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
-02:25PM 🗑   removed  coz-4710-old-cleanup-before-ids
-04:46PM     SEEN ─────────────────────────────────────────────────
+04:48PM ⏻    MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
+02:25PM 🗑    removed  coz-4710-old-cleanup-before-ids
+04:46PM      SEEN ────────────────────────────────────────────────
 ```
 
-The example spells the Nerd Font glyphs as plain symbols. Each fact wears the
-board's glyph: a status its list dot and colour, risk its shield in the risk
+The example spells the Nerd Font glyphs as plain symbols. A status line's
+glyph says what the status asks, in the state's colour: a raised hand for
+needs you, a beaker for needs testing, the merge glyph for ready, an eye for
+review, a wrench for working, an open circle for todo, a checked badge for
+verified and the slash for dropped. Each fact wears the
+board's glyph: risk its shield in the risk
 colour, a gate the blocked mark in yellow, an owed check `○` and its stage, a
 section move the folder before the section, a restack conflict the conflict
 mark before the branch (a long branch is cut in the middle), a comment the
 speech bubble before its author, a tracker change the tracker status glyph.
 Removals are a dim trash can (red when refused), a dev server crash a red bolt,
-the manager waiting a session-needs dot, an action a check (green done, dim
+the manager waiting the people glyph in the session-needs colour, an action a check (green done, dim
 skip, yellow when its outcome is unknown, red failed), MCP event delivery a
 plug (green arriving, yellow unavailable, polled where a stream was asked for,
 or events dropped, red when the credential is refused), an automation that
 failed or waits long the gears (red failed, yellow outcome unknown or still
 waiting), merge when ready that did not arm the merge-queue mark before its PR
-number, timed watches that fired late and a wake-up or check prompt not
-confirmed the bell, a session's failed terminal command the terminal prompt,
+number, timed watches that fired late the bell, a wake-up or check prompt not
+confirmed a paper plane, a session's failed terminal command the terminal prompt,
 a configuration warning the gear, a deploy probe a rocket, a refused
 credential a red key (green when it works again), and a notice an
 info mark, a yellow warning or a red cross by level. Routine news from the manager, the
@@ -577,8 +584,8 @@ History rows are prepared in the background and retained when the pane closes.
 When `h` opens removed-worktree history, the list pane reads `removed · N`
 and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
 shows a marker (the work-status color when a landing is proved, otherwise
-merged, closed, dropped, gone, open, or a dim trash glyph) with the ID it held
-touching it, as the list draws a row (a record from before IDs existed keeps
+merged, closed, dropped, gone, open, or a dim trash glyph) and the ID it held,
+as the list draws a row (a record from before IDs existed keeps
 the ID's cells blank, so its title lines up with the rest), the title, pause,
 issue and PR glyphs, and a right-aligned age. Older records can be checked
 against a bounded local GitHub-merge and production-history scan while history
@@ -993,7 +1000,7 @@ not fit are counted, as in `staging check due … +2`. `V` shows every kept
 row with each reason in full beneath it, in the words below, leaving out a
 reason its phrase already says in full, and `V` again collapses them.
 Neither changes what `y` or `Enter` removes. The menu is sized to its
-content: each row is named by the list's prefix, its glyph with its ID touching it, the title
+content: each row is named by the list's prefix, its glyph and its ID, the title
 column fits most titles and cuts the longest, and on a
 wide terminal the menu may pass the usual dialog width rather than cut
 reasons.

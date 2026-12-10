@@ -73,35 +73,24 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         .iter()
         .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()) + 1)
         .sum();
-    // A row's border names it as the list does: its prefix, then its slug.
+    // A row's border names it by its ID, then its slug: the marker is on
+    // the selected row beside it.
     let lead = model
         .selected_row()
         .filter(|row| !row.slug.is_empty())
-        .map(|row| {
-            let marker = badges::marker(row, &model.board.display);
-            if row.host.is_none() {
-                return badges::prefix(
-                    marker.glyph,
-                    theme::fg(marker.color),
-                    row.id,
-                    row.id.is_some(),
-                    theme::fg(theme::FG_DIM),
-                )
-                .to_vec();
-            }
-            let mut lead = badges::hosted_prefix(
-                marker.glyph,
-                theme::fg(marker.color),
-                row.hosted_id.as_ref(),
-                row.hosted_id.is_some(),
+        .map(|row| match row.host {
+            None => badges::id_lead(
+                row.id.map(|id| id.to_string()),
+                false,
                 theme::fg(theme::FG_DIM),
-            )
-            .to_vec();
-            lead.push(ratatui::text::Span::styled(
-                format!("{} ", badges::REMOTE_HOST.glyph),
-                theme::fg(badges::REMOTE_HOST.color),
-            ));
-            lead
+            ),
+            Some(_) => badges::id_lead(
+                row.hosted_id
+                    .as_ref()
+                    .map(wt_core::HostedWorktreeId::on_host),
+                true,
+                theme::fg(theme::FG_DIM),
+            ),
         })
         .unwrap_or_default();
     let lead_width: usize = lead

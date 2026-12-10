@@ -516,31 +516,34 @@ pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
 /// The SSH-host glyph in its one hue. Callers dim it on rows being removed.
 pub(crate) const REMOTE_HOST: Badge = badge(glyphs::REMOTE, theme::REMOTE);
 
-/// Cells a prefix takes without IDs: the glyph and two spaces.
+/// Cells a prefix takes without IDs: the glyph and two blanks.
 pub(crate) const MARKER_CELLS: usize = 3;
 
-/// Cells the ID adds to a prefix: the two characters take the place of
-/// the glyph's two spaces, and one space follows them.
-pub(crate) const ID_CELLS: usize = 1;
+/// Cells the ID adds to a prefix: the glyph keeps one blank after it, then
+/// the two characters and one space.
+pub(crate) const ID_CELLS: usize = 2;
 
 /// Cells [`prefix`] takes.
 pub(crate) const fn prefix_cells(ids: bool) -> usize {
     MARKER_CELLS + if ids { ID_CELLS } else { 0 }
 }
 
-/// How every pane names a worktree before its title: its glyph with the
-/// two-character ID touching it, then one space (`◆B4 Title`). The list,
-/// the history page, the feeds, section panes, cleanup and the details
-/// border all draw it here, so the pair reads as one name everywhere.
+/// How a pane names a worktree on a row of its own, where the glyph is the
+/// row's marker and a reader scans the column for it: the glyph, one blank,
+/// the two-character ID, then one space (`◆ B4 Title`). The list, the
+/// history list, section panes, the cleanup review and the feeds draw it
+/// here, so the pair reads as one name everywhere.
 ///
 /// A row without an ID keeps the ID's cells blank, so every title in a
 /// column starts in the same place; a pane too narrow for IDs (`ids`
 /// false) draws the glyph and two blanks. Always two spans, the glyph and
 /// the rest, so a caller can dim the words and keep the glyph's colour.
 ///
-/// The cell after a glyph with no ID is a no-break space: Ghostty draws a
-/// Nerd Font icon followed by a plain space two cells wide, which would
-/// make the marker on a row without an ID larger than on its neighbours.
+/// The cell after the glyph is always a plain space: Ghostty draws a Nerd
+/// Font icon two cells wide, the size the list's badge cluster has, only
+/// when the cell after it holds a space (or nothing). Any other character
+/// there, a letter or a no-break space included, shrinks the icon to one
+/// cell, and so does a symbol in the cell before it.
 pub(crate) fn prefix(
     glyph: &str,
     glyph_style: ratatui::style::Style,
@@ -585,14 +588,38 @@ fn written_prefix(
 ) -> [ratatui::text::Span<'static>; 2] {
     use ratatui::text::Span;
     let rest = match (ids, id) {
-        (false, _) => "\u{a0} ".to_owned(),
-        (true, Some(id)) => format!("{id} "),
-        (true, None) => "\u{a0}  ".to_owned(),
+        (false, _) => "  ".to_owned(),
+        (true, Some(id)) => format!(" {id} "),
+        (true, None) => " ".repeat(prefix_cells(true) - 1),
     };
     [
         Span::styled(glyph.to_owned(), glyph_style),
         Span::styled(rest, id_style),
     ]
+}
+
+/// How a pane names a worktree where its marker would only repeat the
+/// row it was opened from (the details border, the history record, the
+/// row history header): the bare ID, dim, then one space. A remote row's
+/// ID is followed by the server glyph, so it cannot pass for a local one.
+/// Nothing when the worktree has no ID.
+pub(crate) fn id_lead(
+    id: Option<String>,
+    remote: bool,
+    id_style: ratatui::style::Style,
+) -> Vec<ratatui::text::Span<'static>> {
+    use ratatui::text::Span;
+    let Some(id) = id else {
+        return Vec::new();
+    };
+    let mut lead = vec![Span::styled(format!("{id} "), id_style)];
+    if remote {
+        lead.push(Span::styled(
+            format!("{}  ", REMOTE_HOST.glyph),
+            theme::fg(REMOTE_HOST.color),
+        ));
+    }
+    lead
 }
 
 /// Tracker status glyph. Configured status styles are not part of the
@@ -1200,13 +1227,13 @@ mod tests {
     use super::*;
     use crate::{GitPresentation, MergeQueueView, ReviewBotView};
 
-    /// The one prefix: the glyph with the ID touching it and one space, a
-    /// blank ID the same width, and the glyph with two blanks where a pane
-    /// draws no IDs. A glyph with no ID beside it is followed by a no-break
-    /// space, so Ghostty draws it one cell wide like the rest of the column.
-    /// Its glyph keeps its own style apart from the ID's.
+    /// The one prefix: the glyph, a blank, the ID and one space, a blank ID
+    /// the same width, and the glyph with two blanks where a pane draws no
+    /// IDs. The cell after the glyph is always a plain space, the one
+    /// character after which Ghostty draws a Nerd Font icon full size. Its
+    /// glyph keeps its own style apart from the ID's.
     #[test]
-    fn a_prefix_is_the_glyph_touching_the_id_then_one_space() {
+    fn a_prefix_is_the_glyph_a_blank_then_the_id() {
         use unicode_width::UnicodeWidthStr;
         let glyph = ratatui::style::Style::new().fg(theme::OK);
         let dim = ratatui::style::Style::new().fg(theme::FG_DIM);
@@ -1215,10 +1242,10 @@ mod tests {
             spans.iter().map(|span| span.content.as_ref()).collect()
         };
         for (id, ids, said) in [
-            (id, true, format!("{}B4 ", glyphs::DOT)),
-            (None, true, format!("{}\u{a0}  ", glyphs::DOT)),
-            (id, false, format!("{}\u{a0} ", glyphs::DOT)),
-            (None, false, format!("{}\u{a0} ", glyphs::DOT)),
+            (id, true, format!("{} B4 ", glyphs::DOT)),
+            (None, true, format!("{}    ", glyphs::DOT)),
+            (id, false, format!("{}  ", glyphs::DOT)),
+            (None, false, format!("{}  ", glyphs::DOT)),
         ] {
             let spans = prefix(glyphs::DOT, glyph, id, ids, dim);
             assert_eq!(text(&spans), said);

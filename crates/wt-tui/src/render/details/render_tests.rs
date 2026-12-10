@@ -19,11 +19,9 @@ fn title_carries_its_source_and_the_border_names_the_slug() {
     };
     let marker = badges::marker(&numbered, &DisplayPolicy::default());
     let lines = screen(numbered, 70, 40);
-    assert!(
-        lines[0].contains(&format!("─ {}B4 eng-12-fix ", marker.glyph)),
-        "{}",
-        lines[0]
-    );
+    assert!(lines[0].contains("─ B4 eng-12-fix "), "{}", lines[0]);
+    // The marker is on the list row beside it, not in the border.
+    assert!(!lines[0].contains(marker.glyph), "{}", lines[0]);
 }
 
 /// With or without a status line under the title, one blank row sets

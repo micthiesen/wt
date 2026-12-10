@@ -526,10 +526,12 @@ pub(super) fn count_lines(
     }
     let item = |(glyph, glyph_color, count, word, text_color): &(_, _, usize, String, _),
                 words: bool| {
+        // A plain space after the glyph, so Ghostty draws it full size
+        // (see `badges::prefix`); the count and its word stay together.
         let text = if words {
-            format!("\u{a0}{count}\u{a0}{word}")
+            format!(" {count}\u{a0}{word}")
         } else {
-            format!("\u{a0}{count}")
+            format!(" {count}")
         };
         vec![
             Span::styled(*glyph, theme::fg(*glyph_color)),
@@ -633,7 +635,7 @@ fn section_summary(
         facts.push(match glyph {
             Some(glyph) => vec![
                 Span::styled(glyph, theme::fg(color)),
-                Span::styled(format!("\u{a0}{count} {text}"), theme::fg(color)),
+                Span::styled(format!(" {count} {text}"), theme::fg(color)),
             ],
             None => vec![Span::styled(format!("{count} {text}"), theme::fg(color))],
         });

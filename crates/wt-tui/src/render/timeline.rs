@@ -977,9 +977,10 @@ pub(crate) fn summary(
     Line::from(spans)
 }
 
-/// The row's prefix (its marker and ID) and title, its slug when that says
-/// more, and the summary. Within a `width` the title wraps under itself and
-/// a slug that does not fit beside it takes the next row, whole.
+/// The row's ID (the list behind it shows its marker) and title, its slug
+/// when that says more, and the summary. Within a `width` the title wraps
+/// under itself and a slug that does not fit beside it takes the next row,
+/// whole.
 fn header(
     board: &Board,
     key: &str,
@@ -987,14 +988,8 @@ fn header(
     now_ms: u64,
     width: Option<usize>,
 ) -> Vec<Line<'static>> {
-    let prefix = |marker: badges::Badge, id: Option<wt_core::WorktreeId>| {
-        badges::prefix(
-            marker.glyph,
-            theme::fg(marker.color),
-            id,
-            id.is_some(),
-            theme::fg(theme::FG_DIM),
-        )
+    let named_by = |id: Option<wt_core::WorktreeId>| {
+        badges::id_lead(id.map(|id| id.to_string()), false, theme::fg(theme::FG_DIM))
     };
     let mut lead = Vec::new();
     let mut phase = None;
@@ -1002,11 +997,10 @@ fn header(
         phase = row
             .owed_phase
             .map(|phase| (phase, row.owes.iter().any(|item| item.overdue)));
-        let marker = badges::marker(row, &board.display);
-        lead.extend(prefix(marker, row.id));
+        lead = named_by(row.id);
         (row.title.as_str(), row.slug.as_str())
     } else if let Some(row) = board.removed_history.rows.iter().find(|row| row.key == key) {
-        lead.extend(prefix(crate::history::status_badge(row), row.id));
+        lead = named_by(row.id);
         (row.title.as_str(), row.slug.as_str())
     } else {
         // The row left the board while its history was open.
@@ -2708,12 +2702,12 @@ mod tests {
         board.rows[0].slug = "fix-the-login-redirect-after-the-session-expires".into();
         let head = header(&board, "one", &story(NOW), NOW, Some(50));
         let rows: Vec<String> = head.iter().map(text).collect();
-        assert!(rows[0].ends_with(" Fix the login redirect"), "{rows:?}");
+        assert!(rows[0].ends_with("Fix the login redirect"), "{rows:?}");
         assert_eq!(
             rows[1].trim(),
             "fix-the-login-redirect-after-the-session-expires"
         );
-        // Under the title, not under the marker.
+        // Under the title, not under the ID.
         assert_eq!(
             rows[1].find('f'),
             rows[0].find('F').map(|at| rows[0][..at].width())

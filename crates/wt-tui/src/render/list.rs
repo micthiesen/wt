@@ -444,9 +444,13 @@ impl RowContext<'_> {
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
         let pending_width = if pending.is_some() { 3 } else { 0 };
         let remote = row.host.is_some();
-        let id_cells = if self.ids { badges::ID_CELLS } else { 0 };
+        let id_cells = if self.ids || remote {
+            badges::ID_CELLS
+        } else {
+            0
+        };
         // The padding on each side, the rail gutter, the three-cell marker
-        // slot and the ID column.
+        // slot and the ID column (a remote row's host glyph without IDs).
         let fixed = 2 * self.margin + self.gutter + badges::MARKER_CELLS + id_cells + pending_width;
         let waits = landed
             .is_some()
@@ -506,16 +510,15 @@ impl RowContext<'_> {
         let marker = badges::marker(row, policy);
         if remote {
             // A remote row has no ID: its host glyph takes the ID's cells,
-            // or without IDs the marker's first blank (a no-break space
-            // after it, as `badges::prefix` explains), so its title starts
-            // where every other title does.
-            spans.push(Span::styled(marker.glyph, style(marker.color)));
+            // so its title starts where every other title does. Without IDs
+            // it still takes them, so the glyph draws full size (see
+            // `badges::prefix`) and its title starts two cells later.
             spans.push(Span::styled(
-                if self.ids {
-                    format!("{}  ", badges::REMOTE_HOST.glyph)
-                } else {
-                    format!("{}\u{a0}", badges::REMOTE_HOST.glyph)
-                },
+                format!("{} ", marker.glyph),
+                style(marker.color),
+            ));
+            spans.push(Span::styled(
+                format!("{}  ", badges::REMOTE_HOST.glyph),
                 style(if being_removed(row) {
                     theme::FG_DIM
                 } else {
@@ -1687,14 +1690,13 @@ mod tests {
         };
         for width in [NUMBER_MIN_WIDTH, 60] {
             let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
-            // The glyph, the ID touching it, one space, the title.
+            // The glyph, a plain space so it draws full size, the ID, one
+            // space, the title.
             for (text, id) in [(&texts[0], "B4"), (&texts[1], "NH")] {
-                let at = text.find(&format!("{id} Title")).unwrap();
-                assert_ne!(text[..at].chars().last(), Some(' '), "{width}: {text}");
+                assert!(text.contains(&format!(" {id} Title")), "{width}: {text}");
             }
             assert!(
-                texts[2].contains("\u{a0}  Title three")
-                    && !texts[2].contains("\u{a0}   Title three"),
+                texts[2].contains("    Title three") && !texts[2].contains('\u{a0}'),
                 "{width}: {}",
                 texts[2]
             );
@@ -2173,15 +2175,16 @@ mod tests {
         assert_eq!(title(&texts[0]), title(&texts[1]));
         let marker = badges::marker(&board.rows[1], &board.display).glyph;
         assert!(
-            texts[1].contains(&format!("{marker}{}  Title", badges::REMOTE_HOST.glyph)),
+            texts[1].contains(&format!("{marker} {}  Title", badges::REMOTE_HOST.glyph)),
             "{}",
             texts[1]
         );
-        // Too narrow for IDs, it takes the marker's first blank instead.
+        // Too narrow for IDs, the host glyph still takes their cells, so
+        // both glyphs draw full size and the title starts two cells later.
         let texts: Vec<String> = drawn(&board, 30).iter().map(plain).collect();
-        assert_eq!(title(&texts[0]), title(&texts[1]), "{texts:#?}");
+        assert_eq!(title(&texts[0]) + 2, title(&texts[1]), "{texts:#?}");
         assert!(
-            texts[1].contains(&format!("{marker}{}\u{a0}Title", badges::REMOTE_HOST.glyph)),
+            texts[1].contains(&format!("{marker} {}  Title", badges::REMOTE_HOST.glyph)),
             "{}",
             texts[1]
         );

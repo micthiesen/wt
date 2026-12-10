@@ -410,7 +410,7 @@ fn history_row(
     // One cell of padding each side and the three-cell marker slot.
     // The ID the worktree held, in the list's ID column.
     let id_cells = if ids { badges::ID_CELLS } else { 0 };
-    let budget = width.saturating_sub(2 + 3 + id_cells + if remote { 2 } else { 0 } + right_width);
+    let budget = width.saturating_sub(2 + 3 + id_cells + if remote { 3 } else { 0 } + right_width);
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
@@ -434,7 +434,7 @@ fn history_row(
     });
     if remote {
         spans.push(Span::styled(
-            format!("{} ", badges::REMOTE_HOST.glyph),
+            format!("{}  ", badges::REMOTE_HOST.glyph),
             style(badges::REMOTE_HOST.color),
         ));
     }
@@ -545,7 +545,6 @@ fn record_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     const KEY: usize = 10;
-    const MARKER: usize = 3;
     let value_width = width.saturating_sub(KEY).max(1);
     let keyed = |name: &str, index: usize| {
         Span::styled(
@@ -567,50 +566,34 @@ fn record_lines(
             lines.push(line);
         }
     };
-    let marker = status_badge(row);
     let mut lines = Vec::new();
-    // Named as the list names it: its prefix, with the ID it held.
-    let remote = row.host.is_some();
-    let ids = if remote {
-        row.hosted_id.is_some()
-    } else {
-        row.id.is_some()
+    // Named by the ID it held: its marker is on the selected row beside it.
+    let lead = match row.host {
+        None => badges::id_lead(
+            row.id.map(|id| id.to_string()),
+            false,
+            theme::fg(theme::FG_DIM),
+        ),
+        Some(_) => badges::id_lead(
+            row.hosted_id
+                .as_ref()
+                .map(wt_core::HostedWorktreeId::on_host),
+            true,
+            theme::fg(theme::FG_DIM),
+        ),
     };
-    let lead_cells = badges::prefix_cells(ids) + if remote { 2 } else { 0 };
-    for (index, text) in wrap(&row.title, width.saturating_sub(lead_cells))
-        .into_iter()
-        .enumerate()
-    {
-        let mut spans = if index == 0 {
-            let (glyph_style, id_style) = (theme::fg(marker.color), theme::fg(theme::FG_DIM));
-            let mut lead = if remote {
-                badges::hosted_prefix(
-                    marker.glyph,
-                    glyph_style,
-                    row.hosted_id.as_ref(),
-                    ids,
-                    id_style,
-                )
-                .to_vec()
-            } else {
-                badges::prefix(marker.glyph, glyph_style, row.id, ids, id_style).to_vec()
-            };
-            if remote {
-                lead.push(Span::styled(
-                    format!("{} ", badges::REMOTE_HOST.glyph),
-                    theme::fg(badges::REMOTE_HOST.color),
-                ));
-            }
-            lead
-        } else {
-            vec![Span::raw(" ".repeat(lead_cells))]
-        };
+    let lead_cells: usize = lead.iter().map(|span| span.content.width()).sum();
+    let mut lead = Some(lead);
+    for text in wrap(&row.title, width.saturating_sub(lead_cells)) {
+        let mut spans = lead
+            .take()
+            .unwrap_or_else(|| vec![Span::raw(" ".repeat(lead_cells))]);
         spans.push(Span::styled(text, theme::bold(theme::FG_BRIGHT)));
         lines.push(Line::from(spans));
     }
-    for text in wrap_name(&row.branch, width.saturating_sub(MARKER)) {
+    for text in wrap_name(&row.branch, width.saturating_sub(lead_cells)) {
         lines.push(Line::from(vec![
-            Span::raw(" ".repeat(MARKER)),
+            Span::raw(" ".repeat(lead_cells)),
             Span::styled(text, theme::fg(theme::ACCENT_ALT)),
         ]));
     }
@@ -800,11 +783,11 @@ mod tests {
         let (with, without) = (text(&lines[2]), text(&lines[3]));
         let glyph = status_badge(&rows[0]).glyph;
         assert!(
-            with.starts_with(&format!(" {glyph}B4 kept-its-id title")),
+            with.starts_with(&format!(" {glyph} B4 kept-its-id title")),
             "{with}"
         );
         assert!(
-            without.starts_with(&format!(" {glyph}\u{a0}  before-ids title")),
+            without.starts_with(&format!(" {glyph}    before-ids title")),
             "{without}"
         );
         assert_eq!(
@@ -814,11 +797,11 @@ mod tests {
                 .find(" title")
                 .map(|at| without[..at].width() - "before-ids".len())
         );
-        // The record pane names it the same way.
+        // The record pane beside the list names it by its bare ID.
         let record = record_lines(&rows[0], Vec::new(), 60);
-        assert_eq!(text(&record[0]), format!("{glyph}B4 kept-its-id title"));
+        assert_eq!(text(&record[0]), "B4 kept-its-id title");
         let record = record_lines(&rows[1], Vec::new(), 60);
-        assert_eq!(text(&record[0]), format!("{glyph}\u{a0} before-ids title"));
+        assert_eq!(text(&record[0]), "before-ids title");
     }
 
     #[test]
@@ -878,6 +861,7 @@ mod tests {
             title: "A removed worktree with a title long enough to wrap".into(),
             branch: "feature/long".into(),
             host: Some("builder".into()),
+            hosted_id: wt_core::HostedWorktreeId::parse("C7@builder"),
             blocked_on: Some("the staging deploy of the payments service".into()),
             owes: vec![{
                 let mut check = crate::OwedView::new(
@@ -988,6 +972,7 @@ mod tests {
     fn a_record_names_its_pr_once_labels_its_note_and_breaks_names_between_words() {
         let row = RemovedHistoryRow {
             title: "Landed work".into(),
+            id: wt_core::WorktreeId::parse("B4"),
             slug: "keep-the-transcript-when-transcription-is-turned-off".into(),
             branch: "michael/keep-the-transcript-when-transcription-is-turned-off".into(),
             landed_on: Some(LandingKind::Base),

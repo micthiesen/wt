@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(lines[0].spans[2].style.fg, Some(theme::ERR));
         assert_eq!(
             text(&lines[1]),
-            format!("00:00Z {}\u{a0}  feature-one  slow", glyphs::NOTICE_WARN)
+            format!("00:00Z {}    feature-one  slow", glyphs::NOTICE_WARN)
         );
         assert_eq!(lines[1].spans[2].style.fg, Some(theme::WARN));
         assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(theme::WARN));
@@ -816,7 +816,7 @@ mod tests {
         assert!(shown[0].contains("moved to the inbox"), "{shown:#?}");
         assert_eq!(
             shown[1].trim_end(),
-            format!("00:04Z {branch}\u{a0}  fetched origin  ×3  refresh  120ms")
+            format!("00:04Z {branch}    fetched origin  ×3  refresh  120ms")
         );
         assert!(
             shown[2].contains("git origin fetch is failing"),
@@ -824,7 +824,7 @@ mod tests {
         );
         assert_eq!(
             shown[3].trim_end(),
-            format!("00:06Z {branch}\u{a0}  fetched origin  backstop  120ms")
+            format!("00:06Z {branch}    fetched origin  backstop  120ms")
         );
     }
 
@@ -1030,10 +1030,7 @@ mod tests {
         // The rule is a row of the table, with no blank row above it.
         assert_eq!(lines.len(), 3);
         let info = glyphs::NOTICE_INFO;
-        assert_eq!(
-            text(&lines[0]),
-            format!("00:00:01 {info}\u{a0}  old  handled")
-        );
+        assert_eq!(text(&lines[0]), format!("00:00:01 {info}    old  handled"));
         // A handled line is dim but for its glyph.
         assert!(
             lines[0]
@@ -1045,14 +1042,11 @@ mod tests {
         );
         assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
         assert!(
-            text(&lines[1]).starts_with("00:00:02     SEEN ──"),
+            text(&lines[1]).starts_with("00:00:02      SEEN ──"),
             "{:?}",
             text(&lines[1])
         );
-        assert_eq!(
-            text(&lines[2]),
-            format!("00:00:03 {info}\u{a0}  new  unread")
-        );
+        assert_eq!(text(&lines[2]), format!("00:00:03 {info}    new  unread"));
         assert_eq!(lines[2].spans.last().unwrap().style.fg, Some(theme::FG_MID));
         assert_eq!(model.output_view(5, 80).0, "attention · 1 new");
     }
@@ -1072,7 +1066,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(
             text(&lines[0]),
-            format!("00:00Z {}\u{a0}  test  new", glyphs::NOTICE_INFO)
+            format!("00:00Z {}    test  new", glyphs::NOTICE_INFO)
         );
     }
 

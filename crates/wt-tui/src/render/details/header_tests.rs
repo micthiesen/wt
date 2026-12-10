@@ -554,7 +554,7 @@ fn the_landed_pane_gives_each_row_one_line_and_what_it_waits_for() {
         assert_eq!(lines.iter().filter(|line| line.contains(&title)).count(), 1);
         assert!(
             line.starts_with(&format!(
-                "{}\u{a0} ",
+                "{}  ",
                 badges::marker(&row, &DisplayPolicy::default()).glyph
             )),
             "{line}"
@@ -1077,7 +1077,7 @@ fn the_pane_counts_the_conflicts_its_rows_show() {
         .count();
     assert_eq!(shown, 5);
     let lines = inner(&header_pane("To Merge", "To Merge", rows, 120, 48));
-    find_line(&lines, &format!("{}\u{a0}5 conflicting", glyphs::CONFLICT));
+    find_line(&lines, &format!("{} 5 conflicting", glyphs::CONFLICT));
 }
 
 /// Each badge kind keeps one column, so reading down it answers which rows
