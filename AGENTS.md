@@ -119,7 +119,9 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
 - Codex message enqueue has no idempotent write. Reconcile a lost reply against
   queue and recent item state; if ownership remains uncertain, report ambiguity
   and stop. Keep the interactive tmux session as the sole owner of questions
-  and approvals.
+  and approvals; the one exception is Claude Code's resume-from-summary
+  startup dialog, which wt answers with the summary
+  (`claude/resume_prompt.rs`).
 - A session belongs to a host and a persisted harness identity, not merely to a
   display name or slot. Do not assign one session to multiple owners or forward
   a remote host's local control socket through SSH.
