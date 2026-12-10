@@ -67,7 +67,7 @@ pub(crate) fn session_path(
 }
 
 /// `command` as a pane of `tmux` runs it, behind the shims and carrying
-/// `agent` as `WT_AGENT` and its worktree's number, when it has one, as
+/// `agent` as `WT_AGENT` and its worktree's ID, when it has one, as
 /// `WT_ID` (an inherited one is dropped). The directory is prepended inside
 /// the pane because
 /// only there is `PATH` final: the session environment is applied after the

@@ -880,7 +880,7 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
             tracing::info!("background removal completed");
             let source = job["target"]["key"].as_str().unwrap_or("wt").to_owned();
             // Retired with the worktree, so the line still names it.
-            let number = {
+            let id = {
                 let slug = source.clone();
                 ctx.database
                     .call(move |store| {
@@ -890,7 +890,7 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
                     .ok()
                     .flatten()
             };
-            wt_app_core::feeds::record(&source, number, FeedEvent::Removed);
+            wt_app_core::feeds::record(&source, id, FeedEvent::Removed);
             delete_after_success(ctx, &job, quarantined).await;
             Ok(0)
         }

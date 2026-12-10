@@ -341,7 +341,7 @@ async fn run_status(
         }
     } else {
         let record = resolve_worktree(context, slug).await?;
-        let number = wt_ops::commands::resolve::stored_worktree_ids(context)
+        let id = wt_ops::commands::resolve::stored_worktree_ids(context)
             .await
             .get(record.target.slug())
             .copied();
@@ -363,12 +363,12 @@ async fn run_status(
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &json!({"slug":record.target.slug(),"id":number,"branch":record.target.branch,"status":status,"health":health})
+                    &json!({"slug":record.target.slug(),"id":id,"branch":record.target.branch,"status":status,"health":health})
                 )?
             );
         } else {
             print_status(
-                &wt_core::worktree_display_name(number, record.target.slug()),
+                &wt_core::worktree_display_name(id, record.target.slug()),
                 record.target.slug(),
                 &status,
             );
@@ -447,14 +447,14 @@ fn print_queue(waiters: &[wt_dev::DevWaiter], ids: &WorktreeIds) {
 
 fn print_status_row(row: &serde_json::Value) {
     let slug = row.get("slug").and_then(|v| v.as_str()).unwrap_or("?");
-    let number = row
+    let id = row
         .get("id")
         .and_then(serde_json::Value::as_str)
         .and_then(wt_core::WorktreeId::parse);
     if let Ok(status) =
         serde_json::from_value::<DevServerStatus>(row.get("status").cloned().unwrap_or_default())
     {
-        print_status(&wt_core::worktree_display_name(number, slug), slug, &status);
+        print_status(&wt_core::worktree_display_name(id, slug), slug, &status);
     }
 }
 

@@ -27,7 +27,6 @@ pub struct DoctorArgs {
 #[derive(Serialize)]
 struct Report {
     slug: String,
-    #[serde(rename = "number")]
     id: Option<wt_core::WorktreeId>,
     path: String,
     status: CheckStatus,

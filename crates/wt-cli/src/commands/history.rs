@@ -14,7 +14,7 @@ use wt_ops::commands::resolve::resolve_worktree;
 pub struct HistoryArgs {
     /// Worktree slug or branch; defaults to the worktree of the current
     /// directory, then WT_AGENT. A removed worktree is named by its slug or
-    /// the number it held last.
+    /// the ID it held last.
     #[arg(value_name = "SLUG")]
     pub slug: Option<String>,
     /// Print the events as a JSON array of {at_ms, event}, oldest first.
@@ -536,18 +536,18 @@ mod tests {
         assert_eq!(target(ctx, Some("one")).await.unwrap(), "one");
         // No live worktree has this name: it is a removed slug.
         assert_eq!(target(ctx, Some("gone")).await.unwrap(), "gone");
-        // A removed worktree is also named by the number it held last.
-        let number = ctx
+        // A removed worktree is also named by the ID it held last.
+        let id = ctx
             .database
             .call(|store| {
-                let number = store.ensure_worktree_id("gone", 1)?;
+                let id = store.ensure_worktree_id("gone", 1)?;
                 store.retire_worktree_id("gone", 2)?;
-                Ok(number)
+                Ok(id)
             })
             .await
             .unwrap()
             .unwrap();
-        let label = number.to_string();
+        let label = id.to_string();
         assert_eq!(target(ctx, Some(&label)).await.unwrap(), "gone");
         let events = ctx
             .database

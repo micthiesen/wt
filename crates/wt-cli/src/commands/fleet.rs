@@ -75,7 +75,7 @@ async fn select_rows(
             || (!slugs.contains(name)
                 && (record.target.branch == *name
                     || wt_core::parse_worktree_id(name)
-                        .is_some_and(|number| ids.get(record.target.slug()) == Some(&number))))
+                        .is_some_and(|id| ids.get(record.target.slug()) == Some(&id))))
     };
     let unknown = wanted
         .iter()
@@ -1239,16 +1239,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(by_branch.0.len(), 1);
-        let number = wt_ops::commands::resolve::Inventory::read(&fixture.ctx)
+        let id = wt_ops::commands::resolve::Inventory::read(&fixture.ctx)
             .await
             .unwrap()
             .id("one")
             .unwrap();
-        let (by_number, _) = select_rows(&fixture.ctx, &[number.to_string()])
+        let (by_id, _) = select_rows(&fixture.ctx, &[id.to_string()])
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(by_number[0].target.slug(), "one");
+        assert_eq!(by_id[0].target.slug(), "one");
         let (all, _) = select_rows(&fixture.ctx, &[]).await.unwrap().unwrap();
         assert!(all.len() >= 2 && all.iter().all(|row| !row.is_main));
         assert_eq!(

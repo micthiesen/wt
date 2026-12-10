@@ -325,7 +325,7 @@ impl TransitionTracker {
 
     fn metadata(&mut self, state: &Value) {
         self.ids = wt_store::last_worktree_ids(state);
-        let number = |slug: &str| wt_store::last_worktree_id(state, slug);
+        let id_of = |slug: &str| wt_store::last_worktree_id(state, slug);
         let next_statuses = local_statuses(state);
         let next_sections = sections(state);
         if let Some(previous) = self.statuses.clone() {
@@ -346,7 +346,7 @@ impl TransitionTracker {
                 if record.get("by").and_then(Value::as_str) == Some("human") {
                     tracing::info!(target: "wt::status", event_source = %label, event_text = %event.text(), "status set by the human");
                 } else {
-                    self.push_from(&label, number(slug), event);
+                    self.push_from(&label, id_of(slug), event);
                 }
             }
         }
@@ -364,7 +364,7 @@ impl TransitionTracker {
                 if self.own_section_writes.consume(key, section.as_deref()) {
                     tracing::info!(target: "wt::sections", event_source = %label, event_text = %event.text(), "section move");
                 } else {
-                    self.push_from(&label, number(key), event);
+                    self.push_from(&label, id_of(key), event);
                 }
             }
         }
@@ -461,9 +461,9 @@ impl TransitionTracker {
             let label = row
                 .map(|row| wt_core::worktree_ledger_label(&row.key))
                 .unwrap_or_else(|| branch.clone());
-            let number = row.and_then(|row| row.id);
+            let id = row.and_then(|row| row.id);
             for line in comment_lines(&fresh) {
-                self.push_from(&label, number, line);
+                self.push_from(&label, id, line);
             }
         }
         while self.comments.len() > 256 {

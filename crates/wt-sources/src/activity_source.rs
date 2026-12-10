@@ -444,7 +444,7 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         .map(wt_core::feed::FeedEvent::sanitized);
     // A line logged by v0.2.8 carries a numeric `event_number`, which names
     // nothing now and is left out.
-    let number = fields
+    let id = fields
         .get("event_id")
         .and_then(Value::as_str)
         .and_then(wt_core::WorktreeId::parse);
@@ -452,7 +452,7 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         at_ms,
         level,
         channel,
-        id: number,
+        id,
         source: wt_core::sanitize_terminal_text(&source),
         text: wt_core::sanitize_terminal_text(&text),
         event,

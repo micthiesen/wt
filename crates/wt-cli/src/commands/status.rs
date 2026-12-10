@@ -681,8 +681,8 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 let mut output = entries;
                 let separate = ctx.config.branch.separate_production();
                 output.extend(removed.into_iter().map(|entry| {
-                    let number = wt_store::last_worktree_id(&state, &entry.slug);
-                    removed_json(entry, number, separate)
+                    let id = wt_store::last_worktree_id(&state, &entry.slug);
+                    removed_json(entry, id, separate)
                 }));
                 println!("{}", serde_json::to_string_pretty(&output)?);
             } else {
@@ -2513,8 +2513,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(entry["slug"], "one");
-        let number = wt_store::stored_worktree_id(&state, "one").unwrap();
-        assert_eq!(entry["id"], json!(number));
+        let id = wt_store::stored_worktree_id(&state, "one").unwrap();
+        assert_eq!(entry["id"], json!(id));
         assert_eq!(entry["state"], "todo");
         assert_eq!(entry["blocked_on"], "release train lands");
         assert_eq!(entry["kind"], "live");

@@ -579,13 +579,13 @@ pub async fn numbered_target(context: &AppContext, target: &str, routes: &[Agent
     if AppHarness::target_for(target, routes).is_some() {
         return target.to_owned();
     }
-    let Some(number) = wt_core::parse_worktree_id(target) else {
+    let Some(id) = wt_core::parse_worktree_id(target) else {
         return target.to_owned();
     };
     super::resolve::stored_worktree_ids(context)
         .await
         .into_iter()
-        .find_map(|(slug, held)| (held == number).then_some(slug))
+        .find_map(|(slug, held)| (held == id).then_some(slug))
         .unwrap_or_else(|| target.to_owned())
 }
 

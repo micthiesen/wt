@@ -1,6 +1,6 @@
 //! The worktree list (left pane). Rows are grouped under labeled rules with a
 //! blank line between groups. Each row reads left to right: stack rail, the
-//! status marker, the worktree's number, the title (with, for a split stack,
+//! status marker, the worktree's ID, the title (with, for a split stack,
 //! where its parent went), then the right-aligned badge cluster.
 
 use ratatui::{

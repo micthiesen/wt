@@ -156,7 +156,7 @@ impl OpenCodeHarness {
         }
     }
 
-    /// Export each launched session's worktree number as `WT_ID`.
+    /// Export each launched session's worktree ID as `WT_ID`.
     pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
         self.ids = ids;
         self

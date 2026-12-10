@@ -645,21 +645,21 @@ fn harness_session_environment(
 /// The `wt` special session's account selector. It names the configured
 /// `paths.wt_source` checkout, so a worktree that shares the slug never
 /// matches, and it applies to whichever path starts Claude there.
-/// Each launch reads its worktree's number from the state database as the
-/// launch happens: the number a creation issues lands after the harness
+/// Each launch reads its worktree's ID from the state database as the
+/// launch happens: the ID a creation issues lands after the harness
 /// was built, and launches are rare enough that one read each costs
 /// nothing.
 /// `B4 eng-12-fix` for a sender that is a worktree with an ID; any other
 /// sender (`manager`, a person) as it is.
 async fn sender_name(context: &AppContext, sender: &str) -> String {
     let slug = sender.to_owned();
-    let number = context
+    let id = context
         .database
         .call(move |store| Ok(wt_store::stored_worktree_id(&store.read_wt_state()?, &slug)))
         .await
         .ok()
         .flatten();
-    wt_core::worktree_display_name(number, sender)
+    wt_core::worktree_display_name(id, sender)
 }
 
 fn worktree_ids(config: &wt_config::Config) -> wt_harness::WorktreeIds {
@@ -668,8 +668,8 @@ fn worktree_ids(config: &wt_config::Config) -> wt_harness::WorktreeIds {
         wt_store::RepositoryIdentity::new(&config.repo_id, config.repo_path.to_string_lossy());
     wt_harness::WorktreeIds::new(move |slug| {
         let mut store = wt_store::Store::open_read_only(&path, identity.clone()).ok()?;
-        let number = wt_store::stored_worktree_id(&store.read_wt_state().ok()?, slug)?;
-        Some(number.to_string())
+        let id = wt_store::stored_worktree_id(&store.read_wt_state().ok()?, slug)?;
+        Some(id.to_string())
     })
 }
 

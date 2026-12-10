@@ -129,7 +129,7 @@ impl HarnessService {
         self.rebuild_claude_messenger()
     }
 
-    /// Export each launched session's worktree number as `WT_ID`, in every
+    /// Export each launched session's worktree ID as `WT_ID`, in every
     /// harness.
     pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
         self.claude_sessions = self.claude_sessions.with_worktree_ids(ids.clone());

@@ -272,7 +272,7 @@ pub(crate) fn who(inventory: &Inventory, record: &WorktreeRecord) -> String {
     }
 }
 
-/// How the list names a removed worktree: by the number it held last.
+/// How the list names a removed worktree: by the ID it held last.
 async fn removed_who(ctx: &AppContext, slug: &str) -> String {
     format!(
         "{} (removed)",
@@ -385,7 +385,7 @@ async fn removed_entries(ctx: &AppContext, live: BTreeSet<String>) -> Result<Vec
         .await
 }
 
-/// The slug a removed worktree's `--slug` names: its slug, or the number
+/// The slug a removed worktree's `--slug` names: its slug, or the ID
 /// it held last.
 async fn removed_slug(ctx: &AppContext, input: &str) -> String {
     wt_ops::commands::resolve::slug_of_last_id(ctx, input)
@@ -433,12 +433,10 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
                     clock.now_ms,
                 );
                 if args.json {
-                    let number = wt_ops::commands::resolve::last_worktree_id(ctx, slug).await;
+                    let id = wt_ops::commands::resolve::last_worktree_id(ctx, slug).await;
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&row_json(
-                            slug, number, "removed", &owed, clock
-                        ))?
+                        serde_json::to_string_pretty(&row_json(slug, id, "removed", &owed, clock))?
                     );
                 } else {
                     println!(
@@ -454,13 +452,13 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         let slug = record.target.slug();
         if args.json {
             let owed = read_for(ctx, &record, Want::Phases).await?;
-            let number = inventory
+            let id = inventory
                 .as_ref()
                 .ok()
                 .and_then(|inventory| inventory.id(slug));
             println!(
                 "{}",
-                serde_json::to_string_pretty(&row_json(slug, number, "live", &owed, clock))?
+                serde_json::to_string_pretty(&row_json(slug, id, "live", &owed, clock))?
             );
             return Ok(0);
         }
@@ -516,8 +514,8 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         let listing = fleet
             .iter()
             .map(|(slug, kind, owed)| {
-                let number = wt_store::last_worktree_id(&state, slug);
-                row_json(slug, number, kind, owed, clock)
+                let id = wt_store::last_worktree_id(&state, slug);
+                row_json(slug, id, kind, owed, clock)
             })
             .collect::<Vec<_>>();
         println!("{}", serde_json::to_string_pretty(&listing)?);
@@ -544,8 +542,8 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalCloc
     let labels = fleet
         .iter()
         .map(|(slug, ..)| {
-            let number = wt_store::last_worktree_id(state, slug);
-            (slug.as_str(), wt_core::worktree_display_name(number, slug))
+            let id = wt_store::last_worktree_id(state, slug);
+            (slug.as_str(), wt_core::worktree_display_name(id, slug))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     let labels = &labels;
@@ -1636,9 +1634,9 @@ mod tests {
             .await
             .unwrap();
         let grouped = fleet_text(&fleet, &state, clock);
-        // Each line names its worktree by number and slug.
-        let number = wt_store::stored_worktree_id(&state, "one").unwrap();
-        let label = number.to_string();
+        // Each line names its worktree by ID and slug.
+        let id = wt_store::stored_worktree_id(&state, "one").unwrap();
+        let label = id.to_string();
         assert!(
             grouped.contains(&format!("\n  {label} one  due ")),
             "{grouped}"

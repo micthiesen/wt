@@ -785,7 +785,7 @@ fn listing_json(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
 }
 
 /// A watch as `wt watch` lists it. `ids` holds each worktree's
-/// number, or the one it held last once removed, so the owner and a
+/// ID, or the one it held last once removed, so the owner and a
 /// setter that is a worktree read `B4 <slug>`.
 fn listing_text(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating: bool) -> String {
     let age = wt_core::work_age(&iso(watch.created_at_ms).unwrap_or_default(), clock.now_ms)

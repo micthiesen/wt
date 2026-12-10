@@ -5,7 +5,7 @@ use wt_app_core::{context::AppContext, editor, prompt};
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct OpenArgs {
-    /// Exact slug, worktree number, or case-insensitive substring; no query
+    /// Exact slug, worktree ID, or case-insensitive substring; no query
     /// opens a picker.
     pub query: Option<String>,
 }
@@ -19,9 +19,9 @@ pub async fn run(context: &AppContext, args: &OpenArgs) -> Result<i32> {
     }
     let ids = wt_ops::commands::resolve::stored_worktree_ids(context).await;
     let matches = if let Some(query) = &args.query {
-        let numbered = wt_core::parse_worktree_id(query).and_then(|number| {
+        let numbered = wt_core::parse_worktree_id(query).and_then(|id| {
             rows.iter()
-                .find(|row| ids.get(row.target.slug()) == Some(&number))
+                .find(|row| ids.get(row.target.slug()) == Some(&id))
         });
         if let Some(exact) = rows
             .iter()
