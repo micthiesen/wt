@@ -146,23 +146,27 @@ impl Store {
     }
 
     /// Read and persist one forward migration when the payload is older than
-    /// this build. The immediate transaction re-reads the row under SQLite's
-    /// write lock, so two wt processes cannot overwrite one another's state
-    /// with a stale pre-migration snapshot. Current and newer payloads are
-    /// returned byte-for-byte unchanged. A read-only store only reads.
+    /// this build. Current and newer payloads are returned byte-for-byte
+    /// unchanged. A read-only store only reads.
     pub fn read_repository_state_json_migrated(&mut self) -> Result<Option<String>, StoreError> {
         if self.read_only {
             return self.read_repository_state_json();
         }
-        let initial = self.read_repository_state_json()?;
-        let Some(initial) = initial else {
+        let Some(initial) = self.read_repository_state_json()? else {
             return Ok(None);
         };
         let initial_value: serde_json::Value = serde_json::from_str(&initial)?;
         if crate::raw_wt_state_version(&initial_value) >= crate::CURRENT_WT_STATE_VERSION {
             return Ok(Some(initial));
         }
+        Ok(self.migrate_stored_state()?.map(|(text, _)| text))
+    }
 
+    /// Migrate the stored payload under an immediate transaction, which
+    /// re-reads the row under SQLite's write lock so two wt processes cannot
+    /// overwrite one another's state with a stale pre-migration snapshot.
+    /// Returns the row as it now stands, as text and parsed.
+    fn migrate_stored_state(&mut self) -> Result<Option<(String, serde_json::Value)>, StoreError> {
         let id = self.identity.id.clone();
         let db = self.writable_db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -186,10 +190,10 @@ impl Store {
                 params![id, migrated, now_ms()],
             )?;
             tx.commit()?;
-            Ok(Some(migrated))
+            Ok(Some((migrated, migration.value)))
         } else {
             tx.commit()?;
-            Ok(Some(current))
+            Ok(Some((current, migration.value)))
         }
     }
 
@@ -197,12 +201,21 @@ impl Store {
     /// canonical empty shape. Older payloads are migrated transactionally;
     /// newer payloads remain untouched and retain all unknown fields.
     pub fn read_wt_state(&mut self) -> Result<WtState, StoreError> {
-        let raw = self.read_repository_state_json_migrated()?;
-        let Some(raw) = raw else {
+        let Some(raw) = self.read_repository_state_json()? else {
             return Ok(crate::mutations::empty_state());
         };
-        let value = serde_json::from_str(&raw)?;
-        Ok(crate::mutations::normalize_state(value))
+        // Parsed once: the document is the size of every record the
+        // repository has kept, and this is the read nearly every command and
+        // source makes.
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        if self.read_only || crate::raw_wt_state_version(&value) >= crate::CURRENT_WT_STATE_VERSION
+        {
+            return Ok(crate::mutations::normalize_state(value));
+        }
+        Ok(match self.migrate_stored_state()? {
+            Some((_, value)) => crate::mutations::normalize_state(value),
+            None => crate::mutations::empty_state(),
+        })
     }
 
     /// Apply one state mutation against a freshly-read snapshot while holding

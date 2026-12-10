@@ -354,6 +354,47 @@ fn first_read_migrates_old_payload_once_but_preserves_newer_payloads() {
     );
 }
 
+/// The state read takes the payload's version from the one parse it makes,
+/// so each way through it is pinned: an older payload is migrated and
+/// persisted, a newer one is read and left as written, and a read-only
+/// store never writes.
+#[test]
+fn reading_the_state_migrates_only_an_older_payload_and_only_when_writable() {
+    let temp = tempdir().unwrap();
+    let db_path = temp.path().join("wt.sqlite");
+    let mut store = Store::open(&db_path, identity("repo-a", "/repos/a")).unwrap();
+    let older = r#"{"version":15,"unknown":{"x":1}}"#;
+    store.write_repository_state_json(older).unwrap();
+
+    let mut reader = Store::open_read_only(&db_path, identity("repo-a", "/repos/a")).unwrap();
+    let seen = reader.read_wt_state().unwrap();
+    assert_eq!(seen["unknown"]["x"], 1);
+    assert_eq!(
+        store.read_repository_state_json().unwrap().as_deref(),
+        Some(older),
+        "a read-only read writes nothing"
+    );
+
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["version"], CURRENT_WT_STATE_VERSION);
+    assert_eq!(state["reviewRequestDismissals"], json!([]));
+    assert_eq!(state["unknown"]["x"], 1);
+    let stored: serde_json::Value =
+        serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
+    assert_eq!(stored["version"], CURRENT_WT_STATE_VERSION);
+    assert_eq!(stored["unknown"]["x"], 1);
+
+    let newer = r#"{"version":99,"unknownFuture":{"keep":true}}"#;
+    store.write_repository_state_json(newer).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["version"], 99);
+    assert_eq!(state["unknownFuture"]["keep"], true);
+    assert_eq!(
+        store.read_repository_state_json().unwrap().as_deref(),
+        Some(newer)
+    );
+}
+
 #[test]
 fn title_cas_counts_same_text_edit_and_rejects_delayed_result() {
     let temp = tempdir().unwrap();
