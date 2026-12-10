@@ -76,6 +76,8 @@ pub struct ServiceConfig {
     pub copy_files: Vec<String>,
     pub copy_globs: Vec<String>,
     pub install_command: Option<String>,
+    /// `[lifecycle] seed_from_main_clone`.
+    pub seed_from_main_clone: bool,
     pub destroy_command: Option<String>,
     pub reserved_slugs: BTreeSet<String>,
     pub rift_binary: OsString,
@@ -105,6 +107,7 @@ impl ServiceConfig {
             copy_files: config.lifecycle.env_files_to_copy.clone(),
             copy_globs: config.lifecycle.copy_globs.clone(),
             install_command: config.lifecycle.install_command.clone(),
+            seed_from_main_clone: config.lifecycle.seed_from_main_clone,
             destroy_command: config.lifecycle.destroy_command.clone(),
             reserved_slugs: ["wt", "main", "dotfiles", "manager"]
                 .into_iter()

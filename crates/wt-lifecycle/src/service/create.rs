@@ -1279,7 +1279,8 @@ impl LifecycleService {
     }
 
     /// Seed a new checkout's packages from the main clone's before its
-    /// install ([`crate::seed`]), for a detected pnpm install only: a
+    /// install ([`crate::seed`]), when `seed_from_main_clone` asks for it
+    /// and for a detected pnpm install only: a
     /// configured command may not be pnpm's. Waits out the main clone's own
     /// install, whose tree is half written while it runs; that install takes
     /// its slot before this lock too, so the wait cannot close a cycle.
@@ -1291,7 +1292,10 @@ impl LifecycleService {
         lockfiles: &[&'static str],
         cancellation: &CancellationToken,
     ) -> bool {
-        if self.config.install_command.is_some() || lockfiles != ["pnpm-lock.yaml"] {
+        if !self.config.seed_from_main_clone
+            || self.config.install_command.is_some()
+            || lockfiles != ["pnpm-lock.yaml"]
+        {
             return false;
         }
         let (Ok(main), Ok(checkout)) = (

@@ -623,6 +623,10 @@ pub struct LifecycleConfig {
     pub env_files_to_copy: Vec<String>,
     pub copy_globs: Vec<String>,
     pub install_command: Option<String>,
+    /// Seed a new checkout's pnpm packages from the main clone's before the
+    /// install. Off by default: a copy taken while someone runs an install
+    /// in the main clone by hand would surface as failures inside sessions.
+    pub seed_from_main_clone: bool,
     pub destroy_command: Option<String>,
 }
 

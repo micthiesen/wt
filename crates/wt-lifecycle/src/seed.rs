@@ -29,8 +29,10 @@ const WORKSPACE_STATE: &str = ".pnpm-workspace-state-v1.json";
 
 /// Clone the main clone's `node_modules` into `checkout`, for the root and each
 /// workspace project the checkout also has. Returns how many directories it
-/// seeded, 0 when there was nothing to seed. On an error, or when
-/// `cancelled` turns true, it removes what it created, so the install that
+/// seeded, 0 when there was nothing to seed, including when the main clone
+/// is not settled ([`Settled`]) before the copy. On an error, when
+/// `cancelled` turns true, or when the main clone is not settled in the same
+/// state after the copy, it removes what it created, so the install that
 /// follows starts from the empty checkout it would have had.
 pub(crate) fn seed_pnpm_modules(
     main: &Path,
@@ -43,6 +45,9 @@ pub(crate) fn seed_pnpm_modules(
     {
         return Ok(0);
     }
+    let Some(before) = Settled::read(main) else {
+        return Ok(0);
+    };
     let mut created = Vec::new();
     let result = (|| {
         for project in projects(main) {
@@ -67,6 +72,11 @@ pub(crate) fn seed_pnpm_modules(
                 }
             }
         }
+        if Settled::read(main).as_ref() != Some(&before) {
+            return Err(io::Error::other(
+                "the main clone's packages changed during the copy",
+            ));
+        }
         Ok(created.len())
     })();
     if result.is_err() {
@@ -75,6 +85,43 @@ pub(crate) fn seed_pnpm_modules(
         }
     }
     result
+}
+
+/// The main clone's packages at rest: pnpm's record of what it installed
+/// (`node_modules/.pnpm/lock.yaml`, which pnpm writes last) equals the
+/// lockfile byte for byte, so its last install finished against the lockfile
+/// it has now. An install run there by hand after a lockfile change fails
+/// this until it is done. Compared before and after a copy, with the
+/// modification times of pnpm's state files, so one that started or finished
+/// during the copy discards it.
+#[derive(Debug, PartialEq, Eq)]
+struct Settled {
+    lockfile: Vec<u8>,
+    modified: Vec<Option<std::time::SystemTime>>,
+}
+
+impl Settled {
+    const STATE: [&str; 3] = [
+        "pnpm-lock.yaml",
+        "node_modules/.modules.yaml",
+        "node_modules/.pnpm/lock.yaml",
+    ];
+
+    fn read(main: &Path) -> Option<Self> {
+        let lockfile = std::fs::read(main.join("pnpm-lock.yaml")).ok()?;
+        if std::fs::read(main.join("node_modules/.pnpm/lock.yaml")).ok()? != lockfile {
+            return None;
+        }
+        let modified = Self::STATE
+            .iter()
+            .map(|file| {
+                std::fs::metadata(main.join(file))
+                    .and_then(|meta| meta.modified())
+                    .ok()
+            })
+            .collect();
+        Some(Self { lockfile, modified })
+    }
 }
 
 /// The root, then each workspace project pnpm recorded in the main clone, as
@@ -135,13 +182,16 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 
+    const LOCKFILE: &str = "lockfileVersion: '9.0'\n";
+
     /// A main clone shaped like a pnpm workspace: a root and one project,
     /// pnpm's own entries, a cache and a leftover.
     fn workspace(main: &Path) {
         let root = main.join("node_modules");
         fs::create_dir_all(root.join(".pnpm/dep@1/node_modules/dep")).unwrap();
         fs::write(root.join(".pnpm/dep@1/node_modules/dep/index.js"), "x").unwrap();
-        fs::write(root.join(".pnpm/lock.yaml"), "lockfileVersion: '9.0'").unwrap();
+        fs::write(root.join(".pnpm/lock.yaml"), LOCKFILE).unwrap();
+        fs::write(main.join("pnpm-lock.yaml"), LOCKFILE).unwrap();
         fs::write(root.join(".modules.yaml"), "{}").unwrap();
         symlink(".pnpm/dep@1/node_modules/dep", root.join("dep")).unwrap();
         fs::create_dir_all(root.join(".vite/deps")).unwrap();
@@ -223,6 +273,49 @@ mod tests {
 
         assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 0);
         assert!(!checkout.join("node_modules").exists());
+    }
+
+    #[test]
+    fn a_main_clone_whose_install_has_not_caught_up_with_its_lockfile_seeds_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (main, checkout) = (scratch.path().join("main"), scratch.path().join("new"));
+        workspace(&main);
+        fs::write(
+            main.join("pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\nchanged: true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(&checkout).unwrap();
+
+        assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 0);
+        assert!(!checkout.join("node_modules").exists());
+    }
+
+    #[test]
+    fn an_install_that_finishes_in_the_main_clone_during_the_copy_discards_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (main, checkout) = (scratch.path().join("main"), scratch.path().join("new"));
+        workspace(&main);
+        fs::create_dir_all(checkout.join("packages/app")).unwrap();
+        let asked = std::cell::Cell::new(0);
+
+        let seeded = seed_pnpm_modules(&main, &checkout, || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                // An install in the main clone rewrites its state, same lockfile.
+                fs::write(main.join("node_modules/.modules.yaml"), "{\"again\": 1}").unwrap();
+                let file = fs::File::options()
+                    .write(true)
+                    .open(main.join("node_modules/.modules.yaml"))
+                    .unwrap();
+                file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+            false
+        });
+        assert!(seeded.is_err());
+        assert!(!checkout.join("node_modules").exists());
+        assert!(!checkout.join("packages/app/node_modules").exists());
     }
 
     #[test]

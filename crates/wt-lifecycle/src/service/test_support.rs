@@ -78,6 +78,7 @@ pub(super) async fn setup() -> (TempDir, LifecycleService, ProcessRunner, PathBu
         copy_files: vec![],
         copy_globs: vec![],
         install_command: None,
+        seed_from_main_clone: false,
         destroy_command: None,
         reserved_slugs: ["manager".into()].into(),
         rift_binary: "rift".into(),

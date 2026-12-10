@@ -1283,12 +1283,32 @@ async fn an_install_queues_for_a_slot_and_says_it_is_waiting() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_pnpm_install_is_seeded_from_the_main_clones_packages_after_its_install() {
-    let (scratch, service, _runner, main, _root) = setup().await;
+    let (scratch, mut service, _runner, main, _root) = setup().await;
     let checkout = scratch.path().join("seeded");
     fs::create_dir_all(&checkout).await.unwrap();
-    fs::write(checkout.join("pnpm-lock.yaml"), "")
+    for lockfile in [checkout.join("pnpm-lock.yaml"), main.join("pnpm-lock.yaml")] {
+        fs::write(lockfile, "").await.unwrap();
+    }
+    fs::create_dir_all(main.join("node_modules/.pnpm/dep@1"))
         .await
         .unwrap();
+    fs::write(main.join("node_modules/.pnpm/lock.yaml"), "")
+        .await
+        .unwrap();
+    fs::write(main.join("node_modules/.modules.yaml"), "{}")
+        .await
+        .unwrap();
+    service
+        .prepare_install(&checkout, &CancellationToken::new(), || {})
+        .await
+        .unwrap()
+        .unwrap()
+        .finished(Some(0));
+    assert!(
+        !checkout.join("node_modules").exists(),
+        "seeding is off unless configured"
+    );
+    service.config.seed_from_main_clone = true;
     let main_install = service
         .repository
         .lock_main_dependency_sync(&CancellationToken::new())
@@ -1315,12 +1335,6 @@ async fn a_pnpm_install_is_seeded_from_the_main_clones_packages_after_its_instal
         !install.is_finished(),
         "the seed waits for the main clone's install"
     );
-    fs::create_dir_all(main.join("node_modules/.pnpm/dep@1"))
-        .await
-        .unwrap();
-    fs::write(main.join("node_modules/.modules.yaml"), "{}")
-        .await
-        .unwrap();
     drop(main_install);
 
     assert!(
