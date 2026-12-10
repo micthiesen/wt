@@ -3,7 +3,9 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -59,6 +61,7 @@ fn start_with_watcher(
     let watched_log_dir = app_log_dir.clone();
     let polled_reports = reports.clone();
     let polled_logs = app_log_dir.clone();
+    let read = Arc::new(Mutex::new(LogCache::default()));
     let source = start_source(
         scope,
         SourceSpec {
@@ -73,8 +76,19 @@ fn start_with_watcher(
         move |_| {
             let reports = reports.clone();
             let app_log_dir = app_log_dir.clone();
+            let read = read.clone();
             async move {
-                tokio::task::spawn_blocking(move || read_snapshot(&reports, &app_log_dir)).await?
+                tokio::task::spawn_blocking(move || {
+                    let mut cache = read.lock().unwrap_or_else(|poisoned| {
+                        // A read that panicked may have left a day half updated.
+                        read.clear_poison();
+                        let mut cache = poisoned.into_inner();
+                        *cache = LogCache::default();
+                        cache
+                    });
+                    read_snapshot(&reports, &app_log_dir, &mut cache)
+                })
+                .await?
             }
         },
     );
@@ -206,8 +220,12 @@ fn feed_fingerprint(
         .collect()
 }
 
-fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivitySnapshot> {
-    let mut activity = read_app_logs(app_log_dir)?;
+fn read_snapshot(
+    reports: &Path,
+    app_log_dir: &Path,
+    cache: &mut LogCache,
+) -> anyhow::Result<ActivitySnapshot> {
+    let mut activity = read_app_logs(app_log_dir, cache)?;
     let batch = wt_ops::commands::manager::read_reports_from(reports, 0)?;
     for report in batch.reports.into_iter().rev().take(MAX_ATTENTION).rev() {
         let Some(at_ms) = parse_timestamp_ms(&report.at) else {
@@ -243,18 +261,30 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
     })
 }
 
-fn read_app_logs(directory: &Path) -> anyhow::Result<Vec<ActivityLine>> {
-    read_app_logs_within(directory, MAX_DAY_BYTES)
+/// What the feeds have read of each of the newest days' logs, kept between
+/// reads so a reread after an append reads only the appended bytes.
+#[derive(Default)]
+struct LogCache {
+    days: HashMap<PathBuf, DayLog<ActivityLine>>,
+}
+
+fn read_app_logs(directory: &Path, cache: &mut LogCache) -> anyhow::Result<Vec<ActivityLine>> {
+    Ok(read_app_logs_within(directory, MAX_DAY_BYTES, cache)?.0)
 }
 
 /// The newest days' feed lines, newest day first until the window holds
 /// `MAX_ACTIVITY` entries once origin fetches fold, so it shows days of
 /// activity rather than a day of fetches. A day read only in part is the
 /// last one read: the window never skips the part of a day it left out.
-fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<ActivityLine>> {
+/// Also the bytes this read took from the files.
+fn read_app_logs_within(
+    directory: &Path,
+    day_bytes: u64,
+    cache: &mut LogCache,
+) -> anyhow::Result<(Vec<ActivityLine>, u64)> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(error) => return Err(error.into()),
     };
     let mut paths = Vec::new();
@@ -268,25 +298,28 @@ fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<
         }
     }
     paths.sort();
+    let newest = &paths[paths.len().saturating_sub(7)..];
+    cache.days.retain(|path, _| newest.contains(path));
     let mut lines: Vec<ActivityLine> = Vec::new();
-    for path in paths.iter().rev().take(7) {
-        let mut day = Vec::new();
-        let whole = match read_tail(path, day_bytes, |line| {
-            if might_be_feed(line)
-                && let Some(event) = parse_app_log_line(line)
-            {
-                day.push(event);
+    let mut bytes = 0;
+    for path in newest.iter().rev() {
+        let kept = cache.days.remove(path);
+        let feed = |line: &str| {
+            if might_be_feed(line) {
+                parse_app_log_line(line)
+            } else {
+                None
             }
-        }) {
-            Ok(whole) => whole,
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                continue;
+        };
+        let (mut day, whole) = match read_day(path, day_bytes, kept, feed, &mut bytes) {
+            Ok((day, whole, log)) => {
+                if let Some(log) = log {
+                    cache.days.insert(path.clone(), log);
+                }
+                (day, whole)
             }
-            Err(error) => return Err(error),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
         };
         day.sort_by_key(|event| event.at_ms);
         day.append(&mut lines);
@@ -298,7 +331,7 @@ fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<
     lines.sort_by_key(|event| event.at_ms);
     let folded = fold_fetches(&lines);
     let Some(oldest) = folded.len().checked_sub(MAX_ACTIVITY) else {
-        return Ok(folded);
+        return Ok((folded, bytes));
     };
     // Fold again from the oldest entry kept, so a fold that started before
     // it counts only the fetches the window covers.
@@ -308,7 +341,7 @@ fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<
     if folded.len() > MAX_ACTIVITY {
         folded.drain(..folded.len() - MAX_ACTIVITY);
     }
-    Ok(folded)
+    Ok((folded, bytes))
 }
 
 /// Whether a raw log line can be a feed line: one that names an event, or
@@ -365,31 +398,132 @@ fn dedupe_repeats(events: &mut Vec<ActivityLine>) {
     });
 }
 
-/// Each line of the last `limit` bytes of a file from its first whole line,
-/// and whether that is the whole file. Read a line at a time: a day's log is
-/// megabytes, the feeds reread it on every append, and a buffer that size
-/// stays in the process's footprint after it is freed.
-fn read_tail(path: &Path, limit: u64, mut each: impl FnMut(&str)) -> anyhow::Result<bool> {
+/// What has been read of one day's log: the lines `keep` took from its
+/// complete lines from `from` up to `read`, each with the offset it begins at.
+struct DayLog<T> {
+    /// Device and inode: a log replaced under the same name is another file.
+    file: (u64, u64),
+    from: u64,
+    read: u64,
+    /// The bytes just before `read`, compared before reusing the rest, so a
+    /// log truncated and written past `read` again is read afresh.
+    seam: Vec<u8>,
+    lines: Vec<(u64, T)>,
+}
+
+const SEAM_BYTES: u64 = 64;
+
+/// What `keep` takes from each line of the last `limit` bytes of a file from
+/// its first whole line, whether that is the whole file, and what to keep for
+/// the next read. A `kept` read of the same file is reused and only the bytes
+/// appended since are read, so the lines are the ones a read from scratch
+/// gives. Lines are read one at a time: a day's log is megabytes, and a
+/// buffer that size stays in the process's footprint after it is freed.
+fn read_day<T: Clone>(
+    path: &Path,
+    limit: u64,
+    kept: Option<DayLog<T>>,
+    mut keep: impl FnMut(&str) -> Option<T>,
+    bytes: &mut u64,
+) -> std::io::Result<(Vec<T>, bool, Option<DayLog<T>>)> {
     let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let length = metadata.len();
+    let identity = (metadata.dev(), metadata.ino());
     let start = length.saturating_sub(limit);
-    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    if start > 0 {
-        let mut previous = [0];
-        if reader.read(&mut previous)? == 1 && previous[0] != b'\n' {
-            reader.read_until(b'\n', &mut line)?;
-            line.clear();
+    let kept = kept.filter(|day| {
+        day.file == identity
+            && day.from <= start
+            && start <= day.read
+            && day.read <= length
+            && seam_holds(&file, day, bytes)
+    });
+    let (mut day, mut at) = match kept {
+        Some(mut day) => {
+            day.lines.retain(|(at, _)| *at >= start);
+            let at = day.read;
+            (day, at)
         }
-    }
-    while reader.read_until(b'\n', &mut line)? > 0 {
+        None => {
+            let mut at = start.saturating_sub(1);
+            file.seek(SeekFrom::Start(at))?;
+            let fresh = DayLog {
+                file: identity,
+                from: start,
+                read: start,
+                seam: Vec::new(),
+                lines: Vec::new(),
+            };
+            if start == 0 {
+                (fresh, 0)
+            } else {
+                let mut reader = BufReader::new(&mut file);
+                let mut previous = [0];
+                at += reader.read(&mut previous)? as u64;
+                if at < start {
+                    // Shorter than it was a moment ago: nothing to read.
+                    return Ok((Vec::new(), false, None));
+                }
+                if previous[0] != b'\n' {
+                    let mut partial = Vec::new();
+                    at += reader.read_until(b'\n', &mut partial)? as u64;
+                    *bytes += partial.len() as u64;
+                    if partial.last() != Some(&b'\n') {
+                        // No whole line begins in the window yet.
+                        return Ok((Vec::new(), false, None));
+                    }
+                }
+                *bytes += 1;
+                (DayLog { read: at, ..fresh }, at)
+            }
+        }
+    };
+    file.seek(SeekFrom::Start(at))?;
+    let mut reader = BufReader::new(&file);
+    let mut line = Vec::new();
+    let mut unfinished = None;
+    let read_before = day.read;
+    loop {
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line)? as u64;
+        if count == 0 {
+            break;
+        }
+        *bytes += count;
+        let begins = at;
+        at += count;
         let text = String::from_utf8_lossy(&line);
         let text = text.strip_suffix('\n').unwrap_or(&text);
-        each(text.strip_suffix('\r').unwrap_or(text));
-        line.clear();
+        let taken = keep(text.strip_suffix('\r').unwrap_or(text));
+        if line.last() == Some(&b'\n') {
+            day.lines.extend(taken.map(|taken| (begins, taken)));
+            day.read = at;
+        } else {
+            // Still being written: shown as a read from scratch shows it,
+            // and read again once it ends.
+            unfinished = taken;
+        }
     }
-    Ok(start == 0)
+    if day.read != read_before || day.seam.is_empty() {
+        let seam_from = day.read.saturating_sub(SEAM_BYTES);
+        day.seam = vec![0; (day.read - seam_from) as usize];
+        file.read_exact_at(&mut day.seam, seam_from)?;
+        *bytes += day.seam.len() as u64;
+    }
+    let lines = day
+        .lines
+        .iter()
+        .map(|(_, line)| line.clone())
+        .chain(unfinished)
+        .collect();
+    Ok((lines, start == 0, Some(day)))
+}
+
+fn seam_holds<T>(file: &File, day: &DayLog<T>, bytes: &mut u64) -> bool {
+    let mut now = vec![0; day.seam.len()];
+    *bytes += now.len() as u64;
+    file.read_exact_at(&mut now, day.read - day.seam.len() as u64)
+        .is_ok_and(|()| now == day.seam)
 }
 
 /// Parses one native log record into a feed line. The feeds show only
@@ -849,7 +983,7 @@ mod tests {
             log.push('\n');
             std::fs::write(directory.path().join(day), log).unwrap();
         }
-        let lines = read_app_logs(directory.path()).unwrap();
+        let lines = read_app_logs(directory.path(), &mut LogCache::default()).unwrap();
         assert_eq!(lines.len(), MAX_ACTIVITY);
         let fetches: Vec<_> = lines
             .iter()
@@ -888,13 +1022,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            shown(read_app_logs(directory.path()).unwrap()),
+            shown(read_app_logs(directory.path(), &mut LogCache::default()).unwrap()),
             [(1, 1), (11, 1), (12, 2), (13, 1), (15, 2)]
         );
         // Cut inside the newer day: the older one is not read.
         let cut = newer.len() as u64 - 10;
         assert_eq!(
-            shown(read_app_logs_within(directory.path(), cut).unwrap()),
+            shown(
+                read_app_logs_within(directory.path(), cut, &mut LogCache::default())
+                    .unwrap()
+                    .0
+            ),
             [(11, 1), (12, 1), (13, 1), (15, 2)]
         );
     }
@@ -905,8 +1043,7 @@ mod tests {
         let path = directory.path().join("wt-native.log");
         std::fs::write(&path, "12345678🙂discard\nretained\n").unwrap();
         let length = std::fs::metadata(&path).unwrap().len();
-        let mut lines = Vec::new();
-        let whole = read_tail(&path, length - 9, |line| lines.push(line.to_owned())).unwrap();
+        let (lines, whole) = raw(&path, length - 9);
         assert_eq!(lines, ["retained"]);
         assert!(!whole);
     }
@@ -918,11 +1055,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("wt-native.log");
         std::fs::write(&path, "first\nsecond\r\nthird").unwrap();
-        let read = |limit| {
-            let mut lines = Vec::new();
-            let whole = read_tail(&path, limit, |line| lines.push(line.to_owned())).unwrap();
-            (lines, whole)
-        };
+        let read = |limit| raw(&path, limit);
         assert_eq!(
             read(13),
             (vec!["second".to_owned(), "third".to_owned()], false)
@@ -934,5 +1067,180 @@ mod tests {
                 true
             )
         );
+    }
+
+    /// Every line of the last `limit` bytes, read from scratch.
+    fn raw(path: &Path, limit: u64) -> (Vec<String>, bool) {
+        let (lines, whole, _) =
+            read_day(path, limit, None, |line| Some(line.to_owned()), &mut 0).unwrap();
+        (lines, whole)
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// A reread after an append reads the appended bytes and a little
+    /// before them, not the day again.
+    #[test]
+    fn an_append_is_all_a_reread_reads() {
+        let directory = tempfile::tempdir().unwrap();
+        let day = directory.path().join("wt-native.2026-12-09.log");
+        for n in 0..200 {
+            append(
+                &day,
+                &format!("{}\n", record(n, "one", "INFO", &format!("line {n}"))),
+            );
+        }
+        let mut cache = LogCache::default();
+        let (lines, first) =
+            read_app_logs_within(directory.path(), MAX_DAY_BYTES, &mut cache).unwrap();
+        assert_eq!(lines.len(), 200);
+        let added = format!("{}\n", record(500, "one", "INFO", "appended"));
+        append(&day, &added);
+        let (lines, again) =
+            read_app_logs_within(directory.path(), MAX_DAY_BYTES, &mut cache).unwrap();
+        assert_eq!(lines.last().unwrap().text, "appended");
+        assert!(first > 200 * 50, "{first}");
+        assert!(again <= added.len() as u64 + 2 * SEAM_BYTES, "{again}");
+    }
+
+    /// A log truncated, replaced under its name, or joined by a new day is
+    /// read again, and reads as it would from scratch.
+    #[test]
+    fn a_truncated_replaced_or_rotated_log_is_read_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let day = directory.path().join("wt-native.2026-12-09.log");
+        let line = |n: u64, text: &str| format!("{}\n", record(n, "one", "INFO", text));
+        append(&day, &(line(1, "first") + &line(2, "second")));
+        let mut cache = LogCache::default();
+        let mut read = || {
+            let (cached, _) =
+                read_app_logs_within(directory.path(), MAX_DAY_BYTES, &mut cache).unwrap();
+            let fresh = read_app_logs(directory.path(), &mut LogCache::default()).unwrap();
+            assert_eq!(cached, fresh);
+            cached.into_iter().map(|line| line.text).collect::<Vec<_>>()
+        };
+        assert_eq!(read(), ["first", "second"]);
+        // Truncated and written past where the last read stopped.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&day)
+            .unwrap();
+        append(
+            &day,
+            &(line(3, "rewritten") + &line(4, "and longer than before, by a fair margin")),
+        );
+        assert_eq!(
+            read(),
+            ["rewritten", "and longer than before, by a fair margin"]
+        );
+        let replacement = directory.path().join("replacement");
+        std::fs::write(
+            &replacement,
+            line(5, "replaced") + &line(6, "under the same name, longer still"),
+        )
+        .unwrap();
+        std::fs::rename(&replacement, &day).unwrap();
+        assert_eq!(read(), ["replaced", "under the same name, longer still"]);
+        append(
+            &directory.path().join("wt-native.2026-12-10.log"),
+            &line(7, "next day"),
+        );
+        assert_eq!(
+            read(),
+            ["replaced", "under the same name, longer still", "next day"]
+        );
+    }
+
+    /// Whatever happens to the logs between reads, a read that keeps what
+    /// it read before shows what a read from scratch shows.
+    #[test]
+    fn a_kept_read_equals_a_read_from_scratch() {
+        for seed in 1..=6u64 {
+            let directory = tempfile::tempdir().unwrap();
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut next = |bound: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % bound
+            };
+            // Small windows move the start of each day's read as it grows.
+            let limit = [600, 4_000, MAX_DAY_BYTES][seed as usize % 3];
+            let mut cache = LogCache::default();
+            let mut days = 1u64;
+            let mut at_ms = 0;
+            let mut unfinished = String::new();
+            for step in 0..400 {
+                let today = directory
+                    .path()
+                    .join(format!("wt-native.2026-12-{days:02}.log"));
+                match next(20) {
+                    0 => {
+                        days += 1;
+                        unfinished.clear();
+                    }
+                    1 => {
+                        let keep = std::fs::metadata(&today).map_or(0, |m| next(m.len() + 1));
+                        let file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .truncate(false)
+                            .write(true)
+                            .open(&today)
+                            .unwrap();
+                        file.set_len(keep).unwrap();
+                        unfinished.clear();
+                    }
+                    2 => {
+                        let replacement = directory.path().join("replacement");
+                        std::fs::write(&replacement, fetch(at_ms) + "\n").unwrap();
+                        std::fs::rename(&replacement, &today).unwrap();
+                        unfinished.clear();
+                    }
+                    3 if days > 8 => {
+                        let oldest = directory
+                            .path()
+                            .join(format!("wt-native.2026-12-{:02}.log", days - 8));
+                        let _ = std::fs::remove_file(oldest);
+                    }
+                    _ => {
+                        let mut text = std::mem::take(&mut unfinished);
+                        for _ in 0..next(40) {
+                            at_ms += 1 + next(3_000);
+                            text += &match next(6) {
+                                0 => fetch(at_ms),
+                                1 => record(at_ms, "origin", "WARN", "git origin fetch is failing: offline"),
+                                2 => r#"{"timestamp":"2026-12-09T12:00:00Z","level":"INFO","fields":{"message":"input latency"},"target":"wt_tui::terminal"}"#.to_owned(),
+                                3 => record(at_ms, "one", "INFO", &format!("é {step} {}", next(5))),
+                                _ => record(at_ms, "one", "INFO", &format!("line {step}")),
+                            };
+                            text += if next(5) == 0 { "\r\n" } else { "\n" };
+                        }
+                        // Part of a line, finished by a later append.
+                        if next(4) == 0 {
+                            let line = record(at_ms + 1, "one", "INFO", "split") + "\n";
+                            let cut = next(line.len() as u64) as usize;
+                            text += &line[..cut];
+                            unfinished = line[cut..].to_owned();
+                        }
+                        append(&today, &text);
+                    }
+                }
+                let (cached, _) =
+                    read_app_logs_within(directory.path(), limit, &mut cache).unwrap();
+                let (fresh, _) =
+                    read_app_logs_within(directory.path(), limit, &mut LogCache::default())
+                        .unwrap();
+                assert_eq!(cached, fresh, "seed {seed}, step {step}");
+            }
+        }
     }
 }
