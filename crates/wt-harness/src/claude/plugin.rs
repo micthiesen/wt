@@ -377,7 +377,7 @@ impl Posted {
     }
 
     /// Remove the claimed copy and its result. A result the mod writes
-    /// later (a submit resolves when its turn starts) is swept with age.
+    /// later (a submit resolves when its turn starts) stays in the inbox.
     pub fn finish(&self) {
         let _ = fs::remove_file(self.dir.join("cur").join(format!("{}.json", self.id)));
         let _ = fs::remove_file(self.result_path());
@@ -386,25 +386,6 @@ impl Posted {
     #[cfg(test)]
     pub fn id(&self) -> &str {
         &self.id
-    }
-}
-
-/// Remove what finished sends left in `cur/` and `tmp/` longer ago than
-/// `older_than`. `new/` is the mod's to empty.
-pub fn sweep_inbox(dir: &Path, older_than: Duration) {
-    let cutoff = SystemTime::now()
-        .checked_sub(older_than)
-        .unwrap_or(UNIX_EPOCH);
-    for part in ["cur", "tmp"] {
-        for entry in fs::read_dir(dir.join(part)).into_iter().flatten().flatten() {
-            if entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|time| time < cutoff)
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
     }
 }
 
@@ -641,15 +622,5 @@ mod tests {
         let reason = sideload_blocked(tmp.path(), None);
         // A machine with managed settings of its own may report those first.
         assert!(reason.is_some_and(|reason| reason.contains("disableSideloadFlags")));
-    }
-
-    #[test]
-    fn sweeping_removes_only_old_leftovers() {
-        let (_tmp, dir) = inbox();
-        fs::write(dir.join("cur").join("old.result"), "{}").unwrap();
-        sweep_inbox(&dir, Duration::from_secs(3600));
-        assert!(dir.join("cur").join("old.result").exists());
-        sweep_inbox(&dir, Duration::ZERO);
-        assert!(!dir.join("cur").join("old.result").exists());
     }
 }

@@ -164,26 +164,6 @@ pub fn remove_claude_name(cache_dir: &Path, slug: &str, name: &str) -> Result<()
     atomic_write(&path, &value)
 }
 
-/// Drop persisted named-session slots for worktrees no longer in the
-/// caller's authoritative live inventory, preserving unknown root fields.
-pub fn reap_claude_names(
-    cache_dir: &Path,
-    live_slugs: &std::collections::HashSet<String>,
-) -> Result<(), NamesError> {
-    let path = cache_dir.join(NAME_FILE);
-    let _lock = lock_file(&path)?;
-    let mut value = read_shape(&path)?;
-    let Some(object) = value.as_object_mut() else {
-        return Ok(());
-    };
-    let before = object.len();
-    object.retain(|slug, _| live_slugs.contains(slug));
-    if object.len() != before {
-        atomic_write(&path, &value)?;
-    }
-    Ok(())
-}
-
 pub fn next_auto_name(cache_dir: &Path, slug: &str) -> Result<String, NamesError> {
     let taken: std::collections::HashSet<_> =
         list_claude_names(cache_dir, slug)?.into_iter().collect();

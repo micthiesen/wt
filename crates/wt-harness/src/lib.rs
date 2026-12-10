@@ -35,9 +35,8 @@ pub use claude::{
     claude_inbox_dir, claude_session_id, claude_tmux_name, ensure_trusted_paths,
     ensure_trusted_paths_retry, inbox_liveness_now, inspector_socket_path, list_claude_names,
     next_auto_name, parse_claude_tmux_name, parse_claude_usage, project_dir, read_claude_usage,
-    read_session_summaries, reap_claude_names, remove_claude_name, session_jsonl_path,
-    sibling_paths_to_repair, sideload_blocked, stale_harness_shims, usage_window_key,
-    validate_session_name,
+    read_session_summaries, remove_claude_name, session_jsonl_path, sibling_paths_to_repair,
+    sideload_blocked, stale_harness_shims, usage_window_key, validate_session_name,
 };
 pub use codex::{
     CodexActivityBatch, CodexActivityTracker, CodexAppServerError, CodexAppServerFailureKind,

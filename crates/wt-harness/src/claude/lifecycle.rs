@@ -18,7 +18,6 @@ use super::{
     claude_tmux_name,
     identity::claude_session_id,
     inspector_socket_path,
-    names::reap_claude_names,
     registry::read_registry,
 };
 use crate::shims::{session_path, stale_harness_shims};
@@ -914,76 +913,12 @@ impl ClaudeSessionManager {
         ))
     }
 
-    /// Remove only stale Inspector sockets and the inboxes of sessions that
-    /// are gone. A failed tmux inventory is an error, never evidence that
-    /// sockets or sessions are absent.
-    pub async fn reap_inspector_sockets(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<PathBuf>, ClaudeSessionManagerError> {
-        let sessions = self.tmux.list_sessions(cancel).await?;
-        let live: std::collections::HashSet<_> = sessions.into_iter().map(|s| s.name).collect();
-        let dir = self.paths.cache_dir.join("insp");
-        let mut removed = Vec::new();
-        // No socket directory is no sockets; the inboxes below are still due.
-        let entries = match fs::read_dir(&dir) {
-            Ok(x) => Some(x),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        for entry in entries.into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            // A socket, and the pid file its pane's guard keeps beside it.
-            let Some(name) = file
-                .strip_suffix(".sock")
-                .or_else(|| file.strip_suffix(".sock.pid"))
-            else {
-                continue;
-            };
-            if !live.contains(name) && fs::remove_file(&path).is_ok() {
-                removed.push(path);
-            }
-        }
-        // A slot's inbox goes with its tmux session; the mod in a live one
-        // is still reading it.
-        for entry in fs::read_dir(self.paths.cache_dir.join("inbox"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if live.contains(name) {
-                super::plugin::sweep_inbox(&path, INBOX_LEFTOVER_AGE);
-            } else if fs::remove_dir_all(&path).is_ok() {
-                removed.push(path);
-            }
-        }
-        Ok(removed)
-    }
-
     pub async fn stale_shims(
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, ClaudeSessionManagerError> {
         let _ = cancel;
         Ok(stale_harness_shims(&self.paths.cache_dir))
-    }
-
-    pub async fn reap_state(
-        &self,
-        live_slugs: &std::collections::HashSet<String>,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<PathBuf>, ClaudeSessionManagerError> {
-        reap_claude_names(&self.paths.cache_dir, live_slugs)
-            .map_err(|error| operation("reap", error.to_string()))?;
-        self.reap_handoffs();
-        self.reap_inspector_sockets(cancel).await
     }
 
     /// A handoff outlives its launch only if wt or tmux died before the pane
@@ -1561,6 +1496,11 @@ fn operation(operation: &'static str, detail: impl Into<String>) -> ClaudeSessio
         detail: detail.into(),
     }
 }
+
+/// How long a relaunch waits for the previous owner of a slot's Inspector
+/// socket to exit.
+const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
+
 /// The pane's guard for its Inspector socket (`$1`): remove one whose
 /// recorded owner (`$1.pid`) is gone, record this pane's pid (kept through
 /// the `exec`s that follow), and run the rest of the command. When the
@@ -1568,12 +1508,6 @@ fn operation(operation: &'static str, detail: impl Into<String>) -> ClaudeSessio
 /// `--resume`: Claude Code refuses to start a conversation id it already
 /// has ("Session ID ... is already in use"), which a retry after a crash
 /// mid-conversation would otherwise hit.
-/// How long a relaunch waits for the previous owner of a slot's Inspector
-/// socket to exit.
-const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
-/// How long a finished send's files may stay in a live slot's inbox.
-const INBOX_LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-
 const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
 
 /// Claude Code sources `CLAUDE_ENV_FILE` before each Bash command. Running
