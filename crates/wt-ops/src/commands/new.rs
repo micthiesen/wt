@@ -644,6 +644,12 @@ pub async fn parse_branch(
         words[0] = id;
     }
     let issue_re = Regex::new(r"(?i)^([A-Z]+-\d+)$").expect("constant regex");
+    if let [word] = words.as_mut_slice()
+        && !issue_re.is_match(word)
+        && let Some(id) = pasted_issue_id(ctx, word)
+    {
+        *word = id;
+    }
     if let Some(captures) = issue_re.captures(&words[0]) {
         let id = captures[1].to_ascii_uppercase();
         let prefix = id
@@ -781,6 +787,29 @@ pub async fn parse_branch(
     })
 }
 
+/// A lone word that is the tracker's id once pasted decoration is gone: a
+/// typographic hyphen, surrounding punctuation or quotes, a leading `#`.
+/// Without this it slugifies to the same id yet loses the tracker's title and
+/// the fresh `-task-` branch. Only the configured prefix counts, so a slug
+/// that merely looks like an id in another repository stays a slug.
+fn pasted_issue_id(ctx: &AppContext, word: &str) -> Option<String> {
+    let prefix = ctx.config.issue_tracker.as_ref()?.prefix.as_deref()?;
+    let normalized = word
+        .chars()
+        .map(|ch| match ch {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
+            other => other,
+        })
+        .collect::<String>();
+    let (letters, number) = normalized
+        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
+        .split_once('-')?;
+    (letters.eq_ignore_ascii_case(prefix)
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit()))
+    .then(|| format!("{}-{number}", prefix.to_ascii_uppercase()))
+}
+
 fn slugify(value: &str) -> String {
     let mut out = String::new();
     let mut separator = false;
@@ -912,6 +941,82 @@ mod tests {
             title_after(&fixture, "ENG-42").await,
             Some(("Calendar renders twice".into(), TitleSource::Issue))
         );
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn typed_variants_of_a_tracker_id_take_the_bare_id_path() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        tracker(&mut fixture, "{}");
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .issue_tracker
+            .as_mut()
+            .unwrap()
+            .prefix = Some("coz".into());
+        let bare = format!("{}/coz-5121-task-", fixture.ctx.config.branch.prefix);
+        for input in [
+            "COZ-5121",
+            "coz-5121",
+            "  COZ-5121  ",
+            "COZ-5121.",
+            "COZ-5121,",
+            "#COZ-5121",
+            "\u{201c}COZ-5121\u{201d}",
+            "COZ-5121\u{200b}",
+            "COZ\u{2010}5121",
+            "COZ\u{2011}5121",
+            "COZ\u{2013}5121",
+            "COZ\u{2212}5121",
+        ] {
+            let parsed = parse_branch(&fixture.ctx, input, &NewArgs::default(), false)
+                .await
+                .unwrap();
+            assert!(
+                parsed.branch.starts_with(&bare),
+                "{input:?}: {}",
+                parsed.branch
+            );
+            assert_eq!(
+                parsed.title,
+                CreationTitle::Issue("COZ-5121".into()),
+                "{input:?}"
+            );
+        }
+        for (input, title) in [
+            ("ENG-42.", CreationTitle::None),
+            (
+                "COZ-5121, login",
+                CreationTitle::Given("COZ-5121, login".into()),
+            ),
+        ] {
+            let parsed = parse_branch(&fixture.ctx, input, &NewArgs::default(), false)
+                .await
+                .unwrap();
+            assert!(
+                !parsed.branch.contains("-task-"),
+                "{input:?}: {}",
+                parsed.branch
+            );
+            assert_eq!(parsed.title, title, "{input:?}");
+        }
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_tracker_prefix_a_decorated_id_stays_a_slug() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let parsed = parse_branch(&fixture.ctx, "COZ-5121.", &NewArgs::default(), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            parsed.branch,
+            format!("{}/coz-5121", fixture.ctx.config.branch.prefix)
+        );
+        assert_eq!(parsed.title, CreationTitle::None);
         fixture.close().await.unwrap();
     }
 

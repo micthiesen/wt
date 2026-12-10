@@ -131,7 +131,7 @@ The fetch reuses an origin fetch that started within the last 30 seconds. After 
 Issue-id input resolves like this:
 
 - `wt new ENG-1953 fix calendar rendering` — id + title words mints `yourname/eng-1953-fix-calendar-rendering`.
-- `wt new ENG-1953` — bare id mints a fresh branch with a unique hex suffix (`yourname/eng-1953-task-1a2b3c4d5e`), so repeat entries just create more worktrees for the same task — that's the intended way to get a second one.
+- `wt new ENG-1953` — bare id mints a fresh branch with a unique hex suffix (`yourname/eng-1953-task-1a2b3c4d5e`), so repeat entries just create more worktrees for the same task — that's the intended way to get a second one. With `[issue_tracker] prefix` set, a lone id pasted with decoration (`#COZ-5121`, `COZ-5121.`, quotes, a typographic hyphen such as `COZ‑5121`) is read as that bare id; elsewhere it stays a one-word slug.
 - `wt new --attach ENG-1953` — attach to that id's *existing* branch instead: one match checks out, several offer a picker (interactive shells only — scripted calls error and must pass the branch explicitly), none is an error.
 - Multiword input without a leading id (`wt new fix the calendar`) slugifies wholesale to `yourname/fix-the-calendar` — issue-less worktrees are first-class.
 - With `[issue_tracker] prefix` set (e.g. `"eng"`), a differently-prefixed id (`wt new GH-970 …`) is rejected with guidance: a GitHub issue attaches as the secondary id via `--gh`, never as the worktree's identity.
