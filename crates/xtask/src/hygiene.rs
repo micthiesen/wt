@@ -1,13 +1,18 @@
 use std::{
     fs::{self, OpenOptions, TryLockError},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result};
 
 const DEFAULT_LIMIT_GIB: u64 = 10;
 const GIB: u64 = 1 << 30;
+/// Rustc renews a unit's incremental directory each time it compiles the
+/// unit, so one left alone this long belongs to a unit hash nothing builds any
+/// more: a focused `-p` build or test build unifies dependency features
+/// differently from a workspace build, and each combination gets its own copy.
+const STALE_INCREMENTAL: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
 /// Report Cargo target size without deleting artifacts or test evidence.
 pub fn report(root: &Path) -> Result<()> {
@@ -33,6 +38,15 @@ pub fn report(root: &Path) -> Result<()> {
             bytes / GIB,
             limit / GIB
         );
+        let stale = stale_incremental(&profile_dirs(&roots[..1])?, stale_cutoff())?;
+        let stale_bytes = stale.iter().map(|(_, bytes)| bytes).sum::<u64>();
+        if stale_bytes >= GIB {
+            println!(
+                "hygiene: {} GiB is incremental state not compiled for two days; \
+                 `cargo xtask hygiene --clean-incremental` removes it",
+                stale_bytes / GIB
+            );
+        }
     } else {
         println!(
             "hygiene: Cargo targets use {} GiB (soft limit {} GiB)",
@@ -43,9 +57,10 @@ pub fn report(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Remove old incremental compiler state only after exclusively locking every
-/// target profile the command might touch. No compiled outputs or test results
-/// are deleted. This is explicit and never runs as part of `gate`.
+/// Remove incremental compiler state no build has used for two days, only
+/// after exclusively locking every target profile the command might touch. No
+/// compiled outputs or test results are deleted. This is explicit and never
+/// runs as part of `gate`.
 pub fn clean_incremental(root: &Path) -> Result<()> {
     let target = root.join("target");
     if let Ok(metadata) = fs::symlink_metadata(&target)
@@ -86,26 +101,21 @@ pub fn clean_incremental(root: &Path) -> Result<()> {
     let before = roots.iter().try_fold(0u64, |sum, root| {
         Ok::<_, anyhow::Error>(sum.saturating_add(tree_bytes(root)?))
     })?;
-    let limit = target_limit_bytes();
-    if before <= limit {
-        println!("hygiene: targets are below the limit; no cleanup needed");
-        return Ok(());
+    let stale = stale_incremental(&profiles, stale_cutoff())?;
+    for (path, _) in &stale {
+        fs::remove_dir_all(path)
+            .with_context(|| format!("removing incremental cache {}", path.display()))?;
     }
-    let removed = prune_incremental(&profiles, &roots, limit)?;
     drop(locks);
     let after = roots.iter().try_fold(0u64, |sum, root| {
         Ok::<_, anyhow::Error>(sum.saturating_add(tree_bytes(root)?))
     })?;
     println!(
-        "hygiene: removed {removed} old incremental cache directories; targets {} -> {} GiB; compiled outputs and test evidence were preserved",
+        "hygiene: removed {} incremental caches not compiled for two days; targets {} -> {} GiB; compiled outputs and test evidence were preserved",
+        stale.len(),
         before / GIB,
         after / GIB
     );
-    if after > limit {
-        println!(
-            "hygiene: remaining target contents exceed the limit; no build outputs or evidence were removed"
-        );
-    }
     Ok(())
 }
 
@@ -118,8 +128,16 @@ fn target_limit_bytes() -> u64 {
         .saturating_mul(GIB)
 }
 
-fn prune_incremental(profiles: &[PathBuf], roots: &[PathBuf], limit: u64) -> Result<usize> {
-    let mut sessions = Vec::new();
+fn stale_cutoff() -> SystemTime {
+    SystemTime::now()
+        .checked_sub(STALE_INCREMENTAL)
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Per-unit incremental directories last written before `cutoff`, with their
+/// sizes.
+fn stale_incremental(profiles: &[PathBuf], cutoff: SystemTime) -> Result<Vec<(PathBuf, u64)>> {
+    let mut stale = Vec::new();
     for profile in profiles {
         let incremental = profile.join("incremental");
         let Ok(entries) = fs::read_dir(&incremental) else {
@@ -134,25 +152,12 @@ fn prune_incremental(profiles: &[PathBuf], roots: &[PathBuf], limit: u64) -> Res
                 .metadata()?
                 .modified()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            sessions.push((modified, entry.path()));
+            if modified < cutoff {
+                stale.push((entry.path(), tree_bytes(&entry.path())?));
+            }
         }
     }
-    sessions.sort_by_key(|(modified, _)| *modified);
-    let mut total = roots.iter().try_fold(0u64, |sum, root| {
-        Ok::<_, anyhow::Error>(sum.saturating_add(tree_bytes(root)?))
-    })?;
-    let mut removed = 0;
-    for (_, path) in sessions {
-        if total <= limit {
-            break;
-        }
-        let bytes = tree_bytes(&path)?;
-        fs::remove_dir_all(&path)
-            .with_context(|| format!("removing incremental cache {}", path.display()))?;
-        total = total.saturating_sub(bytes);
-        removed += 1;
-    }
-    Ok(removed)
+    Ok(stale)
 }
 
 fn profile_dirs(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -214,25 +219,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cleanup_prunes_only_incremental_state_and_stops_at_the_limit() -> Result<()> {
+    fn only_incremental_state_older_than_the_cutoff_is_stale() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let target = temp.path().join("target");
-        let profile = target.join("debug");
-        fs::create_dir_all(profile.join(".fingerprint"))?;
+        let profile = temp.path().join("target/debug");
         fs::create_dir_all(profile.join("incremental/old"))?;
+        fs::create_dir_all(profile.join("incremental/live"))?;
         fs::write(profile.join("incremental/old/cache"), vec![0; 10])?;
-        fs::write(profile.join("evidence.txt"), vec![0; 10])?;
+        let cutoff = SystemTime::now() - Duration::from_secs(60);
+        fs::File::open(profile.join("incremental/old"))?
+            .set_modified(cutoff - Duration::from_secs(60))?;
 
-        let removed = prune_incremental(
-            std::slice::from_ref(&profile),
-            std::slice::from_ref(&target),
-            10,
-        )?;
+        let stale = stale_incremental(std::slice::from_ref(&profile), cutoff)?;
 
-        assert_eq!(removed, 1);
-        assert!(!profile.join("incremental/old").exists());
-        assert_eq!(fs::metadata(profile.join("evidence.txt"))?.len(), 10);
-        assert_eq!(tree_bytes(&target)?, 10);
+        assert_eq!(stale, vec![(profile.join("incremental/old"), 10)]);
         Ok(())
     }
 

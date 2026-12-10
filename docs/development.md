@@ -60,12 +60,17 @@ in its test job.
 an external `CARGO_TARGET_DIR`. The 10 GiB threshold is a soft warning. The
 report does not remove anything and gate never cleans automatically. For explicit
 cleanup, `cargo xtask hygiene --clean-incremental` acquires exclusive Cargo
-profile locks and removes only old incremental compiler state, stopping when the
-workspace target falls below the threshold. It refuses if a profile lock is held
-or if the workspace `target/` is a symlink. External targets are measured but
-never cleaned. If incremental state is insufficient, the target may remain over
-the soft limit; use a separately reviewed, Cargo-aware cleanup for other build
-artifacts. Build concurrency defaults to four jobs (`CARGO_BUILD_JOBS` overrides
+profile locks and removes only incremental compiler state that no build has
+written for two days; the report says how much that is when the target is over
+the threshold. Rustc rewrites a unit's incremental directory every time it
+compiles the unit, so an idle one almost always belongs to a unit hash nothing
+builds any more: a focused `-p` build unifies dependency features differently
+from a workspace build, and each combination keeps its own copy (`wt_core` had
+28 copies written in one day of agent work in the main checkout). Removing a
+live one costs one from-scratch compile of that crate. It refuses if a profile
+lock is held or if the workspace `target/` is a symlink. External targets are
+measured but never cleaned. Stale compiled outputs are not removed; `cargo
+clean` is the Cargo-aware way to drop them. Build concurrency defaults to four jobs (`CARGO_BUILD_JOBS` overrides
 it), and nextest defaults to eight test processes. Most tests wait on
 subprocesses and timers, so eight use about four cores on average and take
 half the wall time of four; CI keeps four (`--profile ci`) for its 3- and

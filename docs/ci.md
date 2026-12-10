@@ -116,6 +116,34 @@ command rebuilt in 3.8 seconds against 21 for the single crate, and an edit in
 `wt-app-core`, which everything depends on, in 15 against 20. The cost is a
 release binary about 27% larger, from per-crate copies of generic code.
 
+## Local build profile
+
+The dev profile (`Cargo.toml`) is tuned for a developer machine; CI builds it
+with `CARGO_INCREMENTAL=0`, so none of this changes a CI cache key.
+[development.md](development.md) explains the debug-info settings. Measured on
+an M-series Mac in December 2026 with three build jobs beside a dozen other
+builds (CPU seconds are the reliable figure; wall times varied with load):
+
+- A cold workspace build took 3.2 minutes and 3.9 GB; the test executables
+  added 7.5 minutes and 6.4 GB. Incremental state is two thirds of that.
+- Incremental compilation stays on: an edit to `wt-tui` rebuilt in 16 CPU
+  seconds with it and 80 without.
+- `opt-level = 1` for dependencies quadrupled their compile time (458 to 1840
+  unit-seconds) for tests that wait on subprocesses rather than the CPU.
+- `split-debuginfo = "packed"` would restore macOS backtrace line numbers
+  without `unpacked`'s object-file leak, but runs `dsymutil` on every link:
+  27 CPU seconds, two minutes and 1.3 GB for one pass over the 46 test
+  executables.
+- Rebuilding `wt` after an edit to its shim, mostly the link with Apple's
+  default linker, takes about 3 CPU seconds; there is little for `lld`, which
+  needs unstable flags on macOS, to win.
+- A focused `-p` build after a workspace build recompiles the dependencies
+  whose features unify differently (61 seconds and 1 GB for
+  `nextest run -p wt-tui --no-run`), and keeps both copies.
+  `resolver.feature-unification` would remove that but is unstable;
+  `cargo xtask hygiene --clean-incremental` reclaims the idle copies'
+  incremental state.
+
 ## Native end-to-end checks
 
 `scripts/native-check.py` runs the native suite. CI sets `WT_NATIVE_JOBS` to
