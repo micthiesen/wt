@@ -271,7 +271,7 @@ process gets there first
 it takes the same lock (a pass already running makes it say so and do
 nothing) and counts as the day's pass. Each pass writes one `maintenance pass
 removed leftovers` line to the app log with the counts, the version
-directories and slug records it removed, the checks it re-dated, and the
+directories, slug records and Claude session lists it removed, the checks it re-dated, and the
 classes it could not judge.
 
 [`[maintenance]`](configuration.md#maintenance) switches the daily pass off
@@ -292,12 +292,15 @@ cannot be read, the classes that depend on it are skipped, never guessed, and
 | Action runs (`<log dir>/actions/<run id>`) | finished, started over 30 days ago, not among the newest 500 runs, and no worker can be alive: the action worker lock of the run's worktree (`action-worker-<hash>`) is free. A run whose `meta.json` names no worktree is kept |
 | Dev-server files (`<cache root>/dev/<slug>.state`, `.state.attempts`, `.crash.log`) | the slug has no worktree and the file is 7 days old |
 | Inspector sockets, the owner pid files beside them, and session logs (`<cache root>/insp/<session>.sock`, `.sock.pid`, `sessions/<session>.err`) | no tmux session has that name, no worktree's slug starts it, and the file is 7 days old |
+| Claude inboxes (`<cache root>/inbox/<session>/`, the folder wt's Claude Code mod reads messages from) | the same rule as an inspector socket, and nothing in the folder or directly in it (`ready`, `new`, `cur`, `tmp`) has changed for 7 days. An ended session of a live worktree keeps its inbox for its next start |
+| A worktree's list of named Claude sessions (its entry in `<cache root>/claude-sessions.json`) | the slug has no worktree, no removal record names it (a restore of the branch brings the worktree back with its sessions), none of its sessions has a tmux session, and none of their inboxes changed in 7 days. Removed under the file's lock; other entries stay |
 | Removed checkouts (`.wt-removing-*` in the worktree root) | a removal moved the checkout aside and its worker died before deleting it. The pass does not delete these itself: when any remains, it starts a detached `wt _delete-removed-checkouts` worker after releasing the maintenance lock. The worker skips a directory whose removal worker is alive (that worker holds a lock on it), deletes at most two at a time machine-wide at low priority, and logs what it deleted under `wt::maintenance`. Under the same `[maintenance] enabled` switch; not in the pass's or `wt doctor`'s counts |
 | Slug records in the repository state | only by `wt doctor --prune`, or daily with `state_records = true`; see below |
 
 A repository without its own `.wt.toml` shares its cache root, tmux socket
 and lock directory with every other such repository. There the dev-server
-files, inspector sockets and session logs are never removed, because they are
+files, inspector sockets, session logs, Claude inboxes and session lists are
+never removed, because they are
 named by slug or session alone and another repository's would look ownerless;
 `wt doctor` says so. Installed versions and finished action runs are still
 pruned: neither rule asks whose they are. Each repository then has its own

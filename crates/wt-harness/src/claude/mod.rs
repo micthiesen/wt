@@ -35,8 +35,9 @@ pub use messaging::{
     ClaudeMessageOutcome, ClaudeMessageTransport, ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind,
 };
 pub use names::{
-    ClaudeSessionPickerEntry, add_claude_name, build_claude_session_entries, list_claude_names,
-    next_auto_name, remove_claude_name, validate_session_name,
+    ClaudeSessionPickerEntry, add_claude_name, build_claude_session_entries, claude_names_by_slug,
+    forget_claude_slugs, list_claude_names, next_auto_name, remove_claude_name,
+    validate_session_name,
 };
 pub use plugin::{
     InboxLiveness, inbox_dir as claude_inbox_dir, inbox_liveness_now, sideload_blocked,

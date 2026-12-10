@@ -1,8 +1,9 @@
 //! One conservative pass over what wt leaves behind and nothing else
 //! removes: installed versions, finished action runs, dev-server state,
-//! inspector sockets and session logs of worktrees that are gone, the files
-//! of removed checkouts whose removal never deleted them, and, when asked,
-//! the slug records of worktrees removed long ago.
+//! inspector sockets, session logs, Claude inboxes and named-session lists
+//! of worktrees that are gone, the files of removed checkouts whose removal
+//! never deleted them, and, when asked, the slug records of worktrees
+//! removed long ago.
 //!
 //! Every rule needs proof that nothing still owns the file. Where the proof
 //! cannot be had (the worktree list, tmux or the process list could not be
@@ -79,6 +80,10 @@ pub struct Leftovers {
     pub dev_files: Vec<PathBuf>,
     pub sockets: Vec<PathBuf>,
     pub session_logs: Vec<PathBuf>,
+    pub inboxes: Vec<PathBuf>,
+    /// Slugs whose list of named Claude sessions goes from
+    /// `claude-sessions.json`.
+    pub session_lists: Vec<String>,
     /// Removed checkouts this pass deleted itself: ones a removal moved
     /// aside and never deleted. Empty in a wt binary, which hands them to a
     /// worker process that logs what it deletes. Never found by a survey:
@@ -103,6 +108,8 @@ impl Leftovers {
             && self.dev_files.is_empty()
             && self.sockets.is_empty()
             && self.session_logs.is_empty()
+            && self.inboxes.is_empty()
+            && self.session_lists.is_empty()
             && self.quarantines.is_empty()
             && self.slug_records.is_empty()
     }
@@ -120,6 +127,12 @@ impl Leftovers {
             (self.dev_files.len(), "dev-server file", "dev-server files"),
             (self.sockets.len(), "inspector socket", "inspector sockets"),
             (self.session_logs.len(), "session log", "session logs"),
+            (self.inboxes.len(), "Claude inbox", "Claude inboxes"),
+            (
+                self.session_lists.len(),
+                "Claude session list",
+                "Claude session lists",
+            ),
             (
                 self.quarantines.len(),
                 "removed checkout",
@@ -145,6 +158,9 @@ struct Alive {
     /// environment, or a tmux session hands to what it starts: a session
     /// stays pinned to the build that started it through its `PATH`.
     versions: Option<BTreeSet<String>>,
+    /// Slugs a removal record names: a restore of the branch brings the
+    /// worktree back under its old slug, with its named Claude sessions.
+    restorable: Option<BTreeSet<String>>,
 }
 
 impl Alive {
@@ -276,10 +292,11 @@ async fn alive(ctx: &AppContext, install: Option<&InstallPaths>) -> Alive {
         }
         Some(pinned)
     };
-    let (slugs, sessions, running) = tokio::join!(
+    let (slugs, sessions, running, restorable) = tokio::join!(
         live_slugs(ctx),
         tmux.list_sessions(&ctx.cancellation),
         processes,
+        restorable_slugs(ctx),
     );
     let sessions: Option<BTreeSet<String>> = sessions
         .ok()
@@ -301,7 +318,30 @@ async fn alive(ctx: &AppContext, install: Option<&InstallPaths>) -> Alive {
         slugs,
         sessions,
         versions,
+        restorable,
     }
+}
+
+/// The slugs of removed worktrees whose removal record is still kept, and
+/// of removals under way.
+async fn restorable_slugs(ctx: &AppContext) -> Option<BTreeSet<String>> {
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await
+        .ok()?;
+    let removed = state
+        .get("removed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|record| record.get("slug")?.as_str());
+    let removing = state
+        .get("removals")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|removals| removals.keys().map(String::as_str));
+    Some(removed.chain(removing).map(str::to_owned).collect())
 }
 
 /// The version keys `text` names under `versions`, spelled as given or
@@ -437,6 +477,59 @@ fn ownerless_files(
         .collect()
 }
 
+/// Whether nothing in the directory at `path`, itself or anything directly
+/// in it, has changed for [`SETTLED`]. A new message, a claimed one and
+/// the mod's check-in each change one of them.
+fn settled_dir(path: &Path, now: SystemTime) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && older_than(path, SETTLED, now)
+        && files_in(path)
+            .iter()
+            .all(|(_, child)| older_than(child, SETTLED, now))
+}
+
+/// The inbox folders under `inbox`, each named after its session's tmux
+/// session, whose session is gone and that have sat untouched for
+/// [`SETTLED`].
+fn ownerless_inboxes(
+    inbox: &Path,
+    owned: impl Fn(&str) -> Option<bool>,
+    now: SystemTime,
+) -> Vec<PathBuf> {
+    files_in(inbox)
+        .into_iter()
+        .filter(|(name, path)| owned(name) == Some(false) && settled_dir(path, now))
+        .map(|(_, path)| path)
+        .collect()
+}
+
+/// The slugs whose list of named Claude sessions nothing can use again:
+/// the worktree is gone and no removal record could restore it, none of its
+/// sessions runs, and no inbox of theirs is younger than [`SETTLED`].
+/// `None` when the list or what is alive could not be read.
+fn forgettable_session_lists(
+    cache_root: &Path,
+    alive: &Alive,
+    now: SystemTime,
+) -> Option<Vec<String>> {
+    let restorable = alive.restorable.as_ref()?;
+    let lists = wt_harness::claude_names_by_slug(cache_root).ok()?;
+    let mut forgettable = Vec::new();
+    for (slug, names) in lists {
+        let mut sessions =
+            std::iter::once(None).chain(names.iter().map(|name| Some(name.as_str())));
+        let ended = sessions.all(|name| {
+            let session = wt_harness::claude_tmux_name(&slug, name);
+            let inbox = wt_harness::claude_inbox_dir(cache_root, &session);
+            alive.owns(&session) == Some(false) && (!inbox.exists() || settled_dir(&inbox, now))
+        });
+        if ended && !restorable.contains(&slug) {
+            forgettable.push(slug);
+        }
+    }
+    Some(forgettable)
+}
+
 /// Whether other repositories keep their files in this cache root too: a
 /// repository without its own `.wt.toml` gets the common one, with its tmux
 /// socket and lock directory.
@@ -508,6 +601,14 @@ fn survey_files(ctx: &AppContext, alive: &Alive, now: SystemTime) -> Leftovers {
         by_session,
         now,
     );
+    found.inboxes = ownerless_inboxes(&paths.cache_root.join("inbox"), by_session, now);
+    match forgettable_session_lists(&paths.cache_root, alive, now) {
+        Some(slugs) => found.session_lists = slugs,
+        None if alive.slugs.is_some() && alive.sessions.is_some() => {
+            found.unknown.push("Claude session lists");
+        }
+        None => {}
+    }
     found
 }
 
@@ -606,6 +707,20 @@ fn sweep_files(ctx: &AppContext, alive: &Alive, now: SystemTime) -> Leftovers {
     found.dev_files = removed(std::mem::take(&mut found.dev_files), remove_file);
     found.sockets = removed(std::mem::take(&mut found.sockets), remove_file);
     found.session_logs = removed(std::mem::take(&mut found.session_logs), remove_file);
+    found.inboxes = removed(std::mem::take(&mut found.inboxes), |inbox| {
+        fs::remove_dir_all(inbox)?;
+        Ok(true)
+    });
+    let slugs: BTreeSet<String> = std::mem::take(&mut found.session_lists)
+        .into_iter()
+        .collect();
+    match wt_harness::forget_claude_slugs(&ctx.config.paths.cache_root, &slugs) {
+        Ok(forgotten) => found.session_lists = forgotten,
+        Err(error) => {
+            tracing::warn!(%error, "maintenance could not update the Claude session lists");
+            found.unknown.push("Claude session lists");
+        }
+    }
     found
 }
 
@@ -749,6 +864,8 @@ async fn sweep(ctx: &AppContext, install: Option<&InstallPaths>, scope: Scope) -
         dev_files = gone.dev_files.len(),
         inspector_sockets = gone.sockets.len(),
         session_logs = gone.session_logs.len(),
+        claude_inboxes = gone.inboxes.len(),
+        claude_session_lists = ?gone.session_lists,
         slug_records = ?gone.slug_records,
         redated_checks = ?redated,
         not_judged = ?gone.unknown,
@@ -922,6 +1039,20 @@ mod tests {
         }
         let file = fs::File::create(path).unwrap();
         file.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    /// An inbox as a session leaves it, last touched `age` ago.
+    fn aged_inbox(path: &Path, age: Duration) {
+        for part in ["new", "cur", "tmp"] {
+            fs::create_dir_all(path.join(part)).unwrap();
+        }
+        aged(&path.join("ready"), age);
+        for part in ["new", "cur", "tmp", ""] {
+            fs::File::open(path.join(part))
+                .unwrap()
+                .set_modified(SystemTime::now() - age)
+                .unwrap();
+        }
     }
 
     fn names(paths: &[PathBuf]) -> Vec<String> {
@@ -1115,6 +1246,25 @@ mod tests {
         for name in ["gone.err", "two~2.err", "outside.err"] {
             aged(&cache.join("sessions").join(name), old);
         }
+        // Inboxes of the removed worktree's sessions, of an ended session
+        // of a live worktree, of a live session, of the manager, and one a
+        // message reached yesterday.
+        for name in [
+            "gone",
+            "gone~2",
+            "one~3",
+            "idle",
+            "manager~manager",
+            "fresh~x",
+        ] {
+            aged_inbox(&cache.join("inbox").join(name), old);
+        }
+        aged(&cache.join("inbox/fresh~x/new/1-2-3.json"), DAY);
+        fs::write(
+            cache.join("claude-sessions.json"),
+            r#"{"gone":["2"],"one":["3"],"restorable":["2"],"fresh":["x"],"manager":["manager"]}"#,
+        )
+        .unwrap();
 
         let install = InstallPaths::new(fixture._root.path().join("install")).unwrap();
         let version = |release: &str| wt_update::VersionId::new(release, "b", "t").unwrap();
@@ -1152,6 +1302,7 @@ mod tests {
                 for slug in ["gone", "one", "outside"] {
                     state["slugs"][slug] = record.clone();
                 }
+                state["removed"] = serde_json::json!([{"slug": "restorable"}]);
                 Ok(store.write_repository_state_json(&serde_json::to_string(&state)?)?)
             })
             .await
@@ -1195,6 +1346,13 @@ mod tests {
             ["gone.sock", "gone.sock.pid", "gone~2.sock"]
         );
         assert_eq!(names(&daily.session_logs), ["gone.err"]);
+        assert_eq!(names(&daily.inboxes), ["gone", "gone~2"]);
+        assert_eq!(daily.session_lists, ["gone"]);
+        let lists = wt_harness::claude_names_by_slug(cache).unwrap();
+        assert_eq!(
+            lists.keys().collect::<Vec<_>>(),
+            ["fresh", "manager", "one", "restorable"]
+        );
         assert_eq!(names(&daily.versions), [version("v2").key()]);
         assert!(daily.runs.is_empty());
         assert!(sweep_if_due(ctx, Some(&install)).await.is_none());
@@ -1210,6 +1368,10 @@ mod tests {
             cache.join("insp/one.sock.pid"),
             cache.join("sessions/two~2.err"),
             cache.join("sessions/outside.err"),
+            cache.join("inbox/one~3"),
+            cache.join("inbox/idle"),
+            cache.join("inbox/manager~manager"),
+            cache.join("inbox/fresh~x"),
             install.version_dir(&version("v1")),
             install.version_dir(&version("v3")),
         ] {
@@ -1254,12 +1416,21 @@ mod tests {
         for path in &theirs {
             aged(path, old);
         }
+        let inbox = paths.cache_root.join("inbox/another-repos-worktree");
+        aged_inbox(&inbox, old);
+        let lists = paths.cache_root.join("claude-sessions.json");
+        fs::write(&lists, r#"{"another-repos-worktree":["2"]}"#).unwrap();
         let found = survey(ctx, None, Scope::ASKED).await;
         assert!(found.is_empty(), "{found:?}");
         assert!(found.unknown.is_empty(), "{:?}", found.unknown);
         assert!(found.common_cache_root);
         assert!(run(ctx, None, Scope::ASKED).await.unwrap().is_empty());
         assert!(theirs.iter().all(|path| path.exists()));
+        assert!(inbox.exists());
+        assert_eq!(
+            wt_harness::list_claude_names(&paths.cache_root, "another-repos-worktree").unwrap(),
+            ["2"]
+        );
 
         // Each repository keeps its own day: this one's pass leaves the
         // shared stamp and lock to nobody, and another's is still due.

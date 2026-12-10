@@ -1,6 +1,6 @@
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Write,
     path::Path,
@@ -164,6 +164,48 @@ pub fn remove_claude_name(cache_dir: &Path, slug: &str, name: &str) -> Result<()
     atomic_write(&path, &value)
 }
 
+/// Every slug the names file has an entry for, with its valid names.
+pub fn claude_names_by_slug(cache_dir: &Path) -> Result<BTreeMap<String, Vec<String>>, NamesError> {
+    let root = read_shape(&cache_dir.join(NAME_FILE))?;
+    Ok(root
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, names)| names.is_array())
+        .map(|(slug, _)| (slug.clone(), slug_names(&root, slug)))
+        .collect())
+}
+
+/// Drop the entries of `slugs` from the names file under its lock, and
+/// return the ones it held. Fields that are not a slug's entry stay.
+pub fn forget_claude_slugs(
+    cache_dir: &Path,
+    slugs: &BTreeSet<String>,
+) -> Result<Vec<String>, NamesError> {
+    let path = cache_dir.join(NAME_FILE);
+    if slugs.is_empty() || !path.exists() {
+        return Ok(Vec::new());
+    }
+    let _lock = lock_file(&path)?;
+    let mut value = read_shape(&path)?;
+    let Some(root) = value.as_object_mut() else {
+        return Ok(Vec::new());
+    };
+    let forgotten: Vec<String> = slugs
+        .iter()
+        .filter(|slug| root.get(slug.as_str()).is_some_and(Value::is_array))
+        .cloned()
+        .collect();
+    if forgotten.is_empty() {
+        return Ok(forgotten);
+    }
+    for slug in &forgotten {
+        root.remove(slug);
+    }
+    atomic_write(&path, &value)?;
+    Ok(forgotten)
+}
+
 pub fn next_auto_name(cache_dir: &Path, slug: &str) -> Result<String, NamesError> {
     let taken: std::collections::HashSet<_> =
         list_claude_names(cache_dir, slug)?.into_iter().collect();
@@ -316,6 +358,32 @@ mod tests {
         let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(saved["demo"], serde_json::json!(["docs"]));
         assert_eq!(saved["future"]["x"], 1);
+    }
+
+    #[test]
+    fn forgetting_a_slug_keeps_every_other_entry_and_field() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join(NAME_FILE);
+        fs::write(
+            &path,
+            r#"{"gone":["2"],"live":["review"],"future":{"x":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_names_by_slug(tmp.path()).unwrap(),
+            BTreeMap::from([
+                ("gone".to_owned(), vec!["2".to_owned()]),
+                ("live".to_owned(), vec!["review".to_owned()]),
+            ])
+        );
+        let asked = BTreeSet::from(["gone".to_owned(), "never".to_owned(), "future".to_owned()]);
+        assert_eq!(forget_claude_slugs(tmp.path(), &asked).unwrap(), ["gone"]);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({"live":["review"],"future":{"x":1}})
+        );
+        assert!(forget_claude_slugs(tmp.path(), &asked).unwrap().is_empty());
     }
 
     #[test]
