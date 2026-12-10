@@ -65,7 +65,7 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
         check("release installation, update and rollback", "release", "--binary", binary,
               "--launcher", str(Path(binary).with_name("wt-launcher"))),
         *both("terminal liveness and filesystem refresh", "ui", "--binary", binary,
-              "--sections", "--feeds", output_leaf="wt-native-ui", exclusive=True),
+              "--sections", "--feeds", "--links", output_leaf="wt-native-ui", exclusive=True),
         *both("shutdown with Git children in flight", "ui", "--binary", binary,
               "--exit-signal", "TERM", output_leaf="wt-native-signal", exclusive=True),
         *both("terminal handoff and return", "session", "--binary", binary,

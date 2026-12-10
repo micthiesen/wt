@@ -271,6 +271,7 @@ def main():
     parser.add_argument("--create", action="store_true", help="verify immediate creation feedback and background setup")
     parser.add_argument("--create-section", action="store_true", help="create below the cursor in a custom section")
     parser.add_argument("--removal", action="store_true", help="verify overlapping removal menus and quit while a durable removal is held")
+    parser.add_argument("--links", action="store_true", help="also click a wrapped web address in a note and check what opens")
     native_service.add_mode_argument(parser)
     parser.add_argument("--warm", action="store_true",
                         help="service mode: start the service with `wt service start` and let it read the fleet before the board starts")
@@ -348,6 +349,12 @@ def main():
                     f"    time.sleep(2)\n"
                     f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n")
     shim.chmod(0o755)
+    # Links open through the system opener: record them instead.
+    opened = root / "opened-links"
+    for opener in ("open", "xdg-open"):
+        fake = tools / opener
+        fake.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(opened))}\n")
+        fake.chmod(0o755)
     env = dict(os.environ, HOME=str(home), WT_CONFIG=str(config), TERM="xterm-256color",
                PATH=str(tools) + os.pathsep + os.environ["PATH"], WT_UPDATE="off", WT_SKILLS="off",
                WT_LOG="info,wt_sources::freshness=debug",
@@ -363,6 +370,11 @@ def main():
         subprocess.run([str(binary), "section", "mv", "--only", "--",
                         "bench-000", "bench-001", "bench-002", "Creation batch"],
                        env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
+    link = "https://example.test/native/" + "wrapped-" * 14 + "end"
+    if args.links:
+        for slug in ("bench-000", "bench-001", "bench-002"):
+            subprocess.run([str(binary), "status", slug, "ready", "--risk", "low", "-m", f"See {link}. OPS: none"],
+                           env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
     board_env = native_service.board_env(env, args.mode)
     if args.warm:
         subprocess.run([str(binary), "service", "start"], env=board_env, cwd=main_clone,
@@ -503,6 +515,28 @@ def main():
             drain_for(0.5)
             os.write(master, b"\x1b")
             drain_for(0.5)
+        if args.links:
+            # The address wraps in the details pane; a click on its second
+            # row opens all of it, a drag from it opens nothing.
+            os.write(master, b"g")
+            tail = link[-12:] + "."
+            wait_for(lambda _: tail in screen.text().decode())
+            rows = screen.text().decode().split("\n")
+            row = next(index for index, line in enumerate(rows) if tail in line)
+            column = rows[row].index(tail) + 1
+            before = len(capture)
+            os.write(master, f"\x1b[<35;{column + 2};{row + 1}M".encode())
+            wait_for(lambda _: b"\x1b]22;pointer" in capture[before:])
+            os.write(master, f"\x1b[<0;{column + 2};{row + 1}M\x1b[<0;{column + 2};{row + 1}m".encode())
+            wait_for(lambda _: opened.exists() and opened.read_text().splitlines(), timeout=10)
+            assert opened.read_text().splitlines() == [link], opened.read_text()
+            os.write(master, f"\x1b[<0;{column + 2};{row + 1}M\x1b[<32;{column + 6};{row + 1}M"
+                             f"\x1b[<0;{column + 6};{row + 1}m".encode())
+            before = len(capture)
+            os.write(master, f"\x1b[<35;{column + 40};{row + 1}M".encode())
+            wait_for(lambda _: b"\x1b]22;default" in capture[before:])
+            drain_for(1)
+            assert opened.read_text().splitlines() == [link], "a drag from a link opened it"
         # Palette preparation reads inventory off-thread. A complete shortcut
         # typed before that read finishes must stay with its original menu,
         # rather than running the board's second-key command and losing the
@@ -838,6 +872,7 @@ def main():
                       history_perf_and_hard_refresh=args.sections,
                       feed_backfill_append_and_seen=args.feeds,
                       searchable_help=args.feeds,
+                      link_click=args.links,
                       delayed_palette_chord=True,
                       accepted_write_survived_quit=args.exit_signal == "quit" and not args.create and not args.removal,
                       accepted_write_quit_ms=accepted_quit_ms,
