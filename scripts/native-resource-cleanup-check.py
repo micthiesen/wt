@@ -579,7 +579,7 @@ def main() -> None:
                 env=env,
                 timeout=45,
             )
-            assert "removed WT-2 foo" in removed.stdout, removed.stdout
+            assert "removed WT-ZR foo" in removed.stdout, removed.stdout
             assert not (worktree_root / "foo").exists(), "successful removal left the target checkout"
             wait_exit(direct_listener, "foo listener")
             assert neighbor_listener.poll() is None, "cleanup killed foo-codex's listener"

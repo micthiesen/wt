@@ -135,10 +135,22 @@ impl Model {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn output_view(
         &mut self,
         height: usize,
         width: usize,
+    ) -> (String, Vec<Line<'static>>) {
+        self.output_view_ids(height, width, true)
+    }
+
+    /// The feed pane, with its ID column only when `ids`: the board drops
+    /// it where the list does (`render::list::shows_ids`).
+    pub(crate) fn output_view_ids(
+        &mut self,
+        height: usize,
+        width: usize,
+        ids: bool,
     ) -> (String, Vec<Line<'static>>) {
         // One cell of padding each side, as in the list.
         let width = width.saturating_sub(2).max(1);
@@ -150,22 +162,21 @@ impl Model {
                 let seen_ms = self.board.attention_seen_ms;
                 let board = Arc::clone(&self.board);
                 let events = &board.attention;
-                let rows = feed_lines::rows_by_label(&board);
-                let selected = self.selected_row().cloned();
+                let rows = feed_lines::Rows::of(&board);
+                let selected = self.selected_row().map(|row| row.key.clone());
                 let shown = feed_lines::fold_repeats(events, |event| {
-                    (event.source.as_str(), event.text.as_str())
+                    (
+                        event.source.as_str(),
+                        feed_lines::fold_key(&event.event, &event.text),
+                    )
                 });
                 let layout = FeedLayout::new(
                     width,
-                    shown.iter().map(|(index, _)| {
-                        let line = &events[*index];
-                        let source = line.source.as_str();
-                        (rows.get(source).copied(), line.number, source)
-                    }),
                     events
                         .first()
                         .map(|event| self.display_time(event.at_ms))
                         .as_deref(),
+                    ids,
                 );
                 let mut lines = Vec::new();
                 let mut marked = false;
@@ -174,30 +185,31 @@ impl Model {
                     let event = &events[index];
                     let seen = seen_ms > 0 && event.at_ms <= seen_ms;
                     if seen_ms > 0 && !marked && !seen {
-                        lines.extend(self.seen_rule(seen_ms, width, !lines.is_empty()));
+                        if !lines.is_empty() {
+                            lines.push(layout.seen_rule(&self.display_time(seen_ms)));
+                        }
                         marked = true;
                     }
                     fresh += usize::from(!seen);
                     let start = lines.len();
+                    let row = rows.row_for(&event.source, &event.event);
                     lines.extend(layout.lines(
                         &FeedEntry {
                             time: self.display_time(event.at_ms),
                             label: &event.source,
-                            number: event.number,
-                            row: rows.get(event.source.as_str()).copied(),
+                            id: event.number,
+                            row,
                             event: &event.event,
                             repeats,
                             seen,
-                            selected: selected.as_ref().is_some_and(|row| {
-                                feed_lines::is_about(row, &event.source, &event.event)
-                            }),
+                            selected: row.is_some_and(|row| selected.as_ref() == Some(&row.key)),
                         },
                         true,
                     ));
                     entries.push((start, lines.len()));
                 }
                 if seen_ms > 0 && !marked && !events.is_empty() {
-                    lines.extend(self.seen_rule(seen_ms, width, true));
+                    lines.push(layout.seen_rule(&self.display_time(seen_ms)));
                 }
                 if events.is_empty() {
                     lines.push(Line::from(vec![
@@ -215,21 +227,15 @@ impl Model {
             OutputTarget::Activity => {
                 let board = Arc::clone(&self.board);
                 let events = &board.activity;
-                let rows = feed_lines::rows_by_label(&board);
-                let selected = self.selected_row().cloned();
+                let rows = feed_lines::Rows::of(&board);
+                let selected = self.selected_row().map(|row| row.key.clone());
                 let layout = FeedLayout::new(
                     width,
-                    events.iter().map(|event| {
-                        (
-                            rows.get(event.source.as_str()).copied(),
-                            event.number,
-                            event.source.as_str(),
-                        )
-                    }),
                     events
                         .first()
                         .map(|event| self.display_time(event.at_ms))
                         .as_deref(),
+                    ids,
                 );
                 // One row per event: the firehose is for scanning, and the
                 // full text stays in the log file.
@@ -237,18 +243,18 @@ impl Model {
                     .iter()
                     .flat_map(|line| {
                         let event = line.feed_event();
+                        let row = rows.row_for(&line.source, &event);
                         layout.lines(
                             &FeedEntry {
                                 time: self.display_time(line.at_ms),
                                 label: &line.source,
-                                number: line.number,
-                                row: rows.get(line.source.as_str()).copied(),
+                                id: line.number,
+                                row,
                                 event: &event,
                                 repeats: 1,
                                 seen: false,
-                                selected: selected.as_ref().is_some_and(|row| {
-                                    feed_lines::is_about(row, &line.source, &event)
-                                }),
+                                selected: row
+                                    .is_some_and(|row| selected.as_ref() == Some(&row.key)),
                             },
                             false,
                         )
@@ -383,18 +389,24 @@ impl Model {
         self.output.stream_count = count;
         let top = self.output.viewport(lines.len(), height);
         // Following the newest entries keeps the last row on the pane's last
-        // row. When that cuts an entry at the top, its first visible row shows
-        // the entry's head instead (time, source, the text cut short), so the
-        // top row always carries its time without leaving blank rows below.
-        // A one-row pane keeps the newest row itself, so the end of a tall
-        // entry stays visible.
+        // row. When that cuts an entry at the top, its visible rows show the
+        // entry from its head instead (time, source, then its text in order,
+        // cut short on the last of them), so the top row always carries its
+        // time, no words go missing between rows, and no blank rows are left
+        // below. A one-row pane keeps the newest row itself, so the end of a
+        // tall entry stays visible.
         if self.output.top.is_none()
             && height > 1
-            && let Some((start, _)) = entries
+            && let Some(&(start, end)) = entries
                 .iter()
                 .find(|(start, end)| *start < top && top < *end)
         {
-            let mut head = lines[*start].clone();
+            let shown = end - top;
+            let rows = lines[start..start + shown].to_vec();
+            for (offset, row) in rows.into_iter().enumerate() {
+                lines[top + offset] = row;
+            }
+            let mut head = lines[top + shown - 1].clone();
             // The selected worktree's rows end in fill; the text before it
             // takes the ellipsis.
             if let Some(last) = head
@@ -410,7 +422,7 @@ impl Model {
                 let kept = truncate_end(text, cells.saturating_sub(1));
                 last.content = format!("{}…", kept.trim_end_matches('…')).into();
             }
-            lines[top] = head;
+            lines[top + shown - 1] = head;
         }
         let hint = if self.output.top.is_some() {
             " · scrolled"
@@ -432,23 +444,6 @@ impl Model {
         )
     }
 
-    /// `── seen 12:00:01 ────`: everything above is handled. A blank row
-    /// above gives it air.
-    fn seen_rule(&self, seen_ms: u64, width: usize, spaced: bool) -> Vec<Line<'static>> {
-        let label = format!(" seen {} ", self.display_time(seen_ms));
-        let trail = width.saturating_sub(2 + label.width());
-        let rule = Line::from(vec![
-            Span::styled("──", theme::fg(theme::BORDER)),
-            Span::styled(label, theme::dim()),
-            Span::styled("─".repeat(trail), theme::fg(theme::BORDER)),
-        ]);
-        if spaced {
-            vec![Line::default(), rule]
-        } else {
-            vec![rule]
-        }
-    }
-
     fn display_time(&self, at_ms: u64) -> String {
         self.board
             .local_times
@@ -460,12 +455,7 @@ impl Model {
 
 fn utc_time_of_day(at_ms: u64) -> String {
     let seconds = at_ms / 1_000 % 86_400;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3_600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    format!("{:02}:{:02}", seconds / 3_600, seconds / 60 % 60)
 }
 
 /// Word-wrap with a different width for the first line; words longer than
@@ -602,15 +592,15 @@ mod tests {
         assert!(text(&lines[0]).ends_with('…'));
         // The level picks the glyph and its colour; the text keeps it.
         assert_eq!(
-            lines[0].spans[2].content,
+            lines[0].spans[3].content,
             format!("{}  ", glyphs::CHECK_FAIL)
         );
-        assert_eq!(lines[0].spans[2].style.fg, Some(theme::ERR));
+        assert_eq!(lines[0].spans[3].style.fg, Some(theme::ERR));
         assert_eq!(
             text(&lines[1]),
-            format!("00:00:02Z {}  feature-one  slow", glyphs::NOTICE_WARN)
+            format!("00:00Z     {}  feature-one  slow", glyphs::NOTICE_WARN)
         );
-        assert_eq!(lines[1].spans[2].style.fg, Some(theme::WARN));
+        assert_eq!(lines[1].spans[3].style.fg, Some(theme::WARN));
         assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(theme::WARN));
     }
     use std::sync::Arc;
@@ -690,9 +680,13 @@ mod tests {
             ..Default::default()
         };
         let lines = model.output_view(5, 80).1;
-        assert_eq!(lines.len(), 4);
+        // The rule is a row of the table, with no blank row above it.
+        assert_eq!(lines.len(), 3);
         let info = glyphs::NOTICE_INFO;
-        assert_eq!(text(&lines[0]), format!("00:00:01 {info}  old  handled"));
+        assert_eq!(
+            text(&lines[0]),
+            format!("00:00:01     {info}  old  handled")
+        );
         // A handled line is dim but for its glyph.
         assert!(
             lines[0]
@@ -700,13 +694,16 @@ mod tests {
                 .iter()
                 .enumerate()
                 .skip(1)
-                .all(|(index, span)| index == 2 || span.style.fg == Some(theme::FG_DIM))
+                .all(|(index, span)| index == 3 || span.style.fg == Some(theme::FG_DIM))
         );
-        assert_eq!(lines[0].spans[2].style.fg, Some(theme::FG_MID));
-        assert!(text(&lines[1]).is_empty());
-        assert!(text(&lines[2]).starts_with("── seen 00:00:02 ──"));
-        assert_eq!(text(&lines[3]), format!("00:00:03 {info}  new  unread"));
-        assert_eq!(lines[3].spans.last().unwrap().style.fg, Some(theme::FG_MID));
+        assert_eq!(lines[0].spans[3].style.fg, Some(theme::FG_MID));
+        assert!(
+            text(&lines[1]).starts_with("00:00:02     SEEN ──"),
+            "{:?}",
+            text(&lines[1])
+        );
+        assert_eq!(text(&lines[2]), format!("00:00:03     {info}  new  unread"));
+        assert_eq!(lines[2].spans.last().unwrap().style.fg, Some(theme::FG_MID));
         assert_eq!(model.output_view(5, 80).0, "attention · 1 new");
     }
 
@@ -725,7 +722,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(
             text(&lines[0]),
-            format!("00:00:01Z {}  test  new", glyphs::NOTICE_INFO)
+            format!("00:00Z     {}  test  new", glyphs::NOTICE_INFO)
         );
     }
 
@@ -737,26 +734,57 @@ mod tests {
             board: Arc::new(crate::Board {
                 attention: vec![
                     line(
-                        1_000,
+                        60_000,
                         "first entry wraps across several rows of a narrow pane",
                     ),
-                    line(2_000, "second"),
+                    line(120_000, "second"),
                 ],
                 ..Default::default()
             }),
             ..Default::default()
         };
+        let whole: Vec<String> = model.output_view(20, 30).1.iter().map(text).collect();
+        assert!(whole.len() > 3, "{whole:#?}");
         // The newest entry ends on the bottom row with nothing blank under
-        // it, and the cut entry above still shows its time.
+        // it, and the cut entry above shows its time and then its text in
+        // order, cut short only where the pane runs out.
         let lines = model.output_view(3, 30).1;
         assert_eq!(lines.len(), 3);
         let top = text(&lines[0]);
-        assert!(top.starts_with("00:00:01") && top.ends_with('…'), "{top:?}");
+        assert!(top.starts_with("00:01Z"), "{top:?}");
+        assert_eq!(top, whole[0]);
+        let cut = text(&lines[1]);
+        assert!(cut.ends_with('…'), "{cut:?}");
         assert!(
-            text(&lines[2]).starts_with("00:00:02"),
+            whole[1].starts_with(cut.trim_end_matches('…').trim_end()),
+            "{cut:?} {whole:#?}"
+        );
+        assert!(
+            text(&lines[2]).starts_with("00:02Z"),
             "{:?}",
             text(&lines[2])
         );
+    }
+
+    #[test]
+    fn entries_in_one_minute_keep_their_order_and_the_seen_rule_between_them() {
+        // Labels drop the seconds; the feed orders and marks by the instant.
+        let line = |at_ms, text: &str| crate::AttentionLine::from_text(at_ms, "wt", "ERROR", text);
+        let mut model = Model {
+            board: Arc::new(crate::Board {
+                attention: vec![line(1_000, "older"), line(59_000, "newer")],
+                attention_seen_ms: 30_000,
+                local_times: [(1_000, "09:00 AM".into()), (59_000, "09:00 AM".into())].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let shown: Vec<String> = model.output_view(10, 80).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 3, "{shown:#?}");
+        assert!(shown[0].contains("older"), "{shown:#?}");
+        assert!(shown[1].contains("SEEN"), "{shown:#?}");
+        assert!(shown[2].contains("newer"), "{shown:#?}");
+        assert!(shown[2].starts_with("09:00 AM"), "{shown:#?}");
     }
 
     #[test]
@@ -805,7 +833,7 @@ mod tests {
                 let fits = model.output_view(100, 30).1.len();
                 assert_eq!(lines.len(), height.min(fits), "{second:?} at {height}");
                 assert!(
-                    text(lines.last().unwrap()).starts_with("── seen"),
+                    text(lines.last().unwrap()).contains("SEEN ──"),
                     "{second:?} at {height}"
                 );
             }

@@ -19,7 +19,7 @@ use wt_core::{
         parse,
     },
 };
-use wt_ops::commands::resolve::{Inventory, WorktreeNumbers, numbered_label};
+use wt_ops::commands::resolve::{Inventory, WorktreeIds, id_label};
 use wt_store::{NewWatch, WatchRefusal, WatchSelector};
 
 pub(crate) const CONDITION_HELP: &str = "What to wait for; all must hold. One argument each: a local time (17:00, 5pm, 3h, \"tomorrow 09:00\", 2030-01-15T09:00), this worktree (merged, staging, production, ready, green, verified, closed), its open PR (settled: checks passed or failed; reviewed: the review bot finished the current head; evicted: the armed merge was dropped), a pull request (pr:3806, pr:3806:production), another worktree (wt:<slug>:merged, wt:<slug>:gone; <slug>:merged also reads), release:production, check:<id>[=<arg>]. Anything but a time may end in +<duration>: it must have held that long";
@@ -761,14 +761,14 @@ pub(crate) fn watches_json(watches: &[Watch], slug: &str, clock: LocalClock) -> 
 
 fn listing_json(
     watch: &Watch,
-    numbers: &WorktreeNumbers,
+    numbers: &WorktreeIds,
     clock: LocalClock,
     evaluating: bool,
 ) -> Value {
     json!({
         "id": watch.id,
         "slug": watch.slug,
-        "number": numbers.get(&watch.slug),
+        "id": numbers.get(&watch.slug),
         "by": watch.by,
         "created_at": iso(watch.created_at_ms),
         "when": watch.when.iter().map(|cond| {
@@ -791,17 +791,17 @@ fn listing_json(
 
 /// A watch as `wt watch` lists it. `numbers` holds each worktree's
 /// number, or the one it held last once removed, so the owner and a
-/// setter that is a worktree read `WT-204 <slug>`.
+/// setter that is a worktree read `WT-B4 <slug>`.
 fn listing_text(
     watch: &Watch,
-    numbers: &WorktreeNumbers,
+    numbers: &WorktreeIds,
     clock: LocalClock,
     evaluating: bool,
 ) -> String {
     let age = wt_core::work_age(&iso(watch.created_at_ms).unwrap_or_default(), clock.now_ms)
         .map(|age| format!(", {age} ago"))
         .unwrap_or_default();
-    let label = |slug: &str| numbered_label(numbers.get(slug).copied(), slug);
+    let label = |slug: &str| id_label(numbers.get(slug).copied(), slug);
     let mut out = format!(
         "{}  {}  set by {}{age}{}",
         watch.id,
@@ -883,7 +883,7 @@ pub async fn run_watch(ctx: &AppContext, args: &WatchArgs) -> Result<i32> {
         .call(move |store| {
             Ok((
                 store.list_watches(wanted.as_deref())?,
-                wt_store::last_worktree_numbers(&store.read_wt_state()?),
+                wt_store::last_worktree_ids(&store.read_wt_state()?),
             ))
         })
         .await?;
@@ -901,7 +901,7 @@ pub async fn run_watch(ctx: &AppContext, args: &WatchArgs) -> Result<i32> {
         match scope {
             Some(slug) => println!(
                 "{} has no watches (wt watch --all lists every worktree's)",
-                numbered_label(numbers.get(&slug).copied(), &slug)
+                id_label(numbers.get(&slug).copied(), &slug)
             ),
             None => println!("no watches"),
         }
@@ -1211,13 +1211,14 @@ mod tests {
             now_ms: NOON + 60_000,
             utc_offset_minutes: 60,
         };
-        let numbers = WorktreeNumbers::from([("one".to_owned(), 204)]);
+        let numbers =
+            WorktreeIds::from([("one".to_owned(), wt_core::WorktreeId::parse("B4").unwrap())]);
         assert_eq!(
             listing_text(&watch, &numbers, clock, true),
-            "aaaaaa  WT-204 one  set by WT-204 one, 1m ago\n  not yet  05:00 PM (04:00 PM UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
+            "aaaaaa  WT-B4 one  set by WT-B4 one, 1m ago\n  not yet  05:00 PM (04:00 PM UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
         );
         let listed = listing_json(&watch, &numbers, clock, true);
-        assert_eq!(listed["number"], 204);
+        assert_eq!(listed["id"], "B4");
         // A condition prints as it can be typed back, without a # for a
         // shell to take as a comment.
         assert_eq!(listed["when"][2]["arg"], "pr:7:production");
@@ -1262,7 +1263,7 @@ mod tests {
             now_ms: NOON + 60_000,
             utc_offset_minutes: 60,
         };
-        let none = WorktreeNumbers::new();
+        let none = WorktreeIds::new();
         let listed = listing_text(&watch, &none, clock, true);
         assert!(
             listed.contains("unknown  check secret=KEY (exited 3: vault sealed)"),

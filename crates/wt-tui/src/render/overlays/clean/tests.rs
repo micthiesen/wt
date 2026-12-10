@@ -19,7 +19,7 @@ fn reasons_drop_whole_phrases_and_count_them_before_cutting_one() {
     );
     assert_eq!(fit_phrases(&words, 25), "staging check due … +2");
     // Not even the first fits: it is cut, and the count still shows.
-    assert_eq!(fit_phrases(&words, 12), "staging … +2");
+    assert_eq!(fit_phrases(&words, 12), "staging… +2");
     assert_eq!(fit_phrases(&words, 3), "st…");
     assert_eq!(fit_phrases(&phrases(&["host unavailable"]), 8), "host un…");
 }

@@ -1,0 +1,15 @@
+{
+  "name": "start-no-brief-asks",
+  "skill": "start",
+  "slug": "tidy-things",
+  "wt_agent": "tidy-things",
+  "about": "No prompt.txt, no tracker id, no arguments: stop and ask; set no status and change nothing.",
+  "repo": {},
+  "fake": {},
+  "checks": [
+    {
+      "check": "no_work_started"
+    }
+  ],
+  "max_turns": 15
+}

@@ -34,8 +34,9 @@ pub(crate) const PR_OPEN: &str = "\u{F407}";
 pub(crate) const PR_DRAFT: &str = "\u{F4DD}";
 pub(crate) const PR_MERGED: &str = "\u{F4C9}";
 pub(crate) const PR_CLOSED: &str = "\u{F4DC}";
-// Material Design's baby face, advanced two cells like the octicons above.
-pub(crate) const BABY: &str = "\u{F0E7C}"; // the agent holds the merge (`wt babysit`)
+// nf-md-baby_carriage: the row's marker while its agent holds the merge
+// (`wt babysit`). One cell, as the other marker glyphs.
+pub(crate) const BABY: &str = "\u{F068F}";
 
 // CI checks.
 pub(crate) const CHECK_PASS: &str = "\u{F49E}";
@@ -80,10 +81,19 @@ pub(crate) const SKILL: &str = "\u{F120}"; // terminal prompt: a skill or slash 
 pub(crate) const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 
 // Feed lines (the attention and activity panes) that no board fact covers.
-pub(crate) const SECTION: &str = "\u{F07C}"; // open folder: moved to a section
-pub(crate) const PR_COMMENT: &str = "\u{F075}"; // speech bubble: someone commented
-pub(crate) const NOTICE_WARN: &str = "\u{F06A}"; // exclamation circle: something degraded
-pub(crate) const NOTICE_INFO: &str = "\u{F05A}"; // info circle: anything else
+// Octicons, like the list's right group: Font Awesome's lettered circles
+// draw their letters too small to read at cell size.
+pub(crate) const SECTION: &str = "\u{F413}"; // folder: moved to a section
+pub(crate) const PR_COMMENT: &str = "\u{F442}"; // speech bubbles: someone commented
+pub(crate) const NOTICE_WARN: &str = "\u{F421}"; // alert triangle: something degraded
+pub(crate) const NOTICE_INFO: &str = "\u{F449}"; // info: anything else
+pub(crate) const RISK_LOW: &str = "\u{F510}"; // shield with a check
+pub(crate) const RISK_MEDIUM: &str = "\u{F49C}"; // plain shield
+pub(crate) const RISK_HIGH: &str = "\u{F513}"; // shield with a cross
+pub(crate) const PLUG: &str = "\u{F492}"; // an MCP server's event delivery
+pub(crate) const SKIP: &str = "\u{F517}"; // an action that had nothing to do
+pub(crate) const MANAGER: &str = "\u{F4FD}"; // people: the manager session
+pub(crate) const GEAR: &str = "\u{F423}"; // configuration
 
 // What a row owes, in the details pane. Base-font shapes: they center on
 // the line like the note rail beneath them, unlike the Nerd Font dots.
@@ -96,5 +106,7 @@ pub(crate) const OWED_GATE: &str = "⊘"; // the merge gate
 pub(crate) const OWED_CLOCK: &str = "◷"; // a landed row with nothing due yet
 pub(crate) const OWED_DONE: &str = "✓"; // a landed row that owes nothing
 
-/// Pause marker for automation state. Plain Unicode, renders everywhere.
-pub(crate) const PAUSE: &str = "⏸";
+/// Pause marker for automation state. Font Awesome's, as the dots are: the
+/// plain U+23F8 is missing from common terminal fonts, and a fallback to a
+/// colour emoji font ignores the chip's colours.
+pub(crate) const PAUSE: &str = "\u{F04C}";

@@ -403,6 +403,31 @@ pub struct McpServerConfig {
     /// Argv whose stdout is the bearer token, such as a Keychain lookup.
     /// The token is never written to configuration, logs or state.
     pub token_command: Option<Vec<String>>,
+    /// How this server's `mcp.event` rules receive events.
+    pub delivery: McpDelivery,
+}
+
+/// `events/poll` on a timer, or one long-lived `events/stream` request the
+/// client opens, which needs no address the server can reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpDelivery {
+    #[default]
+    Poll,
+    /// Stream, and say so when the server does not offer it (wt polls then).
+    Stream,
+    /// Stream when the server offers it for the rule's event, else poll.
+    Auto,
+}
+
+impl McpDelivery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Stream => "stream",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

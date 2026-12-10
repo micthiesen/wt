@@ -85,8 +85,15 @@ fn stack_index(
 ) -> StackIndex {
     let mut by_branch_member = BTreeMap::<String, ChainMember>::new();
     for member in members {
-        if !member.branch.is_empty() {
-            by_branch_member.insert(member.branch.clone(), member.clone());
+        if member.branch.is_empty() {
+            continue;
+        }
+        match by_branch_member.get_mut(&member.branch) {
+            Some(kept) if !prefer_on_branch(member, kept) => {}
+            Some(kept) => *kept = member.clone(),
+            None => {
+                by_branch_member.insert(member.branch.clone(), member.clone());
+            }
         }
     }
     let parent_of = |member: &ChainMember| -> Option<&ChainMember> {
@@ -156,6 +163,23 @@ fn stack_index(
         result.layouts.push(layout);
     }
     result
+}
+
+/// Which of two members listed on one branch stands for it. Git keeps one
+/// checkout per branch, but a caller can still list two: a row drawn while
+/// it is removed beside a new worktree on its branch, or a record that
+/// outlived its worktree. Order of listing must not decide, so the member
+/// with a fork-base record wins (it is the one wt placed in a stack), then
+/// the lowest slug. Callers that know which row is live list only that one.
+fn prefer_on_branch(member: &ChainMember, kept: &ChainMember) -> bool {
+    let recorded = |member: &ChainMember| {
+        member
+            .base_branch
+            .as_deref()
+            .is_some_and(|base| !base.is_empty())
+    };
+    (!recorded(member), &member.slug, &member.base_branch)
+        < (!recorded(kept), &kept.slug, &kept.base_branch)
 }
 
 struct StackBuilder<'a> {

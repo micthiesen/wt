@@ -119,14 +119,14 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
 /// array: the same object either way.
 fn row_json(
     slug: &str,
-    number: Option<u16>,
+    number: Option<wt_core::WorktreeId>,
     kind: &str,
     owed: &RowOwed,
     clock: LocalClock,
 ) -> Value {
     json!({
         "slug": slug,
-        "number": number,
+        "id": number,
         "kind": kind,
         "landing": owed.landing.word(),
         "owed_phase": phase_json(owed.phase),
@@ -256,7 +256,7 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
 pub(crate) const LANDING_UNKNOWN: &str = "landing unknown: GitHub could not be read, so whether this work has merged is not known and what waits for a stage may already be due";
 
 /// How the list names the worktree it is about: "This worktree" when the
-/// command runs inside it, else `WT-204 <slug>`.
+/// command runs inside it, else `WT-B4 <slug>`.
 pub(crate) fn who(inventory: &Inventory, record: &WorktreeRecord) -> String {
     let own = inventory
         .current()
@@ -429,7 +429,7 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
                     clock.now_ms,
                 );
                 if args.json {
-                    let number = wt_ops::commands::resolve::last_worktree_number(ctx, slug).await;
+                    let number = wt_ops::commands::resolve::last_worktree_id(ctx, slug).await;
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&row_json(
@@ -512,7 +512,7 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         let listing = fleet
             .iter()
             .map(|(slug, kind, owed)| {
-                let number = wt_store::last_worktree_number(&state, slug);
+                let number = wt_store::last_worktree_id(&state, slug);
                 row_json(slug, number, kind, owed, clock)
             })
             .collect::<Vec<_>>();
@@ -540,10 +540,10 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalCloc
     let labels = fleet
         .iter()
         .map(|(slug, ..)| {
-            let number = wt_store::last_worktree_number(state, slug);
+            let number = wt_store::last_worktree_id(state, slug);
             (
                 slug.as_str(),
-                wt_ops::commands::resolve::numbered_label(number, slug),
+                wt_ops::commands::resolve::id_label(number, slug),
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -1643,8 +1643,8 @@ mod tests {
             .unwrap();
         let grouped = fleet_text(&fleet, &state, clock);
         // Each line names its worktree by number and slug.
-        let number = wt_store::stored_worktree_number(&state, "one").unwrap();
-        let label = wt_core::worktree_number_label(number);
+        let number = wt_store::stored_worktree_id(&state, "one").unwrap();
+        let label = wt_core::worktree_id_label(number);
         assert!(
             grouped.contains(&format!("\n  {label} one  due ")),
             "{grouped}"
@@ -1935,9 +1935,15 @@ mod tests {
             landing: RowLanding::known(Landing::new(true, false, true)),
         };
         assert_eq!(
-            row_json("one", Some(204), "live", &owed, clock()),
+            row_json(
+                "one",
+                wt_core::WorktreeId::parse("B4"),
+                "live",
+                &owed,
+                clock()
+            ),
             json!({
-                "slug": "one", "number": 204, "kind": "live", "landing": "landed",
+                "slug": "one", "id": "B4", "kind": "live", "landing": "landed",
                 "owed_phase": "done", "owes": [],
             })
         );

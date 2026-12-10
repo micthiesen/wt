@@ -164,9 +164,8 @@ fn pane_title(model: &Model) -> String {
     if let Some(row) = model.selected_row() {
         return match (row.slug.is_empty(), row.number) {
             (true, _) => "details".into(),
-            (false, Some(number)) => {
-                format!("{} {}", wt_core::worktree_number_label(number), row.slug)
-            }
+            // The board draws an ID bare, as the list's column does.
+            (false, Some(id)) => format!("{id} · {}", row.slug),
             (false, None) => row.slug.clone(),
         };
     }
@@ -405,7 +404,7 @@ fn definition(
         );
     }
     if values.is_empty() {
-        values.push(vec![Span::styled("—", theme::dim())]);
+        values.push(vec![no_value()]);
     }
     let label = group_label(group);
     values
@@ -479,7 +478,7 @@ fn issue_value(row: &BoardRow) -> Spans {
     let Some(id) = row.issue_id.as_deref().filter(|id| !id.is_empty()) else {
         return match github {
             Some(number) => vec![Span::styled(format!("#{number}"), theme::fg(theme::FG))],
-            None => vec![Span::styled("—", theme::dim())],
+            None => vec![no_value()],
         };
     };
     let badges::Badge { glyph, color } =
@@ -555,7 +554,7 @@ fn dev_value(row: &BoardRow) -> Spans {
     let Some(text) = row.dev_status.clone().or_else(|| row.dev_url.clone()) else {
         // Without a typed fact the state is unknown, not stopped; the
         // host's prose line (below the rows) carries what it knows.
-        return vec![Span::styled("—", theme::dim())];
+        return vec![no_value()];
     };
     if live {
         glyph_text(glyphs::BOLT, &text, theme::WARN)
@@ -573,9 +572,8 @@ fn pr_value(row: &BoardRow, policy: &DisplayPolicy, width: usize) -> Vec<Spans> 
         && !standalone
         && let Some(guide) = &row.guide
     {
-        let segments = segments.get_or_insert_with(|| {
-            vec![Segment::new(1, vec![vec![Span::styled("—", theme::dim())]])]
-        });
+        let segments =
+            segments.get_or_insert_with(|| vec![Segment::new(1, vec![vec![no_value()]])]);
         segments.push(guide_segment(guide));
     }
     // Only an error is known; the caller renders it from the group.
@@ -607,12 +605,7 @@ fn guide_segment(guide: &GuideView) -> Segment {
 
 /// `None` only when an error is all that is known about the PR.
 fn pr_segments(pr: Option<&PrPresentation>, policy: &DisplayPolicy) -> Option<Vec<Segment>> {
-    let dash = || {
-        Some(vec![Segment::new(
-            1,
-            vec![vec![Span::styled("—", theme::dim())]],
-        )])
-    };
+    let dash = || Some(vec![Segment::new(1, vec![vec![no_value()]])]);
     let Some(pr) = pr else {
         return dash();
     };
@@ -1097,7 +1090,12 @@ fn owes_block(row: &BoardRow, times: &Times, width: usize) -> Vec<Line<'static>>
 /// headline instead of the first few, each cut to its line.
 fn owes_block_with(row: &BoardRow, times: &Times, width: usize, all: bool) -> Vec<Line<'static>> {
     let mut lines = owes_lines(row, times, width);
-    lines.extend(notify_lines_with(row, times, width, all));
+    let notify = notify_lines_with(row, times, width, all);
+    // A spaced list keeps the watches that only tell apart from it too.
+    if !notify.is_empty() && lines.iter().any(|line| line.spans.is_empty()) {
+        lines.push(Line::default());
+    }
+    lines.extend(notify);
     lines
 }
 
@@ -1140,6 +1138,13 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
                 )
             }
         }
+    };
+    // A babysat row wears the carriage its list marker does, in the
+    // status colour.
+    let glyph = if row.owed_phase.is_none() && badges::babysitting(row) {
+        glyphs::BABY
+    } else {
+        glyph
     };
     let phase = vec![
         Span::styled(format!("{glyph} "), theme::fg(color)),
@@ -1334,7 +1339,7 @@ fn conditions_spans(conditions: &[WatchConditionView], times: &Times, marked: bo
 }
 
 /// Whether the conditions are one instant and nothing else: that reads "at
-/// 17:00" where anything else reads "when merged".
+/// 05:00 PM" where anything else reads "when merged".
 fn timed(conditions: &[WatchConditionView]) -> bool {
     matches!(conditions, [only] if only.at_ms.is_some())
 }
@@ -1392,7 +1397,7 @@ fn owed_mark(item: &OwedView) -> (&'static str, ratatui::style::Color) {
 }
 
 /// The "when" column of an owed item, in as few words as place it:
-/// `staging`, `production +7d`, `#3889 merged`, `Fri 18:12`, `since 19:34`,
+/// `staging`, `production +7d`, `#3889 merged`, `Fri 06:12 PM`, `since 07:34 PM`,
 /// `before merge`. That an item is due is its mark and color, not a word.
 fn owed_label(item: &OwedView, times: &Times) -> String {
     let terse = |at_ms: u64| {
@@ -1642,10 +1647,22 @@ fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> V
 fn owes_lines(row: &BoardRow, times: &Times, width: usize) -> Vec<Line<'static>> {
     let mut items: Vec<&OwedView> = row.owes.iter().collect();
     items.sort_by_key(|item| owed_rank(item));
-    items
+    let items: Vec<Vec<Line<'static>>> = items
         .into_iter()
-        .flat_map(|item| owed_item_lines(item, &row.slug, times, width))
-        .collect()
+        .map(|item| owed_item_lines(item, &row.slug, times, width))
+        .collect();
+    // Items that say more than their one line are kept apart by a blank
+    // line, so one item's steps never run into the next item's mark. A
+    // list of one-liners stays tight.
+    let spaced = items.iter().any(|lines| lines.len() > 1);
+    let mut lines = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        if spaced && index > 0 {
+            lines.push(Line::default());
+        }
+        lines.extend(item);
+    }
+    lines
 }
 
 /// [`wrap_spans`] for a line that names things by slug: a long word that
@@ -2520,13 +2537,14 @@ fn member_line(
     let gap = if right_cells > 0 { MEMBER_GAP } else { 0 };
     // The title takes everything the status columns, flush right as in the
     // list, leave.
-    // The row's number, as the list's number column draws it.
-    let number = row
-        .number
-        .filter(|_| width >= super::list::NUMBER_MIN_WIDTH)
-        .map(|number| format!("{number:>3} "));
+    // The row's ID, as the list's ID column draws it.
+    let (slot, id) = crate::badges::marker_and_id(
+        marker.glyph,
+        row.number,
+        row.number.is_some() && super::list::shows_ids(width),
+    );
     let room = width.saturating_sub(
-        MARKER_CELLS + gap + right_cells + number.as_ref().map_or(0, |number| number.width()),
+        MARKER_CELLS + gap + right_cells + id.as_ref().map_or(0, |_| crate::badges::ID_CELLS),
     );
     let label = truncate_end(label, room);
     let pad = room.saturating_sub(label.width()) + gap;
@@ -2535,12 +2553,9 @@ fn member_line(
     } else {
         theme::fg(theme::FG)
     };
-    let mut spans = vec![Span::styled(
-        format!("{}  ", marker.glyph),
-        theme::fg(marker.color),
-    )];
-    if let Some(number) = number {
-        spans.push(Span::styled(number, theme::fg(theme::FG_DIM)));
+    let mut spans = vec![Span::styled(slot, theme::fg(marker.color))];
+    if let Some(id) = id {
+        spans.push(Span::styled(id, theme::fg(theme::FG_DIM)));
     }
     spans.extend([Span::styled(label, title), Span::raw(" ".repeat(pad))]);
     spans.extend(right);
@@ -3050,6 +3065,12 @@ pub(crate) fn ranked_states(
 // Cell-accurate helpers
 
 /// `glyph  text` in one color; the glyph's slot is two cells (see `glyphs`).
+/// An empty value: its dash stands where [`glyph_text`] starts its text,
+/// so "issue —" lines up with "dev ⊘ not running" below it.
+fn no_value() -> Span<'static> {
+    Span::styled("   —", theme::dim())
+}
+
 fn glyph_text(glyph: &str, text: &str, color: ratatui::style::Color) -> Spans {
     vec![Span::styled(format!("{glyph}  {text}"), theme::fg(color))]
 }
@@ -3468,13 +3489,13 @@ mod tests {
         let lines = screen(row(), 70, 40);
         assert!(lines[0].contains("eng-12-fix"), "{}", lines[0]);
         assert!(!find(&lines, "Fix the flaky login test").contains("(agent)"));
-        // A numbered worktree's border names its number beside the slug.
+        // A worktree with an ID: the border names it bare, as the list does.
         let numbered = BoardRow {
-            number: Some(204),
+            number: wt_core::WorktreeId::parse("B4"),
             ..row()
         };
         let lines = screen(numbered, 70, 40);
-        assert!(lines[0].contains("WT-204 eng-12-fix"), "{}", lines[0]);
+        assert!(lines[0].contains("B4 · eng-12-fix"), "{}", lines[0]);
     }
 
     #[test]
@@ -3791,6 +3812,48 @@ mod tests {
         lines
     }
 
+    #[test]
+    fn a_babysat_rows_status_line_wears_the_carriage_in_its_status_colour() {
+        let babysat = BoardRow {
+            babysat: true,
+            ..row()
+        };
+        let styled = banner(&babysat, &Times::new(), 80);
+        let header = plain(&styled)
+            .into_iter()
+            .find(|line| line.contains("ready"))
+            .unwrap();
+        assert!(
+            header.starts_with(&format!("{} ready", glyphs::BABY)),
+            "{header}"
+        );
+        assert_eq!(
+            color_of(&styled, glyphs::BABY),
+            Some(badges::work_state_color(WorkState::Ready))
+        );
+        assert!(
+            !block(&row(), 80)
+                .iter()
+                .any(|line| line.contains(glyphs::BABY))
+        );
+    }
+
+    #[test]
+    fn an_empty_value_starts_where_a_value_after_a_glyph_does() {
+        let row = BoardRow {
+            issue_id: None,
+            dev_status: Some("not running".into()),
+            detail_groups: vec![group("issue", &[]), group("dev", &[])],
+            ..row()
+        };
+        let shown = screen(row, 100, 30);
+        let column = |needle: &str| {
+            let line = shown.iter().find(|line| line.contains(needle)).unwrap();
+            line[..line.find(needle).unwrap()].width()
+        };
+        assert_eq!(column("—"), column("not running"), "{shown:#?}");
+    }
+
     fn block(row: &BoardRow, width: usize) -> Vec<String> {
         plain(&banner(row, &Times::new(), width))
     }
@@ -3890,6 +3953,7 @@ mod tests {
                 // work and the gate; what only tells the person comes last.
                 edge("● since 11:36", "wt done 93co6q", 86),
                 "  confirm prod logs, then open the PR retiring the old path".to_owned(),
+                String::new(),
                 edge("○ staging", "3 steps", 86),
                 "  Chat topic sweep and queue run on the Worker crons.".to_owned(),
                 "  1. post three 50+ char messages in one channel of a brand with topics".to_owned(),
@@ -3897,18 +3961,23 @@ mod tests {
                     .to_owned(),
                 "     queue table is empty again".to_owned(),
                 "  3. the Worker log shows one sweep and no retries".to_owned(),
+                String::new(),
                 edge("○ production", "2 steps", 86),
                 "  1. curl the endpoint".to_owned(),
                 "  2. read the Worker log".to_owned(),
+                String::new(),
                 edge("○ 17:00 · by manager", "in 2h 10m", 86),
                 "  Run the smoke test against staging".to_owned(),
+                String::new(),
                 edge("○ merged", "before release", 86),
                 "  Before the release carrying #3879: confirm api-prod's add-on route answers 200 for a"
                     .to_owned(),
                 "  brand with the add-on, and 404 without it.".to_owned(),
+                String::new(),
                 "⊘ before merge".to_owned(),
                 "  prod secret missing from the vault the worker reads".to_owned(),
                 "  clears when ○ #3806 in production".to_owned(),
+                String::new(),
                 format!("{bell} tells you when ○ in production"),
             ]
         );
@@ -3917,20 +3986,20 @@ mod tests {
         assert_eq!(color_of(&styled[..1], "since 11:36"), Some(theme::WARN));
         assert_eq!(color_of(&styled[..1], "wt done"), Some(theme::FG_DIM));
         assert_eq!(color_of(&styled[1..2], "confirm"), Some(theme::FG));
-        assert_eq!(color_of(&styled[2..3], "○"), Some(theme::FG_DIM));
-        assert_eq!(color_of(&styled[2..3], "staging"), Some(theme::FG_MID));
-        assert_eq!(color_of(&styled[3..4], "Chat"), Some(theme::FG_MID));
-        assert_eq!(color_of(&styled[16..17], "⊘"), Some(theme::WARN));
+        assert_eq!(color_of(&styled[3..4], "○"), Some(theme::FG_DIM));
+        assert_eq!(color_of(&styled[3..4], "staging"), Some(theme::FG_MID));
+        assert_eq!(color_of(&styled[4..5], "Chat"), Some(theme::FG_MID));
+        assert_eq!(color_of(&styled[21..22], "⊘"), Some(theme::WARN));
         assert_eq!(
-            color_of(&styled[18..19], "clears when"),
+            color_of(&styled[23..24], "clears when"),
             Some(theme::FG_DIM)
         );
-        assert_eq!(color_of(&styled[19..], "tells you"), Some(theme::FG_DIM));
+        assert_eq!(color_of(&styled[25..], "tells you"), Some(theme::FG_DIM));
         // Every width keeps the one column and the right edge.
         for width in [196, 116, 86, 56, 30, 20] {
             let lines = plain(&owes_block(&row, &Times::new(), width));
             assert!(lines.iter().all(|line| line.width() <= width), "{lines:#?}");
-            for line in &lines {
+            for line in lines.iter().filter(|line| !line.is_empty()) {
                 let mut chars = line.chars();
                 let (mark, gap) = (chars.next(), chars.next());
                 assert!(
@@ -4017,29 +4086,35 @@ mod tests {
             [
                 edge("● due · delivery not confirmed", "wt done abc234", 100),
                 "  confirm the dashboard".to_owned(),
+                String::new(),
                 edge("● production", "overdue", 100),
                 "  open /health".to_owned(),
+                String::new(),
                 edge("○ staging", "awaiting deploy", 100),
                 "  open /health".to_owned(),
+                String::new(),
                 edge("? check vault · exited 2: vault sealed", "", 100)
                     .trim_end()
                     .to_owned(),
                 "  rotate the key".to_owned(),
+                String::new(),
                 // A detail of its own leaves "before release" beside the
                 // "when"; the author's lines are kept.
                 edge("○ #38 staging & merged · before release", "in 6d", 100),
                 "  retire the flag".to_owned(),
                 "  then report".to_owned(),
+                String::new(),
                 "⊘ before merge".to_owned(),
                 "  QA sign-off".to_owned(),
                 "  a person clears it".to_owned(),
+                String::new(),
                 "⊘ before merge".to_owned(),
                 "  QA sign-off".to_owned(),
                 "  clears when ✓ merged, then wakes the session · delivering".to_owned(),
             ]
         );
-        assert_eq!(color_of(&styled[2..3], "overdue"), Some(theme::ERR));
-        assert_eq!(color_of(&styled[2..3], "production"), Some(theme::ERR));
+        assert_eq!(color_of(&styled[3..4], "overdue"), Some(theme::ERR));
+        assert_eq!(color_of(&styled[3..4], "production"), Some(theme::ERR));
         // A known time orders what is scheduled, soonest first, ahead of
         // other work; the host's own filing wins over the view's.
         let timed = |what: &str, at_ms: u64| {

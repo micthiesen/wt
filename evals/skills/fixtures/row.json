@@ -1,0 +1,56 @@
+{
+  "kind": "live",
+  "slug": "SLUG",
+  "id": 17,
+  "branch": "SLUG",
+  "path": "/worktrees/SLUG",
+  "head": "a1b2c3d",
+  "base": "main",
+  "section": "Inbox",
+  "work": {
+    "status": "ready",
+    "risk": "medium",
+    "note": "greet() handles names consistently\nREVERT:   safe\nIF WRONG: CLI users see a wrong greeting",
+    "blockedOn": null,
+    "verifyAfterMerge": null
+  },
+  "edges": [],
+  "other_prs": [],
+  "watches": [],
+  "owes": [],
+  "owed_phase": null,
+  "landing": "none",
+  "dirty": false,
+  "session": {
+    "alive": true,
+    "busy": true,
+    "state": "working"
+  },
+  "pr": {
+    "number": 42,
+    "url": "https://github.com/acme/greeter/pull/42",
+    "title": "Greetings handle every name",
+    "state": "OPEN",
+    "isDraft": false,
+    "draft": false,
+    "checks": "pass",
+    "failedChecks": [],
+    "auto_merge": false,
+    "mergeStateStatus": "CLEAN",
+    "merge_state": "CLEAN",
+    "mergeable": "MERGEABLE",
+    "unresolved_threads": 0,
+    "unresolved_human_threads": 0,
+    "unresolved_threads_more": false,
+    "review_bot": {
+      "state": "clean",
+      "unresolved": 0,
+      "stale": false
+    }
+  },
+  "pr_note": null,
+  "merge_queue": null,
+  "queue_removal": null,
+  "pr_snapshot_age_seconds": 20,
+  "inventory_error": null
+}

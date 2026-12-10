@@ -565,17 +565,17 @@ impl Drop for NonblockingInput {
     }
 }
 
-/// `target` as [`AppHarness::target_for`] reads it: a worktree number
-/// (`204`, `WT-204`) that names no route stands for the slug of the live
-/// worktree holding it.
+/// `target` as [`AppHarness::target_for`] reads it: a worktree ID (`b4`,
+/// `WT-B4`) that names no route stands for the slug of the live worktree
+/// holding it.
 pub async fn numbered_target(context: &AppContext, target: &str, routes: &[AgentRoute]) -> String {
     if AppHarness::target_for(target, routes).is_some() {
         return target.to_owned();
     }
-    let Some(number) = wt_core::parse_worktree_number(target) else {
+    let Some(number) = wt_core::parse_worktree_id(target) else {
         return target.to_owned();
     };
-    super::resolve::stored_worktree_numbers(context)
+    super::resolve::stored_worktree_ids(context)
         .await
         .into_iter()
         .find_map(|(slug, held)| (held == number).then_some(slug))

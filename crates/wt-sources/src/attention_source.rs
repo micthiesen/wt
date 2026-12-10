@@ -297,7 +297,7 @@ struct TransitionTracker {
     comments: BTreeMap<String, String>,
     /// Each worktree's number (or the one it held last), from the last
     /// state read, for lines whose producer has no state at hand.
-    numbers: BTreeMap<String, u16>,
+    numbers: BTreeMap<String, wt_core::WorktreeId>,
     events: VecDeque<wt_tui::AttentionLine>,
     /// Every event narrated, attention or not, for tests to read.
     #[cfg(test)]
@@ -311,7 +311,7 @@ impl TransitionTracker {
 
     /// An event about one worktree or feed (`source`). Every event is
     /// logged; only those that want a person reach the attention feed.
-    fn push_from(&mut self, source: &str, number: Option<u16>, event: FeedEvent) {
+    fn push_from(&mut self, source: &str, number: Option<wt_core::WorktreeId>, event: FeedEvent) {
         #[cfg(test)]
         self.narrated.push(event.clone());
         let Some(line) = wt_app_core::feeds::record(source, number, event) else {
@@ -324,8 +324,8 @@ impl TransitionTracker {
     }
 
     fn metadata(&mut self, state: &Value) {
-        self.numbers = wt_store::last_worktree_numbers(state);
-        let number = |slug: &str| wt_store::last_worktree_number(state, slug);
+        self.numbers = wt_store::last_worktree_ids(state);
+        let number = |slug: &str| wt_store::last_worktree_id(state, slug);
         let next_statuses = local_statuses(state);
         let next_sections = sections(state);
         if let Some(previous) = self.statuses.clone() {

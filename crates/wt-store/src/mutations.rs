@@ -2238,10 +2238,10 @@ impl Store {
                 next.insert("slug".to_owned(), json!(incoming.slug));
                 next.insert("branch".to_owned(), json!(incoming.branch));
                 next.insert("removedAt".to_owned(), json!(incoming.removed_at));
-                // The number it held, so history still names it that way
-                // after the number is retired.
-                if let Some(number) = crate::stored_worktree_number(state, &incoming.slug) {
-                    next.insert("number".to_owned(), json!(number));
+                // The ID it held, so history still names it that way after
+                // the ID is retired.
+                if let Some(id) = crate::stored_worktree_id(state, &incoming.slug) {
+                    next.insert("id".to_owned(), json!(id));
                 }
                 merge_optional(
                     &mut next,

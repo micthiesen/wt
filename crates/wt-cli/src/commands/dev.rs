@@ -6,7 +6,7 @@ use serde_json::json;
 use wt_app_core::{context::AppContext, dev};
 use wt_dev::{DevServerStatus, DevStartOptions, DevWorktree, ReadyOutcome, WaitOutcome};
 use wt_ops::commands::resolve::{
-    WorktreeNumbers, numbered_label, resolve_worktree, worktree_label, worktree_numbers,
+    WorktreeIds, id_label, resolve_worktree, worktree_ids, worktree_label,
 };
 
 const SLOT_FULL: i32 = 75;
@@ -305,7 +305,7 @@ async fn run_status(
     let service = dev::service(context)?;
     if all {
         let records = context.repository.inventory(&context.cancellation).await?;
-        let numbers = worktree_numbers(context, &records).await?;
+        let numbers = worktree_ids(context, &records).await?;
         let records = records
             .into_iter()
             .filter(|record| !record.is_main)
@@ -323,7 +323,7 @@ async fn run_status(
             } else {
                 None
             };
-            rows.push(json!({"slug":record.target.slug(),"number":numbers.get(record.target.slug()),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
+            rows.push(json!({"slug":record.target.slug(),"id":numbers.get(record.target.slug()),"branch":record.target.branch,"status":row.status,"error":row.error,"health":health}));
         }
         let value = json!({"worktrees":rows,"slots":snapshot.slots,"queue":snapshot.slots.waiters});
         if as_json {
@@ -343,7 +343,7 @@ async fn run_status(
         }
     } else {
         let record = resolve_worktree(context, slug).await?;
-        let number = wt_ops::commands::resolve::stored_worktree_numbers(context)
+        let number = wt_ops::commands::resolve::stored_worktree_ids(context)
             .await
             .get(record.target.slug())
             .copied();
@@ -365,12 +365,12 @@ async fn run_status(
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &json!({"slug":record.target.slug(),"number":number,"branch":record.target.branch,"status":status,"health":health})
+                    &json!({"slug":record.target.slug(),"id":number,"branch":record.target.branch,"status":status,"health":health})
                 )?
             );
         } else {
             print_status(
-                &numbered_label(number, record.target.slug()),
+                &id_label(number, record.target.slug()),
                 record.target.slug(),
                 &status,
             );
@@ -425,13 +425,13 @@ async fn run_queue(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let numbers = wt_ops::commands::resolve::stored_worktree_numbers(context).await;
+        let numbers = wt_ops::commands::resolve::stored_worktree_ids(context).await;
         print_queue(&report.waiters, &numbers);
     }
     Ok(0)
 }
 
-fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeNumbers) {
+fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeIds) {
     if waiters.is_empty() {
         println!("dev-server queue: empty");
         return;
@@ -441,7 +441,7 @@ fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeNumbers) {
         println!(
             "  #{} {}{}",
             rank + 1,
-            numbered_label(numbers.get(&waiter.slug).copied(), &waiter.slug),
+            id_label(numbers.get(&waiter.slug).copied(), &waiter.slug),
             if waiter.priority > 0 { " (first)" } else { "" }
         );
     }
@@ -450,13 +450,13 @@ fn print_queue(waiters: &[wt_dev::DevWaiter], numbers: &WorktreeNumbers) {
 fn print_status_row(row: &serde_json::Value) {
     let slug = row.get("slug").and_then(|v| v.as_str()).unwrap_or("?");
     let number = row
-        .get("number")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|number| u16::try_from(number).ok());
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(wt_core::WorktreeId::parse);
     if let Ok(status) =
         serde_json::from_value::<DevServerStatus>(row.get("status").cloned().unwrap_or_default())
     {
-        print_status(&numbered_label(number, slug), slug, &status);
+        print_status(&id_label(number, slug), slug, &status);
     }
 }
 

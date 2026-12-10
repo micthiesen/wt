@@ -966,7 +966,7 @@ fn project(
                     last_runs = data; last_error = error;
                     if let Some(history) = snapshot.data() {
                         if let Some(state) = metadata.borrow().data() {
-                            tracker.numbers = wt_store::last_worktree_numbers(state.as_ref());
+                            tracker.numbers = wt_store::last_worktree_ids(state.as_ref());
                         }
                         for run in tracker.observe(&history.runs, tokio::time::Instant::now()) {
                             targets.completed(run);
@@ -1105,7 +1105,7 @@ struct Tracker {
     attention: VecDeque<wt_tui::AttentionLine>,
     /// Each worktree's number (or the one it held last), from the last
     /// state read, so a run's line names its worktree after it is gone.
-    numbers: BTreeMap<String, u16>,
+    numbers: BTreeMap<String, wt_core::WorktreeId>,
     /// Ids of actions with `retry_on_failure`. An automation's failed run
     /// of one is reported by the automation engine, once, when it gives up.
     retrying: BTreeSet<String>,

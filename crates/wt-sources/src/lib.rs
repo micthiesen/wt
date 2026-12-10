@@ -25,6 +25,7 @@ pub mod issue_source;
 pub mod keep_awake;
 pub mod late_watches;
 pub mod local_source;
+pub mod mcp_delivery;
 pub mod mcp_events;
 pub mod perf_source;
 pub mod pr_facts;

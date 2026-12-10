@@ -382,10 +382,12 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         .and_then(Value::as_str)
         .and_then(|data| serde_json::from_str::<wt_core::feed::FeedEvent>(data).ok())
         .map(wt_core::feed::FeedEvent::sanitized);
+    // A line logged by v0.2.8 carries a numeric `event_number`, which names
+    // nothing now and is left out.
     let number = fields
-        .get("event_number")
-        .and_then(Value::as_u64)
-        .and_then(|number| u16::try_from(number).ok());
+        .get("event_id")
+        .and_then(Value::as_str)
+        .and_then(wt_core::WorktreeId::parse);
     Some(ActivityLine {
         at_ms,
         level,
@@ -659,7 +661,7 @@ mod tests {
             });
             if let Some(data) = data {
                 fields["event_data"] = data.into();
-                fields["event_number"] = 204.into();
+                fields["event_id"] = "B4".into();
             }
             serde_json::json!({"timestamp":"2026-10-09T12:00:00Z","level":"INFO","fields":fields,"target":"wt_attention"}).to_string()
         };
@@ -670,15 +672,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(parsed.event.as_ref(), Some(&event));
-        // The worktree's number rides with the line, so it outlives the row.
-        assert_eq!(parsed.number, Some(204));
+        // The worktree's ID rides with the line, so it outlives the row.
+        assert_eq!(parsed.number, wt_core::WorktreeId::parse("B4"));
         // An older build logged progress on the attention channel; the feed
         // keeps to today's policy, and all activity still shows it.
         let working = parse_app_log_line(&record("attention", "→ working", None)).unwrap();
         let attention = attention_from_activity(&[parsed, working]);
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].event, event);
-        assert_eq!(attention[0].number, Some(204));
+        assert_eq!(attention[0].number, wt_core::WorktreeId::parse("B4"));
     }
 
     #[test]

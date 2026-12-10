@@ -299,7 +299,7 @@ fn op_options(
             }
             .into(),
             None,
-            Some("⏎".into()),
+            Some("enter".into()),
         ),
         option(
             OP_FRESH,

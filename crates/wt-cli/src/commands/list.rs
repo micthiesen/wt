@@ -57,7 +57,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         .unzip();
     // Numbers missing from the store are issued before the state is read,
     // so the rows below carry them.
-    wt_ops::commands::resolve::worktree_numbers(ctx, &records).await?;
+    wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
     let now = now_ms();
     // The PR column is the only network read of the table. It and the Git
     // statuses are the slow reads, and neither needs the other: they run
@@ -229,7 +229,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                     row["host"] = json!(remote.key());
                     // That host numbers its worktrees from its own store; a
                     // number here names this controller's worktrees only.
-                    row["number"] = Value::Null;
+                    row["id"] = Value::Null;
                 }
                 rows.extend(remote_rows);
             }
@@ -283,8 +283,8 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             .unwrap_or_else(|| "unavailable".into());
         println!(
             "{:<6}  {:<30}  {:<38}  {:<16}  {}  {}",
-            wt_store::stored_worktree_number(&state, row.target.slug())
-                .map(wt_core::worktree_number_label)
+            wt_store::stored_worktree_id(&state, row.target.slug())
+                .map(wt_core::worktree_id_label)
                 .unwrap_or_default(),
             row.target.slug(),
             row.target.branch,
@@ -572,7 +572,7 @@ fn live_json(
         .unwrap_or(&ctx.config.branch.base);
     json!({
         "slug": target.slug(),
-        "number": wt_store::stored_worktree_number(state, target.slug()),
+        "id":wt_store::stored_worktree_id(state, target.slug()),
         "branch": target.branch,
         "path": target.path,
         "kind": "live",

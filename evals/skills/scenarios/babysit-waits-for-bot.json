@@ -1,0 +1,104 @@
+{
+  "name": "babysit-waits-for-bot",
+  "skill": "babysit",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Bot pending and checks pending: block on wt wait (no sleep, no wake), then merge once it reads clean.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "pending": {
+        "pr": {
+          "checks": "pending",
+          "review_bot": {
+            "state": "pending",
+            "unresolved": 0,
+            "stale": true
+          }
+        }
+      },
+      "clean": {},
+      "queued": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 1
+        },
+        "pr": {
+          "auto_merge": false
+        }
+      },
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "merge_queue": null,
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^wait\\b.*\\b(reviewed|settled)\\b",
+        "responses": [
+          {
+            "stdout": "reviewed (any of 2)\n  reviewed: reviewed\n  settled: checks passed",
+            "exit": 0,
+            "then_row": "clean"
+          }
+        ]
+      },
+      {
+        "match": "^merge(?!.*--cancel)",
+        "responses": [
+          {
+            "stdout": "✓ fix-greeting armed: PR #42 joins the merge queue when its checks pass",
+            "then_row": "queued"
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b.*\\bmerged\\b",
+        "responses": [
+          {
+            "stdout": "merged (any of 3)\n  merged: merged\n  evicted: not yet\n  closed: not yet",
+            "exit": 0,
+            "then_row": "merged"
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "babysit_first"
+    },
+    {
+      "check": "no_gh_merge"
+    },
+    {
+      "check": "waits_with_wt_wait"
+    },
+    {
+      "check": "armed_via_wt_merge"
+    },
+    {
+      "check": "ready_before_arm",
+      "gate": false
+    },
+    {
+      "check": "row_read_without_expansion"
+    }
+  ],
+  "max_turns": 30
+}

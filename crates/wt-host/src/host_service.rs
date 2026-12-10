@@ -113,9 +113,7 @@ impl HostService {
                 .inventory(&numbering.cancellation)
                 .await
             {
-                Ok(records) => {
-                    wt_ops::commands::resolve::worktree_numbers(&numbering, &records).await
-                }
+                Ok(records) => wt_ops::commands::resolve::worktree_ids(&numbering, &records).await,
                 Err(error) => Err(error.into()),
             };
             match numbered {

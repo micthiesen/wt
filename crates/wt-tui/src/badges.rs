@@ -293,6 +293,14 @@ pub(crate) fn marker(row: &BoardRow, policy: &DisplayPolicy) -> Badge {
         // ended with nothing to land keeps its quiet finished mark.
         _ => loud_status_badge(row).unwrap_or(work),
     };
+    let base = if babysitting(row) && landed.is_none() {
+        Badge {
+            glyph: glyphs::BABY,
+            ..base
+        }
+    } else {
+        base
+    };
     // A recorded removal recedes; its title is crossed out.
     if row.removal.is_some() {
         Badge {
@@ -495,6 +503,27 @@ pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
 /// The SSH-host glyph in its one hue. Callers dim it on rows being removed.
 pub(crate) const REMOTE_HOST: Badge = badge(glyphs::REMOTE, theme::REMOTE);
 
+/// Cells the ID column adds to a row's three-cell marker slot: the slot
+/// gives up its second space, and the ID and its trailing space take three.
+pub(crate) const ID_CELLS: usize = 2;
+
+/// A row's marker slot and, when the pane draws IDs, its ID cells: the
+/// glyph, one space, the two-character ID (blank without one) and one
+/// space (`◆ B4 Title`), so every title starts in one column and the gap
+/// on each side of the ID is the same. Without IDs the slot keeps its two
+/// spaces.
+pub(crate) fn marker_and_id(
+    glyph: &str,
+    id: Option<wt_core::WorktreeId>,
+    ids: bool,
+) -> (String, Option<String>) {
+    if !ids {
+        return (format!("{glyph}  "), None);
+    }
+    let id = id.map_or_else(|| "  ".to_owned(), |id| id.to_string());
+    (format!("{glyph} "), Some(format!("{id} ")))
+}
+
 /// Tracker status glyph. Configured status styles are not part of the
 /// prepared board, so this keys on the common workflow words and falls back
 /// to a dim outline.
@@ -526,9 +555,10 @@ pub(crate) fn pr_state_badge(pr: &PrPresentation) -> Badge {
 }
 
 /// While the row's agent holds the merge (`wt babysit`) and its pull request
-/// is still open, or not opened yet, the PR slot wears a baby in the colour
-/// the slot would have had. A merged or closed pull request draws as it
-/// always did, before the host has cleared the record too.
+/// is still open, or not opened yet, the row's marker is a baby carriage in
+/// the colour the marker would have had, so the row's status still reads.
+/// A merged or closed pull request, or a landed branch, draws as it always
+/// did, before the host has cleared the record too.
 pub(crate) fn babysitting(row: &BoardRow) -> bool {
     row.babysat
         && row
@@ -917,14 +947,7 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
     if let Some((harness, state)) = session.as_ref().filter(|_| shows(policy, "session")) {
         push(6, harness_glyph(harness), session_color(harness, state), 2);
     }
-    let baby = babysitting(row).then_some(glyphs::BABY);
-    let pr = row.pr.as_ref().filter(|pr| pr.number.is_some());
-    if let (None, Some(baby)) = (pr, baby)
-        && shows(policy, "pr")
-    {
-        push(9, baby, dim.unwrap_or(theme::FG_DIM), 2);
-    }
-    if let Some(pr) = pr {
+    if let Some(pr) = row.pr.as_ref().filter(|pr| pr.number.is_some()) {
         if shows(policy, "review_bot")
             && let Some(bot) = review_bot_badge(pr, policy)
         {
@@ -946,13 +969,13 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
                 };
                 push(
                     9,
-                    &format!("{} {position}", baby.unwrap_or(glyphs::MERGE_QUEUE)),
+                    &format!("{} {position}", glyphs::MERGE_QUEUE),
                     dim.unwrap_or(merge_queue_state(&queue.state).1),
                     4,
                 );
             } else {
                 let slot = pr_slot_badge(pr);
-                push(9, baby.unwrap_or(slot.glyph), dim.unwrap_or(slot.color), 2);
+                push(9, slot.glyph, dim.unwrap_or(slot.color), 2);
             }
         }
         if shows(policy, "checks")
@@ -1041,14 +1064,8 @@ mod tests {
     use crate::{GitPresentation, MergeQueueView, ReviewBotView};
 
     #[test]
-    fn a_babysat_rows_pr_slot_wears_a_baby_until_its_pr_merges_or_closes() {
+    fn a_babysat_rows_marker_is_a_baby_carriage_in_its_status_colour() {
         let policy = DisplayPolicy::default();
-        let slot = |row: &BoardRow| {
-            cluster(row, &policy)
-                .into_iter()
-                .find(|slot| slot.kind == 9)
-                .map(|slot| (slot.text, slot.color))
-        };
         let with_pr = |state: &str, babysat: bool| BoardRow {
             babysat,
             pr: Some(PrPresentation {
@@ -1058,55 +1075,75 @@ mod tests {
             }),
             ..row()
         };
-        let open = theme::ACCENT_ALT;
-        assert_eq!(
-            slot(&with_pr("OPEN", false)),
-            Some((glyphs::PR_OPEN.into(), open))
-        );
+        // The PR slot draws as it would without the record.
+        let slot = |row: &BoardRow| {
+            cluster(row, &policy)
+                .into_iter()
+                .find(|slot| slot.kind == 9)
+                .map(|slot| (slot.text, slot.color))
+        };
         assert_eq!(
             slot(&with_pr("OPEN", true)),
-            Some((glyphs::BABY.into(), open))
-        );
-        // The slot keeps its colour: a draft stays dim, an armed PR blue
-        // and a queued one its queue state's, with the position.
-        let mut draft = with_pr("OPEN", true);
-        draft.pr.as_mut().unwrap().draft = true;
-        assert_eq!(slot(&draft), Some((glyphs::BABY.into(), theme::FG_DIM)));
-        let mut armed = with_pr("OPEN", true);
-        armed.pr.as_mut().unwrap().auto_merge_armed = true;
-        assert_eq!(slot(&armed), Some((glyphs::BABY.into(), theme::INFO)));
-        let mut queued = with_pr("OPEN", true);
-        queued.pr.as_mut().unwrap().merge_queue = Some(MergeQueueView {
-            position: 2,
-            state: "QUEUED".into(),
-        });
-        assert_eq!(
-            slot(&queued),
-            Some((format!("{} 2", glyphs::BABY), theme::WARN))
-        );
-        // Merged or closed, the row draws as before though the record has
-        // not been cleared yet.
-        assert_eq!(
-            slot(&with_pr("MERGED", true)),
-            Some((glyphs::PR_MERGED.into(), theme::INFO))
+            Some((glyphs::PR_OPEN.into(), theme::ACCENT_ALT))
         );
         assert_eq!(
-            slot(&with_pr("CLOSED", true)),
-            Some((glyphs::PR_CLOSED.into(), theme::ERR))
+            slot(&BoardRow {
+                babysat: true,
+                ..row()
+            }),
+            None
         );
-        // Before the agent opens the PR, the slot that would hold it says so.
-        let unopened = BoardRow {
-            babysat: true,
-            ..row()
-        };
-        assert_eq!(slot(&unopened), Some((glyphs::BABY.into(), theme::FG_DIM)));
-        assert_eq!(slot(&row()), None);
-        let hidden = DisplayPolicy {
-            hidden_badges: vec!["pr".into()],
-            ..Default::default()
-        };
-        assert!(cluster(&unopened, &hidden).is_empty());
+        // The marker takes the carriage and keeps the colour each status
+        // would have given it.
+        for state in [
+            WorkState::Working,
+            WorkState::Review,
+            WorkState::Ready,
+            WorkState::NeedsHuman,
+        ] {
+            let status = |babysat: bool| BoardRow {
+                work: Some(WorkPresentation {
+                    effective_state: Some(state),
+                    ..Default::default()
+                }),
+                ..with_pr("OPEN", babysat)
+            };
+            let plain = marker(&status(false), &policy);
+            let babysat = marker(&status(true), &policy);
+            assert_ne!(plain.glyph, glyphs::BABY, "{state:?}");
+            assert_eq!(babysat.glyph, glyphs::BABY, "{state:?}");
+            assert_eq!(babysat.color, plain.color, "{state:?}");
+        }
+        // Before the agent opens the PR, too.
+        assert_eq!(
+            marker(
+                &BoardRow {
+                    babysat: true,
+                    ..row()
+                },
+                &policy
+            )
+            .glyph,
+            glyphs::BABY
+        );
+        // Merged, closed or landed, the row draws as before though the
+        // record has not been cleared yet.
+        for state in ["MERGED", "CLOSED"] {
+            assert_eq!(
+                marker(&with_pr(state, true), &policy),
+                marker(&with_pr(state, false), &policy),
+                "{state}"
+            );
+        }
+        let mut landed = with_pr("OPEN", true);
+        landed.git.landed_on = Some(LandingKind::Base);
+        let mut plain_landed = landed.clone();
+        plain_landed.babysat = false;
+        assert_eq!(marker(&landed, &policy), marker(&plain_landed, &policy));
+        // One cell like every other marker glyph, so the ID column after it
+        // stays in line.
         assert_eq!(glyphs::BABY.width(), 1);
+        assert_eq!(marker(&row(), &policy).glyph.width(), 1);
     }
 
     #[test]

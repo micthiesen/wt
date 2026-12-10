@@ -554,7 +554,7 @@ fn show_event(
         } => {
             use wt_core::WatchChange as Change;
             // The headline and the first metadata read as one phrase:
-            // "will wake the session  at 17:00", "told you  merged".
+            // "will wake the session  at 05:00 PM", "told you  merged".
             let words = match change {
                 Change::Set => Some(wt_core::watch_set_words(then, what)),
                 // Folded into its watch's line everywhere a timeline is drawn.

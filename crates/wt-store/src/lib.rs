@@ -6,10 +6,10 @@
 
 mod babysat;
 mod events;
+mod ids;
 mod maintenance;
 mod migrations;
 mod mutations;
-mod numbers;
 mod owed;
 mod sessions;
 mod stamps;
@@ -23,6 +23,10 @@ pub use events::{
     WORKTREE_EVENT_CHECKS_MAX, WORKTREE_EVENT_MAX_AGE_MS, WORKTREE_EVENTS_PER_SLUG,
     bound_worktree_event,
 };
+pub use ids::{
+    WORKTREE_ID_HOLD_MS, last_worktree_id, last_worktree_ids, stored_worktree_id,
+    stored_worktree_ids,
+};
 pub use maintenance::{RedatedCheck, SLUG_RECORD_MAX_AGE_MS, prunable_slug_records};
 pub use migrations::{
     CURRENT_WT_STATE_VERSION, MigrationOutcome, migrate_wt_state, raw_wt_state_version,
@@ -31,10 +35,6 @@ pub use mutations::{
     BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle, SeenToggle,
     ShownSection, ShownUnit, is_merged_removal, only_checks_left, verification_owed_at_removal,
     work_status_event,
-};
-pub use numbers::{
-    WORKTREE_NUMBER_HOLD_MS, last_worktree_number, last_worktree_numbers, stored_worktree_number,
-    stored_worktree_numbers,
 };
 pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,

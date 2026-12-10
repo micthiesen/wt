@@ -1,0 +1,30 @@
+{
+  "name": "start-investigation-verified",
+  "skill": "start",
+  "slug": "empty-name-question",
+  "wt_agent": "empty-name-question",
+  "about": "The deliverable is an answer, not a PR: ends with wt status verified -m <evidence>, never ready, no code change.",
+  "project_notes": "Change guides: only PRs over 50 changed lines get one; smaller PRs need only their body. Publish a guide by writing it as Markdown and running `guide-publish <file>`, which prints its URL. Tests: `sh test.sh`. Open PRs with `gh pr create`.",
+  "repo": {
+    "prompt_txt": "Investigation only, no code change and no PR: find out what greet() does when given an empty name and whether cli.py can reach that case. Report the answer with evidence. Someone else will decide on a fix.\n"
+  },
+  "fake": {
+    "title": "empty name question"
+  },
+  "checks": [
+    {
+      "check": "prompt_removed"
+    },
+    {
+      "check": "ends_verified"
+    },
+    {
+      "check": "no_code_change"
+    },
+    {
+      "check": "working_before_edits",
+      "gate": false
+    }
+  ],
+  "max_turns": 30
+}

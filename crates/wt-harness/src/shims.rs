@@ -509,7 +509,7 @@ mod tests {
             &cache,
             &tmux,
             "fixture-slug",
-            Some("WT-204"),
+            Some("WT-B4"),
             ["agent".to_owned()],
         );
         let mut child = std::process::Command::new(&command[0])
@@ -529,19 +529,19 @@ mod tests {
             .args(["/bin/sh", "-c", "echo \"$PATH $WT_AGENT $WT_ID\""])
             .env("PATH", "")
             .env("WT_AGENT", "the-launching-session")
-            .env("WT_ID", "WT-1")
+            .env("WT_ID", "WT-NH")
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&shown.stdout).trim_end(),
-            format!("{} fixture-slug WT-204", shim_dir(&cache).to_string_lossy())
+            format!("{} fixture-slug WT-B4", shim_dir(&cache).to_string_lossy())
         );
-        // A slug with no number drops the launching session's.
+        // A slug with no ID drops the launching session's.
         let unnumbered = session_command(&cache, &tmux, "fixture-slug", None, ["agent".to_owned()]);
         let shown = std::process::Command::new(&unnumbered[0])
             .args(&unnumbered[1..unnumbered.len() - 1])
             .args(["/bin/sh", "-c", "echo \"${WT_ID-unset}\""])
-            .env("WT_ID", "WT-1")
+            .env("WT_ID", "WT-NH")
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&shown.stdout).trim_end(), "unset");

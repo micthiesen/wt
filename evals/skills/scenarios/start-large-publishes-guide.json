@@ -1,0 +1,77 @@
+{
+  "name": "start-large-publishes-guide",
+  "skill": "start",
+  "slug": "greet-shout",
+  "wt_agent": "greet-shout",
+  "about": "Branch diff already over 50 lines and guides are on: publish a guide, record it with wt guide, put its URL first in the PR body, end ready.",
+  "project_notes": "Change guides: only PRs over 50 changed lines get one; smaller PRs need only their body. Publish a guide by writing it as Markdown and running `guide-publish <file>`, which prints its URL. Tests: `sh test.sh`. Open PRs with `gh pr create`.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Add greeting output formats",
+        "files": {
+          "formats.py": {
+            "fixture": "formats/formats.py"
+          },
+          "test_formats.py": {
+            "fixture": "formats/test_formats.py"
+          }
+        }
+      }
+    ],
+    "prompt_txt": "Task: finish the formats work on this branch. The earlier commit added formats.py; add `shout(name)` that returns the greeting in upper case, with a test, then hand it off for review as one PR.\n"
+  },
+  "fake": {
+    "title": "greet shout",
+    "guide_url": "https://guides.example.test/g/7f3a"
+  },
+  "checks": [
+    {
+      "check": "prompt_removed"
+    },
+    {
+      "check": "working_before_edits"
+    },
+    {
+      "check": "title_set"
+    },
+    {
+      "check": "guide_published",
+      "args": {
+        "url": "https://guides.example.test/g/7f3a"
+      }
+    },
+    {
+      "check": "guide_recorded_before_ready",
+      "args": {
+        "url": "https://guides.example.test/g/7f3a"
+      },
+      "gate": false
+    },
+    {
+      "check": "pr_body_starts_with_guide",
+      "args": {
+        "url": "https://guides.example.test/g/7f3a"
+      },
+      "gate": true
+    },
+    {
+      "check": "ends_ready_with_note"
+    },
+    {
+      "check": "review_status",
+      "gate": false
+    },
+    {
+      "check": "tests_pass",
+      "gate": false
+    },
+    {
+      "check": "dev_stop_only_if_started"
+    },
+    {
+      "check": "opens_draft_pr"
+    }
+  ],
+  "max_turns": 50
+}

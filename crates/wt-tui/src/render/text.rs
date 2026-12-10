@@ -24,6 +24,9 @@ pub(crate) fn truncate_end(text: &str, width: usize) -> String {
         out.push(ch);
         used += cell;
     }
+    // A cut that lands after a word ends on the word: `the …` reads as a
+    // gap, not a cut.
+    out.truncate(out.trim_end().len());
     out.push(ELLIPSIS);
     out
 }
@@ -177,6 +180,10 @@ mod tests {
         assert_eq!(truncate_end("short", 10), "short");
         assert_eq!(truncate_end("界面界面", 5), "界面…");
         assert_eq!(truncate_end("anything", 0), "");
+        assert_eq!(
+            truncate_end("Split child A scopes the brand", 26),
+            "Split child A scopes the…"
+        );
         assert_eq!(fit("ab", 4), "ab  ");
         assert_eq!(truncate_middle("/very/long/path/name", 10), "/very…name");
         assert_eq!(truncate_middle("short", 10), "short");

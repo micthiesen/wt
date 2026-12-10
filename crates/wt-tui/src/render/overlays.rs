@@ -129,7 +129,7 @@ impl Modal {
                 area.height >= 14
                     || *index == 0
                     || *index == last
-                    || key.contains('⏎')
+                    || key.contains("enter")
                     || label == "cancel"
             })
             .map(|(_, hint)| hint)
@@ -512,7 +512,7 @@ fn picker(
         (false, false) => {}
     }
     hints.push(hint(
-        opener.map_or("⏎".to_owned(), |key| format!("{key} / ⏎")),
+        opener.map_or("enter".to_owned(), |key| format!("{key} / enter")),
         "pick",
     ));
     hints.extend(extra);
@@ -739,7 +739,7 @@ fn reviewers(frame: &mut Frame<'_>, area: Rect, picker: &ReviewerPrompt) {
         vec![
             hint("j/k", "move"),
             hint("space", "toggle"),
-            hint("v / ⏎", "submit"),
+            hint("v / enter", "submit"),
             hint("esc / q", "cancel"),
         ],
     );
@@ -804,7 +804,7 @@ fn yank(frame: &mut Frame<'_>, model: &Model, area: Rect, selected: usize) {
             hint("j/k", "move"),
             hint("letter", "direct"),
             hint("1-9", "quick pick"),
-            hint("y / ⏎", "copy"),
+            hint("y / enter", "copy"),
             hint("esc / q", "cancel"),
         ],
     );
@@ -867,7 +867,10 @@ fn yank(frame: &mut Frame<'_>, model: &Model, area: Rect, selected: usize) {
                         spans.push(Span::styled(format!("  +{more} lines"), theme::dim()));
                     }
                 }
-                None => spans.push(Span::styled("(none)", theme::fg(theme::BORDER))),
+                None => spans.push(Span::styled(
+                    "(none)",
+                    theme::dim().add_modifier(Modifier::ITALIC),
+                )),
             }
             list_row(spans, is_selected, width)
         })
@@ -1000,7 +1003,7 @@ fn confirmation(
     if let ConfirmAction::CleanupTargets { targets } = &confirm.action
         && let Some(review) = cleanup_review.filter(|review| review.belongs_to(Some(targets)))
     {
-        let hints = vec![hint("y / ⏎", "clean"), hint(cancel, "cancel")];
+        let hints = vec![hint("y / enter", "clean"), hint(cancel, "cancel")];
         clean::draw(
             frame,
             area,
@@ -1013,12 +1016,12 @@ fn confirmation(
         return;
     }
     let mut hints = if matches!(confirm.action, ConfirmAction::CopyDetails { .. }) {
-        vec![hint("⏎ / esc", "Dismiss"), hint("c", "Copy details")]
+        vec![hint("enter / esc", "Dismiss"), hint("c", "Copy details")]
     } else if confirm.action == ConfirmAction::Finished {
-        vec![hint("⏎ / esc", "close")]
+        vec![hint("enter / esc", "close")]
     } else {
         vec![
-            hint("y / ⏎", confirm_verb(&confirm.action)),
+            hint("y / enter", confirm_verb(&confirm.action)),
             hint(cancel, "cancel"),
         ]
     };
@@ -2179,6 +2182,14 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             "landed release",
         ));
     }
+    status_items.push(glyph_item(
+        Badge {
+            glyph: glyphs::BABY,
+            ..badges::marker(&row(&|_| {}), policy)
+        },
+        "its agent holds the merge (wt babysit) · in the status colour",
+        "babysit babysat carriage",
+    ));
     let (dirty, _) = badges::status_verb(&row(&|row| row.git.tracked_changes = Some(1)));
     status_items.push(glyph_item(dirty, "uncommitted changes", "dirty pencil"));
 
@@ -2202,14 +2213,6 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             }),
             "merge when ready armed, not queued yet",
             "auto-merge",
-        ),
-        glyph_item(
-            Badge {
-                glyph: glyphs::BABY,
-                ..pr("OPEN", false)
-            },
-            "its agent holds the merge (wt babysit) · in the PR's colour",
-            "babysit babysat",
         ),
     ];
     for (state, label) in [
@@ -2288,11 +2291,11 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
     row_items.extend([
         glyph_item(
             Badge {
-                glyph: "204",
+                glyph: "B4",
                 color: theme::FG_DIM,
             },
-            "its number, WT-204 in text: wt takes it wherever a slug goes",
-            "number id wt-",
+            "its ID, WT-B4 in text: wt takes it wherever a slug goes",
+            "id number wt-",
         ),
         glyph_item(
             Badge {
@@ -2479,6 +2482,14 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             title: "history (H)".into(),
             grid: false,
             items: history_items,
+        },
+        HelpBlock {
+            title: "attention and activity".into(),
+            grid: false,
+            items: crate::feed_lines::legend()
+                .into_iter()
+                .map(|(badge, label, search)| glyph_item(badge, label, search))
+                .collect(),
         },
         HelpBlock {
             title: "AI session states".into(),
@@ -2671,7 +2682,7 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     let hints = if model.help_searching {
         vec![
             hint("type", "filter"),
-            hint("⏎", "apply"),
+            hint("enter", "apply"),
             hint("esc", "cancel"),
         ]
     } else if !query_text.is_empty() {
@@ -2963,7 +2974,7 @@ mod tests {
         };
         let text = rows(&draw(&mut model, 120, 40)).join("\n");
         assert!(text.contains("Lint has finished"), "{text}");
-        assert!(text.contains("⏎ / esc close"), "{text}");
+        assert!(text.contains("enter / esc close"), "{text}");
         assert!(!text.contains("kill") && !text.contains("cancel"), "{text}");
     }
 
@@ -2976,7 +2987,7 @@ mod tests {
         let buffer = draw(&mut model, 120, 40);
         let text = rows(&buffer).join("\n");
         assert!(text.contains("Force remove worktree?"), "{text}");
-        assert!(text.contains("y / ⏎ remove"), "{text}");
+        assert!(text.contains("y / enter remove"), "{text}");
         assert!(text.contains("n / d / esc / q cancel"), "{text}");
         let (x, y) = find(&buffer, "╭").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::WARN, "destructive border warns");
@@ -3186,7 +3197,7 @@ mod tests {
         };
         let buffer = draw(&mut model, 100, 30);
         let text = rows(&buffer).join("\n");
-        assert!(text.contains("u / ⏎ pick"), "{text}");
+        assert!(text.contains("u / enter pick"), "{text}");
         assert!(text.contains("m note"), "{text}");
         assert!(text.contains("letter quick pick"), "{text}");
         let (x, y) = find(&buffer, "› y").unwrap();
@@ -3243,7 +3254,7 @@ mod tests {
         let buffer = draw(&mut model, 100, 30);
         let text = rows(&buffer).join("\n");
         assert!(text.contains("Notify me when fix-login is…"), "{text}");
-        assert!(text.contains("W / ⏎ pick"), "{text}");
+        assert!(text.contains("W / enter pick"), "{text}");
         assert!(text.contains("letter quick pick"), "{text}");
         // The cursor starts on the first thing that can still be asked for.
         let (x, y) = find(&buffer, "› m merged").unwrap();
@@ -3292,7 +3303,7 @@ mod tests {
         assert!(text.contains("u Update status"), "{text}");
         let (x, y) = find(&buffer, "Deploy").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::FG_DIM);
-        assert!(text.contains("! / ⏎ pick"), "{text}");
+        assert!(text.contains("! / enter pick"), "{text}");
     }
 
     #[test]
@@ -3318,8 +3329,13 @@ mod tests {
         let buffer = draw(&mut model, 200, 60);
         let text = rows(&buffer).join("\n");
         assert!(text.contains("AI session states"), "{text}");
-        assert!(text.contains(glyphs::CHECK_FAIL));
-        assert!(text.contains("its number, WT-204 in text"), "{text}");
+        assert!(text.contains("attention and activity"), "{text}");
+        assert!(text.contains(glyphs::PLUG), "{text}");
+        let ids = legend_blocks(&DisplayPolicy::default(), "claude")
+            .iter()
+            .flat_map(|block| &block.items)
+            .any(|item| item_text(item).contains("its id, wt-b4 in text"));
+        assert!(ids, "the legend explains the ID column");
         assert_eq!(model.help_scroll, model.help_max_scroll);
     }
 
@@ -3474,7 +3490,10 @@ mod tests {
         ] {
             let mut model = action_model(surface);
             let text = rows(&draw(&mut model, 200, 50)).join("\n");
-            assert!(text.contains(&format!("{key} / ⏎ pick")), "{key}: {text}");
+            assert!(
+                text.contains(&format!("{key} / enter pick")),
+                "{key}: {text}"
+            );
         }
     }
 

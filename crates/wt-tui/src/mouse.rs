@@ -349,7 +349,7 @@ mod tests {
         };
         assert!(scroll(&mut model, details, area));
         assert_eq!(model.details_scroll, 3);
-        model.output_view(3, 20);
+        model.output_view(3, 30);
         let output = MouseEvent {
             column: 80,
             row: 25,
@@ -357,8 +357,8 @@ mod tests {
             ..list
         };
         assert!(scroll(&mut model, output, area));
-        assert!(model.output_view(3, 20).1.len() <= 3);
-        assert!(format!("{:?}", model.output_view(3, 20).1).contains("26"));
+        assert!(model.output_view(3, 30).1.len() <= 3);
+        assert!(format!("{:?}", model.output_view(3, 30).1).contains("26"));
     }
 
     #[test]

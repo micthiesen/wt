@@ -253,8 +253,8 @@ fn row_lines(
     room: usize,
     expanded: bool,
 ) -> Vec<Line<'static>> {
-    // The number column, as the list draws it, comes out of the title's room.
-    let room = room.saturating_sub(if numbers { 4 } else { 0 });
+    // The ID column, as the list draws it, comes out of the title's room.
+    let room = room.saturating_sub(if numbers { crate::badges::ID_CELLS } else { 0 });
     let remove = row.mark == CleanupMark::Remove;
     let (glyph, title_style, reason_style) = if remove {
         (
@@ -273,16 +273,10 @@ fn row_lines(
     let title = truncate_end(&label, column.min(room).max(1));
     let pad = column.saturating_sub(title.width());
     let reason_room = room.saturating_sub(column + GAP);
-    let mut spans = vec![Span::styled(
-        format!("{glyph}  "),
-        theme::fg(row.mark.color()),
-    )];
-    if numbers {
-        spans.push(Span::styled(
-            row.number
-                .map_or_else(|| " ".repeat(4), |number| format!("{number:>3} ")),
-            theme::fg(theme::FG_DIM),
-        ));
+    let (slot, id) = crate::badges::marker_and_id(glyph, row.number, numbers);
+    let mut spans = vec![Span::styled(slot, theme::fg(row.mark.color()))];
+    if let Some(id) = id {
+        spans.push(Span::styled(id, theme::fg(theme::FG_DIM)));
     }
     spans.push(Span::styled(title, title_style));
     if reason_room > 0 && !row.phrases.is_empty() {

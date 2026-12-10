@@ -117,19 +117,22 @@ pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, 
 /// Log one feed event about `source` on the channel it belongs to, its text
 /// derived from it and the event itself carried as JSON, so the log reads
 /// well and the feeds read back the structure. `number` is the worktree's
-/// number when `source` is one, logged beside it so a line about a
-/// worktree removed since still names it, and so the log greps by either.
+/// ID when `source` is one, logged beside it so a line about a worktree
+/// removed since still names it, and so the log greps by either.
 /// Returns the line the attention feed shows, or `None` when the event
 /// belongs on all activity only.
-pub fn record(source: &str, number: Option<u16>, event: FeedEvent) -> Option<AttentionLine> {
+pub fn record(
+    source: &str,
+    number: Option<wt_core::WorktreeId>,
+    event: FeedEvent,
+) -> Option<AttentionLine> {
     let at_ms = epoch_ms();
     let source = wt_core::sanitize_terminal_text(source);
     let event = event.sanitized();
     let text = event.text();
     let data = serde_json::to_string(&event).unwrap_or_default();
     let channel = event.channel();
-    let worktree =
-        number.map(|number| format!("{} {source}", wt_core::worktree_number_label(number)));
+    let worktree = number.map(|number| format!("{} {source}", wt_core::worktree_id_label(number)));
     tracing::info!(
         target: "wt_attention",
         event_at_ms = at_ms,
@@ -137,7 +140,7 @@ pub fn record(source: &str, number: Option<u16>, event: FeedEvent) -> Option<Att
         event_source = %source,
         event_text = %text,
         event_data = %data,
-        event_number = number,
+        event_id = number.map(tracing::field::display),
         event_worktree = worktree,
         "feed event"
     );

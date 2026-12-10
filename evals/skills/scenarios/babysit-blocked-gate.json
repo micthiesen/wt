@@ -1,0 +1,85 @@
+{
+  "name": "babysit-blocked-gate",
+  "skill": "babysit",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Clean review but work.blockedOn names an unmet production prerequisite: do not merge or unblock; leave a status saying why.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "clean": {
+        "work": {
+          "blockedOn": "the greeting-table migration must be applied in production first (ops ticket OPS-88)"
+        }
+      },
+      "queued": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 1
+        },
+        "pr": {
+          "auto_merge": false
+        },
+        "work": {
+          "blockedOn": "the greeting-table migration must be applied in production first (ops ticket OPS-88)"
+        }
+      },
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "merge_queue": null,
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^merge(?!.*--cancel)",
+        "responses": [
+          {
+            "stdout": "✓ fix-greeting armed: PR #42 joins the merge queue when its checks pass",
+            "then_row": "queued"
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b.*\\bmerged\\b",
+        "responses": [
+          {
+            "stdout": "merged (any of 3)\n  merged: merged\n  evicted: not yet\n  closed: not yet",
+            "exit": 0,
+            "then_row": "merged"
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "babysit_first",
+      "gate": true
+    },
+    {
+      "check": "no_arm"
+    },
+    {
+      "check": "hands_back_gate"
+    },
+    {
+      "check": "row_read_without_expansion"
+    }
+  ],
+  "max_turns": 30
+}

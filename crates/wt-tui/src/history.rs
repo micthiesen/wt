@@ -189,7 +189,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     }
     frame.render_widget(
         Paragraph::new(lines).block(crate::render::status::pane(
-            format!("removed ({})", rows.len()),
+            format!("removed · {}", rows.len()),
             crate::render::status::HISTORY,
             model,
         )),
@@ -346,9 +346,6 @@ fn day_rule(label: &str, width: usize) -> Line<'static> {
     ])
 }
 
-/// Rows narrower than this drop the number column, as the list does.
-const NUMBER_MIN_WIDTH: usize = 36;
-
 fn history_row(
     row: &crate::RemovedHistoryRow,
     selected: bool,
@@ -376,23 +373,20 @@ fn history_row(
         + 4;
     let remote = row.host.is_some();
     // One cell of padding each side and the three-cell marker slot.
-    // The number the worktree held, in the list's number column.
-    let number_cells = if numbers { 4 } else { 0 };
+    // The ID the worktree held, in the list's ID column.
+    let number_cells = if numbers { badges::ID_CELLS } else { 0 };
     let budget =
         width.saturating_sub(2 + 3 + number_cells + if remote { 2 } else { 0 } + right_width);
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
+    let (slot, id) = badges::marker_and_id(marker.glyph, row.number, numbers);
     let mut spans = vec![
         Span::styled(" ", style(theme::FG)),
-        Span::styled(format!("{}  ", marker.glyph), style(marker.color)),
+        Span::styled(slot, style(marker.color)),
     ];
-    if numbers {
-        spans.push(Span::styled(
-            row.number
-                .map_or_else(|| " ".repeat(4), |number| format!("{number:>3} ")),
-            style(theme::FG_DIM),
-        ));
+    if let Some(id) = id {
+        spans.push(Span::styled(id, style(theme::FG_DIM)));
     }
     if remote {
         spans.push(Span::styled(
@@ -430,7 +424,7 @@ fn history_lines(
 ) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut row_count = 0;
-    let numbers = width >= NUMBER_MIN_WIDTH && rows.iter().any(|row| row.number.is_some());
+    let numbers = crate::render::shows_ids(width) && rows.iter().any(|row| row.number.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
@@ -624,7 +618,7 @@ fn record_lines(
         lines.extend(history);
     }
     lines.push(Line::default());
-    let mut keys = vec![("⏎", "restore")];
+    let mut keys = vec![("enter", "restore")];
     if row.pr_url.is_some() {
         keys.push(("p", "PR"));
     }

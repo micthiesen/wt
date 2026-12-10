@@ -2499,7 +2499,7 @@ mod tests {
             "boo".to_owned(),
             wt_config::McpServerConfig {
                 url: "https://cozee.artifacts.boo/mcp".into(),
-                token_command: None,
+                ..Default::default()
             },
         )]);
         let mut context = AutomationEvalContext {

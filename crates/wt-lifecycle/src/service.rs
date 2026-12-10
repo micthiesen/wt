@@ -1116,7 +1116,7 @@ impl LifecycleService {
             let slug = slug.to_owned();
             move |store| {
                 store.record_slug_created_since(&slug, &created_at, began)?;
-                store.ensure_worktree_number(&slug, now_ms())?;
+                store.ensure_worktree_id(&slug, now_ms())?;
                 if store.restore_owed(&slug, &owed_steps)? {
                     // They are the worktree's own now: the removal record
                     // kept for them is spent.
@@ -1874,7 +1874,7 @@ impl LifecycleService {
             .mutate_store(&durable_write, move |store| {
                 let slug = removed.slug.clone();
                 store.record_removed_worktrees(&[removed], now_ms())?;
-                store.retire_worktree_number(&slug, now_ms()).map(|_| ())
+                store.retire_worktree_id(&slug, now_ms()).map(|_| ())
             })
             .await
         {
@@ -2332,7 +2332,7 @@ impl LifecycleService {
                 store.clear_removed_worktree(&slug)?;
                 // A worktree that had this slug is gone: the new one gets a
                 // number of its own, and the old one is held.
-                store.retire_worktree_number(&slug, now_ms())?;
+                store.retire_worktree_id(&slug, now_ms())?;
                 Ok(prior)
             }
         })
@@ -3772,6 +3772,41 @@ impl LifecycleService {
         Ok(hazards)
     }
 
+    /// The main clone's registration directory for `row`, found as Git
+    /// finds it: the entry under `worktrees/` whose `gitdir` names the
+    /// checkout. `None` when none can be read to name it.
+    async fn registration_dir(
+        &self,
+        row: &WorktreeRecord,
+        cancellation: &CancellationToken,
+    ) -> Option<PathBuf> {
+        let args: Vec<OsString> = vec![
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            "--git-common-dir".into(),
+        ];
+        let common = self
+            .runner
+            .run(git_spec(&self.config.main_clone, args), cancellation)
+            .await
+            .ok()
+            .filter(|output| output.status.success())?
+            .stdout_text();
+        let checkout = Path::new(&row.target.path);
+        let mut entries = fs::read_dir(Path::new(common.trim()).join("worktrees"))
+            .await
+            .ok()?;
+        while let Some(entry) = entries.next_entry().await.ok()? {
+            let Ok(pointer) = fs::read_to_string(entry.path().join("gitdir")).await else {
+                continue;
+            };
+            if Path::new(pointer.trim_end_matches(['\r', '\n'])).parent() == Some(checkout) {
+                return Some(entry.path());
+            }
+        }
+        None
+    }
+
     /// The branches other than its own that `row`'s checkout has been on:
     /// those its slug state records, those its HEAD reflog names, and the
     /// one checked out now, less any that another worktree has checked out
@@ -3799,13 +3834,26 @@ impl LifecycleService {
         inventory: Option<&[WorktreeRecord]>,
         cancellation: &CancellationToken,
     ) -> Result<(BTreeSet<String>, bool), LifecycleError> {
-        let (reflog, mut readable) = match &row.git_dir {
-            Some(git_dir) => match fs::read(git_dir.join("logs/HEAD")).await {
+        let git_dir = match &row.git_dir {
+            Some(git_dir) => Ok(Some(git_dir.clone())),
+            // The checkout's `.git` pointer went with it, but Git keeps the
+            // registration, reflog included, in the main clone until the
+            // removal prunes it.
+            None if checkout_missing(row).await => self
+                .registration_dir(row, cancellation)
+                .await
+                .map(Some)
+                .ok_or(()),
+            None => Ok(None),
+        };
+        let (reflog, mut readable) = match git_dir {
+            Ok(Some(git_dir)) => match fs::read(git_dir.join("logs/HEAD")).await {
                 Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), true),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (String::new(), true),
                 Err(_) => (String::new(), false),
             },
-            None => (String::new(), true),
+            Ok(None) => (String::new(), true),
+            Err(()) => (String::new(), false),
         };
         let mut names = wt_core::other_branch_names(
             slug_state.unwrap_or(&Value::Null),
@@ -5734,7 +5782,7 @@ mod tests {
             let path = service.config.state.path.clone();
             let identity = service.config.state.identity.clone();
             move || {
-                wt_store::stored_worktree_number(
+                wt_store::stored_worktree_id(
                     &Store::open_read_only(path, identity)
                         .unwrap()
                         .read_wt_state()
@@ -11260,6 +11308,50 @@ mod tests {
                 .contains(&wt_core::unknown_pr_hazard("side")),
             "{:?}",
             revision.hazards
+        );
+    }
+
+    /// Git keeps a missing checkout's registration, reflog included, in the
+    /// main clone until the removal prunes it, so a branch only that reflog
+    /// names is still one this worktree used.
+    #[tokio::test]
+    async fn a_missing_checkout_still_reads_its_reflog_for_other_branches() {
+        let (scratch, service, runner, main, _root) = setup().await;
+        let cancellation = CancellationToken::new();
+        with_bare_origin(&runner, scratch.path(), &main).await;
+        let own = "michael/ENG-44-reflog";
+        let target = linked(&service, own).await;
+        let path = PathBuf::from(&target.path);
+        run(&runner, &path, &["switch", "-q", "-c", "side"]).await;
+        run(&runner, &path, &["push", "-q", "origin", "side"]).await;
+        run(&runner, &path, &["switch", "-q", own]).await;
+        fs::remove_dir_all(&path).await.unwrap();
+        let revision = service
+            .removal_revision(&target, false, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(
+            revision.hazards,
+            [
+                MISSING_CHECKOUT_HAZARD.to_owned(),
+                wt_core::unknown_pr_hazard("side")
+            ]
+        );
+
+        // A registration that cannot be found is not one with no history.
+        let mut row = live_row(&service, &target).await;
+        assert!(row.git_dir.is_none());
+        row.target.path = scratch
+            .path()
+            .join("never registered")
+            .display()
+            .to_string();
+        assert!(
+            !service
+                .other_branch_names(&row, None, &cancellation)
+                .await
+                .unwrap()
+                .1
         );
     }
 

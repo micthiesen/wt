@@ -1,105 +1,331 @@
-//! One feed line (the attention and activity panes) from a [`FeedEvent`]:
-//! a time, the glyph the board draws for the same fact, who it is about,
-//! then a headline in the glyph's colour, dim metadata and the note.
-//! Glyphs and colours come from `badges`, so a status in the pane looks as
-//! it does in the list.
+//! One feed line (the attention and activity panes) from a [`FeedEvent`].
+//!
+//! Three columns that cannot go ragged: a dim time, the worktree's
+//! two-character ID as the list draws it (blank when the line is about no
+//! worktree that has one), then the message. The message reads the way the
+//! board does: one bold headline in the kind's colour after the kind's
+//! glyph, then each fact as a compact token wearing the glyph and colour
+//! the list and details give that fact (risk, gate, owed stage, branch,
+//! host), in one order across kinds, and the free-text note last, plain.
 
 use std::collections::HashMap;
 
 use ratatui::{
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
 };
 use unicode_width::UnicodeWidthStr;
-use wt_core::feed::{ActionOutcome, FeedEvent, NoticeLevel};
+use wt_core::{
+    WorkRisk, WorkState, WorktreeId,
+    feed::{ActionOutcome, FeedEvent, McpHealth, NoticeLevel},
+};
 
 use crate::{
     Board, BoardRow,
     badges::{self, Badge},
     glyphs,
-    render::text::truncate_end,
+    render::text::{truncate_end, truncate_middle},
     theme,
 };
 
-/// The widest a source's words set the who column; a longer one is drawn
-/// whole and pushes its own line's text along.
-const WHO_MAX: usize = 16;
-/// A worktree number's cells, as the list draws them.
-const NUMBER_CELLS: usize = 3;
+/// The ID column: an ID is always two characters.
+const ID_CELLS: usize = 2;
+/// Between columns, and between tokens of a message.
+const GAP: &str = "  ";
 /// A failure's head (before its first ": ") is its headline when this short.
 const HEAD_MAX: usize = 48;
+/// The message must keep at least this much beside a headline, or its
+/// text starts on the next row.
+const MIN_TEXT: usize = 13;
+/// Where a wrapped entry's further rows start: a plain indent from the
+/// pane's edge, so they read as the entry going on and use the width,
+/// rather than a narrow column under the message.
+const CONTINUATION: usize = 4;
+/// Fewest cells of a word a cut line keeps; a shorter stub goes whole.
+const STUB_MIN: usize = 4;
+/// The time and ID columns come before the message's spans.
+const MESSAGE_START: usize = 2;
+/// A branch longer than this is cut, not wrapped: its start and end name it.
+const BRANCH_MAX: usize = 40;
 
 /// Who a feed line is about, as the pane names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Who<'a> {
-    /// A worktree, by its number.
-    Number(u16),
-    /// A system source (`wt`, `issues`, `deploy probe`), or a worktree
-    /// that never had a number, by its words, never cut.
-    Words(&'a str),
-}
-
-impl Who<'_> {
-    fn cells(&self) -> usize {
-        match self {
-            Self::Number(_) => NUMBER_CELLS,
-            Self::Words(words) => words.width(),
-        }
-    }
+    /// A worktree, by its ID, in the ID column.
+    Id(WorktreeId),
+    /// A worktree that has no ID (removed before IDs existed), or a system
+    /// source (`wt`, `deploy probe`, an MCP rule): the ID column is
+    /// blank and the message names it.
+    Unnamed(&'a str),
 }
 
 /// How a feed line names who it is about. The one place that decides it,
 /// so every pane names a worktree alike. `row` is the board row the line
-/// is about, when it still exists; `number` is the number its producer
-/// logged, which names a worktree removed since; `label` is the source it
-/// recorded (the worktree's ledger label, or a system source).
+/// is about, when it still exists; `id` is the ID its producer logged,
+/// which names a worktree removed since; `label` is the source it recorded
+/// (the worktree's ledger label, or a system source).
 pub(crate) fn worktree_name<'a>(
     row: Option<&BoardRow>,
-    number: Option<u16>,
+    id: Option<WorktreeId>,
     label: &'a str,
 ) -> Who<'a> {
-    match row.and_then(|row| row.number).or(number) {
-        Some(number) => Who::Number(number),
-        None => Who::Words(label),
+    match row.and_then(|row| row.number).or(id) {
+        Some(id) => Who::Id(id),
+        None => Who::Unnamed(label),
     }
 }
 
-/// Board rows by the label feed lines name them with.
-pub(crate) fn rows_by_label(board: &Board) -> HashMap<String, &BoardRow> {
-    board
-        .rows
-        .iter()
-        .map(|row| (wt_core::worktree_ledger_label(&row.key), row))
-        .collect()
+/// The board rows feed lines can be about, by the ways a line names one.
+pub(crate) struct Rows<'a> {
+    by_label: HashMap<String, &'a BoardRow>,
+    by_issue: HashMap<String, &'a BoardRow>,
 }
 
-/// Whether a line is about `row`: it names the row, or the tracker issue
-/// the row works on.
-pub(crate) fn is_about(row: &BoardRow, label: &str, event: &FeedEvent) -> bool {
-    label == wt_core::worktree_ledger_label(&row.key)
-        || matches!(event, FeedEvent::Issue { id, .. }
-            if row.issue_id.as_deref().is_some_and(|issue| issue.eq_ignore_ascii_case(id)))
+impl<'a> Rows<'a> {
+    pub(crate) fn of(board: &'a Board) -> Self {
+        Self {
+            by_label: board
+                .rows
+                .iter()
+                .flat_map(|row| {
+                    [
+                        (wt_core::worktree_ledger_label(&row.key), row),
+                        (row.slug.clone(), row),
+                    ]
+                })
+                .collect(),
+            by_issue: board
+                .rows
+                .iter()
+                .filter_map(|row| Some((row.issue_id.as_deref()?.to_ascii_uppercase(), row)))
+                .collect(),
+        }
+    }
+
+    /// The row a line is about: its source, the row working on its tracker
+    /// issue, or the one worktree a host request was for.
+    pub(crate) fn row_for(&self, source: &str, event: &FeedEvent) -> Option<&'a BoardRow> {
+        if let Some(row) = self.by_label.get(source) {
+            return Some(row);
+        }
+        match event {
+            FeedEvent::Issue { id, .. } => self.by_issue.get(&id.to_ascii_uppercase()).copied(),
+            FeedEvent::HostOperation {
+                target: Some(target),
+                ..
+            } if !target.contains(", ") => self.by_label.get(target.as_str()).copied(),
+            _ => None,
+        }
+    }
 }
 
 /// What a line says, before layout.
 struct Shown {
-    badge: Badge,
-    headline: String,
-    /// Dim metadata, each item already styled.
-    meta: Vec<Vec<Span<'static>>>,
-    body: Option<String>,
-    /// Gray for a note; a notice that is all body keeps its colour.
-    body_style: Style,
+    glyph: Badge,
+    /// Bold, in the glyph's colour unless a piece says otherwise.
+    headline: Vec<Span<'static>>,
+    /// Compact tokens, each already styled.
+    facts: Vec<Vec<Span<'static>>>,
+    note: Option<String>,
+    /// Gray for a note; a notice that is all text keeps its colour.
+    note_style: Style,
 }
 
-fn dim(text: impl Into<String>) -> Vec<Span<'static>> {
-    vec![Span::styled(text.into(), theme::dim())]
+fn glyph_span(glyph: &str, color: Color) -> Span<'static> {
+    Span::styled(format!("{glyph}{GAP}"), theme::fg(color))
 }
 
-fn shown(event: &FeedEvent) -> Shown {
-    let badge = |glyph, color| Badge { glyph, color };
-    let mut meta = Vec::new();
-    let (badge, headline, body) = match event {
+/// Whether a span is a glyph slot: handled lines dim their words, never
+/// their glyphs.
+fn is_glyph(span: &Span<'_>) -> bool {
+    span.content
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD))
+}
+
+/// A fact: its glyph, then its words in the same colour.
+fn token(glyph: &str, color: Color, words: impl Into<String>) -> Vec<Span<'static>> {
+    vec![
+        glyph_span(glyph, color),
+        Span::styled(words.into(), theme::fg(color)),
+    ]
+}
+
+fn dim(words: impl Into<String>) -> Vec<Span<'static>> {
+    vec![Span::styled(words.into(), theme::dim())]
+}
+
+fn risk_glyph(risk: WorkRisk) -> &'static str {
+    match risk {
+        WorkRisk::Low => glyphs::RISK_LOW,
+        WorkRisk::Medium => glyphs::RISK_MEDIUM,
+        WorkRisk::High => glyphs::RISK_HIGH,
+    }
+}
+
+/// The feed's own glyphs for the help legend, each drawn by `shown` from a
+/// sample of its kind so the legend cannot drift from the feed. Glyphs the
+/// list already explains (status dots, PR and check marks) are left out.
+pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
+    let action = |outcome| FeedEvent::Action {
+        outcome,
+        label: String::new(),
+        worktree: String::new(),
+        name: String::new(),
+        detail: None,
+    };
+    let notice = |level| FeedEvent::Notice {
+        level,
+        text: String::new(),
+    };
+    let mut items: Vec<_> = [
+        (
+            FeedEvent::Moved { section: None },
+            "moved to a section elsewhere",
+            "folder section",
+        ),
+        (
+            FeedEvent::Comment {
+                author: String::new(),
+                body: String::new(),
+            },
+            "a PR comment, before its author",
+            "comment speech",
+        ),
+        (
+            FeedEvent::Removed,
+            "removed (red: removal refused)",
+            "trash",
+        ),
+        (action(ActionOutcome::Skipped), "action skipped", "action"),
+        (
+            action(ActionOutcome::Conflict),
+            "restack stopped on a conflict; the branch follows the conflict mark",
+            "rebase restack",
+        ),
+        (
+            FeedEvent::Mcp {
+                health: McpHealth::Unavailable,
+                detail: None,
+            },
+            "MCP event delivery (green arriving, yellow unavailable, red refused)",
+            "mcp plug",
+        ),
+        (
+            FeedEvent::Automation {
+                rule: String::new(),
+                detail: "delivered".into(),
+            },
+            "an automation's report",
+            "automation rule",
+        ),
+        (
+            FeedEvent::DeployProbe {
+                stage: String::new(),
+                error: String::new(),
+            },
+            "a deploy probe failing",
+            "deploy rocket",
+        ),
+        (notice(NoticeLevel::Info), "notice", "info"),
+        (notice(NoticeLevel::Warning), "warning", "warn"),
+    ]
+    .into_iter()
+    .map(|(event, label, search)| (shown(&event, "").glyph, label, search))
+    .collect();
+    for (risk, label) in [
+        (WorkRisk::Low, "risk low"),
+        (WorkRisk::Medium, "risk medium"),
+        (WorkRisk::High, "risk high"),
+    ] {
+        items.push((
+            Badge {
+                glyph: risk_glyph(risk),
+                color: badges::risk_color(risk),
+            },
+            label,
+            "risk ready",
+        ));
+    }
+    for (source, label) in [
+        ("manager", "news from the manager"),
+        ("origin", "news from the git remote"),
+        ("config", "news about configuration"),
+    ] {
+        items.push((
+            Badge {
+                glyph: source_glyph(source).unwrap_or(glyphs::NOTICE_INFO),
+                color: theme::FG_MID,
+            },
+            label,
+            "source",
+        ));
+    }
+    items
+}
+
+/// The glyph a system source's own news wears in place of the info mark.
+fn source_glyph(source: &str) -> Option<&'static str> {
+    Some(match source {
+        "manager" => glyphs::MANAGER,
+        "origin" => glyphs::BRANCH,
+        "config" => glyphs::GEAR,
+        "deploy probe" => glyphs::ROCKET,
+        _ => return None,
+    })
+}
+
+/// How a system source is named inside its message: dim words after the
+/// headline. wt itself goes unnamed.
+fn source_token(source: &str) -> Option<Vec<Span<'static>>> {
+    (!matches!(source, "wt" | "")).then(|| dim(source))
+}
+
+/// A line about a worktree, by its kind: one with no ID names it in the
+/// message. Other kinds come from wt itself or a service.
+fn about_a_worktree(event: &FeedEvent) -> bool {
+    !matches!(
+        event,
+        FeedEvent::Issue { .. }
+            | FeedEvent::ManagerWaiting
+            | FeedEvent::Mcp { .. }
+            | FeedEvent::DeployProbe { .. }
+            | FeedEvent::HostOperation { .. }
+            | FeedEvent::Notice { .. }
+    )
+}
+
+/// `[This machine: ]refusing lifecycle operation: <slug>: <why>` names the
+/// host and the worktree the line already names; the reason is `<why>`.
+fn removal_reason(reason: &str) -> &str {
+    let reason = reason.strip_prefix("This machine: ").unwrap_or(reason);
+    let Some(rest) = reason.strip_prefix("refusing lifecycle operation: ") else {
+        return reason;
+    };
+    match rest.split_once(": ") {
+        Some((slug, why)) if !slug.contains(' ') && !why.is_empty() => why,
+        _ => rest,
+    }
+}
+
+/// A long branch keeps its start and its end, joined by an ellipsis.
+fn short_branch(branch: &str) -> String {
+    if branch.width() <= BRANCH_MAX {
+        return branch.to_owned();
+    }
+    let chars: Vec<char> = branch.chars().collect();
+    let keep = BRANCH_MAX - 1;
+    let head: String = chars[..keep - keep / 3].iter().collect();
+    let tail: String = chars[chars.len() - keep / 3..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+fn shown(event: &FeedEvent, source: &str) -> Shown {
+    let bold = |words: &str, color| vec![Span::styled(words.to_owned(), theme::bold(color))];
+    let mut facts = Vec::new();
+    let mut note_style = theme::fg(theme::FG_MID);
+    let (glyph, headline, note) = match event {
         FeedEvent::Status {
             state,
             risk,
@@ -107,52 +333,69 @@ fn shown(event: &FeedEvent) -> Shown {
             checks,
             note,
         } => {
-            if let Some(risk) = risk {
-                meta.push(vec![
-                    Span::styled("risk ", theme::dim()),
-                    Span::styled(risk.as_str(), theme::fg(badges::risk_color(*risk))),
-                ]);
-            }
-            if let Some(gate) = blocked_on {
-                meta.push(vec![Span::styled(
-                    format!("{} {gate}", glyphs::OWED_GATE),
-                    theme::fg(theme::WARN),
-                )]);
-            }
-            // Owed once the change lands: the details pane's waiting mark.
-            for check in checks {
-                meta.push(dim(format!("{} {}", glyphs::OWED_WAITING, check.stage)));
-            }
+            // The dot of the state itself; a gate is its own token, so the
+            // headline keeps the state's colour.
+            let glyph = badges::asserted_status_badge(*state, false);
             let words = match state {
-                wt_core::WorkState::Dropped => "dropped",
+                WorkState::Dropped => "dropped",
                 other => wt_core::feed::status_words(*other),
             };
-            (
-                badges::asserted_status_badge(*state, blocked_on.is_some()),
-                words.to_owned(),
-                note.clone(),
-            )
+            if let Some(risk) = risk {
+                facts.push(token(
+                    risk_glyph(*risk),
+                    badges::risk_color(*risk),
+                    risk.as_str(),
+                ));
+            }
+            if let Some(gate) = blocked_on {
+                facts.push(token(glyphs::SLASH, theme::WARN, gate.clone()));
+            }
+            // Owed once the change lands: the list's waiting mark.
+            for check in checks {
+                facts.push(token(
+                    glyphs::DOT_OUTLINE,
+                    theme::FG_DIM,
+                    check.stage.clone(),
+                ));
+            }
+            (glyph, bold(words, glyph.color), note.clone())
         }
-        FeedEvent::Moved { section } => (
-            badge(glyphs::SECTION, theme::FG_MID),
-            format!("moved to {}", section.as_deref().unwrap_or("the inbox")),
-            None,
-        ),
-        FeedEvent::Issue { id, from, to } => (
-            badges::issue_status_badge(to),
-            format!("#{id}"),
-            Some(format!("{from} → {to}")),
-        ),
+        FeedEvent::Moved { section } => {
+            let glyph = Badge {
+                glyph: glyphs::SECTION,
+                color: theme::ACCENT_ALT,
+            };
+            let mut headline = vec![Span::styled("moved to ", theme::bold(theme::FG_MID))];
+            headline.push(match section {
+                Some(section) => Span::styled(section.clone(), theme::bold(theme::FG_BRIGHT)),
+                None => Span::styled("the inbox", theme::bold(theme::FG_BRIGHT)),
+            });
+            (glyph, headline, None)
+        }
+        FeedEvent::Issue { id, from, to } => {
+            let glyph = badges::issue_status_badge(to);
+            facts.push(vec![
+                Span::styled(format!("{from} → "), theme::dim()),
+                Span::styled(to.clone(), theme::fg(glyph.color)),
+            ]);
+            (glyph, bold(id, glyph.color), None)
+        }
         FeedEvent::Comment { author, body } => (
-            badge(glyphs::PR_COMMENT, theme::ACCENT),
-            author.clone(),
+            Badge {
+                glyph: glyphs::PR_COMMENT,
+                color: theme::ACCENT,
+            },
+            bold(author, theme::ACCENT),
             Some(body.clone()),
         ),
         FeedEvent::Comments { count, authors } => {
-            meta.push(dim(authors.join(", ")));
+            facts.push(dim(authors.join(", ")));
             (
-                badge(glyphs::PR_COMMENT, theme::ACCENT),
-                format!("{count} new comments"),
+                Badge {
+                    glyph: glyphs::PR_COMMENT,
+                    color: theme::ACCENT,
+                },
+                bold(&format!("{count} new comments"), theme::ACCENT),
                 None,
             )
         }
@@ -163,65 +406,208 @@ fn shown(event: &FeedEvent) -> Shown {
             detail,
             ..
         } => {
-            let shape = match outcome {
-                ActionOutcome::Succeeded => badge(glyphs::CHECK_PASS, theme::OK),
-                ActionOutcome::Skipped => badge(glyphs::CHECK_PASS, theme::FG_DIM),
-                ActionOutcome::Conflict => badge(glyphs::CONFLICT, theme::ERR),
-                ActionOutcome::Failed => badge(glyphs::CHECK_FAIL, theme::ERR),
-                ActionOutcome::Uncertain => badge(glyphs::CHECK_PENDING, theme::WARN),
+            let (shape, color) = match outcome {
+                ActionOutcome::Succeeded => (glyphs::CHECK_PASS, theme::OK),
+                ActionOutcome::Skipped => (glyphs::SKIP, theme::FG_DIM),
+                ActionOutcome::Conflict => (glyphs::RESTACK, theme::ERR),
+                ActionOutcome::Failed => (glyphs::CHECK_FAIL, theme::ERR),
+                ActionOutcome::Uncertain => (glyphs::CHECK_PENDING, theme::WARN),
             };
-            if *outcome != ActionOutcome::Succeeded {
-                meta.push(dim(label.clone()));
+            let mut note = detail.clone();
+            match outcome {
+                ActionOutcome::Succeeded => {}
+                // `<branch>: a conflict; <what happened>`: the branch with the
+                // conflict mark the list gives a conflicted row.
+                ActionOutcome::Conflict => {
+                    match detail.as_deref().and_then(|d| d.split_once(": ")) {
+                        Some((branch, rest)) => {
+                            facts.push(token(glyphs::CONFLICT, theme::ERR, short_branch(branch)));
+                            let rest = rest.strip_prefix("a conflict; ").unwrap_or(rest);
+                            note = Some(format!("conflict, {rest}"));
+                        }
+                        None => facts.push(dim(label.clone())),
+                    }
+                }
+                // A failure with nothing to say still says it failed.
+                _ if label != "failed" || detail.is_none() => facts.push(dim(label.clone())),
+                _ => {}
             }
-            (shape, name.clone(), detail.clone())
-        }
-        FeedEvent::Removed => (badge(glyphs::TRASH, theme::FG_DIM), "removed".into(), None),
-        FeedEvent::DevCrashed => {
-            meta.push(dim("wt dev logs"));
             (
-                badge(glyphs::BOLT, theme::ERR),
-                "dev server crashed".into(),
+                Badge {
+                    glyph: shape,
+                    color,
+                },
+                bold(name, color),
+                note,
+            )
+        }
+        FeedEvent::Removed => (
+            Badge {
+                glyph: glyphs::TRASH,
+                color: theme::FG_DIM,
+            },
+            bold("removed", theme::FG_MID),
+            None,
+        ),
+        FeedEvent::RemovalRefused { reason } => (
+            Badge {
+                glyph: glyphs::TRASH,
+                color: theme::ERR,
+            },
+            bold("removal refused", theme::ERR),
+            Some(removal_reason(reason).to_owned()),
+        ),
+        FeedEvent::DevCrashed => {
+            facts.push(dim("wt dev logs"));
+            (
+                Badge {
+                    glyph: glyphs::BOLT,
+                    color: theme::ERR,
+                },
+                bold("dev server crashed", theme::ERR),
                 None,
             )
         }
         FeedEvent::ManagerWaiting => {
-            meta.push(dim("m to attach"));
+            facts.push(dim("m to attach"));
             (
-                badge(glyphs::DOT, theme::SESSION_NEEDS),
-                "manager is waiting on you".into(),
+                Badge {
+                    glyph: glyphs::DOT,
+                    color: theme::SESSION_NEEDS,
+                },
+                bold("manager is waiting on you", theme::SESSION_NEEDS),
                 None,
             )
         }
-        FeedEvent::Notice { level, text } => {
-            let shape = match level {
-                NoticeLevel::Failed => badge(glyphs::CHECK_FAIL, theme::ERR),
-                NoticeLevel::Warning => badge(glyphs::NOTICE_WARN, theme::WARN),
-                NoticeLevel::Info => badge(glyphs::NOTICE_INFO, theme::FG_MID),
+        FeedEvent::Mcp { health, detail } => {
+            let refused = detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("refused the credential"));
+            let (color, words) = match health {
+                McpHealth::Recovered => (theme::OK, "MCP events arriving again"),
+                McpHealth::Unavailable if refused => (theme::ERR, "MCP credential refused"),
+                McpHealth::Unavailable => (theme::WARN, "MCP events unavailable"),
+                McpHealth::Missed => (theme::WARN, "MCP events may be missed"),
             };
+            facts.extend(source_token(source));
+            // The headline says the credential was refused; the note keeps
+            // where, and the status.
+            let note = detail
+                .as_deref()
+                .map(|detail| detail.replacen(" refused the credential", "", 1));
+            (
+                Badge {
+                    glyph: glyphs::PLUG,
+                    color,
+                },
+                bold(words, color),
+                note,
+            )
+        }
+        FeedEvent::Automation { rule, detail } => {
+            let color = if detail.starts_with("failed") || detail.starts_with("NOT ") {
+                theme::ERR
+            } else if detail.starts_with("still waiting") || detail.starts_with("outcome unknown") {
+                theme::WARN
+            } else {
+                theme::OK
+            };
+            // `still waiting after 60 min: <why>`: the state, then why.
+            let (state, why) = match detail.split_once(": ") {
+                Some((state, why)) => (state, Some(why.to_owned())),
+                None => (detail.as_str(), None),
+            };
+            facts.push(vec![Span::styled(state.to_owned(), theme::fg(color))]);
+            (
+                Badge {
+                    glyph: glyphs::AUTOMATION,
+                    color,
+                },
+                bold(rule, color),
+                why,
+            )
+        }
+        FeedEvent::DeployProbe { stage, error } => (
+            Badge {
+                glyph: glyphs::ROCKET,
+                color: theme::ERR,
+            },
+            bold(&format!("{stage} deploy probe failing"), theme::ERR),
+            Some(error.clone()),
+        ),
+        FeedEvent::HostOperation {
+            operation,
+            host,
+            target,
+            message,
+            uncertain,
+        } => {
+            let (shape, color) = if *uncertain {
+                (glyphs::CHECK_PENDING, theme::WARN)
+            } else {
+                (glyphs::CHECK_FAIL, theme::ERR)
+            };
+            if *uncertain {
+                facts.push(vec![Span::styled(
+                    "outcome unknown",
+                    theme::fg(theme::WARN),
+                )]);
+            }
+            if host != "local host" {
+                facts.push(token(
+                    badges::REMOTE_HOST.glyph,
+                    badges::REMOTE_HOST.color,
+                    host.clone(),
+                ));
+            }
+            // One worktree is the ID column; several are named here.
+            if let Some(target) = target.as_ref().filter(|target| target.contains(", ")) {
+                facts.push(dim(target.clone()));
+            }
+            (
+                Badge {
+                    glyph: shape,
+                    color,
+                },
+                bold(operation, color),
+                Some(removal_reason(message).to_owned()),
+            )
+        }
+        FeedEvent::Notice { level, text } => {
+            let (shape, color) = match level {
+                NoticeLevel::Failed => (glyphs::CHECK_FAIL, theme::ERR),
+                NoticeLevel::Warning => (glyphs::NOTICE_WARN, theme::WARN),
+                // Routine news from a source with a glyph of its own wears
+                // that glyph; a warning or failure keeps its alarm.
+                NoticeLevel::Info => (
+                    source_glyph(source).unwrap_or(glyphs::NOTICE_INFO),
+                    theme::FG_MID,
+                ),
+            };
+            let glyph = Badge {
+                glyph: shape,
+                color,
+            };
+            facts.extend(source_token(source));
             match text.split_once(": ") {
                 Some((head, rest)) if head.width() <= HEAD_MAX && !rest.trim().is_empty() => {
-                    (shape, head.to_owned(), Some(rest.to_owned()))
+                    (glyph, bold(head, color), Some(rest.to_owned()))
                 }
                 // No headline to pull out: the whole notice is the text, in
                 // its colour, so a failure that wraps wraps all of it.
                 _ => {
-                    return Shown {
-                        badge: shape,
-                        headline: String::new(),
-                        meta,
-                        body: Some(text.clone()),
-                        body_style: theme::fg(shape.color),
-                    };
+                    note_style = theme::fg(color);
+                    (glyph, Vec::new(), Some(text.clone()))
                 }
             }
         }
     };
     Shown {
-        badge,
+        glyph,
         headline,
-        meta,
-        body: body.filter(|body| !body.trim().is_empty()),
-        body_style: theme::fg(theme::FG_MID),
+        facts,
+        note: note.filter(|note| !note.trim().is_empty()),
+        note_style,
     }
 }
 
@@ -229,12 +615,23 @@ fn shown(event: &FeedEvent) -> Shown {
 /// something and what failed. Everything else is one row.
 fn wraps(event: &FeedEvent) -> bool {
     match event {
-        FeedEvent::Status { state, .. } => *state == wt_core::WorkState::NeedsHuman,
+        FeedEvent::Status { state, .. } => *state == WorkState::NeedsHuman,
         FeedEvent::Action { outcome, .. } => {
             matches!(outcome, ActionOutcome::Failed | ActionOutcome::Conflict)
         }
+        FeedEvent::RemovalRefused { .. } => true,
+        FeedEvent::HostOperation { uncertain, .. } => !uncertain,
         FeedEvent::Notice { level, .. } => *level == NoticeLevel::Failed,
         _ => false,
+    }
+}
+
+/// What makes two lines from one source the same report, for folding. An
+/// MCP rule's health is one state, whatever each report said.
+pub(crate) fn fold_key<'a>(event: &FeedEvent, text: &'a str) -> &'a str {
+    match event {
+        FeedEvent::Mcp { .. } => "mcp events",
+        _ => text,
     }
 }
 
@@ -242,11 +639,11 @@ fn wraps(event: &FeedEvent) -> bool {
 pub(crate) struct FeedEntry<'a> {
     pub time: String,
     pub label: &'a str,
-    /// The number the line's producer logged for its worktree.
-    pub number: Option<u16>,
+    /// The ID the line's producer logged for its worktree.
+    pub id: Option<WorktreeId>,
     pub row: Option<&'a BoardRow>,
     pub event: &'a FeedEvent,
-    /// How many identical lines in a row from the same source it stands for.
+    /// How many reports it stands for (see [`fold_repeats`]).
     pub repeats: usize,
     /// Handled: older than the attention watermark.
     pub seen: bool,
@@ -254,106 +651,138 @@ pub(crate) struct FeedEntry<'a> {
     pub selected: bool,
 }
 
-/// Column widths shared by every line of one feed, so times, glyphs and
-/// names line up.
+/// Column widths shared by every line of one feed.
 pub(crate) struct FeedLayout {
     width: usize,
     time: usize,
-    who: usize,
+    /// Whether the ID column is drawn; without it the message follows the
+    /// time after one gap.
+    ids: bool,
 }
 
-/// The glyph slot: the glyph and two spaces (see `glyphs`).
-const GLYPH_CELLS: usize = 3;
-/// The headline, metadata and note must keep at least this much.
-const MIN_TEXT: usize = 13;
-
 impl FeedLayout {
-    pub(crate) fn new<'a>(
-        width: usize,
-        names: impl Iterator<Item = (Option<&'a BoardRow>, Option<u16>, &'a str)>,
-        sample_time: Option<&str>,
-    ) -> Self {
+    pub(crate) fn new(width: usize, sample_time: Option<&str>, ids: bool) -> Self {
         let width = width.max(1);
         let time = sample_time
             .map_or(8, UnicodeWidthStr::width)
             .min(width.saturating_sub(1));
-        let widest = names
-            .map(|(row, number, label)| worktree_name(row, number, label).cells())
-            .max()
-            .unwrap_or(0)
-            .min(WHO_MAX);
-        // A who column too narrow to read is dropped rather than shown as
-        // an ellipsis.
-        let room = width.saturating_sub(time + 1 + GLYPH_CELLS + MIN_TEXT);
-        let who = if room < widest.min(NUMBER_CELLS) || widest == 0 {
-            0
-        } else {
-            widest.min(room)
-        };
-        Self { width, time, who }
+        Self { width, time, ids }
     }
 
-    /// Where the headline starts, and wrapped text continues.
+    /// The cells between the time's trailing space and the message.
+    fn id_cells(&self) -> usize {
+        if self.ids { ID_CELLS + GAP.len() } else { 1 }
+    }
+
+    /// Where the message starts.
     fn prefix(&self) -> usize {
-        self.time + 1 + GLYPH_CELLS + if self.who > 0 { self.who + 2 } else { 0 }
+        self.time + 1 + self.id_cells()
+    }
+
+    /// The time and ID columns.
+    fn columns(&self, time: &str, id: Option<WorktreeId>) -> Vec<Span<'static>> {
+        vec![
+            Span::styled(format!("{} ", truncate_end(time, self.time)), theme::dim()),
+            Span::styled(
+                if self.ids {
+                    format!(
+                        "{}{GAP}",
+                        id.map_or_else(|| " ".repeat(ID_CELLS), |id| id.to_string())
+                    )
+                } else {
+                    " ".repeat(self.id_cells())
+                },
+                theme::fg(theme::FG_DIM),
+            ),
+        ]
+    }
+
+    /// The seen watermark as a row of the table: its time in the time
+    /// column, then a quiet rule across the rest.
+    pub(crate) fn seen_rule(&self, time: &str) -> Line<'static> {
+        // Capitals: their height centres on the rule, where lowercase
+        // sits low beside it.
+        let label = "SEEN ";
+        let rule = self.width.saturating_sub(self.prefix() + label.len());
+        let mut spans = vec![
+            Span::styled(format!("{} ", truncate_end(time, self.time)), theme::dim()),
+            Span::styled(" ".repeat(self.id_cells()), theme::dim()),
+            Span::styled(label, theme::dim()),
+            Span::styled("─".repeat(rule), theme::fg(theme::BORDER)),
+        ];
+        spans = fit(spans, self.width);
+        Line::from(spans)
     }
 
     /// The entry's rows: one, or for a failure or an ask that does not fit,
-    /// its text continued under the headline.
+    /// its text continued on indented rows below.
     pub(crate) fn lines(&self, entry: &FeedEntry<'_>, may_wrap: bool) -> Vec<Line<'static>> {
-        let shown = shown(entry.event);
-        let color = shown.badge.color;
-        let mut spans = vec![
-            Span::styled(
-                format!("{} ", truncate_end(&entry.time, self.time)),
-                theme::dim(),
-            ),
-            Span::styled(format!("{}  ", shown.badge.glyph), theme::fg(color)),
-        ];
-        if self.who > 0 {
-            let who = worktree_name(entry.row, entry.number, entry.label);
-            let pad = " ".repeat(self.who.saturating_sub(who.cells()));
-            // A number reads as the list's number column: the same digits,
-            // right-aligned, in the same colour.
-            let (name, style) = match who {
-                Who::Number(number) => {
-                    (format!("{number:>NUMBER_CELLS$}"), theme::fg(theme::FG_DIM))
-                }
-                Who::Words(words) if entry.row.is_some() => {
-                    (words.to_owned(), theme::fg(theme::ACCENT_ALT))
-                }
-                Who::Words(words) => (words.to_owned(), theme::dim()),
-            };
-            spans.push(Span::styled(format!("{pad}{name}  "), style));
-        }
+        let shown = shown(entry.event, entry.label);
+        let who = worktree_name(entry.row, entry.id, entry.label);
+        let id = match who {
+            Who::Id(id) => Some(id),
+            Who::Unnamed(_) => None,
+        };
+        let mut spans = self.columns(&entry.time, id);
+        spans.push(glyph_span(shown.glyph.glyph, shown.glyph.color));
         let mut gap = !shown.headline.is_empty();
-        if gap {
-            spans.push(Span::styled(shown.headline, theme::bold(color)));
-        }
-        let mut meta = shown.meta;
+        spans.extend(shown.headline);
+        let mut tokens: Vec<Vec<Span<'static>>> = Vec::new();
         if entry.repeats > 1 {
-            meta.insert(0, dim(format!("×{}", entry.repeats)));
+            tokens.push(dim(match entry.event {
+                FeedEvent::Mcp {
+                    health: McpHealth::Recovered,
+                    ..
+                } => format!("after {} reports", entry.repeats - 1),
+                _ => format!("×{}", entry.repeats),
+            }));
         }
-        for item in meta {
-            if gap {
-                spans.push(Span::raw("  "));
+        if let Who::Unnamed(label) = who
+            && about_a_worktree(entry.event)
+        {
+            tokens.push(dim(label));
+        }
+        tokens.extend(shown.facts);
+        // An entry that wraps shows every word: a fact that does not fit
+        // its row starts the next one whole, rather than being cut.
+        let wrapping = may_wrap && wraps(entry.event);
+        let indent = CONTINUATION.min(self.width - 1);
+        let rest = self.width.saturating_sub(indent).max(1);
+        let mut lines = Vec::new();
+        let width_of =
+            |spans: &[Span<'_>]| spans.iter().map(|span| span.content.width()).sum::<usize>();
+        for mut token in tokens {
+            let sep = if gap { GAP.len() } else { 0 };
+            if wrapping && width_of(&spans) + sep + width_of(&token) > self.width {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+                spans.push(Span::raw(" ".repeat(indent)));
+                gap = false;
+                // Only a branch can be wider than a row; it keeps both ends.
+                let over = width_of(&token).saturating_sub(rest);
+                if over > 0
+                    && let Some(longest) = token.iter_mut().max_by_key(|span| span.content.width())
+                {
+                    let keep = longest.content.width().saturating_sub(over);
+                    longest.content = truncate_middle(&longest.content, keep).into();
+                }
             }
-            spans.extend(item);
+            if gap {
+                spans.push(Span::raw(GAP));
+            }
+            spans.extend(token);
             gap = true;
         }
-        let mut lines = Vec::new();
-        if let Some(body) = shown.body {
-            let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            let style = shown.body_style;
-            let sep = if gap { 2 } else { 0 };
+        if let Some(note) = shown.note {
+            let used = width_of(&spans);
+            let style = shown.note_style;
+            let sep = if gap { GAP.len() } else { 0 };
             let first = self.width.saturating_sub(used + sep);
-            if may_wrap && wraps(entry.event) && body.width() > first {
-                let rest = self.width.saturating_sub(self.prefix()).max(1);
-                // A head that leaves less than a word's room starts the body
+            if wrapping && note.width() > first {
+                // A head that leaves less than a word's room starts the note
                 // on the next row rather than cutting it off.
                 let head_room = first >= MIN_TEXT;
                 let first = if head_room { first } else { rest };
-                let mut parts = crate::output::wrap_hanging(&body, first, rest).into_iter();
+                let mut parts = crate::output::wrap_hanging(&note, first, rest).into_iter();
                 if head_room {
                     spans.push(Span::raw(" ".repeat(sep)));
                     spans.push(Span::styled(parts.next().unwrap_or_default(), style));
@@ -361,13 +790,13 @@ impl FeedLayout {
                 lines.push(Line::from(spans));
                 lines.extend(parts.map(|part| {
                     Line::from(vec![
-                        Span::raw(" ".repeat(self.prefix().min(self.width - 1))),
+                        Span::raw(" ".repeat(indent)),
                         Span::styled(part, style),
                     ])
                 }));
             } else {
                 spans.push(Span::raw(" ".repeat(sep)));
-                spans.push(Span::styled(body, style));
+                spans.push(Span::styled(note, style));
                 lines.push(Line::from(spans));
             }
         } else {
@@ -379,15 +808,13 @@ impl FeedLayout {
             .collect()
     }
 
-    /// Cut to the pane, then dim a handled line (its glyph keeps its
+    /// Cut to the pane, then dim a handled line (its glyphs keep their
     /// colour) and fill the selected worktree's lines edge to edge.
     fn finish(&self, line: Line<'static>, entry: &FeedEntry<'_>) -> Line<'static> {
         let mut spans = fit(line.spans, self.width);
         if entry.seen {
-            for (index, span) in spans.iter_mut().enumerate() {
-                if index != 1 {
-                    span.style = theme::dim();
-                }
+            for span in spans.iter_mut().filter(|span| !is_glyph(span)) {
+                span.style = theme::dim();
             }
         }
         if entry.selected {
@@ -420,7 +847,19 @@ fn fit(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
             continue;
         }
         let room = width - used;
-        kept.push(Span::styled(truncate_end(&span.content, room), span.style));
+        let cut = truncate_end(&span.content, room);
+        // A glyph with no words, or a word cut to a stub (`hi…` for
+        // `high`), says nothing: the line ends on the token before it,
+        // its glyph going with it. The message's own glyph and headline
+        // are always kept.
+        let stub = is_glyph(&span) || cut.trim_end_matches('…').trim().width() < STUB_MIN;
+        if stub && kept.len() > MESSAGE_START + 1 {
+            if kept.last().is_some_and(|last| is_glyph(last)) {
+                kept.pop();
+            }
+        } else {
+            kept.push(Span::styled(cut, span.style));
+        }
         break;
     }
     // A cut in a gap leaves blank cells and no ellipsis: end on the text.
@@ -478,7 +917,7 @@ mod tests {
 
     use ratatui::text::Line;
     use unicode_width::UnicodeWidthStr;
-    use wt_core::feed::FeedEvent;
+    use wt_core::{WorktreeId, feed::FeedEvent};
 
     use crate::{AttentionLine, Board, BoardRow, Model, glyphs, theme};
 
@@ -494,13 +933,18 @@ mod tests {
             .to_owned()
     }
 
+    fn id(text: &str) -> WorktreeId {
+        WorktreeId::parse(text).unwrap()
+    }
+
     fn ready() -> FeedEvent {
         FeedEvent::classify(
             "INFO",
-            "ready to merge (risk: medium) [check owed in staging: find_tasks filters by tag] - MCP tag errors name the rejected tag IDs and list the task's usable tags",
+            "ready to merge (risk: medium) [blocked on: deploy window] [check owed in staging: find_tasks filters by tag] - MCP tag errors name the rejected tag IDs and list the task's usable tags",
         )
     }
 
+    /// Rows `B2`, `B3`, ... in order, each working on `COZ-<index>`.
     fn model(attention: Vec<AttentionLine>, rows: &[&str]) -> Model {
         Model {
             board: Arc::new(Board {
@@ -510,7 +954,7 @@ mod tests {
                     .map(|(index, slug)| BoardRow {
                         key: (*slug).into(),
                         slug: (*slug).into(),
-                        number: Some(201 + index as u16),
+                        number: Some(id(&format!("B{}", index + 2))),
                         issue_id: Some(format!("COZ-{index}")),
                         ..Default::default()
                     })
@@ -523,33 +967,38 @@ mod tests {
     }
 
     #[test]
-    fn a_status_line_reads_as_the_list_draws_it_at_every_width() {
-        let mut model = model(
-            vec![AttentionLine::of(
-                1_000,
-                "coz-5081-name-rejected-tag",
-                ready(),
-            )],
-            &["coz-5081-name-rejected-tag"],
-        );
-        let wide = model.output_view(5, 160).1;
+    fn a_status_line_carries_each_fact_as_the_board_draws_it() {
+        let mut model = model(vec![AttentionLine::of(1_000, "one", ready())], &["one"]);
+        let wide = model.output_view(5, 200).1;
         assert_eq!(wide.len(), 1);
         assert_eq!(
             text(&wide[0]),
             format!(
-                "00:00:01Z {}  201  ready to merge  risk medium  {} staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
+                "00:00Z B2  {}  ready to merge  {}  medium  {}  deploy window  {}  staging  MCP tag errors name the rejected tag IDs and list the task's usable tags",
                 glyphs::DOT,
-                glyphs::OWED_WAITING
+                glyphs::RISK_MEDIUM,
+                glyphs::SLASH,
+                glyphs::DOT_OUTLINE,
             )
         );
         let spans = &wide[0].spans;
-        // The ready dot, its headline in the same green, the risk word in the
-        // risk's colour, the note in body gray.
-        assert_eq!(spans[2].style.fg, Some(theme::OK));
-        // The number in the list's number colour.
-        assert_eq!(spans[3].style.fg, Some(theme::FG_DIM));
-        assert_eq!(spans[4].style.fg, Some(theme::OK));
-        assert_eq!(spans[7].style.fg, Some(theme::WARN));
+        let style_of = |words: &str| {
+            spans
+                .iter()
+                .find(|span| span.content.contains(words))
+                .map(|span| span.style.fg)
+                .unwrap()
+        };
+        // The ID as the list draws it, the ready dot and its headline in
+        // one green, risk in its colour, the gate in yellow, the owed stage
+        // dim, the note in body gray.
+        assert_eq!(style_of("B2"), Some(theme::FG_DIM));
+        assert_eq!(style_of(glyphs::DOT), Some(theme::OK));
+        assert_eq!(style_of("ready to merge"), Some(theme::OK));
+        assert_eq!(style_of(glyphs::RISK_MEDIUM), Some(theme::WARN));
+        assert_eq!(style_of("medium"), Some(theme::WARN));
+        assert_eq!(style_of("deploy window"), Some(theme::WARN));
+        assert_eq!(style_of("staging"), Some(theme::FG_DIM));
         assert_eq!(spans.last().unwrap().style.fg, Some(theme::FG_MID));
         for width in [24, 40, 60] {
             let narrow = model.output_view(5, width).1;
@@ -558,17 +1007,200 @@ mod tests {
             assert!(shown.width() <= width - 2, "{shown:?} at {width}");
             assert!(shown.ends_with('…'), "{shown:?} at {width}");
         }
+        // A cut never leaves a lone glyph or a stub of a word: the line
+        // ends on the last token that still says something.
+        for width in 24..120 {
+            let shown = text(&model.output_view(5, width).1[0]);
+            let Some(body) = shown.strip_suffix('…') else {
+                continue;
+            };
+            let last = body.rsplit("  ").next().unwrap();
+            assert!(
+                !last.chars().any(|ch| ch as u32 >= 0xE000) && last.trim().width() >= 2,
+                "{shown:?} at {width}"
+            );
+            assert!(
+                last.width() >= super::STUB_MIN || ["×2", "×3"].contains(&last),
+                "{shown:?} at {width}"
+            );
+        }
+    }
+
+    /// Every message starts in one column, whoever the line is about: a
+    /// row's ID, a removed worktree's logged ID, none at all.
+    #[test]
+    fn the_message_column_never_moves() {
+        let mut model = model(
+            vec![
+                AttentionLine::of(1_000, "one", ready()),
+                AttentionLine::of(
+                    2_000,
+                    "mcp-feedback",
+                    FeedEvent::classify(
+                        "WARN",
+                        "MCP events unavailable: https://api.example/mcp refused the credential (HTTP 401)",
+                    ),
+                ),
+                AttentionLine {
+                    number: Some(id("K7")),
+                    ..AttentionLine::of(3_000, "a-removed-worktree", FeedEvent::Removed)
+                },
+                AttentionLine::of(4_000, "an-old-worktree-with-no-id", FeedEvent::Removed),
+                AttentionLine::of(
+                    5_000,
+                    "issues",
+                    FeedEvent::classify("INFO", "#COZ-0: In Review → Completed"),
+                ),
+                AttentionLine::of(6_000, "wt", FeedEvent::ManagerWaiting),
+            ],
+            &["one"],
+        );
+        for width in [48, 80, 150] {
+            let lines = model.output_view(10, width).1;
+            assert_eq!(lines.len(), 6, "{width}");
+            let shown: Vec<String> = lines.iter().map(text).collect();
+            let prefix = "00:00Z ".width() + 2 + 2;
+            for line in &shown {
+                let message = &line[line.char_indices().nth(prefix).unwrap().0..];
+                assert!(
+                    message.chars().next().is_some_and(|ch| ch as u32 >= 0xE000),
+                    "{line:?} at {width}"
+                );
+            }
+            assert_eq!(&shown[0][7..9], "B2");
+            // A system source leaves the ID blank and names itself.
+            assert_eq!(&shown[1][7..9], "  ");
+            if width > 60 {
+                assert!(shown[1].contains("mcp-feedback"), "{shown:#?}");
+            }
+            // A removed worktree keeps the ID it was logged with.
+            assert_eq!(&shown[2][7..9], "K7");
+            assert!(!shown[2].contains("a-removed"));
+            // One that never had an ID is named in the message, dim.
+            assert_eq!(&shown[3][7..9], "  ");
+            if width > 60 {
+                assert!(
+                    shown[3].contains("removed  an-old-worktree-with-no-id"),
+                    "{shown:#?}"
+                );
+            }
+            // A tracker change is about the row working on its issue.
+            assert_eq!(&shown[4][7..9], "B2");
+            assert_eq!(&shown[5][7..9], "  ");
+        }
+        // Where the list drops its ID column the feed drops it too, and the
+        // message follows the time after one gap.
+        for width in [48, 80] {
+            let lines = model.output_view_ids(10, width, false).1;
+            for line in lines.iter().map(text) {
+                assert!(!line.contains("B2") && !line.contains("K7"), "{line:?}");
+                let message = &line[line.char_indices().nth("00:00Z  ".width()).unwrap().0..];
+                assert!(
+                    message.chars().next().is_some_and(|ch| ch as u32 >= 0xE000),
+                    "{line:?} at {width}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn a_question_and_a_failure_wrap_under_their_headline_and_progress_does_not() {
+    fn each_kind_says_its_facts_with_the_boards_glyphs() {
+        let conflict = FeedEvent::classify(
+            "INFO",
+            "Action stopped on a conflict: one / Restack stack: fx/chain-root: a conflict; handed to its agent",
+        );
+        let lines = [
+            (
+                FeedEvent::classify("INFO", "moved to MCP feedback"),
+                vec![glyphs::SECTION, "moved to MCP feedback"],
+            ),
+            (
+                conflict,
+                vec![
+                    glyphs::RESTACK,
+                    "Restack stack",
+                    glyphs::CONFLICT,
+                    "fx/chain-root",
+                    "conflict, handed to its agent",
+                ],
+            ),
+            (FeedEvent::Removed, vec![glyphs::TRASH, "removed"]),
+            (
+                FeedEvent::DevCrashed,
+                vec![glyphs::BOLT, "dev server crashed"],
+            ),
+            (
+                FeedEvent::classify("INFO", "alice commented: looks good"),
+                vec![glyphs::PR_COMMENT, "alice", "looks good"],
+            ),
+            (
+                FeedEvent::classify("INFO", "→ verified - shipped"),
+                vec![glyphs::MERGE, "verified", "shipped"],
+            ),
+            (
+                FeedEvent::classify(
+                    "ERROR",
+                    "Removal refused, nothing was changed: refusing lifecycle operation: one: its agent is not idle",
+                ),
+                vec![glyphs::TRASH, "removal refused", "its agent is not idle"],
+            ),
+            (
+                FeedEvent::classify(
+                    "WARN",
+                    "auto watch: still waiting after 60 min: another automation",
+                ),
+                vec![
+                    glyphs::AUTOMATION,
+                    "watch",
+                    "still waiting after 60 min",
+                    "another automation",
+                ],
+            ),
+            (
+                FeedEvent::classify(
+                    "WARN",
+                    "Deploy probe for staging is failing: python3 exited with 1",
+                ),
+                vec![
+                    glyphs::ROCKET,
+                    "staging deploy probe failing",
+                    "python3 exited with 1",
+                ],
+            ),
+            (
+                FeedEvent::notice("WARN", "something odd"),
+                vec![glyphs::NOTICE_WARN, "something odd"],
+            ),
+        ];
+        for (event, parts) in lines {
+            let mut model = model(
+                vec![AttentionLine::of(1_000, "one", event.clone())],
+                &["one"],
+            );
+            let shown = text(&model.output_view(5, 200).1[0]);
+            let mut at = 0;
+            for part in &parts {
+                let found = shown[at..].find(part);
+                assert!(
+                    found.is_some(),
+                    "{part:?} in order in {shown:?} for {event:?}"
+                );
+                at += found.unwrap() + part.len();
+            }
+            // The refusal does not name the worktree the ID column names.
+            assert!(!shown.contains("operation: one"), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_and_a_failure_wrap_under_the_message_and_progress_does_not() {
         let ask = FeedEvent::classify(
             "INFO",
             "needs you - ASK: Move 4 senders to api.getcozee.ai: Pronexis job, the data monitor, the feedback relay and RenBot",
         );
         let failed = FeedEvent::notice(
             "ERROR",
-            "Removal refused, nothing was changed: refusing lifecycle operation: its agent is not idle",
+            "Terminal command failed: the pane closed before the command finished, and nothing reports why",
         );
         let mut model = model(
             vec![
@@ -578,15 +1210,65 @@ mod tests {
             ],
             &["one"],
         );
-        let lines = model.output_view(20, 70).1;
-        let shown: Vec<String> = lines.iter().map(text).collect();
+        let shown: Vec<String> = model.output_view(20, 70).1.iter().map(text).collect();
         assert!(shown.len() >= 5, "{shown:#?}");
-        // Continuations start under the headline, past time, glyph and number.
-        let prefix = "00:00:01Z ".width() + 3 + "201".width() + 2;
-        assert!(shown[1].starts_with(&" ".repeat(prefix)), "{shown:#?}");
-        assert!(shown.iter().any(|line| line.contains("Removal refused")));
+        // Continuations are a plain indent from the edge, using the width.
+        assert!(
+            shown[1].starts_with("    ") && !shown[1].starts_with("     "),
+            "{shown:#?}"
+        );
+        assert!(shown[1].width() > 50, "{shown:#?}");
+        // Words are never split across rows.
+        for line in &shown {
+            assert!(!line.trim_end().ends_with('-'), "{shown:#?}");
+        }
+        assert!(
+            shown
+                .iter()
+                .any(|line| line.contains("Terminal command failed"))
+        );
         assert!(shown.last().unwrap().contains("ready to merge"));
         assert!(shown.last().unwrap().ends_with('…'));
+    }
+
+    /// A branch too long for a row is cut in the middle, not wrapped.
+    #[test]
+    fn a_conflict_names_a_long_branch_cut_in_the_middle() {
+        let conflict = FeedEvent::classify(
+            "INFO",
+            "Action stopped on a conflict: one / Restack stack: michael/move-webhook-receiver-and-channel-app-webhook-senders-then-delete-them: a conflict; handed to its agent",
+        );
+        let mut model = model(vec![AttentionLine::of(1_000, "one", conflict)], &["one"]);
+        let shown: Vec<String> = model.output_view(20, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains("michael/move-webhook-recei…n-delete-them"),
+            "{shown:#?}"
+        );
+        assert!(
+            shown[0].ends_with("conflict, handed to its agent"),
+            "{shown:#?}"
+        );
+    }
+
+    #[test]
+    fn a_long_headline_starts_the_note_on_the_next_row_and_loses_none_of_it() {
+        let failed = FeedEvent::notice(
+            "ERROR",
+            "A failure whose headline is long enough to fill the row: the pane closed before it finished",
+        );
+        let mut model = model(vec![AttentionLine::of(1_000, "one", failed)], &["one"]);
+        let shown: Vec<String> = model.output_view(20, 52).1.iter().map(text).collect();
+        assert!(shown.len() > 1, "{shown:#?}");
+        let all = shown
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            all.ends_with("A failure whose headline is long enough to fill the row: the pane closed before it finished"),
+            "{shown:#?}"
+        );
     }
 
     #[test]
@@ -601,14 +1283,14 @@ mod tests {
             ],
             &["one", "two"],
         );
-        let shown: Vec<String> = model.output_view(10, 100).1.iter().map(text).collect();
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
         assert_eq!(shown.len(), 2, "{shown:#?}");
         assert!(
-            shown[0].starts_with("00:00:04Z") && shown[0].contains("ready to merge  ×3"),
+            shown[0].starts_with("00:00Z B2") && shown[0].contains("ready to merge  ×3"),
             "{shown:#?}"
         );
         assert!(
-            shown[1].starts_with("00:00:05Z") && shown[1].contains("removed  ×2"),
+            shown[1].starts_with("00:00Z B3") && shown[1].contains("removed  ×2"),
             "{shown:#?}"
         );
         // Something else from the same worktree in between keeps them apart.
@@ -621,6 +1303,52 @@ mod tests {
             &["one"],
         );
         assert_eq!(model.output_view(10, 100).1.len(), 3);
+    }
+
+    /// An MCP rule's reports are one state: unavailable four times with
+    /// four reasons is one row, and arriving again replaces it.
+    #[test]
+    fn mcp_event_health_folds_into_its_latest_state() {
+        let unavailable = |at, why: &str| {
+            AttentionLine::of(
+                at,
+                "mcp-feedback",
+                FeedEvent::classify("WARN", &format!("MCP events unavailable: {why}")),
+            )
+        };
+        let mut model = model(
+            vec![
+                unavailable(1_000, "timed out"),
+                unavailable(2_000, "token_command python3 failed"),
+                unavailable(
+                    3_000,
+                    "https://api.example/mcp refused the credential (HTTP 401)",
+                ),
+            ],
+            &[],
+        );
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains(&format!(
+                "{}  MCP credential refused  ×3  mcp-feedback  https://api.example/mcp (HTTP 401)",
+                glyphs::PLUG
+            )),
+            "{shown:#?}"
+        );
+        let mut lines = Arc::make_mut(&mut model.board).attention.clone();
+        lines.push(AttentionLine::of(
+            4_000,
+            "mcp-feedback",
+            FeedEvent::classify("INFO", "MCP events are arriving again"),
+        ));
+        Arc::make_mut(&mut model.board).attention = lines;
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains("MCP events arriving again  after 3 reports  mcp-feedback"),
+            "{shown:#?}"
+        );
     }
 
     #[test]
@@ -661,80 +1389,98 @@ mod tests {
         assert!(filled(&lines[2]));
     }
 
+    /// A handled line dims its words and keeps its glyphs' colours, so the
+    /// kinds still read above the watermark.
     #[test]
-    fn a_worktree_is_named_by_its_number_even_once_removed_and_a_source_by_its_words() {
-        use super::{Who, worktree_name};
-        let row = BoardRow {
-            key: "a-very-long-worktree-slug".into(),
-            slug: "a-very-long-worktree-slug".into(),
-            number: Some(7),
-            ..Default::default()
+    fn a_seen_line_dims_its_words_and_keeps_its_glyphs() {
+        let mut model = model(vec![AttentionLine::of(1_000, "one", ready())], &["one"]);
+        Arc::make_mut(&mut model.board).attention_seen_ms = 2_000;
+        let lines = model.output_view(5, 200).1;
+        let seen = &lines[0];
+        let colour = |glyph: &str| {
+            seen.spans
+                .iter()
+                .find(|span| span.content.starts_with(glyph))
+                .and_then(|span| span.style.fg)
         };
-        assert_eq!(
-            worktree_name(Some(&row), None, "a-very-long-worktree-slug"),
-            Who::Number(7)
-        );
-        assert_eq!(worktree_name(None, Some(42), "gone"), Who::Number(42));
-        assert_eq!(
-            worktree_name(None, None, "deploy probe"),
-            Who::Words("deploy probe")
-        );
-        let mut model = model(
-            vec![
-                AttentionLine {
-                    number: Some(42),
-                    ..AttentionLine::of(
-                        1_000,
-                        "a-removed-worktree-with-a-long-slug",
-                        FeedEvent::Removed,
-                    )
-                },
-                AttentionLine::of(
-                    2_000,
-                    "deploy probe",
-                    FeedEvent::notice("WARN", "probe failing"),
-                ),
-                AttentionLine::of(3_000, "one", ready()),
-            ],
-            &["one"],
-        );
-        let shown: Vec<String> = model.output_view(10, 100).1.iter().map(text).collect();
-        // Numbers right-align with the words column; no slug is shown or cut.
-        assert!(shown[0].contains("            42  removed"), "{shown:#?}");
-        assert!(
-            shown[1].contains("deploy probe  probe failing"),
-            "{shown:#?}"
-        );
-        assert!(
-            shown[2].contains("           201  ready to merge"),
-            "{shown:#?}"
-        );
-        assert!(
-            shown.iter().all(|line| !line.contains("a-removed")),
-            "{shown:#?}"
-        );
+        assert_eq!(colour(glyphs::DOT), Some(theme::OK));
+        assert_eq!(colour(glyphs::RISK_MEDIUM), Some(theme::WARN));
+        for span in &seen.spans {
+            let glyph = span
+                .content
+                .chars()
+                .next()
+                .is_some_and(|ch| ch as u32 >= 0xE000);
+            if !glyph && !span.content.trim().is_empty() {
+                assert_eq!(span.style.fg, Some(theme::FG_DIM), "{span:?}");
+            }
+        }
     }
-
     #[test]
-    fn a_long_headline_starts_the_body_on_the_next_row_and_loses_none_of_it() {
-        let failed = FeedEvent::notice(
-            "ERROR",
-            "Removal refused, nothing was changed: refusing lifecycle operation: its agent is not idle",
-        );
-        let mut model = model(
-            vec![AttentionLine::of(1_000, "landed-dirty", failed)],
-            &["landed-dirty"],
-        );
-        let shown: Vec<String> = model.output_view(20, 52).1.iter().map(text).collect();
-        assert!(shown[0].contains("Removal refused"), "{shown:#?}");
-        let body = shown[1..]
-            .iter()
-            .map(|line| line.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(
-            body, "refusing lifecycle operation: its agent is not idle",
-            "{shown:#?}"
-        );
+    fn a_wrapped_entry_shows_every_word_once_at_any_width() {
+        let ask = "ASK: Move 4 senders to the new endpoint: the Cloud Run job, the data monitor, the feedback relay (5 QA channels) and the bot. Which first?";
+        let failure = "A failure whose headline is long enough to fill the row: the pane closed before it finished and left the checkout half written";
+        let branch =
+            "michael/move-webhook-receiver-and-channel-app-webhook-senders-then-delete-them";
+        let cases = [
+            (
+                FeedEvent::classify("INFO", &format!("needs you - {ask}")),
+                format!("needs you {ask}"),
+                None,
+            ),
+            (
+                FeedEvent::notice("ERROR", failure),
+                failure.to_owned(),
+                None,
+            ),
+            (
+                FeedEvent::classify(
+                    "INFO",
+                    &format!(
+                        "Action stopped on a conflict: one / Restack stack: {branch}: a conflict; handed to its agent"
+                    ),
+                ),
+                "conflict, handed to its agent".to_owned(),
+                Some("michael/move-"),
+            ),
+        ];
+        for (event, expected, kept) in cases {
+            let expected: Vec<&str> = expected.split_whitespace().collect();
+            let mut model = model(vec![AttentionLine::of(1_000, "one", event)], &["one"]);
+            std::sync::Arc::make_mut(&mut model.board)
+                .local_times
+                .insert(1_000, "06:07 PM".into());
+            for width in 40..=160 {
+                for ids in [true, false] {
+                    let rows: Vec<String> = model
+                        .output_view_ids(40, width, ids)
+                        .1
+                        .iter()
+                        .map(text)
+                        .collect();
+                    let words: Vec<&str> =
+                        rows.iter().flat_map(|row| row.split_whitespace()).collect();
+                    // Only an over-long branch is cut, in its middle.
+                    assert!(
+                        words.iter().all(|word| !word.ends_with('…')),
+                        "{width} {ids}: {rows:#?}"
+                    );
+                    if let Some(kept) = kept {
+                        assert!(
+                            words.iter().any(|word| word.starts_with(kept)),
+                            "{width} {ids}: {rows:#?}"
+                        );
+                    }
+                    let at = words
+                        .windows(expected.len())
+                        .position(|window| window == expected.as_slice());
+                    assert_eq!(
+                        at.map(|at| at + expected.len()),
+                        Some(words.len()),
+                        "{width} {ids}: {rows:#?}"
+                    );
+                }
+            }
+        }
     }
 }

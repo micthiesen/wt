@@ -63,8 +63,42 @@ pub enum FeedEvent {
     DevCrashed,
     /// The manager session started waiting on the person.
     ManagerWaiting,
+    /// A worktree removal was refused and nothing changed.
+    RemovalRefused { reason: String },
+    /// MCP event delivery for one rule (the line's source): one state that
+    /// changes, so the feed folds its reports into the latest.
+    Mcp {
+        health: McpHealth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// An automation rule's report: `auto <rule>: <detail>`.
+    Automation { rule: String, detail: String },
+    /// A stage's deploy probe keeps failing.
+    DeployProbe { stage: String, error: String },
+    /// A request a host ran for the board failed, or its outcome is
+    /// unknown. `target` names the worktrees it was for.
+    HostOperation {
+        operation: String,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        message: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        uncertain: bool,
+    },
     /// Anything else, told by how bad it is.
     Notice { level: NoticeLevel, text: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpHealth {
+    Unavailable,
+    /// Events arrive again after a failure.
+    Recovered,
+    /// The server could not replay from the cursor: events may be lost.
+    Missed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +140,10 @@ impl Default for FeedEvent {
 const DEV_CRASHED: &str = "dev server crashed, see `wt dev logs`";
 const MANAGER_WAITING: &str = "manager session is waiting on input (m to attach)";
 const REMOVED: &str = "Worktree removed";
+const REMOVAL_REFUSED: &str = "Removal refused, nothing was changed: ";
+const MCP_UNAVAILABLE: &str = "MCP events unavailable: ";
+const MCP_RECOVERED: &str = "MCP events are arriving again";
+const MCP_MISSED: &str = "MCP events may have been missed: ";
 /// How an action run that stopped on a restack conflict reads. Its worker
 /// has already handed the conflict to the failing worktree's session.
 pub const CONFLICT_LABEL: &str = "stopped on a conflict";
@@ -161,6 +199,20 @@ impl FeedEvent {
                 detail.iter_mut().for_each(clean);
             }
             Self::Notice { text, .. } => clean(text),
+            Self::RemovalRefused { reason } => clean(reason),
+            Self::Mcp { detail, .. } => detail.iter_mut().for_each(clean),
+            Self::Automation { rule, detail } => [rule, detail].into_iter().for_each(clean),
+            Self::DeployProbe { stage, error } => [stage, error].into_iter().for_each(clean),
+            Self::HostOperation {
+                operation,
+                host,
+                target,
+                message,
+                ..
+            } => {
+                [operation, host, message].into_iter().for_each(clean);
+                target.iter_mut().for_each(clean);
+            }
             Self::Removed | Self::DevCrashed | Self::ManagerWaiting => {}
         }
         self
@@ -223,6 +275,29 @@ impl FeedEvent {
             Self::DevCrashed => DEV_CRASHED.to_owned(),
             Self::ManagerWaiting => MANAGER_WAITING.to_owned(),
             Self::Notice { text, .. } => text.clone(),
+            Self::RemovalRefused { reason } => format!("{REMOVAL_REFUSED}{reason}"),
+            Self::Mcp { health, detail } => {
+                let detail = detail.as_deref().unwrap_or_default();
+                match health {
+                    McpHealth::Unavailable => format!("{MCP_UNAVAILABLE}{detail}"),
+                    McpHealth::Recovered => MCP_RECOVERED.to_owned(),
+                    McpHealth::Missed => format!("{MCP_MISSED}{detail}"),
+                }
+            }
+            Self::Automation { rule, detail } => format!("auto {rule}: {detail}"),
+            Self::DeployProbe { stage, error } => {
+                format!("Deploy probe for {stage} is failing: {error}")
+            }
+            Self::HostOperation {
+                operation,
+                host,
+                target,
+                message,
+                ..
+            } => match target {
+                Some(target) => format!("{operation} on {host} for {target}: {message}"),
+                None => format!("{operation} on {host}: {message}"),
+            },
         }
     }
 
@@ -248,6 +323,11 @@ impl FeedEvent {
             | Self::Removed
             | Self::DevCrashed
             | Self::ManagerWaiting
+            | Self::RemovalRefused { .. }
+            | Self::Mcp { .. }
+            | Self::Automation { .. }
+            | Self::DeployProbe { .. }
+            | Self::HostOperation { .. }
             | Self::Notice { .. } => true,
         }
     }
@@ -303,7 +383,11 @@ impl FeedEvent {
                 authors: authors.split(", ").map(str::to_owned).collect(),
             };
         }
-        Self::notice(level, text)
+        // Read only as what reproduces the line exactly, so a sentence that
+        // merely looks like one of these stays a notice.
+        parse_report(level, text)
+            .filter(|event| event.text() == text)
+            .unwrap_or_else(|| Self::notice(level, text))
     }
 }
 
@@ -414,6 +498,71 @@ fn parse_action(text: &str) -> Option<FeedEvent> {
     })
 }
 
+/// The reports wt writes as sentences: a refused removal, MCP event
+/// health, an automation's note, a failing deploy probe, a host request.
+fn parse_report(level: &str, text: &str) -> Option<FeedEvent> {
+    if let Some(reason) = text.strip_prefix(REMOVAL_REFUSED) {
+        return Some(FeedEvent::RemovalRefused {
+            reason: reason.to_owned(),
+        });
+    }
+    if text == MCP_RECOVERED {
+        return Some(FeedEvent::Mcp {
+            health: McpHealth::Recovered,
+            detail: None,
+        });
+    }
+    for (prefix, health) in [
+        (MCP_UNAVAILABLE, McpHealth::Unavailable),
+        (MCP_MISSED, McpHealth::Missed),
+    ] {
+        if let Some(detail) = text.strip_prefix(prefix) {
+            return Some(FeedEvent::Mcp {
+                health,
+                detail: Some(detail.to_owned()),
+            });
+        }
+    }
+    if let Some((rule, detail)) = text
+        .strip_prefix("auto ")
+        .and_then(|rest| rest.split_once(": "))
+        && !rule.is_empty()
+        && !rule.contains(' ')
+    {
+        return Some(FeedEvent::Automation {
+            rule: rule.to_owned(),
+            detail: detail.to_owned(),
+        });
+    }
+    if let Some((stage, error)) = text
+        .strip_prefix("Deploy probe for ")
+        .and_then(|rest| rest.split_once(" is failing: "))
+    {
+        return Some(FeedEvent::DeployProbe {
+            stage: stage.to_owned(),
+            error: error.to_owned(),
+        });
+    }
+    // `<operation> on <host>[ for <target>]: <message>`, as the host logs
+    // a request that failed or whose outcome is unknown.
+    let (head, message) = text.split_once(": ")?;
+    let (operation, place) = head.split_once(" on ")?;
+    let (host, target) = match place.split_once(" for ") {
+        Some((host, target)) => (host, Some(target.to_owned())),
+        None => (place, None),
+    };
+    let level = NoticeLevel::of_log_level(level);
+    (level != NoticeLevel::Info && !operation.is_empty() && !host.is_empty()).then(|| {
+        FeedEvent::HostOperation {
+            operation: operation.to_owned(),
+            host: host.to_owned(),
+            target,
+            message: message.to_owned(),
+            uncertain: level == NoticeLevel::Warning,
+        }
+    })
+}
+
 /// Cut to `limit` characters, marking the cut.
 pub fn cut(value: &str, limit: usize) -> String {
     let mut chars = value.chars();
@@ -476,6 +625,24 @@ mod tests {
                 "ERROR",
                 "Removal refused, nothing was changed: its agent is not idle",
             ),
+            ("INFO", "MCP events are arriving again"),
+            (
+                "WARN",
+                "auto watch: still waiting after 60 min: another automation on the same worktree",
+            ),
+            (
+                "WARN",
+                "Deploy probe for staging is failing: python3 exited with 1: check your internet connection",
+            ),
+            (
+                "ERROR",
+                "clean worktrees on local host for coz-4735-task: This machine: its agent is not idle",
+            ),
+            (
+                "WARN",
+                "open session on local host: tmux client exited with exit status: 1",
+            ),
+            ("WARN", "skipped 2 MCP event(s) without an eventId or name"),
         ];
         let events: Vec<FeedEvent> = cases
             .iter()
@@ -542,17 +709,47 @@ mod tests {
         assert!(matches!(&events[18], FeedEvent::Comments { count: 4, .. }));
         assert!(matches!(
             &events[19],
+            FeedEvent::Mcp { health: McpHealth::Unavailable, detail: Some(detail) }
+                if detail == "events/poll timed out"
+        ));
+        assert!(matches!(&events[20], FeedEvent::RemovalRefused { .. }));
+        assert!(matches!(
+            &events[21],
+            FeedEvent::Mcp {
+                health: McpHealth::Recovered,
+                detail: None
+            }
+        ));
+        assert!(matches!(&events[22], FeedEvent::Automation { rule, .. } if rule == "watch"));
+        assert!(matches!(&events[23], FeedEvent::DeployProbe { stage, .. } if stage == "staging"));
+        assert!(matches!(
+            &events[24],
+            FeedEvent::HostOperation { operation, target: Some(target), uncertain: false, .. }
+                if operation == "clean worktrees" && target == "coz-4735-task"
+        ));
+        assert!(matches!(
+            &events[25],
+            FeedEvent::HostOperation {
+                target: None,
+                uncertain: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &events[26],
             FeedEvent::Notice {
                 level: NoticeLevel::Warning,
                 ..
             }
         ));
+    }
+
+    /// A progress sentence that happens to say "on" is not a host request.
+    #[test]
+    fn an_info_sentence_with_on_and_a_colon_stays_a_notice() {
         assert!(matches!(
-            &events[20],
-            FeedEvent::Notice {
-                level: NoticeLevel::Failed,
-                ..
-            }
+            FeedEvent::classify("INFO", "fetched origin on local host: 147ms"),
+            FeedEvent::Notice { .. }
         ));
     }
 

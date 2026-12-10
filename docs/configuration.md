@@ -1194,7 +1194,7 @@ Whether boards use the service is not part of the configuration fingerprint a bo
 
 Pre-built actions surfaced by the `!` picker (and available as automation targets). Two kinds, distinguished by which field you set:
 
-- **Prompt actions** (`prompt = "…"`): run the worktree's primary coding agent. Default delivery is a tracked headless run (`claude -p` / `codex exec` / `opencode run` / `pi --print`); `target = "session"` instead sends the prompt to the live F12 session, and `target = "manager"` sends it to the singleton [manager session](manager.md) prefixed `[re: WT-204 <slug>]` (both fire-and-forget: no completion signal, so `affects` won't auto-refresh). Claude prompts are submitted at the live session's own prompt (see [manager.md](manager.md#how-a-message-reaches-a-session)); Pi uses its native follow-up queue through the embedded extension (see [Pi sessions](pi.md)). Manager-target actions appear in **both** pickers: row-scoped in `!`, and again in the `M` [manager palette](manager.md#the-command-palette-m), where they launch against the row selected when the palette opened.
+- **Prompt actions** (`prompt = "…"`): run the worktree's primary coding agent. Default delivery is a tracked headless run (`claude -p` / `codex exec` / `opencode run` / `pi --print`); `target = "session"` instead sends the prompt to the live F12 session, and `target = "manager"` sends it to the singleton [manager session](manager.md) prefixed `[re: WT-B4 <slug>]` (both fire-and-forget: no completion signal, so `affects` won't auto-refresh). Claude prompts are submitted at the live session's own prompt (see [manager.md](manager.md#how-a-message-reaches-a-session)); Pi uses its native follow-up queue through the embedded extension (see [Pi sessions](pi.md)). Manager-target actions appear in **both** pickers: row-scoped in `!`, and again in the `M` [manager palette](manager.md#the-command-palette-m), where they launch against the row selected when the palette opened.
 - **Shell actions** (`shell = "…"`): run `$SHELL -lc <shell>` in the worktree path; Enter launches directly with no edit step.
 
 **Replacement semantics:** when `[[actions]]` is absent, two built-ins apply (`rebase-main` "Rebase on base", `address-review` "Address PR review"). Rebase runs headless; Address PR review sends its prompt into the existing agent session, starting it if needed. The moment you define *any* entry, your list fully replaces the defaults — to drop one default, list everything you keep.
@@ -1240,7 +1240,7 @@ Fields:
 
 ## `[mcp_servers]` — remote MCP servers for `mcp.event`
 
-Named remote MCP servers (Streamable HTTP) that [`mcp.event` automations](automations.md#mcp-events) poll. Nothing else uses them.
+Named remote MCP servers (Streamable HTTP) that [`mcp.event` automations](automations.md#mcp-events) poll or stream from. Nothing else uses them.
 
 ```toml
 [mcp_servers.artifacts]
@@ -1252,6 +1252,7 @@ token_command = ["security", "find-generic-password", "-s", "wt-artifacts-token"
 |---|---|---|---|
 | `url` | **yes** | — | The server's MCP endpoint. Must be `https://`; plain `http://` only for `localhost`, `127.0.0.1` or `[::1]`. |
 | `token_command` | no | *(none: no `Authorization` header)* | Argv whose stdout is the bearer token. Its output is never logged, stored or included in an error, and it runs again once when the server answers 401. Store the token with `security add-generic-password -U -s wt-artifacts-token -a "$USER" -w`. |
+| `delivery` | no | `"poll"` | How this server's `mcp.event` rules receive events: `"poll"` (`events/poll` on a timer), `"stream"` (one long-lived `events/stream` request; when the server does not offer push for the rule's event, wt says so on the attention feed and polls), or `"auto"` (stream when the server's `events/list` offers push for the event, else poll, quietly). A server gets at most one stream: the first rule in configuration order whose event it offers over push. See [automations.md](automations.md#mcp-events). |
 
 ## `[[automations]]` — optional, strictly opt-in
 

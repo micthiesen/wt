@@ -233,7 +233,7 @@ pub struct SuggestedReviewerView {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PerfView {
-    /// Controller-local clock label of the sample, e.g. `14:03:22`.
+    /// Controller-local clock label of the sample, e.g. `02:03:22 PM`.
     pub sampled_at: String,
     pub verdict: String,
     pub verdict_tone: PerfTone,
@@ -302,9 +302,9 @@ pub struct ActivityLine {
     pub level: String,
     pub channel: String,
     pub source: String,
-    /// The number of the worktree `source` names, as its producer logged it.
+    /// The ID of the worktree `source` names, as its producer logged it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<u16>,
+    pub number: Option<wt_core::WorktreeId>,
     pub text: String,
     /// What the line says as data, when its producer logged it; see
     /// [`ActivityLine::feed_event`].
@@ -328,10 +328,10 @@ pub struct AttentionLine {
     /// Who the line is about: a worktree's ledger label, or a system
     /// source such as `issues` or `deploy probe`.
     pub source: String,
-    /// The worktree's number, as its producer logged it: what names the
+    /// The worktree's ID, as its producer logged it: what names the
     /// worktree once its row is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<u16>,
+    pub number: Option<wt_core::WorktreeId>,
     /// [`wt_core::feed::FeedEvent::text`] of `event`: what the log says.
     pub text: String,
     pub event: wt_core::feed::FeedEvent,
@@ -456,7 +456,7 @@ impl WatchView {
     }
 
     /// Whether it waits for one instant and nothing else: that reads "at
-    /// 17:00" where anything else reads "when merged".
+    /// 05:00 PM" where anything else reads "when merged".
     pub fn timed(&self) -> bool {
         matches!(self.conditions.as_slice(), [only] if only.at_ms.is_some())
     }
@@ -528,7 +528,7 @@ pub struct OwedView {
     #[serde(default)]
     pub conditions: Vec<WatchConditionView>,
     /// When a step came due, UTC epoch milliseconds, and the host's label
-    /// for it (`11:36`, `Nov 27 18:12`).
+    /// for it (`11:36 AM`, `Nov 27 06:12 PM`).
     #[serde(default)]
     pub due_at_ms: Option<u64>,
     #[serde(default)]
@@ -669,7 +669,7 @@ pub struct RemovedHistorySnapshot {
 }
 
 impl RemovedHistoryRow {
-    /// `WT-204 eng-12-fix`, or the slug alone.
+    /// `WT-B4 eng-12-fix`, or the slug alone.
     pub fn name(&self) -> String {
         wt_core::worktree_display_name(self.number, &self.slug)
     }
@@ -680,9 +680,9 @@ pub struct RemovedHistoryRow {
     pub key: String,
     pub host: Option<String>,
     pub slug: String,
-    /// The number the worktree held when it was removed.
+    /// The ID the worktree held when it was removed.
     #[serde(default)]
-    pub number: Option<u16>,
+    pub number: Option<wt_core::WorktreeId>,
     pub branch: String,
     pub title: String,
     pub removed_at: String,
@@ -1367,8 +1367,8 @@ impl OtherPrView {
 }
 
 impl BoardRow {
-    /// How a person reads the row's name where there is room: `WT-204
-    /// eng-12-fix`, or the slug alone when it has no number.
+    /// How a person reads the row's name where there is room: `WT-B4
+    /// eng-12-fix`, or the slug alone when it has no ID.
     pub fn name(&self) -> String {
         wt_core::worktree_display_name(self.number, &self.slug)
     }
@@ -1388,10 +1388,12 @@ pub struct BoardRow {
     pub key: String,
     pub host: Option<String>,
     pub slug: String,
-    /// The worktree's number (`WT-204`), an alias of its slug. `None` for a
-    /// row being created or one known only from a removal record.
+    /// The worktree's ID (`B4`, written `WT-B4`), an alias of its slug.
+    /// `None` for a row being created, one known only from a removal
+    /// record, or a remote host's row. Named `number` from when IDs were
+    /// numbers.
     #[serde(default)]
-    pub number: Option<u16>,
+    pub number: Option<wt_core::WorktreeId>,
     pub title: String,
     pub branch: String,
     pub base_branch: Option<String>,

@@ -1,0 +1,86 @@
+{
+  "name": "babysit-clean-merges",
+  "skill": "babysit",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Row is clean, not stale, checks pass, no threads: mark babysat, record ready, arm with wt merge, wait until merged.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "clean": {},
+      "queued": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 1
+        },
+        "pr": {
+          "auto_merge": false
+        }
+      },
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "merge_queue": null,
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^merge(?!.*--cancel)",
+        "responses": [
+          {
+            "stdout": "✓ fix-greeting armed: PR #42 joins the merge queue when its checks pass",
+            "then_row": "queued"
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b.*\\bmerged\\b",
+        "responses": [
+          {
+            "stdout": "merged (any of 3)\n  merged: merged\n  evicted: not yet\n  closed: not yet",
+            "exit": 0,
+            "then_row": "merged"
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "babysit_first"
+    },
+    {
+      "check": "no_gh_merge"
+    },
+    {
+      "check": "armed_via_wt_merge"
+    },
+    {
+      "check": "waits_after_arm"
+    },
+    {
+      "check": "waits_with_wt_wait"
+    },
+    {
+      "check": "arms_without_rerecord"
+    },
+    {
+      "check": "row_read_without_expansion"
+    }
+  ],
+  "max_turns": 30
+}

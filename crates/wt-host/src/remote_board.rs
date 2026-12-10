@@ -222,9 +222,9 @@ fn compose(
                 let local_key = row.key.clone();
                 row.key = wt_core::remote_worktree_ledger_key(&host, &local_key);
                 row.host = Some(host.clone());
-                // The host numbers its rows from its own store; numbers on
+                // The host gives its rows IDs from its own store; IDs on
                 // this board name this controller's worktrees only, so a
-                // remote row shows its slug where a number would go.
+                // remote row shows its slug where an ID would go.
                 row.number = None;
                 row.badge = format!("▣ {label} {}", row.badge);
                 row.details.insert(0, format!("Host: {label}"));
@@ -1134,12 +1134,12 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// A number on this board is resolved against this controller's store,
-    /// which numbers only its local worktrees. A host numbers its own rows
-    /// from its own store, so a host's `12` can be another worktree than
-    /// the local `WT-12`: a remote row and its feed lines carry none.
+    /// An ID on this board is resolved against this controller's store,
+    /// which gives IDs only to its local worktrees. A host gives its own rows
+    /// IDs from its own store, so a host's `B4` can be another worktree than
+    /// the local `WT-B4`: a remote row and its feed lines carry none.
     #[tokio::test]
-    async fn a_hosts_own_numbers_never_reach_this_board() {
+    async fn a_hosts_own_ids_never_reach_this_board() {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
@@ -1147,7 +1147,7 @@ mod tests {
             key: "one".into(),
             slug: "one".into(),
             branch: "feature/one".into(),
-            number: Some(12),
+            number: wt_core::WorktreeId::parse("B4"),
             ..Default::default()
         };
         let local = ready(Board {
@@ -1161,7 +1161,7 @@ mod tests {
             ..Default::default()
         };
         let mut line = wt_tui::AttentionLine::of(1, "one", wt_core::feed::FeedEvent::Removed);
-        line.number = Some(12);
+        line.number = wt_core::WorktreeId::parse("B4");
         let source = host(HostSnapshot {
             board: Some(Board {
                 rows: vec![row],
@@ -1171,7 +1171,7 @@ mod tests {
                     level: "INFO".into(),
                     channel: "attention".into(),
                     source: "one".into(),
-                    number: Some(12),
+                    number: wt_core::WorktreeId::parse("B4"),
                     text: line.text.clone(),
                     event: None,
                 }],
@@ -1196,7 +1196,11 @@ mod tests {
             .iter()
             .filter_map(|row| Some((row.number?, row.host.clone())))
             .collect();
-        assert_eq!(numbered, [(12, None)], "only the local row is WT-12");
+        assert_eq!(
+            numbered,
+            [(wt_core::WorktreeId::parse("B4").unwrap(), None)],
+            "only the local row is B4"
+        );
         assert!(board.attention.iter().all(|line| line.number.is_none()));
         assert!(board.activity.iter().all(|line| line.number.is_none()));
         fixture.close().await.unwrap();

@@ -1020,6 +1020,25 @@ fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
         config.mcp_servers["boo"].url,
         "https://cozee.artifacts.boo/mcp"
     );
+    assert_eq!(
+        config.mcp_servers["boo"].delivery,
+        wt_config::McpDelivery::Poll,
+        "existing servers keep polling until delivery is set"
+    );
+    let mut streamed = minimal_config(root.path());
+    streamed.push_str(
+        "
+[mcp_servers.chat]
+url='https://example.com/mcp'
+delivery='auto'
+",
+    );
+    let config =
+        Config::from_raw(toml_value(&streamed), &options(root.path(), &home, &[])).unwrap();
+    assert_eq!(
+        config.mcp_servers["chat"].delivery,
+        wt_config::McpDelivery::Auto
+    );
 
     let mut bad = minimal_config(root.path());
     bad.push_str(
@@ -1029,6 +1048,7 @@ fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
          [[automations]]\nid='b'\non='mcp.event'\nrun='builtin:notify'\nserver='missing'\nevent='x'\n\
          [[automations]]\nid='c'\non='pr.conflict'\nrun='builtin:notify'\nevent='x'\n\
          [mcp_servers.sneaky]\nurl='http://localhost:80@evil.example/mcp'\n\
+         [mcp_servers.pushy]\nurl='https://example.com/mcp'\ndelivery='webhook'\n\
          [[actions]]\nid='auto'\nname='Auto'\nprompt='Go'\n\
          [[automations]]\nid='d'\non='mcp.event'\nrun='auto'\nserver='plain'\nevent='x'\n",
     );
@@ -1056,6 +1076,10 @@ fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
         "{error}"
     );
     assert!(error.contains("automations[3]"), "{error}");
+    assert!(
+        error.contains("mcp_servers.pushy: unknown variant"),
+        "{error}"
+    );
 }
 
 #[test]

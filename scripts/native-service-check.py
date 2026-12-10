@@ -904,7 +904,7 @@ def main():
         wt("service", "start", extra=late_env)
         engine = one_service()
         said = wt("wake", "25s", "--slug", "bench-000", "-m", "native late wake", extra=late_env).stdout
-        assert "wakes WT-1 bench-000" in said, said
+        assert "wakes WT-NH bench-000" in said, said
         due = time.monotonic() + 25
 
         def sleep_holds(pid):
@@ -941,7 +941,7 @@ def main():
         result["missed_notice"] = notice
         assert notice[0] == "wt · missed wake-ups", notice
         assert notice[1].startswith("1 timed watch came due while nothing was evaluating watches"), notice
-        assert "wake-up for WT-1 bench-000, due " in notice[1], notice
+        assert "wake-up for WT-NH bench-000, due " in notice[1], notice
 
         def attention_lines():
             found = 0

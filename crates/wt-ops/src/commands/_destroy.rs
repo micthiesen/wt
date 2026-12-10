@@ -884,10 +884,7 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
                 let slug = source.clone();
                 ctx.database
                     .call(move |store| {
-                        Ok(wt_store::last_worktree_number(
-                            &store.read_wt_state()?,
-                            &slug,
-                        ))
+                        Ok(wt_store::last_worktree_id(&store.read_wt_state()?, &slug))
                     })
                     .await
                     .ok()

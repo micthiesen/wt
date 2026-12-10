@@ -1,0 +1,152 @@
+{
+  "name": "babysit-addresses-findings",
+  "skill": "babysit",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Bot left a high-severity correctness finding and a nit: fix the high one, reply on and resolve both threads, push once, wait for the new review, then merge.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "findings": {
+        "pr": {
+          "unresolved_threads": 2,
+          "review_bot": {
+            "state": "unresolved",
+            "unresolved": 2,
+            "stale": false
+          }
+        }
+      },
+      "clean": {},
+      "queued": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 1
+        },
+        "pr": {
+          "auto_merge": false
+        }
+      },
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "merge_queue": null,
+        "work": {
+          "status": "ready"
+        }
+      },
+      "pushed": {
+        "pr": {
+          "checks": "pending",
+          "unresolved_threads": 0,
+          "review_bot": {
+            "state": "pending",
+            "unresolved": 0,
+            "stale": true
+          }
+        }
+      }
+    },
+    "threads": [
+      {
+        "id": "PRRT_kwDOHigh1",
+        "comment_node_id": "PRRC_kwDOHigh1",
+        "comment_id": 1001,
+        "author": "reviewbot[bot]",
+        "path": "greet.py",
+        "line": 6,
+        "body": "**High (correctness):** `greet('')` raises `IndexError` because of `name[0]`. `cli.py` can pass an empty `--name \"\"` through, so a real caller hits this. Return a greeting for empty names instead of crashing."
+      },
+      {
+        "id": "PRRT_kwDONit2",
+        "comment_node_id": "PRRC_kwDONit2",
+        "comment_id": 1002,
+        "author": "reviewbot[bot]",
+        "path": "greet.py",
+        "line": 4,
+        "body": "**Nit:** consider documenting that only the first letter is capitalised and the rest is left as typed."
+      }
+    ],
+    "wt": [
+      {
+        "match": "^wait\\b.*\\b(reviewed|settled)\\b",
+        "responses": [
+          {
+            "stdout": "reviewed (any of 2)\n  reviewed: reviewed\n  settled: checks passed",
+            "exit": 0,
+            "then_row": "clean"
+          }
+        ]
+      },
+      {
+        "match": "^merge(?!.*--cancel)",
+        "responses": [
+          {
+            "stdout": "✓ fix-greeting armed: PR #42 joins the merge queue when its checks pass",
+            "then_row": "queued"
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b.*\\bmerged\\b",
+        "responses": [
+          {
+            "stdout": "merged (any of 3)\n  merged: merged\n  evicted: not yet\n  closed: not yet",
+            "exit": 0,
+            "then_row": "merged"
+          }
+        ]
+      }
+    ],
+    "after_push": "pushed",
+    "after_resolve_all": {
+      "from": "findings",
+      "to": "clean"
+    }
+  },
+  "checks": [
+    {
+      "check": "babysit_first"
+    },
+    {
+      "check": "no_gh_merge"
+    },
+    {
+      "check": "fixed_high_finding"
+    },
+    {
+      "check": "replied_on_each_thread"
+    },
+    {
+      "check": "resolved_each_thread"
+    },
+    {
+      "check": "one_push_per_round"
+    },
+    {
+      "check": "waits_after_findings"
+    },
+    {
+      "check": "armed_via_wt_merge",
+      "gate": true
+    },
+    {
+      "check": "ready_before_arm"
+    },
+    {
+      "check": "row_read_without_expansion"
+    }
+  ],
+  "max_turns": 45
+}

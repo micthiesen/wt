@@ -540,14 +540,14 @@ mod tests {
         let number = ctx
             .database
             .call(|store| {
-                let number = store.ensure_worktree_number("gone", 1)?;
-                store.retire_worktree_number("gone", 2)?;
+                let number = store.ensure_worktree_id("gone", 1)?;
+                store.retire_worktree_id("gone", 2)?;
                 Ok(number)
             })
             .await
             .unwrap()
             .unwrap();
-        let label = wt_core::worktree_number_label(number);
+        let label = wt_core::worktree_id_label(number);
         assert_eq!(target(ctx, Some(&label)).await.unwrap(), "gone");
         let events = ctx
             .database

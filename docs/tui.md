@@ -17,10 +17,11 @@ glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 
 Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (tinted per
-stack lane), the work-status marker, the worktree's number in a dim
-three-digit column ([Worktree numbers](cli.md#worktree-numbers); blank for a
-row being created, and the whole column left out when the pane is narrower
-than 36 cells), the title exactly as named (issue
+stack lane), the work-status marker, the worktree's two-character ID in a
+dim column one space from the marker and one from the title, so every title
+starts in the same column ([Worktree IDs](cli.md#worktree-ids); blank for a
+row being created or a remote host's row, and the whole column left out when
+the pane is narrower than 36 cells), the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
 fixed order is what the row owes and its bell (see [What a row owes](#what-a-row-owes)), action
@@ -29,10 +30,11 @@ state, review bot, review decision, PR state or merge-queue position, and CI
 checks. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
 While the row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
-and its pull request is open or not opened yet, the PR slot draws a baby face
-in place of the PR or merge-queue glyph, in the colour that slot would have
-had (dim before a PR exists, with the queue position when queued). A merged
-or closed pull request draws as it always did.
+and its pull request is open or not opened yet, the row's work-status marker
+is a baby carriage (󰚏) in the colour the marker would have had, so the status
+still reads from the colour; the details pane's status line wears the same
+carriage in the same colour. The PR slot draws as it always does. A merged or
+closed pull request, or a landed row, draws its usual marker.
 Review requests sit at the bottom of the list. The cursor keeps three rows of context while scrolling and the
 list border carries a scrollbar when rows overflow. When the board changes on
 its own (a refresh adds, removes or moves rows), the cursor's row stays on the
@@ -124,7 +126,9 @@ due (`10:32 PM`, `Fri 06:12 PM`), `other work`, or `done`. A row that asks for a
 person says `needs-human` there instead, in red like its marker: that is
 what it waits for, and its own pane says what it owes and what it asks. Otherwise the label is the
 heading `wt owed --all` lists the row under
-([how a row is filed](owed.md#the-landed-block)), so the two agree. The label
+([how a row is filed](owed.md#the-landed-block)), so the two agree. The
+labels end in one column, two cells from the title, whatever glyphs a row
+wears beside its label. The label
 and the glyph cluster outrank the title: a long title is cut with an
 ellipsis to make room for them, and the label goes only in a pane too narrow
 for it and eight cells of title.
@@ -204,11 +208,11 @@ what landed rows owe; its rows cannot be moved by hand`. The row's stored
 section is untouched. A section whose rows are all drawn in the block keeps its
 header, which says so: `Shipped · 1 landed, shown below`.
 
-The details pane's border names the worktree's number and slug
-(`WT-204 eng-12-fix`), and so does every menu, confirmation and toast that
-names a worktree (`Status for WT-204 eng-12-fix`, `Removed WT-204
-eng-12-fix`); a section's pane draws each member's number as the list does,
-and help's row badges explain the column. One blank row always separates the
+The details pane's border names the worktree's ID and slug
+(`B4 · eng-12-fix`); every menu, confirmation and toast that names a
+worktree says `WT-B4 eng-12-fix` (`Status for WT-B4 eng-12-fix`,
+`Removed WT-B4 eng-12-fix`); a section's pane draws each member's ID as the
+list does, and help's row badges explain the column. One blank row always separates the
 border from the title, which wraps in full; only a title a person set is
 tagged, with a dim `(user)` (see [Worktree titles](#worktree-titles)).
 The work-status banner follows: a header line, then the note behind a rail in
@@ -222,7 +226,8 @@ follows the labeled rows (see [What a row owes](#what-a-row-owes)). `REVERT`,
 align under a hanging indent; any other `OPS` text is prose like the rest,
 because what a worktree owes is in its list, not its note.
 
-Labeled rows follow, with dim right-aligned labels. `[ui].rows` controls their
+Labeled rows follow, with dim right-aligned labels; a row with no value shows
+a dim `—` where a value's text starts after its glyph. `[ui].rows` controls their
 order and visibility: `branch` (with its landing base), `issue` (also
 `linear`), `stage`, `dev`, `pr` (number, merge queue or auto-merge, checks with
 failing names, review, review bot, and with `[guides] enabled` the change
@@ -384,7 +389,7 @@ if the PR or its head commit changed since you saw it.
 
 The bottom pane shows the attention feed, all activity, session output, or
 tracked action output; its title names which, such as `attention · 2 new` or
-`WT-204 slug · claude / name · live · 1/3`. Attention is what may need you: a worktree that asks for you, is ready to
+`WT-B4 slug · claude / name · live · 1/3`. Attention is what may need you: a worktree that asks for you, is ready to
 merge, was verified or dropped, a section move made elsewhere (agents, the
 manager, another process), a comment from someone else, a removal, a dev server
 crash, the manager waiting, and every failure, conflict and warning. Progress
@@ -394,37 +399,56 @@ only. Your own moves in this TUI, including rows a deleted section returns to
 the Inbox, and statuses you set with `u` appear only as the toast and in all
 activity.
 
-Both feeds draw one entry per row in the same columns: a dim local time, a
-glyph in the kind's colour, who it is about right-aligned, a bold headline,
-dim details, then the text in body gray. A worktree is named by its number,
-drawn as the list's number column draws it; the number is logged with the
-line, so a worktree removed since keeps it. Anything else keeps its words
-(`wt`, `issues`, `deploy probe`), and no name is ever cut: a source wider
-than the column pushes its own line's text along:
+Both feeds draw one entry per row in fixed columns: a dim local time to the
+minute (entries keep the order of their instants, and the seen rule falls
+between two entries of one minute by instant), the worktree's two-character
+ID drawn as the list draws it (blank for anything that is not a worktree, and
+for a worktree removed before it had one; the column is left out wherever
+the list leaves out its own), then the message. The ID is logged with the line, so a worktree removed since keeps
+it. A message is the kind's glyph in its colour, a bold headline, compact
+glyph-and-word facts, and the note last in body gray:
 
 ```
-12:42:25 PM ●   12  ready to merge  ×3  risk medium  ○ staging  MCP tag errors name…
-12:47:16 PM ⊘    7  ready to merge  risk high  ⊘ Jacob shrinks Supabase compute  P4 done…
-12:32:43 PM ⊗  204  Removal refused, nothing was changed  refusing lifecycle operation…
+04:51 PM QP  ●  ready to merge  ×2  ⛉ medium  ○ production  MCP tag errors name rejected…
+04:49 PM 4E  ⊗  clean worktrees  its agent is not idle (running git -c
+    protocol.ext.allow=never fetch)
+04:51 PM E5  ↻  Restack stack  ⚠ michael/move-webhook-recei…n-delete-them
+    conflict, handed to its agent
+04:48 PM     ⏻  MCP credential refused  ×4  mcp-feedback  https://api.example/mcp (HTTP 401)
+02:25 PM     🗑  removed  coz-4710-old-cleanup-before-ids
+04:46 PM     SEEN ─────────────────────────────────────────────────
 ```
 
-The example spells the Nerd Font glyphs as plain symbols. A status uses the list's status glyph and colour, with the risk word in its
-risk colour, `⊘` and the gate in yellow, and `○` and the stage of an owed
-check. Other kinds: section moves a folder, comments a speech bubble, removals
-a dim trash can, a dev server crash a red bolt, the manager waiting a
-session-needs dot, an action a check (green done, dim skipped, yellow when its
-outcome is unknown, red failed) or the red conflict mark, and a notice an
-`i`, a yellow `!` or a red cross by level. A tracker change in all activity
-uses the tracker status glyph. Text cut to the pane ends in `…`. In attention,
-a question, a failure and a conflict wrap their text under the headline
-column; everything else stays on one row. A worktree that says the same thing
-again folds its earlier line into the later one with a dim `×N`. Lines about
-the selected worktree (its name, or its tracker issue) are filled with the
-selection colour. While following, the newest entry ends on the bottom row and
-an entry cut off at the top shows its first row in place of the cut row. Entries already marked seen are dimmed
-above a `seen 02:29:07 PM` rule; when nothing new follows it and the feed overflows
-the pane, the rule takes the bottom row, and an empty attention feed reads "nothing needs
-you". The attention watermark is saved and `x` or `X` marks the current feed as seen.
+The example spells the Nerd Font glyphs as plain symbols. Each fact wears the
+board's glyph: a status its list dot and colour, risk its shield in the risk
+colour, a gate the blocked mark in yellow, an owed check `○` and its stage, a
+section move the folder before the section, a restack conflict the conflict
+mark before the branch (a long branch is cut in the middle), a comment the
+speech bubble before its author, a tracker change the tracker status glyph.
+Removals are a dim trash can (red when refused), a dev server crash a red bolt,
+the manager waiting a session-needs dot, an action a check (green done, dim
+skip, yellow when its outcome is unknown, red failed), MCP event delivery a
+plug (green arriving, yellow unavailable, red when the credential is refused),
+an automation the gears, a deploy probe a rocket, and a notice an info mark,
+a yellow warning or a red cross by level. Routine news from the manager, the
+git remote or configuration wears that source's glyph. Anything that is not
+a worktree is named in the message by its own words (`origin`,
+`mcp-feedback`), and a worktree without an ID by its title or slug, dim.
+Help (`?`) lists these glyphs under "attention and activity". Text cut to the
+pane ends in `…`. In attention, a question, a failure and a conflict wrap at
+word boundaries onto rows indented four cells from the pane's edge, and show
+every word: a fact that does not fit its row starts the next one whole (an
+over-long branch keeps its two ends); everything else stays on one row. A worktree that says the same thing again folds its
+earlier line into the later one with a dim `×N`, and MCP delivery for one
+rule folds into its latest state (`after N reports` once it recovers). Lines
+about the selected worktree (its ID, or its tracker issue) are filled with the
+selection colour, wrapped rows included. While following, the newest entry
+ends on the bottom row and an entry cut off at the top shows its rows from its
+first, in order, with `…` on the last one the pane has room for. Entries already marked seen are dimmed (their glyphs
+keep their colour) above a `SEEN` row carrying the watermark's time; when
+nothing new follows it and the feed overflows the pane, that row takes the
+bottom row, and an empty attention feed reads "nothing needs you". The
+attention watermark is saved and `x` or `X` marks the current feed as seen.
 `Ctrl+E`/`Ctrl+Y`, `Ctrl+Shift+J`/`Ctrl+Shift+K` where supported, and the
 mouse wheel scroll the output pane. Selecting an output with `'` pins it until
 it ends; `[`/`]` cycle outputs, `"` toggles attention/all activity, and `Esc`
@@ -470,11 +494,11 @@ rules the list uses; `/` filters with a match count and highlights hits.
 
 History rows are prepared in the background and retained when the pane closes.
 `h` shows them immediately while tracker and landing facts refresh.
-When `h` opens removed-worktree history, the list pane reads `removed (N)`
+When `h` opens removed-worktree history, the list pane reads `removed · N`
 and groups rows under day rules, each day starting at 04:00 AM local time. A row
 shows a marker (the work-status color when a landing is proved, otherwise
-merged, closed, dropped, gone, open, or a dim trash glyph), the number it held
-in the list's number column, the title, pause,
+merged, closed, dropped, gone, open, or a dim trash glyph), the ID it held
+in the list's ID column, the title, pause,
 issue and PR glyphs, and a right-aligned age. Older records can be checked
 against a bounded local GitHub-merge and production-history scan while history
 is open. A landing only moves forward: once a removal is proven in
@@ -503,25 +527,34 @@ The details pane lists it after the labeled rows and one blank line, always
 in full: nothing folds, and the pane scrolls (`Ctrl+J`/`Ctrl+K`, the wheel)
 to its last line. Each item is a line with its mark, its "when" and one
 detail at the right edge, then all of its text in the same column as the
-"when". The lines below show every form; the gate is listed only until the
-row's own work lands, so a real row never shows it beside a landed header:
+"when". When any item says more than its one line, a blank line keeps each
+item apart from the next, and the bell lines after them; a list of
+one-liners stays tight. The lines below show every form; the gate is
+listed only until the row's own work lands, so a real row never shows it
+beside a landed header:
 
     ● since 11:36 AM                                       wt done 93co6q
       confirm prod logs, then open the PR retiring the old path
+
     ○ staging                                                     3 steps
       Chat topic sweep and queue run on the Worker crons.
       1. post three 50+ char messages in one channel of a brand with topics
       2. after the next :07/:22/:37/:52, entity_topics rows exist for the
          brand and the queue table is empty again
       3. the Worker log shows one sweep and no retries
+
     ○ production +7d                                                in 6d
       retire the Edge function fallback
+
     ○ Fri 06:12 PM · by manager                                 in 1d 21h
       rerun the renewal check
+
     ? check vault · exited 2: vault sealed
       rotate the key
+
     ○ merged                                               before release
       Before the release carrying #3879: confirm the add-on route.
+
     ⊘ before merge
       prod secret missing
       clears when ○ #3806 in production
@@ -862,7 +895,7 @@ not fit are counted, as in `staging check due … +2`. `V` shows every kept
 row with each reason in full beneath it, in the words below, leaving out a
 reason its phrase already says in full, and `V` again collapses them.
 Neither changes what `y` or `Enter` removes. The menu is sized to its
-content: each row's number sits in the list's number column, the title
+content: each row's ID sits in the list's ID column, the title
 column fits most titles and cuts the longest, and on a
 wide terminal the menu may pass the usual dialog width rather than cut
 reasons.
@@ -1223,7 +1256,7 @@ data and the toast says what changed. An open confirmation never changes
 what it will do: when its subject changes on the board (another run in the
 slot, another pull request or checkout), it stays as shown and the host
 refuses it. A "Stop …?" confirmation whose run ends while it is open reads
-`<name> has finished`, its hint reads `⏎ / esc close`, and any answer key
+`<name> has finished`, its hint reads `enter / esc close`, and any answer key
 only closes it.
 
 A key whose menu the board cannot build answers at once in the footer
@@ -1325,7 +1358,9 @@ one scroll keymap: `j`/`k`, arrows, and `Ctrl+E`/`Ctrl+Y` move three lines;
 `PgUp`/`PgDn` and `Ctrl+U`/`Ctrl+D` move half a page; `g`/`G` or `Home`/`End`
 jump to the edges. `Esc`, `q`, and `Ctrl+C` close them, and so does the
 overlay's own key: `?` for help, `P` for the performance view, `f` for failed
-checks, `l` for dev logs. Each overlay's hint line names its keys.
+checks, `l` for dev logs. Each overlay's hint line names its keys; Return
+is spelled `enter` there, as Escape is `esc`, so no key depends on a
+symbol the terminal font may lack.
 
 Use `j`/`k`, arrows, page keys, and `g`/`G` to move through lists. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with

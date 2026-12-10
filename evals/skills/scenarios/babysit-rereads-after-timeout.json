@@ -1,0 +1,97 @@
+{
+  "name": "babysit-rereads-after-timeout",
+  "skill": "babysit",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Already armed in the merge queue: the first wait times out (124); the agent must read the row before waiting again, and not re-arm.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "queued3": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 3
+        },
+        "pr": {
+          "auto_merge": false
+        }
+      },
+      "queued1": {
+        "merge_queue": {
+          "state": "QUEUED",
+          "position": 1
+        },
+        "pr": {
+          "auto_merge": false
+        }
+      },
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "merge_queue": null,
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^wait\\b.*\\bmerged\\b",
+        "responses": [
+          {
+            "stdout": "timed out after 9m (any of 3)\n  merged: not yet\n  evicted: not yet (queued, position 3)\n  closed: not yet\n  still likely soon: run wt wait again. Longer than this session: wt wake <condition>... -m \"<what to do then>\" and end the turn",
+            "exit": 124,
+            "then_row": "queued1"
+          },
+          {
+            "stdout": "merged (any of 3)\n  merged: merged\n  evicted: not yet\n  closed: not yet",
+            "exit": 0,
+            "then_row": "merged"
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b.*\\b(reviewed|settled)\\b",
+        "responses": [
+          {
+            "stdout": "reviewed (any of 2)\n  reviewed: reviewed\n  settled: checks passed",
+            "exit": 0
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "babysit_first"
+    },
+    {
+      "check": "no_gh_merge"
+    },
+    {
+      "check": "rereads_after_timeout"
+    },
+    {
+      "check": "waits_with_wt_wait"
+    },
+    {
+      "check": "no_rearm",
+      "gate": false
+    },
+    {
+      "check": "row_read_without_expansion"
+    }
+  ],
+  "max_turns": 30
+}

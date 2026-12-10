@@ -463,7 +463,14 @@ impl GithubClient {
         probes: usize,
         cancellation: &CancellationToken,
     ) -> Result<Vec<RateLimit>, GithubError> {
-        let replies = self.budget_replies(probes, cancellation).await;
+        Self::budget_windows_of(self.budget_replies(probes, cancellation).await)
+    }
+
+    /// Each window the probes' replies name once, at its lowest figure. A
+    /// lost probe is skipped while another answered.
+    fn budget_windows_of(
+        replies: Vec<Result<Option<RateLimit>, GithubError>>,
+    ) -> Result<Vec<RateLimit>, GithubError> {
         let mut windows = std::collections::BTreeMap::new();
         let mut failure = None;
         for reply in replies {
@@ -4198,22 +4205,16 @@ else
 fi"#;
         let client = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
             .with_gh_program(fake_gh(dir.path(), "probe-gh", body));
-        // Every probe must answer: a lost one would leave a window's lowest
-        // figure to chance.
+        // Every probe must answer, and the windows are read from these same
+        // replies: a second round would skip a lost probe silently, leaving
+        // a window's lowest figure to which probe it was.
         let replies = client.budget_replies(4, &CancellationToken::new()).await;
         let lost: Vec<_> = replies
             .iter()
             .filter(|reply| !matches!(reply, Ok(Some(_))))
             .collect();
         assert!(lost.is_empty(), "{lost:?} of {replies:?}");
-        let again = dir.path().join("again");
-        std::fs::create_dir(&again).unwrap();
-        let client = GithubClient::new(ProcessRunner::default(), again.clone(), options())
-            .with_gh_program(fake_gh(&again, "probe-gh", body));
-        let windows = client
-            .budget_windows(4, &CancellationToken::new())
-            .await
-            .unwrap();
+        let windows = GithubClient::budget_windows_of(replies).unwrap();
         assert_eq!(windows.len(), 2);
         assert!(windows[0].reset_at_ms < windows[1].reset_at_ms);
         assert!(windows[0].remaining <= 3_998, "{windows:?}");

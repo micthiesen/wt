@@ -60,7 +60,7 @@ async fn select_rows(
     let mut records = ctx.repository.inventory(&ctx.cancellation).await?;
     // Issued from the whole listing, before the state is read, so every
     // row carries its number.
-    let numbers = wt_ops::commands::resolve::worktree_numbers(ctx, &records).await?;
+    let numbers = wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
     records.retain(|record| !record.is_main);
     let heads = heads(&mut records.iter());
     if wanted.is_empty() {
@@ -76,7 +76,7 @@ async fn select_rows(
         record.target.slug() == name
             || (!slugs.contains(name)
                 && (record.target.branch == *name
-                    || wt_core::parse_worktree_number(name)
+                    || wt_core::parse_worktree_id(name)
                         .is_some_and(|number| numbers.get(record.target.slug()) == Some(&number))))
     };
     let unknown = wanted
@@ -532,7 +532,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             clock.now_ms,
         );
         let report = json!({
-            "kind":"live", "slug":slug, "number":wt_store::stored_worktree_number(&state, &slug),
+            "kind":"live", "slug":slug, "id":wt_store::stored_worktree_id(&state, &slug),
             "branch":row.worktree.target.branch,
             "path":row.worktree.target.path, "head":row.worktree.head_sha,
             "base":worktree_state.and_then(|record| record.get("baseBranch")).and_then(Value::as_str).unwrap_or(&ctx.config.branch.base),
@@ -563,7 +563,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
                 .unwrap_or("failed");
             reports.push(json!({
                 "kind": "removal", "slug": removal.key,
-                "number": wt_store::last_worktree_number(&state, &removal.key),
+                "id":wt_store::last_worktree_id(&state, &removal.key),
                 "branch": removal.branch,
                 "path": removal.path, "removal": shown, "removing": shown == "removing",
                 "removal_error": removal.error, "work": Value::Null, "dirty": Value::Null,
@@ -579,7 +579,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
         }
         let verification_owed = wt_store::verification_owed_at_removal(&entry);
         let owed = super::owed::derive_removed(&entry, separate_production, clock.now_ms);
-        reports.push(json!({"kind":if merged {"merged"} else {"removed"},"slug":entry.slug,"number":wt_store::last_worktree_number(&state, &entry.slug),"branch":entry.branch,"path":Value::Null,"head":Value::Null,"base":Value::Null,"section":Value::Null,"work":work,"dirty":Value::Null,"session":Value::Null,"session_note":Value::Null,"pr":entry.extra.get("prNumber").filter(|number| !number.is_null()).map(|number| json!({"number":number,"url":entry.extra.get("prUrl"),"title":entry.extra.get("title")})),"pr_note":Value::Null,"archived_at":entry.removed_at,"verify_in":entry.work.as_ref().and_then(|work| work.verify_after_merge.as_ref().map(|_| wt_core::VerifyStage::of_stored(work.verify_in.as_deref()).as_str())),"verify_after_merge":entry.work.as_ref().and_then(|work| work.verify_after_merge.as_deref()),"verification_owed":verification_owed,"owes":super::owed::owes_json(&owed.items, clock),"owed_phase":super::owed::phase_json(owed.phase),"landing":owed.landing.word()}));
+        reports.push(json!({"kind":if merged {"merged"} else {"removed"},"slug":entry.slug,"id":wt_store::last_worktree_id(&state, &entry.slug),"branch":entry.branch,"path":Value::Null,"head":Value::Null,"base":Value::Null,"section":Value::Null,"work":work,"dirty":Value::Null,"session":Value::Null,"session_note":Value::Null,"pr":entry.extra.get("prNumber").filter(|number| !number.is_null()).map(|number| json!({"number":number,"url":entry.extra.get("prUrl"),"title":entry.extra.get("title")})),"pr_note":Value::Null,"archived_at":entry.removed_at,"verify_in":entry.work.as_ref().and_then(|work| work.verify_after_merge.as_ref().map(|_| wt_core::VerifyStage::of_stored(work.verify_in.as_deref()).as_str())),"verify_after_merge":entry.work.as_ref().and_then(|work| work.verify_after_merge.as_deref()),"verification_owed":verification_owed,"owes":super::owed::owes_json(&owed.items, clock),"owed_phase":super::owed::phase_json(owed.phase),"landing":owed.landing.word()}));
     }
     Ok(Ok(Fleet {
         reports,
@@ -608,10 +608,10 @@ pub async fn run(ctx: &AppContext, args: &FleetArgs) -> Result<i32> {
         for row in &reports {
             println!(
                 "{:<7} {:<20} {:<30} {:<13} {:<7} {:<8} {}",
-                row["number"]
-                    .as_u64()
-                    .and_then(|number| u16::try_from(number).ok())
-                    .map(wt_core::worktree_number_label)
+                row["id"]
+                    .as_str()
+                    .and_then(wt_core::WorktreeId::parse)
+                    .map(wt_core::worktree_id_label)
                     .unwrap_or_default(),
                 row["slug"].as_str().unwrap_or("?"),
                 row["branch"].as_str().unwrap_or("?"),
@@ -1243,7 +1243,7 @@ mod tests {
             .unwrap()
             .number("one")
             .unwrap();
-        let (by_number, _) = select_rows(&fixture.ctx, &[wt_core::worktree_number_label(number)])
+        let (by_number, _) = select_rows(&fixture.ctx, &[wt_core::worktree_id_label(number)])
             .await
             .unwrap()
             .unwrap();
@@ -1391,7 +1391,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{slug} is reported"))
         };
         let one = report("one");
-        assert!(one["number"].as_u64().is_some(), "{one}");
+        assert!(one["id"].as_str().is_some_and(|id| id.len() == 2), "{one}");
         assert_eq!(one["landing"], "landed");
         assert_eq!(one["owed_phase"], "due");
         let owes = one["owes"].as_array().unwrap();

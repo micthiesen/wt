@@ -163,7 +163,7 @@ pub(crate) struct ReviewRow {
     /// What the board calls the row.
     pub(crate) title: String,
     /// The worktree's number, drawn in the list's number column.
-    pub(crate) number: Option<u16>,
+    pub(crate) number: Option<wt_core::WorktreeId>,
     /// The host's label, for a row on another host.
     pub(crate) host: Option<String>,
     pub(crate) mark: CleanupMark,

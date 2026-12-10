@@ -27,7 +27,7 @@ pub struct DoctorArgs {
 #[derive(Serialize)]
 struct Report {
     slug: String,
-    number: Option<u16>,
+    number: Option<wt_core::WorktreeId>,
     path: String,
     status: CheckStatus,
     checks: Vec<Check>,
@@ -71,7 +71,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         return Ok(2);
     }
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = wt_ops::commands::resolve::worktree_numbers(ctx, &records).await?;
+    let numbers = wt_ops::commands::resolve::worktree_ids(ctx, &records).await?;
     let selected = select_rows(records, &numbers, args, &ctx.cwd)?;
     let branches = selected
         .iter()
@@ -161,7 +161,7 @@ pub async fn run(ctx: &AppContext, args: &DoctorArgs) -> Result<i32> {
         for report in &reports {
             println!(
                 "{}  {}",
-                wt_ops::commands::resolve::numbered_label(report.number, &report.slug),
+                wt_ops::commands::resolve::id_label(report.number, &report.slug),
                 display_status(report.status)
             );
             for check in &report.checks {
@@ -612,6 +612,17 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
         "{}",
         super::service::doctor_line(&options, &ctx.config).await
     );
+    let delivery = tokio::fs::read_to_string(wt_sources::mcp_delivery::report_path(&ctx.config))
+        .await
+        .ok();
+    for line in wt_sources::mcp_delivery::doctor_lines(
+        &ctx.config.automations,
+        delivery.as_deref(),
+        wt_app_core::feeds::epoch_ms() as i64,
+        wt_ops::events::pid_alive,
+    ) {
+        println!("{line}");
+    }
     let messaging = claude_shim_check(
         &ctx.config.paths.cache_root,
         std::env::var("WT_INSPECT").is_ok_and(|value| value.eq_ignore_ascii_case("off")),
@@ -826,7 +837,7 @@ fn check(name: &str, status: CheckStatus, message: String) -> Check {
 /// linked worktree. The main clone is never a diagnosis subject.
 fn select_rows(
     records: Vec<wt_vcs::WorktreeRecord>,
-    numbers: &wt_ops::commands::resolve::WorktreeNumbers,
+    numbers: &wt_ops::commands::resolve::WorktreeIds,
     args: &DoctorArgs,
     cwd: &Path,
 ) -> Result<Vec<wt_vcs::WorktreeRecord>> {

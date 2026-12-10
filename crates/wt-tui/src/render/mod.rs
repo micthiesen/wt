@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr;
 use wt_runtime::SourceState;
 
 use crate::{Interaction, Model, badges, glyphs, theme};
+pub(crate) use list::shows_ids;
 use text::truncate_end;
 
 /// The details pane never grows past this many rows; the activity pane takes
@@ -145,7 +146,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
     }
     let available = panes.activity.height.saturating_sub(2) as usize;
     let available_width = panes.activity.width.saturating_sub(2) as usize;
-    let (title, activity_lines) = model.output_view(available, available_width);
+    let ids = list::shows_ids(
+        status::pane(String::new(), status::LIST, model)
+            .inner(panes.list)
+            .width as usize,
+    );
+    let (title, activity_lines) = model.output_view_ids(available, available_width, ids);
     frame.render_widget(
         Paragraph::new(activity_lines).block(status::pane(title, status::OUTPUT, model)),
         panes.activity,
@@ -435,7 +441,7 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     };
     if let Some((label, editor)) = prompt {
         let hint = if area.width >= 80 {
-            " (⏎ submit, esc cancel)"
+            " (enter submit, esc cancel)"
         } else {
             ""
         };

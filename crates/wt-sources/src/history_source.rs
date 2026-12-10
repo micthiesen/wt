@@ -495,9 +495,9 @@ fn present(
         slug: sanitize_terminal_text(&entry.slug),
         number: entry
             .extra
-            .get("number")
-            .and_then(Value::as_u64)
-            .and_then(|number| u16::try_from(number).ok()),
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(wt_core::WorktreeId::parse),
         branch: sanitize_terminal_text(&entry.branch),
         title: entry
             .extra

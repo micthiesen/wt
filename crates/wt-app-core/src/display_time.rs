@@ -225,11 +225,8 @@ fn local_time_labels(timestamps: Vec<u64>) -> BTreeMap<u64, String> {
     timestamps
         .into_iter()
         .filter_map(|timestamp_ms| {
-            let (_, _, _, hour, minute, second) = local_time_components(timestamp_ms)?;
-            Some((
-                timestamp_ms,
-                wt_core::clock_time_seconds(hour, minute, second),
-            ))
+            let (_, _, _, hour, minute, _) = local_time_components(timestamp_ms)?;
+            Some((timestamp_ms, wt_core::clock_time(hour, minute)))
         })
         .collect()
 }
@@ -533,7 +530,7 @@ mod tests {
             "labels keep the board's provenance"
         );
         assert_eq!(labels.len(), 3);
-        assert!(labels.values().all(|label| label.len() == 11));
+        assert!(labels.values().all(|label| label.len() == 8));
 
         output.refresh();
         assert_eq!(

@@ -70,7 +70,7 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
   the fallback, not the pass.
 
 ```bash
-wt fleet "$WT_AGENT" --json | jq '.[0]'   # one row; the output is still an array
+wt fleet <slug> --json | jq '.[0]'   # your slug, written out; still an array
 ```
 
 Read review state from this row, not from `gh` or the bot's comments.
@@ -170,7 +170,10 @@ Merge when, on the current head: the bot is `clean` and not stale, checks
 are not failing, no open threads, not `conflicting`, and none of these holds:
 
 - `blockedOn` is set. `wt status --unblock` only if the gate is satisfied;
-  otherwise say why you stopped. A status change keeps the gate: only
+  otherwise hand the merge back (`wt babysit --stop`), keep the status that is
+  true (`ready` with its gate when only the gate is unmet; `needs-human` only
+  for an action outside the repository with no default), and say why you
+  stopped. A status change keeps the gate: only
   `--unblock`, its `--until` watch, `verified` or `dropped` clears it, and a
   new `--blocked-on` replaces it.
 - Your stack parent (`.base` is another live worktree's branch) has not
@@ -180,7 +183,9 @@ are not failing, no open threads, not `conflicting`, and none of these holds:
 - The human said not to.
 
 Anything else (a declined finding, a re-triggered check, a note for the human)
-goes in the note, and you merge. Record what lands, then arm it:
+goes in the note, and you merge. Record what lands, then arm it. When the row
+already shows `ready` with a note that fits what lands, just arm; re-record
+only when the head or the evidence changed:
 
 ```bash
 wt status ready --risk <low|medium> -m "<note>"

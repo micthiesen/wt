@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use wt_core::WorktreeId;
 use wt_core::{WorktreeLocation, WorktreeTarget};
 use wt_platform::process::{CommandSpec, ProcessOutput};
 use wt_vcs::WorktreeRecord;
@@ -12,8 +13,8 @@ use wt_vcs::WorktreeRecord;
 use wt_app_core::context::AppContext;
 
 /// List wt-owned worktrees and resolve either the current checkout or an
-/// explicit slug/branch. Exact names win, then a worktree number (`204`,
-/// `wt-204`, `WT-204`); unique slug prefixes are accepted.
+/// explicit slug/branch. Exact names win, then a worktree ID (`b4`, `B4`,
+/// `wt-b4`, `WT-B4`); unique slug prefixes are accepted.
 /// Multiple rows or a remote target are rejected before an operation routes.
 pub async fn resolve_worktree(ctx: &AppContext, input: Option<&str>) -> Result<WorktreeRecord> {
     Inventory::read(ctx).await?.resolve(input)
@@ -27,43 +28,43 @@ pub async fn resolve_worktree(ctx: &AppContext, input: Option<&str>) -> Result<W
 #[derive(Clone, Debug)]
 pub struct Inventory {
     records: Vec<WorktreeRecord>,
-    numbers: WorktreeNumbers,
+    numbers: WorktreeIds,
     cwd: PathBuf,
 }
 
-/// Each live worktree's number, by slug.
-pub type WorktreeNumbers = BTreeMap<String, u16>;
+/// Each live worktree's ID, by slug.
+pub type WorktreeIds = BTreeMap<String, WorktreeId>;
 
 impl Inventory {
     pub async fn read(ctx: &AppContext) -> Result<Self> {
         let records = ctx.repository.inventory(&ctx.cancellation).await?;
-        let numbers = worktree_numbers(ctx, &records).await?;
+        let numbers = worktree_ids(ctx, &records).await?;
         Ok(Self::of(records, &ctx.cwd).numbered(numbers))
     }
 
     pub fn of(records: Vec<WorktreeRecord>, cwd: &Path) -> Self {
         Self {
             records,
-            numbers: WorktreeNumbers::new(),
+            numbers: WorktreeIds::new(),
             cwd: cwd.to_path_buf(),
         }
     }
 
-    /// This listing with the worktrees' numbers, which the resolver accepts
-    /// for their slugs.
-    pub fn numbered(self, numbers: WorktreeNumbers) -> Self {
+    /// This listing with the worktrees' IDs, which the resolver accepts for
+    /// their slugs.
+    pub fn numbered(self, numbers: WorktreeIds) -> Self {
         Self { numbers, ..self }
     }
 
-    /// The number of the worktree with this slug.
-    pub fn number(&self, slug: &str) -> Option<u16> {
+    /// The ID of the worktree with this slug.
+    pub fn number(&self, slug: &str) -> Option<WorktreeId> {
         self.numbers.get(slug).copied()
     }
 
     /// How a command names the worktree with this slug to a person:
-    /// [`numbered_label`] with its number.
+    /// [`id_label`] with its ID.
     pub fn label(&self, slug: &str) -> String {
-        numbered_label(self.number(slug), slug)
+        id_label(self.number(slug), slug)
     }
 
     /// Every row, the main clone first.
@@ -113,7 +114,7 @@ pub fn may_be_inside_a_worktree(ctx: &AppContext) -> bool {
 /// commands use `resolve_exact_worktree` instead.
 pub async fn resolve_named_worktree(ctx: &AppContext, input: &str) -> Result<WorktreeRecord> {
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = worktree_numbers(ctx, &records).await?;
+    let numbers = worktree_ids(ctx, &records).await?;
     resolve_from_inventory(&records, &numbers, input, false)
 }
 
@@ -123,7 +124,7 @@ pub async fn resolve_named_worktree(ctx: &AppContext, input: &str) -> Result<Wor
 /// month before it names another one.
 pub async fn resolve_exact_worktree(ctx: &AppContext, input: &str) -> Result<WorktreeRecord> {
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
-    let numbers = worktree_numbers(ctx, &records).await?;
+    let numbers = worktree_ids(ctx, &records).await?;
     resolve_exact_from_inventory(&records, &numbers, input)
 }
 
@@ -131,10 +132,7 @@ pub async fn resolve_exact_worktree(ctx: &AppContext, input: &str) -> Result<Wor
 /// succeeded. Numbers missing from the store are issued (and numbers of
 /// worktrees no longer listed retired) here, in one write, so the first
 /// command of a build with numbers numbers the existing fleet.
-pub async fn worktree_numbers(
-    ctx: &AppContext,
-    records: &[WorktreeRecord],
-) -> Result<WorktreeNumbers> {
+pub async fn worktree_ids(ctx: &AppContext, records: &[WorktreeRecord]) -> Result<WorktreeIds> {
     let live = records
         .iter()
         .filter(|record| {
@@ -144,18 +142,18 @@ pub async fn worktree_numbers(
         .collect::<BTreeSet<_>>();
     let now = crate::host_facts::now_ms();
     ctx.database
-        .call(move |store| Ok(store.worktree_numbers(&live, now)?))
+        .call(move |store| Ok(store.worktree_ids(&live, now)?))
         .await
 }
 
-/// How a command names a worktree to a person: `WT-204 <slug>`, or the
-/// slug alone when the number cannot be read or it has none.
+/// How a command names a worktree to a person: `WT-B4 <slug>`, or the
+/// slug alone when the ID cannot be read or it has none.
 pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
     let owned = slug.to_owned();
     let number = ctx
         .database
         .call(move |store| {
-            Ok(wt_store::stored_worktree_number(
+            Ok(wt_store::stored_worktree_id(
                 &store.read_wt_state()?,
                 &owned,
             ))
@@ -163,49 +161,44 @@ pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
         .await
         .ok()
         .flatten();
-    numbered_label(number, slug)
+    id_label(number, slug)
 }
 
-/// The numbers the live worktrees hold, as stored; nothing is issued, and
-/// a state that cannot be read numbers none.
-pub async fn stored_worktree_numbers(ctx: &AppContext) -> WorktreeNumbers {
+/// The IDs the live worktrees hold, as stored; nothing is issued, and a
+/// state that cannot be read gives none.
+pub async fn stored_worktree_ids(ctx: &AppContext) -> WorktreeIds {
     ctx.database
-        .call(|store| Ok(wt_store::stored_worktree_numbers(&store.read_wt_state()?)))
+        .call(|store| Ok(wt_store::stored_worktree_ids(&store.read_wt_state()?)))
         .await
         .unwrap_or_default()
 }
 
 /// [`worktree_label`] of a worktree that may have been removed: a removed
-/// worktree is named by the number it held last.
+/// worktree is named by the ID it held last.
 pub async fn last_worktree_label(ctx: &AppContext, slug: &str) -> String {
-    numbered_label(last_worktree_number(ctx, slug).await, slug)
+    id_label(last_worktree_id(ctx, slug).await, slug)
 }
 
-/// The number the worktree with this slug holds, or held last when it has
+/// The ID the worktree with this slug holds, or held last when it has
 /// been removed; `None` when it never held one or the state cannot be read.
-pub async fn last_worktree_number(ctx: &AppContext, slug: &str) -> Option<u16> {
+pub async fn last_worktree_id(ctx: &AppContext, slug: &str) -> Option<WorktreeId> {
     let owned = slug.to_owned();
     ctx.database
-        .call(move |store| {
-            Ok(wt_store::last_worktree_number(
-                &store.read_wt_state()?,
-                &owned,
-            ))
-        })
+        .call(move |store| Ok(wt_store::last_worktree_id(&store.read_wt_state()?, &owned)))
         .await
         .ok()
         .flatten()
 }
 
 /// The slug of the worktree, live or removed, that holds or last held the
-/// number `input` names (`204`, `WT-204`), for a command that also reads
-/// what a removed worktree left behind. `None` when `input` is no number
-/// or none holds it.
+/// ID `input` names (`b4`, `WT-B4`), for a command that also reads what a
+/// removed worktree left behind. `None` when `input` is no ID or none
+/// holds it.
 pub async fn slug_of_last_number(ctx: &AppContext, input: &str) -> Option<String> {
-    let number = wt_core::parse_worktree_number(input)?;
+    let number = wt_core::parse_worktree_id(input)?;
     ctx.database
         .call(move |store| {
-            Ok(wt_store::last_worktree_numbers(&store.read_wt_state()?)
+            Ok(wt_store::last_worktree_ids(&store.read_wt_state()?)
                 .into_iter()
                 .find_map(|(slug, held)| (held == number).then_some(slug)))
         })
@@ -214,17 +207,14 @@ pub async fn slug_of_last_number(ctx: &AppContext, input: &str) -> Option<String
         .flatten()
 }
 
-/// `WT-204 <slug>`, or the slug alone when it has no number.
-pub fn numbered_label(number: Option<u16>, slug: &str) -> String {
-    match number {
-        Some(number) => format!("{} {slug}", wt_core::worktree_number_label(number)),
-        None => slug.to_owned(),
-    }
+/// `WT-B4 <slug>`, or the slug alone when it has no ID.
+pub fn id_label(id: Option<WorktreeId>, slug: &str) -> String {
+    wt_core::worktree_display_name(id, slug)
 }
 
 pub fn resolve_exact_from_inventory(
     records: &[WorktreeRecord],
-    numbers: &WorktreeNumbers,
+    numbers: &WorktreeIds,
     input: &str,
 ) -> Result<WorktreeRecord> {
     let exact = records
@@ -258,7 +248,7 @@ pub fn resolve_exact_from_inventory(
 
 pub fn resolve_from_inventory(
     records: &[WorktreeRecord],
-    numbers: &WorktreeNumbers,
+    numbers: &WorktreeIds,
     input: &str,
     exclude_main: bool,
 ) -> Result<WorktreeRecord> {
@@ -288,15 +278,22 @@ pub fn resolve_from_inventory(
     Ok(record.clone())
 }
 
-/// The worktree `input` names when it is written as a number. A number
-/// that no live worktree holds is refused and never falls back to a slug
-/// prefix: `204` must not select `204-billing`.
+/// The worktree `input` names when it is written as an ID. An ID that no
+/// live worktree holds is refused and never falls back to a slug prefix:
+/// `ab` must not select `ab-billing`. The numbers of v0.2.8 (`204`,
+/// `WT-204`) are refused with what replaced them.
 fn by_number<'a>(
     records: &'a [WorktreeRecord],
-    numbers: &WorktreeNumbers,
+    numbers: &WorktreeIds,
     input: &str,
 ) -> Option<Result<&'a WorktreeRecord>> {
-    let number = wt_core::parse_worktree_number(input)?;
+    let Some(number) = wt_core::parse_worktree_id(input) else {
+        return old_number(input).then(|| {
+            Err(anyhow!(
+                "{input} is a worktree number, which two-character IDs replaced (WT-B4); `wt ls` lists them"
+            ))
+        });
+    };
     Some(
         records
             .iter()
@@ -307,11 +304,21 @@ fn by_number<'a>(
             })
             .ok_or_else(|| {
                 anyhow!(
-                    "no live worktree is {}; `wt ls` lists the numbers",
-                    wt_core::worktree_number_label(number)
+                    "no live worktree is {}; `wt ls` lists the IDs",
+                    wt_core::worktree_id_label(number)
                 )
             }),
     )
+}
+
+/// Whether `input` is written as a v0.2.8 worktree number: `204` or
+/// `WT-204`.
+fn old_number(input: &str) -> bool {
+    let digits = match input.get(..3) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("wt-") => &input[3..],
+        _ => input,
+    };
+    (1..=3).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn matches_exact(target: &WorktreeTarget, input: &str) -> bool {
@@ -409,7 +416,7 @@ mod tests {
             record("eng-2-search", "michael/eng-2-search"),
             record("eng-20-search-index", "michael/eng-20-search-index"),
         ];
-        let none = WorktreeNumbers::new();
+        let none = WorktreeIds::new();
         // The non-destructive resolver still takes the unique prefix.
         assert_eq!(
             resolve_from_inventory(&records, &none, "eng-19", true)
@@ -448,18 +455,23 @@ mod tests {
     }
 
     #[test]
-    fn a_number_names_its_live_worktree_and_nothing_else() {
+    fn an_id_names_its_live_worktree_and_nothing_else() {
+        let id = |text| WorktreeId::parse(text).unwrap();
         let records = [
             record("eng-1953-billing", "michael/eng-1953-billing"),
-            record("204-launch", "michael/204-launch"),
+            record("b4-launch", "michael/b4-launch"),
             record("search", "michael/search"),
+            record("204-old", "michael/204-old"),
         ];
-        let numbers: WorktreeNumbers =
-            [("eng-1953-billing", 7), ("204-launch", 12), ("search", 204)]
-                .into_iter()
-                .map(|(slug, number)| (slug.to_owned(), number))
-                .collect();
-        for input in ["204", "wt-204", "WT-204", "Wt-204"] {
+        let numbers: WorktreeIds = [
+            ("eng-1953-billing", id("H7")),
+            ("b4-launch", id("NC")),
+            ("search", id("B4")),
+        ]
+        .into_iter()
+        .map(|(slug, id)| (slug.to_owned(), id))
+        .collect();
+        for input in ["b4", "B4", "wt-b4", "WT-B4", "Wt-b4"] {
             assert_eq!(
                 resolve_from_inventory(&records, &numbers, input, true)
                     .unwrap()
@@ -478,17 +490,10 @@ mod tests {
                 "{input}"
             );
         }
-        assert_eq!(
-            resolve_exact_from_inventory(&records, &numbers, "007")
-                .unwrap()
-                .target
-                .slug(),
-            "eng-1953-billing"
-        );
-        // A number no live worktree holds is refused, never read as a prefix
+        // An ID no live worktree holds is refused, never read as a prefix
         // of a slug that starts with it.
-        for input in ["205", "WT-205"] {
-            let refused = "no live worktree is WT-205; `wt ls` lists the numbers";
+        for input in ["b5", "WT-B5"] {
+            let refused = "no live worktree is WT-B5; `wt ls` lists the IDs";
             assert_eq!(
                 resolve_from_inventory(&records, &numbers, input, true)
                     .unwrap_err()
@@ -502,15 +507,27 @@ mod tests {
                 refused
             );
         }
+        // The numbers IDs replaced are refused with what replaced them.
+        for input in ["204", "WT-204", "7"] {
+            let error = resolve_from_inventory(&records, &numbers, input, true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("two-character IDs replaced"),
+                "{input}: {error}"
+            );
+        }
         // A slug or branch spelled exactly still names its own worktree.
-        assert_eq!(
-            resolve_exact_from_inventory(&records, &numbers, "204-launch")
-                .unwrap()
-                .target
-                .slug(),
-            "204-launch"
-        );
+        for slug in ["b4-launch", "204-old"] {
+            assert_eq!(
+                resolve_exact_from_inventory(&records, &numbers, slug)
+                    .unwrap()
+                    .target
+                    .slug(),
+                slug
+            );
+        }
         // Destructive commands still refuse a slug prefix.
-        assert!(resolve_exact_from_inventory(&records, &numbers, "204-").is_err());
+        assert!(resolve_exact_from_inventory(&records, &numbers, "b4-").is_err());
     }
 }

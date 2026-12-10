@@ -30,14 +30,25 @@ const MIN_LABEL_CELLS: usize = 24;
 /// for. That label outranks the title, which is cut to fit; only a pane
 /// too narrow for both drops it.
 const LANDED_TITLE_MIN_CELLS: usize = 8;
+/// Between a title and what its row waits for: two cells, so a title that
+/// runs up to the label never reads as one phrase with it.
+const LABEL_GAP: &str = "  ";
 const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
 const MAX_GUTTER: usize = 3;
-/// The number column: three digits and a space.
-const NUMBER_CELLS: usize = 4;
+/// The ID column's cells beyond the marker slot (see
+/// [`badges::marker_and_id`]).
+const NUMBER_CELLS: usize = badges::ID_CELLS;
 /// Narrowest pane that draws the number column; below it the title keeps
 /// the room, and the details pane still names the number.
 pub(super) const NUMBER_MIN_WIDTH: usize = 36;
+
+/// Whether a list pane `width` cells wide inside its border draws the ID
+/// column. The history list and the feed ask too, so IDs leave every pane
+/// at the same terminal width.
+pub(crate) fn shows_ids(width: usize) -> bool {
+    width >= NUMBER_MIN_WIDTH
+}
 
 /// What a folded header says about its hidden rows: their own markers,
 /// counted, plus the two alarms that live in a row's badge cluster.
@@ -225,7 +236,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
         model,
         width,
         gutter,
-        numbers: width >= NUMBER_MIN_WIDTH && board.rows.iter().any(|row| row.number.is_some()),
+        numbers: shows_ids(width) && board.rows.iter().any(|row| row.number.is_some()),
         cleanup: model.cleanup_preview(),
     };
     if board.sections.is_empty() {
@@ -365,6 +376,15 @@ impl RowContext<'_> {
             },
             item: None,
         });
+        // What the Landed block's rows wait for reads as one column: each
+        // row's glyphs take the room the widest group of them needs.
+        let landed = landed.then(|| {
+            members
+                .iter()
+                .map(|row| self.cluster_cells(row))
+                .max()
+                .unwrap_or(0)
+        });
         for (row, data) in rows {
             let item = positions.get(&VisualItem::Row(row)).copied();
             lines.push(self.row_in(data, item, landed));
@@ -376,12 +396,20 @@ impl RowContext<'_> {
     }
 
     fn row(&self, row: &BoardRow, item: Option<usize>) -> ListLine {
-        self.row_in(row, item, false)
+        self.row_in(row, item, None)
+    }
+
+    /// The cells a row's right-hand glyphs take, a pending mark included.
+    fn cluster_cells(&self, row: &BoardRow) -> usize {
+        let pending =
+            super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
+        badges::cluster_width(&badges::cluster(row, &self.model.board.display))
+            + if pending.is_some() { 3 } else { 0 }
     }
 
     /// `landed`: the row is drawn in the Landed block, where it says on the
-    /// right what it waits for next.
-    fn row_in(&self, row: &BoardRow, item: Option<usize>, landed: bool) -> ListLine {
+    /// right what it waits for next, beside glyphs given this many cells.
+    fn row_in(&self, row: &BoardRow, item: Option<usize>, landed: Option<usize>) -> ListLine {
         let selected = item.is_some() && item == self.model.selected;
         let policy = &self.model.board.display;
         let mark = self.cleanup_mark(row);
@@ -399,19 +427,25 @@ impl RowContext<'_> {
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
         let pending_width = if pending.is_some() { 3 } else { 0 };
         let cluster_width = badges::cluster_width(&cluster) + pending_width;
+        let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
         let remote = row.host.is_some();
         let remote_cells = if remote { 2 } else { 0 };
         let number_cells = if self.numbers { NUMBER_CELLS } else { 0 };
         // One cell of padding on each side, the rail gutter, the three-cell
         // marker slot and the number column.
-        let budget = self
-            .width
-            .saturating_sub(2 + self.gutter + 3 + number_cells + remote_cells + cluster_width);
+        let budget = self.width.saturating_sub(
+            2 + self.gutter + 3 + number_cells + remote_cells + cluster_width + column_pad,
+        );
         let waits = landed
+            .is_some()
             .then(|| waits_for(row, &self.model.board))
             .flatten()
-            .filter(|(text, _)| budget >= text.width() + 1 + LANDED_TITLE_MIN_CELLS);
-        let budget = budget.saturating_sub(waits.as_ref().map_or(0, |(text, _)| text.width() + 1));
+            .filter(|(text, _)| budget >= text.width() + LABEL_GAP.len() + LANDED_TITLE_MIN_CELLS);
+        let budget = budget.saturating_sub(
+            waits
+                .as_ref()
+                .map_or(0, |(text, _)| text.width() + LABEL_GAP.len()),
+        );
         let reference_room =
             SECTION_REF_CELLS.min(budget.saturating_sub(MIN_LABEL_CELLS + REF_ARROW.width() + 1));
         let reference = row
@@ -432,18 +466,10 @@ impl RowContext<'_> {
             ));
         }
         let marker = badges::marker(row, policy);
-        spans.push(Span::styled(
-            format!("{}  ", marker.glyph),
-            style(marker.color),
-        ));
-        if self.numbers {
-            spans.push(Span::styled(
-                row.number.map_or_else(
-                    || " ".repeat(NUMBER_CELLS),
-                    |number| format!("{number:>3} "),
-                ),
-                style(theme::FG_DIM),
-            ));
+        let (slot, id) = badges::marker_and_id(marker.glyph, row.number, self.numbers);
+        spans.push(Span::styled(slot, style(marker.color)));
+        if let Some(id) = id {
+            spans.push(Span::styled(id, style(theme::FG_DIM)));
         }
         if remote {
             spans.push(Span::styled(
@@ -478,7 +504,10 @@ impl RowContext<'_> {
         }
         spans.push(Span::styled(" ".repeat(filler), style(theme::FG)));
         if let Some((text, color)) = waits {
-            spans.push(Span::styled(format!(" {text}"), style(color)));
+            spans.push(Span::styled(format!("{LABEL_GAP}{text}"), style(color)));
+        }
+        if column_pad > 0 {
+            spans.push(Span::styled(" ".repeat(column_pad), style(theme::FG)));
         }
         if let Some((glyph, color)) = pending {
             spans.push(Span::styled(format!(" {glyph} "), style(color)));
@@ -506,7 +535,7 @@ impl RowContext<'_> {
 
 /// What a row in the Landed block waits for next, from the block
 /// `wt owed --all` lists it under: `due staging`, `production`, a time in
-/// the controller's clock (`22:32`, `Fri 18:12`), `other work`, `done`.
+/// the controller's clock (`10:32 PM`, `Fri 06:12 PM`), `other work`, `done`.
 pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String, Color)> {
     use crate::OwedBlock;
     // A row on its way out waits for nothing; it says that instead.
@@ -692,10 +721,11 @@ fn blank() -> ListLine {
 /// `── Label ──────`: a quiet rule with a dim label, or under the cursor
 /// the selection fill with a bright bold label.
 fn rule(label: &str, width: usize, selected: bool) -> Line<'static> {
-    // One cell of right margin past the leading space, like the TS rule,
-    // which stops short of the scrollbar gutter.
-    let inner = width.saturating_sub(3);
-    let label = truncate_end(&format!(" {label} "), inner.saturating_sub(4));
+    // One cell of margin on each side, as a row has: the rule ends in the
+    // column a row's label or right-hand glyph does.
+    let inner = width.saturating_sub(2);
+    // A cut label keeps the space before the dashes that follow it.
+    let label = format!(" {} ", truncate_end(label, inner.saturating_sub(6)));
     let trail = inner.saturating_sub(2 + label.width());
     let fill = |style: Style| {
         if selected {
@@ -715,6 +745,7 @@ fn rule(label: &str, width: usize, selected: bool) -> Line<'static> {
         Span::styled("──", dashes),
         Span::styled(label, fill(label_style)),
         Span::styled("─".repeat(trail), dashes),
+        Span::styled(" ", fill(Style::new())),
     ])
 }
 
@@ -723,7 +754,7 @@ fn rule(label: &str, width: usize, selected: bool) -> Line<'static> {
 /// dash, then with none, before the next shorter one. Only a pane narrower
 /// than the shortest form cuts it.
 fn counted_rule(labels: &[LandedLabel], width: usize) -> Line<'static> {
-    let body = width.saturating_sub(3);
+    let body = width.saturating_sub(2);
     let dashes = theme::fg(theme::BORDER_DIM);
     let line = |lead: usize, pad: (&str, &str), label: &LandedLabel, trail: usize| {
         let mut spans = vec![
@@ -823,6 +854,11 @@ fn folded_header(
     }
     let mut right = states;
     right.extend(alarms);
+    // The last count ends in the column a row's label does, not a cell
+    // short of it.
+    if let Some(last) = right.last_mut() {
+        last.content = last.content.trim_end().to_owned().into();
+    }
     let right_width: usize = right.iter().map(|span| span.content.width()).sum();
     let room = width.saturating_sub(2 + chip.width() + right_width);
     let label = truncate_end(label, room);
@@ -1527,12 +1563,14 @@ mod tests {
         line.line.to_string().trim_end().to_owned()
     }
 
-    /// The number column sits between the marker and the title at one
-    /// width on every row, blank for a row with no number; a pane too
-    /// narrow for it drops the whole column rather than cut titles for it.
+    /// The ID column sits between the marker and the title at one width on
+    /// every row, one space from each, blank for a row with no ID; a pane
+    /// too narrow for it drops the whole column rather than cut titles for
+    /// it.
     #[test]
-    fn rows_draw_their_numbers_in_one_column_a_narrow_pane_drops() {
-        let row = |key: &str, number: Option<u16>| BoardRow {
+    fn rows_draw_their_ids_in_one_column_a_narrow_pane_drops() {
+        let id = wt_core::WorktreeId::parse;
+        let row = |key: &str, number: Option<wt_core::WorktreeId>| BoardRow {
             key: key.into(),
             slug: key.into(),
             title: format!("Title {key}"),
@@ -1541,8 +1579,8 @@ mod tests {
         };
         let board = crate::Board {
             rows: vec![
-                row("one", Some(7)),
-                row("two", Some(204)),
+                row("one", id("B4")),
+                row("two", id("NH")),
                 row("three", None),
             ],
             ..Default::default()
@@ -1550,8 +1588,11 @@ mod tests {
         let title_at = |text: &str| text.find("Title").unwrap();
         for width in [NUMBER_MIN_WIDTH, 60] {
             let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
-            assert!(texts[0].contains("  7 Title one"), "{width}: {}", texts[0]);
-            assert!(texts[1].contains("204 Title two"), "{width}: {}", texts[1]);
+            // Glyph, one space, the ID, one space, the title.
+            for (text, id) in [(&texts[0], "B4"), (&texts[1], "NH")] {
+                let at = text.find(&format!(" {id} Title")).unwrap();
+                assert_ne!(text[..at].chars().last(), Some(' '), "{width}: {text}");
+            }
             assert!(
                 texts[2].contains("    Title three"),
                 "{width}: {}",
@@ -1569,7 +1610,7 @@ mod tests {
             for line in &lines {
                 let text = plain(line);
                 assert!(
-                    !text.contains("204") && !text.contains(" 7 "),
+                    !text.contains("B4") && !text.contains("NH"),
                     "{width}: {text}"
                 );
                 assert_eq!(title_at(&text), wide - NUMBER_CELLS, "{width}: {text}");
@@ -1603,7 +1644,9 @@ mod tests {
             let lines = drawn(&board, width);
             for (line, label) in lines[1..].iter().zip(labels) {
                 let text = plain(line);
-                assert!(text.contains(&format!("… {label}")), "{width}: {text}");
+                // The cut title ends on its last word, then the label.
+                let (_, after) = text.split_once('…').unwrap_or_default();
+                assert_eq!(after.trim(), label, "{width}: {text}");
                 assert!(line.line.width() <= width, "{width}: {text}");
             }
         }
@@ -1619,8 +1662,36 @@ mod tests {
             .next()
             .unwrap()
             .trim_start_matches(|c: char| !c.is_alphanumeric());
-        assert_eq!(title.width() + 1, LANDED_TITLE_MIN_CELLS, "{kept}");
+        // Eight cells, less a space the cut gave back before its ellipsis.
+        assert!(
+            (LANDED_TITLE_MIN_CELLS - 1..=LANDED_TITLE_MIN_CELLS).contains(&(title.width() + 1)),
+            "{kept}"
+        );
         assert!(!room(fits - 1).contains("due"), "{}", room(fits - 1));
+    }
+
+    /// What the Landed block's rows wait for reads down one column, whether
+    /// or not a row also wears a glyph on the right.
+    #[test]
+    fn landed_labels_end_in_one_column_beside_any_glyphs() {
+        let mut board = landed_board();
+        board.rows[1].git.tracked_changes = Some(2);
+        let labels = ["due staging", "due production", "due", "staging"];
+        for width in [40, 50] {
+            let lines = drawn(&board, width);
+            let ends: Vec<usize> = lines[1..]
+                .iter()
+                .zip(labels)
+                .map(|(line, label)| {
+                    let text = line.line.to_string();
+                    let at = text.find(label).unwrap_or_else(|| panic!("{text}"));
+                    text[..at].width() + label.width()
+                })
+                .collect();
+            assert!(ends.iter().all(|end| *end == ends[0]), "{width}: {ends:?}");
+            // The row with the glyph still wears it, right of the column.
+            assert!(lines[2].line.to_string().contains(glyphs::PENCIL));
+        }
     }
 
     /// The Landed header gives up its rule, then says `wait`, and folded
@@ -1633,23 +1704,23 @@ mod tests {
         folded.sections[0].folded = true;
         let header = |board: &crate::Board, width| plain(&drawn(board, width)[0]);
         assert_eq!(
-            header(&board, 44).trim_end(),
+            header(&board, 43).trim_end(),
             " ── Landed · 3 due · 4 waiting · 1 done ──"
         );
         assert_eq!(
-            header(&board, 40).trim_end(),
+            header(&board, 39).trim_end(),
             " ─ Landed · 3 due · 4 waiting · 1 done"
         );
         assert_eq!(
-            header(&board, 38).trim_end(),
+            header(&board, 37).trim_end(),
             " Landed · 3 due · 4 waiting · 1 done"
         );
         assert_eq!(
-            header(&board, 37).trim_end(),
+            header(&board, 36).trim_end(),
             " ─ Landed · 3 due · 4 wait · 1 done"
         );
         assert_eq!(
-            header(&board, 35).trim_end(),
+            header(&board, 34).trim_end(),
             " Landed · 3 due · 4 wait · 1 done"
         );
         assert_eq!(
@@ -1867,9 +1938,9 @@ mod tests {
         assert!(plain(&lines[4]).contains("staging"));
         // Narrow, the word shortens with the others; folded, it stays first.
         assert!(
-            plain(&drawn(&board, 40)[0]).ends_with("Landed · 2 human · 3 due · 3 wait"),
+            plain(&drawn(&board, 39)[0]).ends_with("Landed · 2 human · 3 due · 3 wait"),
             "{}",
-            plain(&drawn(&board, 40)[0])
+            plain(&drawn(&board, 39)[0])
         );
         board.sections[0].folded = true;
         assert!(
@@ -1894,15 +1965,19 @@ mod tests {
     }
 
     #[test]
-    fn section_rules_stop_one_cell_short_of_the_scrollbar_gutter() {
+    fn section_rules_end_in_the_column_a_rows_label_does() {
         let line = divider("Active", 40);
-        let cells: usize = line
+        let text: String = line
             .line
             .spans
             .iter()
-            .map(|span| span.content.width())
-            .sum();
-        assert_eq!(cells, 38);
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(text.width(), 40);
+        // One cell of margin on each side, as a row keeps.
+        assert!(text.ends_with("─ "), "{text:?}");
+        let cut = plain(&divider("Landed · 4 landed, shown below", 24));
+        assert!(cut.contains("… ─"), "{cut:?}");
     }
 
     fn state_row(state: wt_core::WorkState) -> BoardRow {
@@ -1962,7 +2037,7 @@ mod tests {
             .line
             .spans
             .iter()
-            .filter(|span| span.content.ends_with("1 "))
+            .filter(|span| span.content.trim_end().ends_with(" 1"))
             .map(|span| span.style.fg)
             .collect::<Vec<_>>();
         let expected = [
@@ -2032,7 +2107,7 @@ mod tests {
             let line = folded_header("All", rows.len(), &fold, false, 400, None);
             for (badge, count) in &fold.markers {
                 assert!(line.line.spans.iter().any(|span| {
-                    span.content == format!("{} {count} ", badge.glyph)
+                    span.content.trim_end() == format!("{} {count}", badge.glyph)
                         && span.style.fg == Some(badge.color)
                 }));
             }
