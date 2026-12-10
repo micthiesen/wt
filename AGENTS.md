@@ -40,12 +40,13 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   the managed `instructions.md` block instead of appending; worktree rules go
   in `skills/protocol.md`, which wt gives each worktree session at launch.
   Both keep their enforced line budgets.
-- CI speed rests on invariants in `docs/ci.md`: only `main` saves caches,
-  tags restore the release cache `main` warms, files are dated by commit so
-  cached workspace crates stay fresh, and only the `wt-app` binary shim
-  carries the release version and build identity. Other crates stay at
-  `0.0.0` and read identity through `wt::build_info` (`cargo xtask deps-check`
-  refuses a compile-time read). Update `docs/ci.md` with any workflow change.
+- CI runs on Linux only; `cargo xtask release` builds releases on an Apple
+  silicon Mac and GitHub publishes them (`docs/ci.md`). Only `main` saves
+  caches, files are dated by commit so cached workspace crates stay fresh,
+  and only the `wt-app` shim carries the release version and build identity.
+  Other crates stay at `0.0.0` and read identity through `wt::build_info`
+  (`cargo xtask deps-check` refuses a compile-time read). Update
+  `docs/ci.md` with any workflow change.
 - Claude Code keeps OAuth credentials in both `~/.claude/.credentials.json`
   and the macOS Keychain item `Claude Code-credentials`, and refreshes only
   the Keychain on macOS. Code that ever reads them must take the
@@ -77,10 +78,10 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   mutations through shutdown drains.
 - Run focused Cargo tests for changed crates, then the relevant workspace gate
   when shared contracts are stable. Before pushing to `main` or a release tag,
-  commit and run `cargo xtask preflight` (about 3 minutes; the gate plus the
-  packaging tests and the native end-to-end suite CI runs). It stamps the
-  commit it passed, and the repository pre-push hook refuses an unstamped one.
-  A version-only release commit inherits its parent's stamp. Keep fixtures isolated from live worktrees,
+  commit and run `cargo xtask preflight` (about 6 minutes; the gate, packaging
+  tests and native suite), the release gate: it stamps the commit, which the
+  pre-push hook and `cargo xtask release` require (a version-only release
+  commit inherits its parent's). Keep fixtures isolated from live worktrees,
   accounts, and agent sessions.
 
 ## Load-bearing contracts

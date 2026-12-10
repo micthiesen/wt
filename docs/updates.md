@@ -8,9 +8,9 @@ The stable launcher lives under `~/.local/share/wt` by default; set
 supported targets are documented in [the distribution design](rust-distribution-design.md).
 
 Stable follows the latest non-prerelease release. Preview follows the latest
-`preview-<fullsha>` prerelease. Pushes to `main` no longer publish one; publish
-a preview of `main` on demand with `gh workflow run release.yml --ref main -f
-publish=true`, which runs the same checks and packaging as a tag.
+`preview-<fullsha>` prerelease; none has been published since releases moved
+to the release machine (the newest is from October 2026), so preview offers
+only older builds.
 `wt update --channel stable|preview` persists a channel choice; otherwise the
 saved channel is used. `wt update --check` checks
 metadata without installing. `wt update --release <tag>` selects one exact
@@ -155,8 +155,8 @@ Downloads, iCloud Drive, removable volumes) and Automation (such as the
 AppleScript dev cleanup sends to a browser) is asked for and granted to the
 wt binary, not to the terminal. Releases are ad-hoc signed by the linker
 (`codesign -dv` shows `flags=0x20002(adhoc,linker-signed)`, no Team ID,
-and an identifier with a per-build hash); the release workflow neither
-signs with a certificate nor notarizes. macOS identifies such code by its
+and an identifier with a per-build hash); a release is neither signed
+with a certificate nor notarized. macOS identifies such code by its
 hash, so a grant does not survive an update, and a prompt from a process
 with no window may never be seen. Keep repositories a managed service
 serves outside protected folders, or leave the service spawned by boards.
@@ -167,7 +167,7 @@ terminal's context.
 ## Contributor validation and release gate
 
 The complete native end-to-end suite has one entry point shared with the Linux
-and macOS CI jobs: `python3 scripts/native-check.py`. It runs installation,
+CI job and `cargo xtask preflight`: `python3 scripts/native-check.py`. It runs installation,
 release recovery, terminal liveness, optimistic creation and navigation,
 overlapping removal menus and quit, session handoff, lifecycle, cleanup,
 resource ownership, dev servers, actions, remote workers, host reconnect,
@@ -207,31 +207,65 @@ launcher. Unit tests and lint are separate gates: run the workspace nextest and
 doc tests, formatting, Clippy and dependency checks as defined in Rust CI.
 Running only those gates does not verify native end-to-end behavior.
 
-To publish a stable release:
+## Releasing
 
-1. Run `cargo xtask gate` and the native suite against the candidate.
-2. Bump `version` in the root `Cargo.toml`, run `cargo update -w`, and commit
-   with the release notes as the message: `Release vX.Y.Z: <summary>`, then a
-   blank line and bullet points. The GitHub release notes and the Discord
-   #updates post are written from every commit since the previous release;
-   the summary and bullets are what they fall back to (see
-   [discord.md](discord.md)).
-3. Rebuild with `WT_BUILD_ID` set to the release commit SHA and run the native
-   suite again; check its exit status rather than piping it.
-4. Push `main`, then push an annotated `vX.Y.Z` tag (message `wt vX.Y.Z`) on
-   that commit. The tag's `Native release` run repeats every unit, lint, native
-   and packaging check and publishes only if all of them pass.
-5. When it publishes, check that `SHA256SUMS` verifies the downloaded assets
-   and that `wt-release.json` names the release commit as `build_id`.
+wt publishes builds for Apple silicon macOS (`aarch64-apple-darwin`) only.
+Linux is built and tested in CI on every `main` commit but not released;
+on Linux or an Intel Mac, build from source (`cargo build --release --locked
+-p wt-app -p wt-launcher`) or ask for release builds in an issue. The one list
+of published targets is `RELEASE_TARGETS` in `scripts/package-native.py`:
+a release's manifest must hold exactly those, and the installer and the
+updater read the set from the manifest, so a client on any other target is
+told what is published, how to build from source and where to ask, instead of
+failing on a missing download.
 
-There is no separate verification run: publication already depends on the tag
-run's complete checks, so a failure publishes nothing. If the tag run fails,
-fix forward on `main`, delete the unpublished tag (`git push --delete origin
-vX.Y.Z`), and tag the fixed commit with the same version. A flaky check can be
-re-run on the same run. `workflow_dispatch` with `publish=false` remains for
-validating a branch without publishing; dispatched on `main`, its publish job
-prints the draft notes for the next stable release in its log and its run
-summary.
+A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
+
+1. `cargo xtask preflight` (about 6 minutes) stamps HEAD.
+2. `cargo xtask release X.Y.Z --subject "<what it is about>" --dry-run`
+   (optional) runs everything below up to the push and puts the version back.
+3. `cargo xtask release X.Y.Z --subject "<what it is about>"`. It refuses,
+   naming each reason, unless this Mac builds every release target, the
+   checkout is on `main` with no uncommitted changes and contains
+   `origin/main`, HEAD carries a preflight stamp, the version is newer than
+   the current one, the tag exists neither here nor on origin, GitHub has no
+   release of it, and `gh` can write to the repository. Then, one line per
+   step: it bumps `wt-app`'s version (`Cargo.toml`, `Cargo.lock`), commits
+   `Release vX.Y.Z: <subject>` without moving `main` yet and checks that the
+   commit inherits HEAD's stamp; builds `wt-app` and `wt-launcher` optimized
+   with `WT_BUILD_ID` set to that commit; packages them with
+   `SOURCE_DATE_EPOCH` set to its commit time, probing the binary's identity;
+   writes the manifest and checksums and verifies them as GitHub will; runs
+   `scripts/native-release-check.py` (install, update, rollback and launcher
+   recovery through a loopback release API, in a temporary home); then tags,
+   pushes `main` and the annotated tag in one atomic push (the pre-push hook
+   accepts it through the inherited stamp), fast-forwards local `main`,
+   uploads a draft release with the assets and dispatches the Native release
+   workflow on the tag. About two minutes after a preflight when little has
+   changed since the last release; the optimized link is most of it.
+4. Native release, on a Linux runner, downloads the draft, verifies it with
+   `package-native.py verify` (exactly the release targets, sizes and
+   checksums matching the manifest, `SHA256SUMS` and `install.sh` matching
+   the tag's, each archive holding exactly the three files with the right
+   build info, each binary of the target's executable format and carrying the
+   tag's commit and target; it cannot run them, so it does not prove they
+   start), writes the notes from every commit since the previous stable tag
+   ([discord.md](discord.md)), publishes the draft as an immutable release and
+   dispatches the Discord post and Release check.
+5. Release check installs the published release on a clean hosted Mac with
+   its own installer and repeats the recovery exercise on the published
+   binaries. Nothing waits on it. If it fails, it marks the release a
+   prerelease and makes the previous stable release latest again, so `wt
+   update` and the installer stop offering it; GitHub reports the failed run.
+
+A failure before the push leaves nothing behind: the version files are put
+back and the release commit is never on a branch. A failed push deletes the
+local tag. Once the tag is pushed it is never deleted or moved; a failure
+after that names the step and prints the commands that finish the release
+(the assets stay in `target/wt-release/vX.Y.Z`). If Native release fails,
+fix what it names and re-run it (`gh workflow run release.yml --ref
+vX.Y.Z`); a fault in the release commit itself is fixed forward on `main`
+with the next version, since a published tag is immutable.
 
 ## Durable application data
 
@@ -353,7 +387,9 @@ The controller and worker speak a versioned native protocol. A controller
 provisions the matching native runtime before sending commands. Same-platform
 workers can receive the verified running binary; cross-platform workers require
 an exact published release for the controller's build ID and the worker's
-target. The controller stores the worker executable under a content-addressed
+target. Releases publish Apple silicon macOS only, so a macOS controller cannot
+provision a Linux worker (it says so, naming the published targets); a Linux
+controller built from source provisions Linux workers with its own binary. The controller stores the worker executable under a content-addressed
 path and validates its SHA-256, boot-probe identity, and worker handshake before
 using it. Remote commands do not update, replace, or require a source checkout
 on the worker.

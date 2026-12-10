@@ -145,9 +145,13 @@ input stay visible together; no command that was sent is automatically retried.
 ### Current limits
 
 - Managed remotes are tested with a macOS controller and macOS or Linux
-  workers. A worker whose target differs from the controller's needs the
-  controller to run an installed release, as for any remote; a development
-  build can only provision a worker of its own target.
+  workers. A worker whose target differs from the controller's needs a
+  published release of the controller's build for the worker's target, and
+  releases publish Apple silicon macOS only, so a macOS controller cannot
+  provision a Linux worker: it says so and names the published targets. A Linux
+  controller built from source provisions Linux workers with its own binary.
+  Ask for Linux release builds if you need a macOS controller with Linux
+  workers.
 - The repository must be on GitHub, and the worker must be able to reach it.
 - Commits made on the worker are unsigned, because the controller's signing
   configuration and key stay on the controller.

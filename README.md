@@ -14,7 +14,7 @@ The design principle behind all of it: **the human does only the work only a hum
 
 ## Requirements
 
-The published native releases support macOS on Apple Silicon and Linux on ARM64 and x86-64.
+Releases are published for macOS on Apple silicon. Linux is built and tested in CI but not released: build it from source (`cargo build --release --locked -p wt-app -p wt-launcher`), or open an issue to ask for Linux or Intel Mac release builds.
 `git` is required for worktree operations and `tmux` is required for managed
 terminal sessions. A [Nerd Font](https://www.nerdfonts.com/) is recommended for
 the status and integration glyphs. No JavaScript runtime or source checkout is

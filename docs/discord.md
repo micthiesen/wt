@@ -10,8 +10,7 @@ enabled — that id is public by design; it powers the README badge).
 - **#updates** — one post per published stable release, with its notes.
   Nothing else posts here.
 - **#github** — raw repo events via a native Discord GitHub webhook (see
-  below), plus unsuccessful, non-cancelled `Native release` completions on `main`. Deliberately excludes
-  pushes so it never overlaps #updates.
+  below). Deliberately excludes pushes so it never overlaps #updates.
 - **#help** — support. Carries a pinned message telling reporters to include
   `wt doctor` output and the tail of `~/.cache/wt/logs/app/wt-native.<date>.log`.
 
@@ -39,22 +38,15 @@ is about>`) that links the GitHub release and carries its notes.
   `scripts/publish-native.py` puts the notes above the download boilerplate,
   or publishes with the plain title and footer when the notes file is
   missing or unreadable, and the post drops that boilerplate. The post sets
-  `allowed_mentions` to none, so it pings nobody. Preview (`preview-<sha>`)
-  releases keep only the boilerplate and are never posted; for one, the
-  script drafts the notes of the next stable release into the run summary.
-- A manual dispatch of `Native release` that does not publish still writes the
-  notes to its run summary, which is how to read them before pushing a tag.
-- `publish-native.py` creates releases with `GITHUB_TOKEN`, which cannot
-  trigger `release` events, so the workflow follows `Native release` through
-  `workflow_run`. It runs only for a successful `push` run whose ref is a `v*`
-  tag. The script then requires a stable, non-draft release for that tag
-  published from the run's commit, so the `main` run of the same commit posts
-  nothing.
-- The trigger names the workflow by its `name:`. If `Native release` is renamed,
-  update `discord-release.yml` and `ci-rerun.yml` in the same commit, or they
-  silently stop.
-- A failed post does not affect the release. Re-run the `discord-release` run to
-  retry it.
+  `allowed_mentions` to none, so it pings nobody. The notes are also in the
+  Native release run's summary.
+- `publish-native.py` publishes with `GITHUB_TOKEN`, whose `release` events
+  trigger no workflow, so the Native release run dispatches
+  `discord-release.yml` on the tag once it has published. The script
+  requires a stable, non-draft release for that tag published from the tag's
+  commit, so a dispatch on anything else posts nothing.
+- A failed post does not affect the release. Re-run the `discord-release` run
+  (or `gh workflow run discord-release.yml --ref vX.Y.Z`) to retry it.
 - **Silence means no stable release was published.** A failed release run posts
   nothing here; its failure shows in #github.
 
@@ -73,8 +65,9 @@ Registered events: `issues`, `fork`, `star` — no `push` or pull-request
 events. `issue_comment` is deliberately excluded because GitHub also uses it
 for pull-request comments. Hook id `662175381`.
 
-CI failures are not posted to Discord; `.github/workflows/ci-rerun.yml` only
-reruns runs that failed through cancelled jobs.
+CI failures are not posted to Discord; GitHub reports failed runs to whoever
+started them, and `.github/workflows/ci-rerun.yml` only reruns Release check
+runs no runner picked up.
 
 To re-register (e.g. after rotating the Discord webhook):
 

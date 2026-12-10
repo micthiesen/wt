@@ -13,30 +13,35 @@ remain workspace-wide in both modes; the docs check runs only in the workspace
 gate. Package-scoped gates skip doctests for a binary-only package and say so
 explicitly.
 
-`cargo xtask preflight` is what to run before pushing to `main` or a `v*`
-tag. It runs the workspace gate, the packaging helper tests the CI lint job
+`cargo xtask preflight` is the release gate and what to run before pushing to
+`main` or a `v*` tag. It runs the workspace gate, the packaging helper tests the CI lint job
 runs, a `WT_BUILD_ID`-stamped debug build, and the native end-to-end suite
 (`scripts/native-check.py`, eight checks at a time; `WT_NATIVE_JOBS`
 overrides). On a clean tree whose HEAD did not move during the run it writes a
 stamp for that commit under the common Git directory (`wt-preflight/<sha>`),
 which linked worktrees share. `cargo xtask install-hooks` points the clone at
 `.githooks`, whose `pre-push` refuses a push of an unstamped commit to `main`
-or a `v*` tag before anything reaches CI. A commit whose only change since a
-stamped ancestor is the release version in `Cargo.toml` and `Cargo.lock`
-inherits that stamp, so the release bump does not need a second run.
+or a `v*` tag. A commit whose only change since a stamped ancestor is the
+release version in `Cargo.toml` and `Cargo.lock` inherits that stamp, so the
+release bump does not need a second run; `scripts/preflight-stamped.sh` is
+that rule, shared by the hook and `cargo xtask release`.
 `WT_SKIP_PREFLIGHT="<reason>"` skips the check for one push. The hooks chain
 to the global `core.hooksPath` hooks, which a repository hooks path would
-otherwise shadow. Preflight does not cover the optimized release builds, the
-Pi integration check (it needs the pinned Pi runtime) or the Linux-only
-workload check.
+otherwise shadow. Preflight does not cover the optimized release build (`cargo
+xtask release` builds and exercises it), the Pi integration check (it needs
+the pinned Pi runtime) or the Linux-only workload check.
+
+`cargo xtask release X.Y.Z [--subject TEXT] [--dry-run]` cuts a release from
+a preflighted `main` on an Apple silicon Mac; [updates.md](updates.md#releasing)
+lists what it checks and does. `--dry-run` stops before the tag and push and
+puts the version back.
 
 The history this addresses: in October most failed release runs were native
 end-to-end checks or deterministic test failures that a local run reproduces
 (a protocol mismatch, a binary size limit, a dev-server start, a removal
 assertion), plus a cluster of terminal timing checks that only failed when CI
 ran them in parallel. The rest were GitHub capacity: macOS arm64 jobs that no
-runner picked up. Preflight covers the first group; nothing local covers the
-last.
+runner picked up, which is why releases are now built locally.
 
 `cargo xtask deps-check` checks that dependencies declared by the workspace are
 inherited with `workspace = true`. `wt-core`, `wt-platform`, and `wt-store`
@@ -89,14 +94,12 @@ report with an automatic `cargo clean` or a broad artifact sweep.
 
 ## CI and release checks
 
-`rust-ci.yml` runs formatting, Clippy, dependency policy, packaging helper tests,
-and native unit/integration tests on Linux and macOS. Lint, test, and optimized
-builds have separate Cargo caches; CI disables incremental compilation. Pull
-requests run this workflow directly. On `main`, `release.yml` calls the same
-checks while building the three release targets in parallel, then publishes only
-after every check and package succeeds. This avoids a duplicate main-branch test
-run and removes the former Bun workflow. Discord digests and failure alerts
-follow completion of the encompassing native release workflow.
+`rust-ci.yml` runs formatting, Clippy, dependency policy, packaging helper
+tests, unit and integration tests and the native suite on Linux for every
+`main` commit and pull request. It is a signal for Linux, which is built and
+tested but not released; no release waits on it. Releases are built on the
+release machine and published by GitHub without rebuilding them
+([ci.md](ci.md#workflows)).
 
 `scripts/fixture.sh build` creates a native 24-worktree board with sections,
 stacks, statuses and cleanup hazards. Build `wt-app` first, or set `WT_NATIVE_BIN`
