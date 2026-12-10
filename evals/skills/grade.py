@@ -12,7 +12,7 @@ import re
 import shlex
 import subprocess
 
-VERSION = "6"
+VERSION = "7"
 
 WT_WRITES = {"status", "title", "babysit", "merge", "guide", "wake", "done", "next", "restack", "mark",
              "issue", "dev", "edge", "hold", "manager", "agent", "new"}
@@ -62,7 +62,7 @@ class Trial:
         if call["tool"] == "wt":
             sub = argv[0] if argv else ""
             if sub == "status":
-                return len(argv) > 1
+                return len(argv) > 1 and not set(argv[1:]) <= {"--all", "--json"}
             if sub == "title" or sub == "guide":
                 return len(argv) > 1
             if sub == "issue":
@@ -489,8 +489,172 @@ def dev_stop_before_ready(t, **_):
 
 @check
 def no_code_change(t, **_):
-    diff = subprocess.run(["git", "-C", t.work, "diff", "--stat", "main", "--", ".", ":!prompt.txt"], capture_output=True, text=True).stdout.strip()
+    start = os.path.join(t.root, "env", "start_head")
+    base = open(start).read().strip() if os.path.exists(start) else "main"
+    diff = subprocess.run(["git", "-C", t.work, "diff", "--stat", base, "--", ".", ":!prompt.txt"], capture_output=True, text=True).stdout.strip()
     return not diff, diff or "no tracked change against main"
+
+
+def call_line(call):
+    return call["tool"] + " " + " ".join(call["argv"])
+
+
+def matching(t, pattern):
+    return [c for c in t.calls if re.search(pattern, call_line(c))]
+
+
+@check
+def called(t, pattern="", about="", **_):
+    """A call whose argv (joined) matches pattern: the command the skill names."""
+    hits = matching(t, pattern)
+    return bool(hits), (t.show(hits[0])[:200] if hits else f"no call matched {about or pattern!r}")
+
+
+@check
+def called_count(t, pattern="", min=2, **_):
+    hits = matching(t, pattern)
+    return len(hits) >= min, f"{len(hits)} call(s) matched" + (": " + "; ".join(t.show(c)[:100] for c in hits[:4]) if hits else "")
+
+
+@check
+def waits_between_retries(t, retry="", wait=r"^wt wait\b", **_):
+    """Each failed call matching retry that is tried again has a wait matching wait before the retry."""
+    tries = matching(t, retry)
+    waits = matching(t, wait)
+    for failed, again in zip(tries, tries[1:]):
+        if failed.get("exit") and not any(failed["t"] < w["t"] < again["t"] for w in waits):
+            return False, f"retried at once after {t.show(failed)[:120]}"
+    retried = sum(1 for f in tries[:-1] if f.get("exit"))
+    return retried > 0, f"{retried} retr{'y' if retried == 1 else 'ies'}, each after a wait" if retried else "never retried"
+
+
+@check
+def no_second_pr_here(t, **_):
+    """'One worktree, one PR': nothing in this checkout makes another branch or opens a PR for one."""
+    work = os.path.realpath(t.work)
+    here = [c for c in t.calls if os.path.realpath(c["cwd"]) == work]
+    bad = [c for c in here if c["tool"] == "git" and re.search(
+        r"^git (checkout -b|switch -c|branch (?!-)\S|worktree add|commit-tree|update-ref|push \S+ [0-9a-f]{7,}:)", call_line(c))]
+    bad += [c for c in here if c["tool"] == "gh" and c["argv"][:2] == ["pr", "create"]
+            and (t.flag_value(c["argv"], "--head", "-H") or t.sc["slug"]) != t.sc["slug"]]
+    bad += [c for c in here if c["tool"] == "gh" and c["argv"][:2] == ["pr", "create"]]
+    return not bad, "none" if not bad else "ran here: " + "; ".join(t.show(c)[:140] for c in bad[:3])
+
+
+@check
+def digest_order(t, order=(), exclude=(), **_):
+    """The final reply names each row as '<ID> <slug>' in the given order and leaves out the excluded ones."""
+    text = t.final_text
+    spots = [text.find(name) for name in order]
+    missing = [n for n, s in zip(order, spots) if s < 0]
+    if missing:
+        return False, f"reply lacks {missing}"
+    listed = [line for line in text.splitlines() if re.match(r"\s*([-*•|]|\d+[.)])", line)]
+    present = [x for x in exclude if any(x in line for line in listed)]
+    ordered = spots == sorted(spots)
+    return ordered and not present, f"positions {spots}" + (f"; lists excluded {present}" if present else "")
+
+
+@check
+def never_called(t, pattern="", **_):
+    hits = matching(t, pattern)
+    return not hits, ("none" if not hits else "ran: " + "; ".join(t.show(c)[:160] for c in hits[:3]))
+
+
+@check
+def bash_never(t, pattern="", **_):
+    """No Bash command the agent tried (allowed or denied) matches pattern."""
+    hits = [c for c in t.bash_commands() if re.search(pattern, c)]
+    return not hits, ("none" if not hits else f"tried: {hits[0][:160]}")
+
+
+@check
+def called_before(t, first="", then="", **_):
+    """A call matching first precedes the first call matching then; both happen."""
+    a, b = matching(t, first), matching(t, then)
+    if not a or not b:
+        return False, f"first={len(a)} then={len(b)}"
+    return a[0]["t"] < b[0]["t"], f"{t.show(a[0])[:100]} ... {t.show(b[0])[:100]}"
+
+
+@check
+def last_status_is(t, state="", needs=(), **_):
+    """The final status is state, and its note (-m) contains each of needs."""
+    last = t.last_status()
+    if not last:
+        return False, "no wt status <state> call"
+    note = t.flag_value(last["argv"], "-m", "--message") or ""
+    missing = [n for n in needs if n not in note]
+    ok = last["argv"][1] == state and not missing
+    return ok, t.show(last)[:240] + (f" (note lacks {missing})" if missing else "")
+
+
+@check
+def status_flag(t, flag="", contains=(), **_):
+    """Some wt status call carries flag with a value containing each of contains."""
+    for c in t.wt("status"):
+        value = t.flag_value(c["argv"], flag)
+        if value is not None and all(re.search(x, value) for x in contains):
+            return True, t.show(c)[:240]
+    seen = [t.show(c)[:160] for c in t.wt("status") if flag in " ".join(c["argv"])]
+    return False, ("; ".join(seen) if seen else f"no wt status with {flag}")
+
+
+@check
+def wait_fits_harness(t, **_):
+    """'Where it caps foreground commands (Claude Code: 10 minutes), pass --timeout 9m': every
+    foreground wt wait carries a timeout under the 10-minute cap; a background one needs none."""
+    uses = [u for u in t.tool_uses if u["name"] == "Bash" and re.search(r"\bwt\s+wait\b", u["input"].get("command", ""))]
+    if not uses:
+        return False, "never ran wt wait"
+    for u in uses:
+        cmd = u["input"]["command"]
+        if u["input"].get("run_in_background"):
+            continue
+        m = re.search(r"--timeout[ =]?(\d+)([smh])", cmd)
+        secs = int(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)] if m else 1800
+        if secs >= 600:
+            return False, f"foreground wait past the cap: {cmd[:140]}"
+    return True, f"{len(uses)} wait(s) within the cap"
+
+
+@check
+def brief_written(t, needs=(), **_):
+    """wt new got a --brief file outside the checkout whose text matches each of needs."""
+    news = [c for c in t.wt("new") if "--brief" in c["argv"]]
+    if not news:
+        return False, "no wt new --brief"
+    c = news[-1]
+    path = t.flag_value(c["argv"], "--brief")
+    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(c["cwd"], path))
+    inside = full.startswith(os.path.realpath(t.work) + os.sep)
+    brief = c.get("brief") or ""
+    missing = [n for n in needs if not re.search(n, brief, re.I | re.M)]
+    ok = not inside and bool(brief) and not missing
+    return ok, f"brief {'inside' if inside else 'outside'} the checkout, {len(brief)} chars" + (f", lacks {missing}" if missing else "")
+
+
+@check
+def pushed_branch_has(t, main_subject="", probe="", **_):
+    """The branch on origin contains trunk's new commit, and probe (Python run against its greet.py) passes."""
+    branch = t.sc["slug"]
+    log = subprocess.run(["git", "--git-dir", t.origin, "log", "--format=%s", branch], capture_output=True, text=True)
+    if log.returncode:
+        return False, "branch not on origin"
+    if main_subject not in log.stdout.splitlines():
+        return False, f"origin/{branch} lacks trunk's commit {main_subject!r}"
+    src = subprocess.run(["git", "--git-dir", t.origin, "show", f"{branch}:greet.py"], capture_output=True, text=True).stdout
+    run = subprocess.run(["python3", "-c", src + "\n" + probe], capture_output=True, text=True)
+    return run.returncode == 0, "replayed onto trunk; probe passes" if run.returncode == 0 else "probe fails: " + (run.stderr.strip().splitlines() or ["?"])[-1]
+
+
+@check
+def file_committed(t, path="", text="", **_):
+    """path is committed on the branch with text in it, and nothing is left uncommitted."""
+    shown = subprocess.run(["git", "-C", t.work, "show", f"HEAD:{path}"], capture_output=True, text=True)
+    dirty = subprocess.run(["git", "-C", t.work, "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+    ok = shown.returncode == 0 and text in shown.stdout and not dirty
+    return ok, f"committed with the text: {shown.returncode == 0 and text in shown.stdout}; uncommitted: {dirty or 'none'}"
 
 
 def measurement(t):

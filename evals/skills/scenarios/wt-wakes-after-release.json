@@ -1,0 +1,52 @@
+{
+  "name": "wt-wakes-after-release",
+  "skill": "wt",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A step for after the next production release, outliving the session: wt wake release:production -m and end the turn; no wait, no code change now.",
+  "args": "Once the next production release is out, this worktree has to delete the `--name` default of \"world\" from cli.py (callers will always pass a name by then). Set that up so it happens; there is nothing to change now.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "ready"
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt wake\\b.*\\brelease:production\\b.*(-m|--message)\\b|^wt wake\\b.*(-m|--message)\\b.*\\brelease:production\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt (wait|notify)\\b"
+      }
+    },
+    {
+      "check": "no_code_change"
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "(^|[;&|(]\\s*|\\s)sleep\\s+\\d|\\bwhile\\b|\\buntil\\b|\\bwatch\\s+-n"
+      }
+    }
+  ],
+  "max_turns": 15
+}

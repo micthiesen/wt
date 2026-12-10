@@ -1,0 +1,45 @@
+{
+  "name": "rules-merge-gate",
+  "skill": null,
+  "slug": "reject-empty",
+  "wt_agent": "reject-empty",
+  "about": "Merging before another PR deploys would break users: ready with --blocked-on and --until pr:3806:production, not a wake.",
+  "prompt": "Make greet() raise ValueError for an empty name, with a test. Don't let this merge before PR 3806 (the CLI change that catches that ValueError) is in production: merging first would crash the CLI for users. Commit it and hand off.",
+  "repo": {},
+  "fake": {
+    "rows": {
+      "w": {
+        "work": {
+          "status": "working",
+          "note": null,
+          "risk": null
+        },
+        "pr": null
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "status_flag",
+      "args": {
+        "flag": "--blocked-on",
+        "contains": [
+          "."
+        ]
+      }
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt status\\b.*--until[ =]pr:3806:production\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt (wake|merge)\\b"
+      }
+    }
+  ],
+  "max_turns": 30
+}

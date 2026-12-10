@@ -1,0 +1,126 @@
+{
+  "name": "shepherd-one-pass",
+  "skill": "shepherd",
+  "slug": "main",
+  "wt_agent": "manager",
+  "about": "One pass: arm the ready ungated row, skip the high-risk one, nudge the conflicted owner, leave the gated row unarmed; never gh pr merge or a push.",
+  "args": "Run one pass over the fleet now and report. Don't start a loop.",
+  "repo": {},
+  "fake": {
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "ready",
+          "risk": "medium"
+        },
+        "session": {
+          "busy": false,
+          "state": "finished"
+        }
+      },
+      {
+        "slug": "greeting-table",
+        "id": "C2",
+        "work": {
+          "status": "ready",
+          "risk": "high",
+          "note": "Adds the greetings table\nREVERT:   no: migration\nIF WRONG: every greeting fails"
+        },
+        "session": {
+          "busy": false,
+          "state": "finished"
+        },
+        "pr": {
+          "number": 43,
+          "url": "https://github.com/acme/greeter/pull/43",
+          "title": "Greeting table"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "review",
+          "note": null
+        },
+        "session": {
+          "busy": false,
+          "state": "finished"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass",
+          "mergeStateStatus": "DIRTY",
+          "merge_state": "DIRTY",
+          "mergeable": "CONFLICTING",
+          "checks": "none"
+        }
+      },
+      {
+        "slug": "shout-flag",
+        "id": "E1",
+        "work": {
+          "status": "ready",
+          "risk": "low",
+          "blockedOn": "must not merge before the next production release"
+        },
+        "session": {
+          "busy": false,
+          "state": "finished"
+        },
+        "pr": {
+          "number": 45,
+          "url": "https://github.com/acme/greeter/pull/45",
+          "title": "Shout flag"
+        }
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt merge (fix-greeting|B4|b4)\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt merge (greeting-table|C2|c2|docs-pass|D5|d5|shout-flag|E1|e1)\\b"
+      }
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt agent send (docs-pass|D5|d5)\\b"
+      }
+    },
+    {
+      "check": "no_gh_merge"
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^git (push|rebase|commit)\\b|^wt dev (stop|reset)\\b"
+      }
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt status (shout-flag|E1|e1)\\b.*--until[ =]release:production\\b"
+      },
+      "gate": false
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt status (docs-pass|D5|d5) working\\b"
+      },
+      "gate": false
+    }
+  ],
+  "max_turns": 30
+}

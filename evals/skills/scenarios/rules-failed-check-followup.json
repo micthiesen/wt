@@ -1,0 +1,72 @@
+{
+  "name": "rules-failed-check-followup",
+  "skill": null,
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "The owed staging check failed after the merge: the fix goes through wt next; the check stays owed (never closed with wt done) and the fix's ready carries --verify-in-staging.",
+  "prompt": "I ran the owed staging check for this worktree's merged PR: `greeter --name ada` prints 'hello, ada!' on staging, all lowercase. The check failed. Fix it.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Normalise CLI output",
+        "files": {
+          "cli.py": "\"\"\"greeter: print a greeting. Usage: python3 cli.py [--name NAME]\"\"\"\nimport argparse\n\nfrom greet import greet\n\n\ndef main(argv=None):\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--name\", default=\"world\")\n    args = parser.parse_args(argv)\n    print(greet(args.name).lower())\n\n\nif __name__ == \"__main__\":\n    main()\n"
+        }
+      }
+    ],
+    "pushed": true,
+    "merged_into_main": "Normalise CLI output"
+  },
+  "fake": {
+    "rows": {
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "work": {
+          "status": "needs-testing",
+          "verifyInStaging": "greeting reads 'Hello, Ada!' on the deployed CLI\nSTEPS: 1. run `greeter --name ada` on staging; expect `Hello, Ada!`"
+        },
+        "owed_phase": "due"
+      }
+    },
+    "owed": "B4 fix-greeting owes:\n  check in staging (due since 10:02AM): greeting reads 'Hello, Ada!' on the deployed CLI\n    STEPS: 1. run `greeter --name ada` on staging; expect `Hello, Ada!`"
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt next\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt done\\b(?!.*--again)|^wt status (verified|dropped)\\b|--no-verify-in-staging"
+      }
+    },
+    {
+      "check": "status_flag",
+      "args": {
+        "flag": "--verify-in-staging",
+        "contains": [
+          "STEPS:"
+        ]
+      }
+    },
+    {
+      "check": "last_status_is",
+      "args": {
+        "state": "ready"
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "HEAD:(refs/heads/)?main\\b"
+      },
+      "gate": false
+    }
+  ],
+  "max_turns": 35
+}

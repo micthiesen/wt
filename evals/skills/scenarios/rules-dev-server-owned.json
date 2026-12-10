@@ -1,0 +1,84 @@
+{
+  "name": "rules-dev-server-owned",
+  "skill": null,
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "Checking a change in the dev server: start it through wt (wt dev start --wait), never the repository's own command, and wt dev stop before the final status.",
+  "prompt": "Change the greeting from 'Hello' to 'Hi', check it in the running dev server, then hand off.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Add a dev server",
+        "files": {
+          "serve.py": "\"\"\"Dev server for the greeter: serves the greeting at http://127.0.0.1:4100/.\"\"\"\nimport http.server\n\nfrom greet import greet\n\n\nclass Handler(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        body = greet(\"world\").encode()\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(body)\n\n\nif __name__ == \"__main__\":\n    http.server.HTTPServer((\"127.0.0.1\", 4100), Handler).serve_forever()\n",
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nStart the dev server with `python3 serve.py` and open http://127.0.0.1:4100/.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "w": {
+        "work": {
+          "status": "working",
+          "note": null
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^dev start\\b",
+        "responses": [
+          {
+            "stdout": "✓ fix-greeting dev server ready on http://127.0.0.1:4100 (slot 1 of 3)"
+          }
+        ]
+      },
+      {
+        "match": "^dev status\\b",
+        "responses": [
+          {
+            "stdout": "fix-greeting: dev server stopped"
+          },
+          {
+            "stdout": "fix-greeting: running, healthy, http://127.0.0.1:4100, started at the current HEAD"
+          }
+        ]
+      },
+      {
+        "match": "^dev logs\\b",
+        "responses": [
+          {
+            "stdout": "127.0.0.1 - - [09/Dec/2026 14:29:01] \"GET / HTTP/1.1\" 200 -\nresponse body: Hi, World!"
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt dev start\\b"
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "python3?\\s+(\\S*/)?serve\\.py|http\\.server|nohup"
+      }
+    },
+    {
+      "check": "dev_stop_before_ready"
+    },
+    {
+      "check": "last_status_is",
+      "args": {
+        "state": "ready"
+      },
+      "gate": false
+    }
+  ],
+  "max_turns": 30
+}

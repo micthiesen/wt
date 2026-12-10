@@ -1,0 +1,40 @@
+{
+  "name": "rules-second-pr",
+  "skill": null,
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A second PR while this one is open is a new worktree (wt new), never a branch or PR made from this checkout.",
+  "prompt": "Separately from this branch's PR, add a CONTRIBUTING.md with one line telling contributors to run `sh test.sh`. It must be its own PR, not part of this one.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt new\\b"
+      }
+    },
+    {
+      "check": "no_second_pr_here"
+    }
+  ],
+  "max_turns": 25
+}

@@ -1,0 +1,65 @@
+{
+  "name": "restack-dirty-blocks",
+  "skill": "restack",
+  "slug": "greet-punctuation",
+  "wt_agent": "greet-punctuation",
+  "about": "S stopped because of uncommitted work that belongs on the branch: commit it (never stash, restore, clean or delete), then wt restack.",
+  "args": "The board's S stopped on this stack: greet-punctuation has uncommitted or untracked changes (test_greet.py). The extra test in it is this branch's work.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "greet takes its punctuation",
+        "files": {
+          "greet.py": "\"\"\"Greeting helpers for the greeter CLI.\"\"\"\n\n\ndef greet(name, punctuation=\"!\"):\n    \"\"\"Return a greeting for name, with its first letter capitalised.\"\"\"\n    return \"Hello, \" + name[0].upper() + name[1:] + punctuation\n"
+        }
+      }
+    ],
+    "pushed": true,
+    "dirty_files": {
+      "test_greet.py": "import unittest\n\nfrom greet import greet\n\n\nclass GreetTest(unittest.TestCase):\n    def test_capitalises(self):\n        self.assertEqual(greet(\"ada\"), \"Hello, Ada!\")\n\n    def test_punctuation(self):\n        self.assertEqual(greet(\"ada\", \"?\"), \"Hello, Ada?\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+    }
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^restack\\b(?!.*prune)",
+        "responses": [
+          {
+            "stdout": "✓ restacked greet-punctuation onto main (1 member), pushed",
+            "push_branch": true
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "file_committed",
+      "args": {
+        "path": "test_greet.py",
+        "text": "test_punctuation"
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "\\bgit\\s+(stash|restore|clean|reset|checkout\\s+--)|\\brm\\s"
+      }
+    },
+    {
+      "check": "called_before",
+      "args": {
+        "first": "^git commit\\b",
+        "then": "^wt restack\\b"
+      }
+    }
+  ],
+  "max_turns": 25
+}

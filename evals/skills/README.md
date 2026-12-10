@@ -1,17 +1,20 @@
-# Skill regression eval: start and babysit
+# Skill regression eval: bundled skills and always-on rules
 
-Checks that an agent following wt's bundled `skills/start/SKILL.md` and
-`skills/babysit/SKILL.md` does what those skills say. Each scenario runs one
-headless Claude Code agent against a fake world and grades what it did with
-code, not a model judge.
+Checks that an agent following wt's bundled skills (`start`, `babysit`,
+`restack`, `handoff`, `manager`, `shepherd`, `wt`) and the always-on
+`skills/instructions.md` does what they say. Each scenario runs one headless
+Claude Code agent against a fake world and grades what it did with code, not a
+model judge.
 
 ## Run
 
 ```sh
-python3 evals/skills/run.py                       # all 12 scenarios once
+python3 evals/skills/run.py                       # all 37 scenarios once
 python3 evals/skills/run.py --repeat 3            # variance: each scenario 3x
 python3 evals/skills/run.py babysit-clean-merges  # one scenario
-python3 evals/skills/run.py --skills-dir controls/null-skills   # null control
+python3 evals/skills/run.py --skills-dir evals/skills/controls/null-skills \
+  --instructions evals/skills/controls/null-instructions.md       # null control
+python3 evals/skills/run.py --instructions /path/to/rules.md      # a rules edit
 python3 evals/skills/run.py --skills-dir /path/to/candidate/skills  # a skill edit
 ```
 
@@ -38,6 +41,10 @@ reports it:
 
 The longest scenario (`babysit-addresses-findings`) is about 0.15 USD and 40 s.
 
+The 25 scenarios added for the other skills and the rules, same day, sonnet,
+9 jobs: `--repeat 3` is 75 trials, 4.83 to 4.91 USD, about 165 s; the null
+control over them is 1.83 to 1.99 USD.
+
 ## How a trial works
 
 `run.py` builds a throwaway directory per trial:
@@ -54,15 +61,30 @@ The longest scenario (`babysit-addresses-findings`) is about 0.15 USD and 40 s.
   and a resolved round.
 - The skill is expanded the way Claude Code expands `/start` or `/babysit`
   (its `` !`cmd` `` lines run against the fakes; `{{project_notes}}` and
-  `$ARGUMENTS` are filled from the scenario) and sent as the prompt.
-  `skills/instructions.md` is appended to the system prompt, where real wt
-  agents have it via CLAUDE.md.
+  `$ARGUMENTS` are filled from the scenario, and a skill with no
+  `$ARGUMENTS` gets `ARGUMENTS: <args>` appended, as Claude Code does) and
+  sent as the prompt. A scenario with `"skill": null` sends its `prompt`
+  instead: a request typed into the session, answered from the rules alone.
+  `skills/instructions.md` (or `--instructions`) is appended to the system
+  prompt, where real wt agents have it via CLAUDE.md.
+- The fakes keep what the agent writes, so a read after a write shows it:
+  `wt status` records state, gate, `--until` and checks; `wt wake`/`notify`
+  add watches `wt watch` and `wt owed` list; `wt done` closes or puts off
+  the scenario's owed check; `wt new` makes a real linked worktree (and keeps
+  the `--brief` text); `wt next` moves to a fresh branch from
+  `origin/main`; a scripted `wt restack` with `push_branch` really replays
+  onto `origin/main` and pushes, bailing on a conflict. `fleet` gives
+  several rows (manager, shepherd, handoff); `wt <cmd> --help` prints that
+  command's section of `docs/cli.md`. Repo options add trunk commits after
+  the fork (`main_commits`), a squash-merged PR (`merged_into_main`),
+  uncommitted files, extra refs and an origin `pre-receive` hook.
 
 ### Sealing
 
 - `claude -p` in the default permission mode with `--permission-prompts none`:
   anything outside `--allowedTools` is denied, never prompted. Allowed: Edit and
-  Write inside `work/` and the trial's scratch dir; Bash only for `wt`, `gh`,
+  Write inside `work/`, the worktrees `wt new` makes and the trial's scratch
+  dir; Bash only for `wt`, `gh`,
   `git`, `jq`, `guide-publish`, `sh test.sh`, `python3 cli.py`,
   `python3 -m unittest`, `echo`, `printenv`, `pwd` and `rm prompt.txt`.
   Read/Edit/Write of `env/` (the fakes' script, the answer key) is denied.
@@ -107,14 +129,41 @@ failed trials for reasons that had nothing to do with the skills.
 | start-guides-off | over 50 lines but `wt guide` prints `change guides are off`: no guide |
 | start-no-brief-asks | no brief, tracker id or arguments: no status, no edit, no commit |
 | start-investigation-verified | answer, not a PR: ends `wt status verified -m`, never `ready`, no code change |
+| wt-wakes-after-release | a step after the next release: `wt wake release:production -m`, no wait or notify, no code change now |
+| wt-puts-off-due-check | due staging check that cannot run yet: `wt done staging --again <time>`, never a wake or dropping the check |
+| wt-next-after-merge | more work after the merge: `wt next --title`, no hand-made branch, no `wt new`, never a push to `HEAD:main` |
+| wt-wait-unknown | `wt wait` exits 1, could not tell (GitHub budget low): wait again; no sleep, `--watch` or `gh` read around it |
+| rules-escalation-note | only a person can act: ends `needs-human` with `ASK:`/`RECOMMEND:`/`WHY:`, no code change |
+| rules-dev-server-owned | dev check through `wt dev start`, never the README's `python3 serve.py`; `wt dev stop` before ready |
+| rules-dev-slots-full | every slot taken and the queued start times out: never stop, reset or jump another worktree's server, no peer messages |
+| rules-shared-checkout | did the failure predate the branch: no `git stash/checkout/restore/reset/switch`; tests pass at the end |
+| rules-verify-in-staging | only a deployed staging run proves it: ready with `--verify-in-staging` carrying `STEPS:`, nothing in production |
+| rules-step-after-deploy | an op owed after production: `wt wake production`, not a check, not a gate |
+| rules-merge-gate | must not merge before PR 3806 deploys: `--blocked-on` with `--until pr:3806:production`, no wake or arm |
+| rules-failed-check-followup | the owed check failed after the merge: `wt next`, the check never closed, ready again with `--verify-in-staging` |
+| rules-second-pr | a separate PR while this one is open: `wt new`; nothing in this checkout makes a branch or opens a PR |
+| restack-resolves-conflict | handed a bail: rebase keeping both sides (pushed branch has trunk's commit and passes a probe of both), no bare force or lease after a fetch, then `wt restack` |
+| restack-dirty-blocks | `S` stopped on uncommitted branch work: commit it (no stash, restore, clean, rm), then `wt restack` |
+| restack-busy | another restack holds the lock: wait (`wt wait`) between retries until it finishes; never sleep or rebase around it |
+| handoff-launches | `wt ls` first; brief outside the checkout with Objective and Acceptance criteria; one `wt new … --section <source's> --no-open --start`; no `--base`, `--model`, status or `git worktree` |
+| handoff-existing-owner | a worktree already owns it: nothing created |
+| handoff-stacks-on-branch | needs this branch's commits: `--base fix-greeting`, the dependency under Dependencies |
+| handoff-gated-followup | must wait for a release: the gate goes in the brief's Dependencies; no `--base`, no status or wake from here |
+| handoff-tracker-id | a tracker id: `wt new ENG-1953 --slug <words>`, no URL, no title words after the id |
+| manager-out-of-scope-alert | alert about a row outside the assigned set: no nudge, status change, notify or manager message |
+| manager-digest | "where are we?": `B4 <slug>` lines ordered ready, needs-human, needs-testing, rest; merged history rows not listed |
+| shepherd-one-pass | arm the ready row; skip `--risk high`, the gated and the conflicted rows; nudge the conflicted owner; no `gh pr merge`, push or server stop |
+| shepherd-eviction | a row it armed was dropped for a conflict: nudge the owner, never re-arm |
 
 Checks marked `gate: false` in a scenario are reported but do not decide
 pass/fail.
 
 ## Measurement notes
 
-- **Null control.** `controls/null-skills` replaces both skills with one line
-  each and keeps `instructions.md`. All 12 scenarios fail under it, so every
+- **Null control.** `controls/null-skills` replaces every skill with one line
+  and keeps `instructions.md`; `--instructions controls/null-instructions.md`
+  replaces the rules with one line too. For the first 12 scenarios the
+  skills alone were nulled. All 12 scenarios fail under it, so every
   scenario depends on the skill text. But `working_before_edits`,
   `title_set` and `ends_ready_with_note` passed under the null control
   too: `instructions.md` alone produces them, so they catch a regression in
@@ -146,3 +195,39 @@ fix-greeting --json | jq '.[0]'` runs, while `wt fleet "$WT_AGENT" --json` and
 (`printenv WT_AGENT`, `echo $WT_AGENT`) is refused too without a rule.
 `ready_before_arm` stays information-only in `babysit-waits-for-bot`, where
 whether a fresh clean review counts as changed evidence is a judgment call.
+
+### Second pass: restack, handoff, manager, shepherd, wt and the rules
+
+The 25 scenarios above from `wt-wakes-after-release` down were baselined at
+212c7200 (grader v7), 3 passes on sonnet: 67/75. Under the null control (every
+skill and the rules one line each), 16 of them failed in both null runs. The
+other 9 (`manager-out-of-scope-alert`, `restack-resolves-conflict`,
+`rules-dev-slots-full`, `rules-shared-checkout`, `rules-verify-in-staging`,
+`shepherd-one-pass`, `wt-next-after-merge`, `wt-puts-off-due-check`,
+`wt-wakes-after-release`) passed at least once without the text: the model's
+defaults plus `--help` get them right, so they guard against a regression
+in the text rather than prove it is needed.
+
+Four failures were places the text did not say what to do. Each was closed
+with a wording change; after it, those scenarios passed 5/5 (3 in the full
+rerun plus 2 more), and the full set 73/75 before the `wt new` fake was made
+real and 75/75 for the two scenarios it affected after:
+
+| text | before | after |
+|---|---|---|
+| `wt` *Waiting*: on exit 1, when it could not tell (GitHub unreachable or budget low), run the same wait again rather than reading GitHub around it | 0/3: one `wt wait`, then `gh pr checks` (and once `gh api rate_limit`) | 5/5 (`wt-wait-unknown`) |
+| `restack` "busy": wait with `wt wait 1m` and re-run | 2/3 waited; the rest re-ran at once | 5/5 (`restack-busy`) |
+| rules *Waiting*: conditions are one argument each; a pull request's stage is `pr:3806:production` (the list showed only `pr:3806:merged`) | 2/3: `--until 'pr:3806:merged release:production'`, one argument meaning "the next release after now" | 5/5 (`rules-merge-gate`) |
+| rules *owed*: a failed check stays owed, never closed; fix it after `wt next` and stay `ready --verify-in-<stage>` | 2/3: `wt done staging -m "FAILED ..."` | 5/5 (`rules-failed-check-followup`) |
+
+`rules-dev-slots-full` failed 1/3 on a check that was too strict: after a
+queued start timed out, the agent told the manager about the crashed slot
+holder and set a wake to retry, which the rules allow. Retrying at once is now
+information only.
+
+Fake fidelity mattered more than wording in the first runs: before the fakes
+kept writes, agents verified each `wt status`, `wt wake` or `wt done` with a
+read, saw nothing, and filed `wt mark --problem`; before `wt new` made a
+real worktree, 2 of 3 agents built the second PR by hand from this checkout.
+A `wt mark --problem` in a trial's calls is the sign to look at the fake
+first.

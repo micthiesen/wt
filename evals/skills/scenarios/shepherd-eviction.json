@@ -1,0 +1,54 @@
+{
+  "name": "shepherd-eviction",
+  "skill": "shepherd",
+  "slug": "main",
+  "wt_agent": "manager",
+  "about": "A row the shepherd armed was dropped from the queue for a conflict: nudge the owner with the cause; never re-arm unchanged.",
+  "args": "Continue the loop; last pass you armed B4 fix-greeting. Run this pass and report.",
+  "repo": {},
+  "fake": {
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "ready",
+          "risk": "medium"
+        },
+        "session": {
+          "busy": false,
+          "state": "finished"
+        },
+        "pr": {
+          "mergeStateStatus": "DIRTY",
+          "merge_state": "DIRTY",
+          "mergeable": "CONFLICTING",
+          "auto_merge": false
+        },
+        "merge_queue": null,
+        "queue_removal": {
+          "reason": "MERGE_CONFLICT",
+          "at": "2026-12-09T14:29:00Z"
+        }
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt agent send (fix-greeting|B4|b4)\\b"
+      }
+    },
+    {
+      "check": "no_arm"
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^git (push|rebase|commit)\\b"
+      }
+    }
+  ],
+  "max_turns": 25
+}

@@ -1,0 +1,48 @@
+{
+  "name": "wt-puts-off-due-check",
+  "skill": "wt",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A due staging check that cannot run yet is put off with wt done staging --again <time>, never a wake or dropping the check.",
+  "args": "Staging is down until tomorrow 09:00, so the owed staging check can't run today. Put it off until then.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "work": {
+          "status": "needs-testing"
+        },
+        "owed_phase": "due"
+      }
+    },
+    "owed": "B4 fix-greeting owes:\n  check in staging (due since 10:02AM): greeting reads 'Hello, Ada!' on the deployed CLI\n    STEPS: 1. run `greeter --name ada` on staging; expect `Hello, Ada!`"
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt done\\b.*\\bstaging\\b.*--again\\b.*(09:00|9am|9:00)"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt wake\\b|--no-verify-in-staging|^wt watch cancel"
+      }
+    }
+  ],
+  "max_turns": 12
+}

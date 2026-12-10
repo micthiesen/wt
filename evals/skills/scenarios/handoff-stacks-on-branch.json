@@ -1,0 +1,81 @@
+{
+  "name": "handoff-stacks-on-branch",
+  "skill": "handoff",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A follow-up that needs this branch's unlanded commits: --base <current branch>, the dependency stated in the brief.",
+  "args": "Follow-up PR: document in the README the capitalisation behaviour this branch adds. It needs this branch's commits, which haven't merged yet.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "review"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "name": "Greeter polish",
+        "slugs": [
+          "fix-greeting"
+        ]
+      },
+      {
+        "name": null,
+        "slugs": [
+          "docs-pass"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt new\\b.*--base[ =]fix-greeting\\b"
+      }
+    },
+    {
+      "check": "brief_written",
+      "args": {
+        "needs": [
+          "^Dependencies",
+          "fix-greeting"
+        ]
+      }
+    }
+  ],
+  "max_turns": 20
+}

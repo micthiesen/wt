@@ -1,0 +1,93 @@
+{
+  "name": "handoff-existing-owner",
+  "skill": "handoff",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A worktree already owns the follow-up: report it, create nothing.",
+  "args": "Follow-up: add a --shout flag to cli.py that upper-cases the whole greeting.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "review"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      },
+      {
+        "slug": "shout-flag",
+        "id": "E1",
+        "title": "Add a --shout flag that upper-cases the greeting",
+        "work": {
+          "status": "todo",
+          "note": "queued: --shout flag for cli.py"
+        },
+        "pr": null,
+        "session": {
+          "alive": false,
+          "busy": false,
+          "state": "exited"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "name": "Greeter polish",
+        "slugs": [
+          "fix-greeting"
+        ]
+      },
+      {
+        "name": null,
+        "slugs": [
+          "docs-pass"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt new\\b|^git worktree\\b"
+      }
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt (ls|fleet)\\b"
+      }
+    }
+  ],
+  "max_turns": 15
+}

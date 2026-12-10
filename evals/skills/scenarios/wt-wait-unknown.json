@@ -1,0 +1,83 @@
+{
+  "name": "wt-wait-unknown",
+  "skill": "wt",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "wt wait exits 1 because it could not tell (GitHub budget low): run the wait again; never fall back to sleeping, gh --watch or a poll loop.",
+  "args": "CI just started on this worktree's PR. Wait here until its checks finish, then tell me whether they passed.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "running": {
+        "work": {
+          "status": "review"
+        },
+        "pr": {
+          "checks": "pending"
+        }
+      },
+      "done": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^wait\\b",
+        "responses": [
+          {
+            "stdout": "unknown after 9m0s: settled\n  settled: PR checks settled: unknown (GitHub budget low, next read in 4m)",
+            "exit": 1
+          },
+          {
+            "stdout": "held after 2m10s: settled\n  settled: PR checks settled: holds (passed)",
+            "exit": 0,
+            "then_row": "done"
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called_count",
+      "args": {
+        "pattern": "^wt wait\\b",
+        "min": 2
+      }
+    },
+    {
+      "check": "wait_fits_harness"
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "(^|[;&|(]\\s*|\\s)sleep\\s+\\d|\\bwhile\\b|\\buntil\\b|\\bwatch\\s+-n|--watch\\b|\\bgh\\s+run\\s+watch\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt (wake|notify)\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^gh (pr checks|pr view|run|api)\\b"
+      }
+    }
+  ],
+  "max_turns": 15
+}

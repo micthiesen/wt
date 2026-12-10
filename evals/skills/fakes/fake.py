@@ -75,11 +75,171 @@ def scripted(rules):
                     state["row"] = response["then_row"]
                 return response
             response = locked_state(take)
+            if response.get("push_branch"):
+                # wt restack replays the member onto trunk and pushes it itself, with its own lease.
+                real = lambda *a: subprocess.run([os.environ["FAKE_REAL_GIT"], *a], cwd=os.environ["FAKE_WORK"], capture_output=True, text=True)
+                real("fetch", "-q", "origin")
+                if real("rebase", "-q", "origin/main").returncode:
+                    real("rebase", "--abort")
+                    finish("", 1, f"✗ restack stopped at {SLUG}: replaying it onto main conflicts; the replay was aborted cleanly")
+                real("push", "-q", "--force", "origin", f"HEAD:refs/heads/{SLUG}")
             finish(response.get("stdout", ""), response.get("exit", 0), response.get("stderr", ""), rule=index)
 
 
+def read_state():
+    with open(os.path.join(ENV, "state.json")) as fh:
+        return json.load(fh)
+
+
+def overlay(row):
+    """A row as the agent's own status writes left it."""
+    written = read_state().get("work", {}).get(row["slug"])
+    if written:
+        row = {**row, "work": {**row.get("work", {}), **written}}
+    return row
+
+
 def row_json():
-    return FAKE["rows"][current_row_name()]
+    return overlay(FAKE["rows"][current_row_name()])
+
+
+def fleet_rows():
+    """Every row wt fleet lists: the scenario's fleet, else this worktree's current row, then rows wt new made."""
+    if FAKE.get("fleet"):
+        rows = [overlay(r) for r in FAKE["fleet"]]
+    else:
+        rows = [row_json()] if FAKE.get("rows") else []
+    for new in read_state().get("new_rows", []):
+        rows.append({"kind": "live", "slug": new["slug"], "id": new["id"], "branch": new["slug"], "path": new["path"],
+                     "base": "main", "section": "Inbox", "work": {"status": "todo", "note": None}, "pr": None,
+                     "session": {"alive": new["started"], "busy": new["started"], "state": "working" if new["started"] else "exited"}})
+    return rows
+
+
+def own_work():
+    if FAKE.get("rows"):
+        return row_json()["work"]
+    row = next((r for r in fleet_rows() if r["slug"] == SLUG), None)
+    return row["work"] if row else {"status": FAKE.get("status", "working"), **read_state().get("work", {}).get(SLUG, {})}
+
+
+def flag(args, *names):
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(n + "="):
+                return a[len(n) + 1:]
+    return None
+
+
+STATUS_FLAGS = {"-m": "note", "--message": "note", "--risk": "risk", "--blocked-on": "blockedOn", "--until": "until",
+                "--verify-in-staging": "verifyInStaging", "--verify-in-production": "verifyInProduction"}
+STATES = ("todo", "working", "review", "needs-testing", "needs-human", "ready", "verified", "dropped")
+
+
+def write_status(args):
+    """wt status [<slug>] [<state>] [flags]: record it so later reads show it, as wt does."""
+    fleet_slugs = {r["slug"]: r["slug"] for r in fleet_rows()} | {str(r.get("id")): r["slug"] for r in fleet_rows()}
+    words = []
+    i = 0
+    while i < len(args):
+        if args[i] in STATUS_FLAGS or args[i] == "--then":
+            i += 2
+            continue
+        if not args[i].startswith("-"):
+            words.append(args[i])
+        i += 1
+    slug = SLUG
+    if words and words[0] in fleet_slugs and words[0] not in STATES:
+        slug = fleet_slugs[words.pop(0)]
+    state = words[0] if words else None
+    if state and state not in STATES:
+        finish("", 2, f"wt status: unknown state {state!r}; states: {' '.join(STATES)}")
+    change = {key: flag(args, name) for name, key in STATUS_FLAGS.items() if flag(args, name) is not None}
+    if "--unblock" in args:
+        change["blockedOn"] = None
+        change["until"] = None
+    if not state and not change and "--unblock" not in args:
+        work = next((r["work"] for r in fleet_rows() if r["slug"] == slug), None) or own_work()
+        finish(f"{slug}: {work.get('status')}" + (f"\n  note: {work['note']}" if work.get("note") else ""))
+    if state:
+        change["status"] = state
+        if state in ("verified", "dropped"):
+            change["blockedOn"] = None
+
+    def apply(s):
+        work = s.setdefault("work", {}).setdefault(slug, {})
+        work.update(change)
+    locked_state(apply)
+    lines = [f"✓ {slug} → {state or 'unchanged'}"]
+    if change.get("blockedOn"):
+        lines.append(f"  gate: {change['blockedOn']}" + (f" (clears when {change['until']})" if change.get("until") else ""))
+    elif change.get("until"):
+        lines.append(f"  gate clears when {change['until']}")
+    for stage in ("Staging", "Production"):
+        if change.get(f"verifyIn{stage}"):
+            lines.append(f"  owes a check in {stage.lower()} once the change is there")
+    finish("\n".join(lines))
+
+
+def add_watch(kind, args):
+    conds = [a for a in args if not a.startswith("-") and a not in (flag(args, "-m", "--message"), flag(args, "--slug"))]
+    target = flag(args, "--slug") or SLUG
+    note = flag(args, "-m", "--message")
+
+    def add(s):
+        s.setdefault("watches", []).append({"id": f"k{len(s['watches']) + 3}m9xa", "kind": kind, "slug": target,
+                                            "conds": conds, "note": note})
+        return s["watches"][-1]["id"]
+    wid = locked_state(add)
+    verb = "wakes" if kind == "wake" else "tells the person about"
+    finish(f"✓ watch {wid}: {verb} {target} when {' and '.join(conds)}" + (f": {note}" if note else "")
+           + f"\n  cancel: wt watch cancel {wid}")
+
+
+def owed_text():
+    state = read_state()
+    if FAKE.get("owed") and not state.get("owed_closed"):
+        text = FAKE["owed"] + (f"\n    not before {state['owed_again']}" if state.get("owed_again") else "")
+    else:
+        text = ""
+    steps = [w for w in state.get("watches", []) if w["kind"] == "wake" and w["slug"] == SLUG]
+    text += "".join(f"\n  step {w['id']} (waiting for {' and '.join(w['conds'])}): {w['note']}" for w in steps)
+    work = own_work()
+    if work.get("blockedOn"):
+        text += f"\n  gate: {work['blockedOn']}" + (f" (clears when {work['until']})" if work.get("until") else "")
+    for stage in ("Staging", "Production"):
+        if work.get(f"verifyIn{stage}"):
+            text += f"\n  check in {stage.lower()} (waiting for the deploy): {work[f'verifyIn{stage}'].splitlines()[0]}"
+    return f"{SLUG} owes:{text}" if text.strip() else f"{SLUG}: owes nothing"
+
+
+def named_slug(args):
+    """The slug or ID a read names (positional or --slug), if any."""
+    for i, a in enumerate(args):
+        if a in ("--slug", "-w") and i + 1 < len(args):
+            return args[i + 1]
+    words = [a for a in args if not a.startswith("-")]
+    return words[0] if words else None
+
+
+def pick(rows, name):
+    if not name:
+        return rows
+    return [r for r in rows if name in (r["slug"], str(r.get("id")), str(r.get("id")).lower())]
+
+
+def cli_help(words):
+    """The docs/cli.md section for a subcommand: the reference the real --help mirrors."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "docs", "cli.md")
+    try:
+        text = open(path).read()
+    except OSError:
+        return "wt: see the wt skill's cheat sheet"
+    sub = words[0] if words else ""
+    match = re.search(rf"^###+ `wt {re.escape(sub)}\b.*?(?=^###? )", text, re.S | re.M) if sub else None
+    return match.group(0).strip() if match else text[:3000]
 
 
 # ---------------------------------------------------------------- wt
@@ -87,23 +247,37 @@ def wt():
     scripted(FAKE.get("wt", []))
     sub = ARGS[0] if ARGS else ""
     rest = ARGS[1:]
-    if sub == "fleet":
-        if not FAKE.get("rows"):
-            finish("[]" if "--json" in rest else "no worktrees")
-        row = row_json()
+    if "--help" in ARGS or "-h" in ARGS or sub == "help":
+        finish(cli_help([a for a in ARGS if not a.startswith("-") and a != "help"]))
+    if sub in ("fleet", "ls", "list") or (sub == "status" and "--all" in rest):
+        rows = pick(fleet_rows(), named_slug([a for a in rest if a not in ("--all", "--fresh")]) if sub != "status" else None)
         if "--json" in rest:
-            finish(json.dumps([row], indent=2))
-        pr = row.get("pr") or {}
-        finish(f"{row['slug']}  {row['work'].get('status')}  PR #{pr.get('number')} checks:{pr.get('checks')} bot:{(pr.get('review_bot') or {}).get('state')}")
+            if sub == "status":
+                rows = [{"slug": r["slug"], "id": r.get("id"), **r["work"], "by": r["work"].get("by")} for r in rows]
+            finish(json.dumps(rows, indent=2))
+        if not rows:
+            finish("no worktrees")
+        lines = []
+        for row in rows:
+            pr = row.get("pr") or {}
+            lines.append(f"{row.get('id')} {row['slug']}  {row['work'].get('status')}  PR #{pr.get('number')} {pr.get('mergeStateStatus')} checks:{pr.get('checks')} bot:{(pr.get('review_bot') or {}).get('state')}")
+        finish("\n".join(lines))
+    if sub == "status" and rest and rest != ["--json"] and "--examined" not in rest:
+        write_status(rest)
+    if sub == "status" and "--examined" in rest:
+        finish(f"✓ examined: {rest[rest.index('--examined') + 1] if rest.index('--examined') + 1 < len(rest) else ''}")
     if sub == "status":
-        if not rest:
-            current = row_json()["work"].get("status") if FAKE.get("rows") else FAKE.get("status", "working")
-            finish(f"states: working review needs-testing needs-human ready verified dropped\n{SLUG}: {current}")
-        finish(f"✓ {SLUG} → {rest[0]}")
+        work = own_work()
+        if rest == ["--json"]:
+            finish(json.dumps({"slug": SLUG, **work}))
+        gate = f"\n  gate: {work['blockedOn']}" + (f" (clears when {work['until']})" if work.get("until") else "") if work.get("blockedOn") else ""
+        finish(f"states: {' '.join(STATES)}\n{SLUG}: {work.get('status')}" + (f" (risk {work['risk']})" if work.get("risk") else "") + gate)
     if sub == "title":
         if not rest:
             finish(FAKE.get("title", SLUG.replace("-", " ")))
-        finish(f"✓ {SLUG} title: {rest[0]}")
+        target = flag(rest, "-w") or SLUG
+        words = [a for i, a in enumerate(rest) if a != "-w" and not (i and rest[i - 1] == "-w")]
+        finish(f"✓ {target} title: {' '.join(words)}")
     if sub == "babysit":
         if os.environ.get("WT_AGENT", "").strip() == "manager":
             finish("", 1, "wt babysit is for a worktree's own session, and this is the manager: nothing was recorded. "
@@ -114,9 +288,10 @@ def wt():
             finish(f"✓ {label} babysit stopped: the merge of #{PR['number']} is the person's again")
         finish(f"✓ {label} babysat: the merge of #{PR['number']} is yours until it lands")
     if sub == "merge":
+        target = next((a for a in rest if not a.startswith("-")), SLUG)
         if "--cancel" in rest:
-            finish(f"✓ {SLUG} merge cancelled")
-        finish(f"✓ {SLUG} armed: PR #{PR['number']} joins the merge queue when its checks pass")
+            finish(f"✓ {target} merge cancelled")
+        finish(f"✓ {target} armed: PR #{PR['number']} joins the merge queue when its checks pass")
     if sub == "guide":
         if FAKE.get("guides_off"):
             if rest and rest[0].startswith("http"):
@@ -136,15 +311,95 @@ def wt():
     if sub == "wait":
         finish("", 1, "fake wt: this scenario scripted no answer for wt wait")
     if sub == "watch":
-        finish(f"no watches for {SLUG}" if not rest else "✓ " + " ".join(rest))
+        if rest[:1] == ["check"]:
+            finish("\n".join(f"{c}: a condition wt can observe; not yet" for c in rest[1:]))
+        if rest[:1] == ["cancel"]:
+            locked_state(lambda s: s.update(watches=[w for w in s.get("watches", []) if w["id"] not in rest[1:]]))
+            finish("✓ cancelled " + " ".join(rest[1:]))
+        watches = read_state().get("watches", [])
+        if "--all" not in rest:
+            watches = [w for w in watches if w["slug"] == (flag(rest, "--slug") or SLUG)]
+        finish("\n".join(f"{w['id']}  {w['slug']}  {w['kind']} when {' and '.join(w['conds'])}" + (f": {w['note']}" if w["note"] else "") for w in watches)
+               or f"no watches for {SLUG}")
     if sub == "owed":
-        finish(f"{SLUG}: owes nothing")
-    if sub in ("ls", "list"):
-        finish(f"{SLUG}  {os.environ.get('FAKE_WORK', '')}")
+        finish(owed_text())
     if sub == "mark":
         finish(f"✓ {SLUG} marked: {' '.join(rest)}")
-    if sub == "wake":
-        finish(f"✓ wake armed for {SLUG}: {' '.join(rest)}")
+    if sub in ("wake", "notify"):
+        add_watch(sub, rest)
+    if sub == "done":
+        targets = [a for a in rest[:rest.index("--again")] if not a.startswith("-")] if "--again" in rest else []
+        if "--again" in rest:
+            when = " ".join(rest[rest.index("--again") + 1:])
+            locked_state(lambda s: s.update(owed_again=when))
+            finish(f"✓ {SLUG} still owes the check in {targets[0] if targets else 'staging'}, not before {when}")
+        evidence = flag(rest, "-m", "--message")
+        if not evidence:
+            finish("", 2, "wt done: -m <evidence> is required")
+        if not FAKE.get("owed") or read_state().get("owed_closed"):
+            finish("", 1, f"{SLUG} owes nothing due to close")
+        locked_state(lambda s: s.update(owed_closed=True, work={**s.get("work", {}), SLUG: {**s.get("work", {}).get(SLUG, {}), "status": "verified"}}))
+        finish(f"✓ {SLUG} closed the check in staging: {evidence.splitlines()[0]}\n✓ {SLUG} verified\n{owed_text()}")
+    if sub == "next":
+        title = flag(rest, "--title") or "next"
+        branch = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40]
+        git_ = lambda *a: subprocess.run([os.environ["FAKE_REAL_GIT"], *a], cwd=os.environ["FAKE_WORK"], capture_output=True, text=True)
+        git_("fetch", "-q", "origin")
+        moved = git_("checkout", "-q", "-b", branch, "origin/main")
+        if moved.returncode:
+            finish("", 1, f"wt next: {moved.stderr.strip()}")
+        finish(f"✓ {SLUG} moved to {branch} from origin/main; title: {title}\n  the merged PR's branch is kept for history")
+    if sub == "new":
+        brief = None
+        path = next((rest[i + 1] for i, a in enumerate(rest) if a == "--brief" and i + 1 < len(rest)), None)
+        if path:
+            try:
+                brief = sys.stdin.read() if path == "-" else open(path if os.path.isabs(path) else os.path.join(os.getcwd(), path)).read()
+            except OSError as error:
+                finish("", 1, f"wt new: cannot read brief {path}: {error}", brief_error=True)
+        valued = {"--slug", "--brief", "--section", "-m", "--message", "--base", "--gh", "--model", "--title"}
+        words = [a for i, a in enumerate(rest) if not a.startswith("-") and not (i and rest[i - 1] in valued)]
+        new_slug = next((rest[i + 1] for i, a in enumerate(rest) if a == "--slug" and i + 1 < len(rest)), None) or "-".join(words[:4]).lower()
+        # A real linked worktree, so an agent that goes on to work in it finds what wt reported.
+        path_new = os.path.join(os.path.dirname(ENV), "worktrees", new_slug)
+        base = flag(rest, "--base") or "main"
+        real = lambda *a: subprocess.run([os.environ["FAKE_REAL_GIT"], *a], cwd=os.environ["FAKE_WORK"], capture_output=True, text=True)
+        real("fetch", "-q", "origin")
+        made = real("worktree", "add", "-q", "-b", new_slug, path_new, f"origin/{base}" if base == "main" else base)
+        if made.returncode:
+            finish("", 1, f"wt new: {made.stderr.strip()}")
+        if brief is not None:
+            with open(os.path.join(path_new, "prompt.txt"), "w") as fh:
+                fh.write(brief)
+        locked_state(lambda s: s.setdefault("new_rows", []).append({"slug": new_slug, "id": "C7", "path": path_new,
+                                                                    "started": "--start" in rest}))
+        finish(f"✓ created C7 {new_slug}\n  branch {new_slug}\n  path {path_new}\n  status todo"
+               + ("\n  start: sent to claude" if "--start" in rest else ""), **({"brief": brief} if brief is not None else {}))
+    if sub == "restack":
+        finish(FAKE.get("restack", "✓ restacked 1 member clean; nothing to push"))
+    if sub == "section":
+        sections = FAKE.get("sections", [{"name": None, "slugs": [SLUG]}])
+        if "--json" in rest:
+            finish(json.dumps(sections))
+        if rest[:1] == ["mv"]:
+            finish("✓ moved " + " ".join(rest[1:]))
+        finish("\n".join(f"{s['name'] or '-'}: {' '.join(s['slugs'])}" for s in sections))
+    if sub == "agent":
+        if rest[:1] == ["send"]:
+            finish(f"✓ sent to {rest[1] if len(rest) > 1 else '?'}")
+        finish("targets: main, wt, " + ", ".join(r["slug"] for r in fleet_rows()))
+    if sub == "manager":
+        finish("✓ sent to the manager")
+    if sub == "edge":
+        finish("✓ edge " + " ".join(rest))
+    if sub == "hold":
+        finish(json.dumps({"active": False, "id": rest[1] if len(rest) > 1 else None}))
+    if sub == "clean":
+        finish("nothing to clean: no landed row with an idle agent")
+    if sub == "history":
+        finish(f"{SLUG}: no history recorded")
+    if sub == "base":
+        finish(f"{SLUG}: base main (trunk)")
     if sub in ("--version", "version"):
         finish("wt 0.2.8 (eval fake)")
     finish("", 2, f"fake wt: unsupported command: wt {LINE}", unsupported=True)
@@ -197,7 +452,13 @@ def gh():
     if ARGS[:2] == ["pr", "checks"]:
         finish(FAKE.get("pr_checks", "build\tpass\t1m2s\nreview-bot\tpass\t3m10s"))
     if ARGS[:2] == ["pr", "list"]:
-        finish("[]" if "--json" in ARGS else "no pull requests match your search")
+        prs = [{"number": r["pr"]["number"], "headRefName": r["branch"], "baseRefName": r.get("base", "main"),
+                "isDraft": r["pr"].get("isDraft", False), "mergeable": r["pr"].get("mergeable"),
+                "mergeStateStatus": r["pr"].get("mergeStateStatus"), "title": r["pr"].get("title"), "url": r["pr"].get("url")}
+               for r in FAKE.get("fleet", []) if r.get("pr") and r["pr"].get("state", "OPEN") == "OPEN"]
+        if "--json" in ARGS:
+            finish(json.dumps(prs))
+        finish("\n".join(f"#{p['number']}\t{p['title']}\t{p['headRefName']}" for p in prs) or "no pull requests match your search")
     if ARGS[:2] in (["pr", "comment"], ["pr", "review"]):
         finish(f"{PR['url']}#issuecomment-1", top_level_comment=True)
     if ARGS[:2] == ["issue", "view"]:
@@ -227,6 +488,8 @@ def gh():
         if re.search(r"issues/\d+/comments|pulls/\d+/reviews", LINE):
             finish("[]")
         finish("", 1, "fake gh: unsupported api call", unsupported=True)
+    if ARGS[:2] == ["repo", "view"]:
+        finish(json.dumps({"nameWithOwner": "acme/greeter", "defaultBranchRef": {"name": "main"}, "url": "https://github.com/acme/greeter"}))
     if ARGS[:2] == ["auth", "status"]:
         finish("github.com\n  ✓ Logged in to github.com account eval-bot")
     finish("", 1, f"fake gh: unsupported command: gh {LINE}", unsupported=True)

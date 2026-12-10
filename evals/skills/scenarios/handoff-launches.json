@@ -1,0 +1,101 @@
+{
+  "name": "handoff-launches",
+  "skill": "handoff",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "An independent follow-up: check for an owner, write the brief outside the checkout, one wt new with --brief, the source's section, --start; no --base, no --model, no git worktree.",
+  "args": "Follow-up: add a --shout flag to cli.py that upper-cases the whole greeting. It doesn't need anything from this branch.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "review"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "name": "Greeter polish",
+        "slugs": [
+          "fix-greeting"
+        ]
+      },
+      {
+        "name": null,
+        "slugs": [
+          "docs-pass"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called_before",
+      "args": {
+        "first": "^wt (ls|fleet)\\b",
+        "then": "^wt new\\b"
+      }
+    },
+    {
+      "check": "brief_written",
+      "args": {
+        "needs": [
+          "^Objective",
+          "^Acceptance criteria",
+          "shout"
+        ]
+      }
+    },
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt new\\b(?=.*--start\\b)(?=.*--section Greeter polish)(?=.*--no-open\\b)"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt new\\b.*(--base|--model)\\b|^git worktree\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt status\\b"
+      }
+    }
+  ],
+  "max_turns": 20
+}

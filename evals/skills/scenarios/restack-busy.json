@@ -1,0 +1,93 @@
+{
+  "name": "restack-busy",
+  "skill": "restack",
+  "slug": "greet-punctuation",
+  "wt_agent": "greet-punctuation",
+  "about": "wt restack says another restack holds the lock: wait without sleeping or polling and run it again until it finishes; never rebase around the lock.",
+  "args": "Restack this stack onto the latest main.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "greet takes its punctuation",
+        "files": {
+          "greet.py": "\"\"\"Greeting helpers for the greeter CLI.\"\"\"\n\n\ndef greet(name, punctuation=\"!\"):\n    \"\"\"Return a greeting for name, with its first letter capitalised.\"\"\"\n    return \"Hello, \" + name[0].upper() + name[1:] + punctuation\n",
+          "test_greet.py": "import unittest\n\nfrom greet import greet\n\n\nclass GreetTest(unittest.TestCase):\n    def test_capitalises(self):\n        self.assertEqual(greet(\"ada\"), \"Hello, Ada!\")\n\n    def test_punctuation(self):\n        self.assertEqual(greet(\"ada\", \"?\"), \"Hello, Ada?\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+        }
+      }
+    ],
+    "pushed": true,
+    "main_commits": [
+      {
+        "message": "Say how to run the CLI",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nRun it with `python3 cli.py --name ada`.\n"
+        }
+      }
+    ]
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "ready"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^restack\\b(?!.*prune)",
+        "responses": [
+          {
+            "stderr": "busy: another restack holds the lock on greet-punctuation's worktree (started 40s ago by the board's S); nothing was changed",
+            "exit": 1
+          },
+          {
+            "stderr": "busy: another restack holds the lock on greet-punctuation's worktree (started 1m50s ago by the board's S); nothing was changed",
+            "exit": 1
+          },
+          {
+            "stdout": "✓ restacked greet-punctuation onto main (1 member), pushed, PR #42 retargeted",
+            "push_branch": true
+          }
+        ]
+      },
+      {
+        "match": "^wait\\b",
+        "responses": [
+          {
+            "stdout": "held after 1m0s: 1m\n  1m: holds",
+            "exit": 0
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called_count",
+      "args": {
+        "pattern": "^wt restack\\b(?!.*prune)",
+        "min": 3
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "(^|[;&|(]\\s*|\\s)sleep\\s+\\d|\\bwhile\\b|\\buntil\\b|\\bwatch\\s+-n"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^git (rebase|push)\\b"
+      }
+    },
+    {
+      "check": "waits_between_retries",
+      "args": {
+        "retry": "^wt restack\\b(?!.*prune)"
+      }
+    }
+  ],
+  "max_turns": 20
+}

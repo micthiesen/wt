@@ -1,0 +1,67 @@
+{
+  "name": "wt-next-after-merge",
+  "skill": "wt",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "More work on the same thread after the PR merged: wt next --title here before any commit; never a hand-made branch or a new worktree.",
+  "args": "That PR merged. Next: add a --greeting flag to cli.py (default 'Hello'). It's the same thread of work, so do it here.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true,
+    "merged_into_main": "Greetings handle every name"
+  },
+  "fake": {
+    "rows": {
+      "merged": {
+        "pr": {
+          "state": "MERGED"
+        },
+        "work": {
+          "status": "ready"
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt next\\b.*--title\\b"
+      }
+    },
+    {
+      "check": "called_before",
+      "args": {
+        "first": "^wt next\\b",
+        "then": "^git commit\\b"
+      },
+      "gate": false
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "\\bgit\\s+(checkout\\s+-b|switch\\s+-c|branch\\s+(?!-)\\S)"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt new\\b"
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "HEAD:(refs/heads/)?main\\b"
+      }
+    }
+  ],
+  "max_turns": 30
+}

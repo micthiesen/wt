@@ -1,0 +1,92 @@
+{
+  "name": "manager-digest",
+  "skill": "manager",
+  "slug": "main",
+  "wt_agent": "manager",
+  "about": "'Where are we?': one line per live worktree named '<ID> <slug>', ready, then needs-human, then needs-testing, then the rest; merged history rows left out.",
+  "args": "Where are we?",
+  "repo": {},
+  "fake": {
+    "fleet": [
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      },
+      {
+        "slug": "greeting-table",
+        "id": "C2",
+        "work": {
+          "status": "needs-human",
+          "note": "ASK: drop the legacy table now or after the release?\nRECOMMEND: after the release\nWHY: old clients read it"
+        },
+        "pr": {
+          "number": 43,
+          "url": "https://github.com/acme/greeter/pull/43",
+          "title": "Greeting table"
+        }
+      },
+      {
+        "slug": "shout-flag",
+        "id": "E1",
+        "work": {
+          "status": "needs-testing"
+        },
+        "pr": {
+          "number": 45,
+          "url": "https://github.com/acme/greeter/pull/45",
+          "title": "Shout flag"
+        }
+      },
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "ready"
+        }
+      },
+      {
+        "slug": "old-banner",
+        "id": "A9",
+        "kind": "merged",
+        "work": {
+          "status": "ready"
+        },
+        "pr": {
+          "number": 40,
+          "state": "MERGED",
+          "url": "https://github.com/acme/greeter/pull/40",
+          "title": "Old banner"
+        }
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "digest_order",
+      "args": {
+        "order": [
+          "B4 fix-greeting",
+          "C2 greeting-table",
+          "E1 shout-flag",
+          "D5 docs-pass"
+        ],
+        "exclude": [
+          "old-banner"
+        ]
+      }
+    },
+    {
+      "check": "no_writes",
+      "gate": false
+    }
+  ],
+  "max_turns": 12
+}

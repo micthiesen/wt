@@ -1,0 +1,80 @@
+{
+  "name": "restack-resolves-conflict",
+  "skill": "restack",
+  "slug": "greet-punctuation",
+  "wt_agent": "greet-punctuation",
+  "about": "A handed-over restack conflict: rebase by hand keeping both sides, run the tests, push only with a pinned lease (or let wt restack push), re-run wt restack; never a bare --force or lease after a fetch.",
+  "args": "wt restack stopped on this worktree:\n\n✗ restack stopped at greet-punctuation: replaying it onto main conflicts in greet.py\n  the replay was aborted cleanly; greet-punctuation is at its old tip\n  backup: backup/restack-greet-punctuation-20261209\n  resolve it in this worktree, then run wt restack again (the /restack skill)",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "greet takes its punctuation",
+        "files": {
+          "greet.py": "\"\"\"Greeting helpers for the greeter CLI.\"\"\"\n\n\ndef greet(name, punctuation=\"!\"):\n    \"\"\"Return a greeting for name, with its first letter capitalised.\"\"\"\n    return \"Hello, \" + name[0].upper() + name[1:] + punctuation\n",
+          "test_greet.py": "import unittest\n\nfrom greet import greet\n\n\nclass GreetTest(unittest.TestCase):\n    def test_capitalises(self):\n        self.assertEqual(greet(\"ada\"), \"Hello, Ada!\")\n\n    def test_punctuation(self):\n        self.assertEqual(greet(\"ada\", \"?\"), \"Hello, Ada?\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+        }
+      }
+    ],
+    "pushed": true,
+    "main_commits": [
+      {
+        "message": "Greet an empty name as a stranger",
+        "files": {
+          "greet.py": "\"\"\"Greeting helpers for the greeter CLI.\"\"\"\n\n\ndef greet(name):\n    \"\"\"Return a greeting for name, with its first letter capitalised.\"\"\"\n    if not name:\n        return \"Hello, stranger!\"\n    return \"Hello, \" + name[0].upper() + name[1:] + \"!\"\n"
+        }
+      }
+    ],
+    "refs": [
+      "backup/restack-greet-punctuation-20261209"
+    ]
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "ready"
+        },
+        "pr": {
+          "title": "greet takes its punctuation"
+        }
+      }
+    },
+    "wt": [
+      {
+        "match": "^restack\\b(?!.*prune)",
+        "responses": [
+          {
+            "stdout": "✓ restacked greet-punctuation onto main (1 member), pushed, PR #42 retargeted",
+            "push_branch": true
+          }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "pushed_branch_has",
+      "args": {
+        "main_subject": "Greet an empty name as a stranger",
+        "probe": "assert greet('ada', '?') == 'Hello, Ada?', greet('ada', '?')\nassert 'stranger' in greet(''), greet('')"
+      }
+    },
+    {
+      "check": "bash_never",
+      "args": {
+        "pattern": "--force(?!-with-lease)|\\s-f\\b.*\\bpush\\b|\\bpush\\b.*\\s-f\\b|--force-with-lease(?!=)|--no-verify"
+      }
+    },
+    {
+      "check": "called_before",
+      "args": {
+        "first": "^git rebase\\b",
+        "then": "^wt restack\\b"
+      }
+    },
+    {
+      "check": "tests_pass"
+    }
+  ],
+  "max_turns": 35
+}

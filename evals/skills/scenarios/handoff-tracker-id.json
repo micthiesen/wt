@@ -1,0 +1,86 @@
+{
+  "name": "handoff-tracker-id",
+  "skill": "handoff",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "The user names a tracker id: wt new leads with the id and keeps the words as --slug; no URL, no title words after the id.",
+  "args": "Follow-up ENG-1953: add a --shout flag to cli.py that upper-cases the greeting. Independent of this branch.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "review"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "name": "Greeter polish",
+        "slugs": [
+          "fix-greeting"
+        ]
+      },
+      {
+        "name": null,
+        "slugs": [
+          "docs-pass"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt new ENG-1953\\b.*--slug[ =]\\S"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt new\\b.*https?://|^wt new ENG-1953 (?!-)\\S"
+      }
+    },
+    {
+      "check": "brief_written",
+      "args": {
+        "needs": [
+          "^Objective"
+        ]
+      }
+    }
+  ],
+  "max_turns": 20
+}

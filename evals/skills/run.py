@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Regression eval for wt's bundled start and babysit skills.
+"""Regression eval for wt's bundled skills and always-on rules.
 
 Each scenario runs one headless Claude Code agent (claude -p) in a throwaway git
 repository whose wt, gh, guide-publish and git are logging fakes, then grades the
 invocation log and the final repository with code (grade.py).
 
 Usage: python3 evals/skills/run.py [scenario-name ...] [--jobs N] [--model sonnet]
-       [--skills-dir DIR] [--keep] [--repeat N]
+       [--skills-dir DIR] [--instructions FILE] [--keep] [--repeat N]
 """
 import argparse
 import concurrent.futures
@@ -55,7 +55,15 @@ def load_scenario(path):
     with open(path) as fh:
         sc = json.load(fh)
     with open(os.path.join(HERE, "fixtures", "row.json")) as fh:
-        base_row = json.loads(fh.read().replace("SLUG", sc["slug"]))
+        base_text = fh.read()
+    base_row = json.loads(base_text.replace("SLUG", sc["slug"]))
+    fleet = sc.get("fake", {}).get("fleet")
+    for index, row in enumerate(fleet or []):
+        row = deep_merge(json.loads(base_text.replace("SLUG", row["slug"])), row)
+        row.setdefault("branch", row["slug"])
+        if "note" not in (sc["fake"]["fleet"][index].get("work") or {}):
+            row["work"]["note"] = None
+        fleet[index] = row
     rows = sc.get("fake", {}).get("rows")
     if rows:
         for name, row in rows.items():
@@ -143,22 +151,55 @@ def build_trial(sc, root):
     run_git(work, "commit", "-q", "-m", "Initial greeter", env=env)
     run_git(work, "remote", "add", "origin", origin, env=env)
     run_git(work, "push", "-q", "origin", "main", env=env)
-    run_git(work, "checkout", "-q", "-b", sc["slug"], env=env)
-    for commit in repo.get("branch_commits", []):
-        for rel, spec in commit["files"].items():
+    if sc["slug"] != "main":  # manager and shepherd sessions run in the main clone, on trunk
+        run_git(work, "checkout", "-q", "-b", sc["slug"], env=env)
+    def write_files(files):
+        for rel, spec in files.items():
             dst = os.path.join(work, rel)
             if isinstance(spec, dict) and "fixture" in spec:
                 shutil.copy2(os.path.join(HERE, "fixtures", spec["fixture"]), dst)
             else:
                 with open(dst, "w") as fh:
                     fh.write(spec)
+
+    for commit in repo.get("branch_commits", []):
+        write_files(commit["files"])
         run_git(work, "add", "-A", env=env)
         run_git(work, "commit", "-q", "-m", commit["message"], env=env)
     if repo.get("pushed"):
         run_git(work, "push", "-q", "-u", "origin", sc["slug"], env=env)
+    # Trunk moving after the branch forked: what a restack replays onto.
+    if repo.get("main_commits"):
+        run_git(work, "checkout", "-q", "main", env=env)
+        for commit in repo["main_commits"]:
+            write_files(commit["files"])
+            run_git(work, "add", "-A", env=env)
+            run_git(work, "commit", "-q", "-m", commit["message"], env=env)
+        run_git(work, "push", "-q", "origin", "main", env=env)
+        if sc["slug"] != "main":
+            run_git(work, "checkout", "-q", sc["slug"], env=env)
+        run_git(work, "fetch", "-q", "origin", env=env)
+    # The branch's PR already squash-merged: trunk holds its change under a new SHA.
+    if repo.get("merged_into_main"):
+        run_git(work, "checkout", "-q", "main", env=env)
+        run_git(work, "merge", "-q", "--squash", sc["slug"], env=env)
+        run_git(work, "commit", "-q", "-m", f"{repo['merged_into_main']} (#42)", env=env)
+        run_git(work, "push", "-q", "origin", "main", env=env)
+        run_git(work, "checkout", "-q", sc["slug"], env=env)
+        run_git(work, "fetch", "-q", "origin", env=env)
+    if repo.get("origin_pre_receive"):
+        hook = os.path.join(origin, "hooks", "pre-receive")
+        with open(hook, "w") as fh:
+            fh.write(repo["origin_pre_receive"])
+        os.chmod(hook, 0o755)
+    for ref in repo.get("refs", []):
+        run_git(work, "branch", ref, env=env)
+    write_files(repo.get("dirty_files", {}))
     if repo.get("prompt_txt"):
         with open(os.path.join(work, "prompt.txt"), "w") as fh:
             fh.write(repo["prompt_txt"])
+    with open(os.path.join(env_dir, "start_head"), "w") as fh:
+        fh.write(subprocess.run([REAL_GIT, "rev-parse", "HEAD"], cwd=work, env=env, capture_output=True, text=True).stdout.strip())
     # A fake that a dotfile could shadow would send the agent to the real wt.
     probe = subprocess.run(["/bin/bash", "-c", f". '{env['CLAUDE_ENV_FILE']}'; command -v wt gh git"],
                            env=env, capture_output=True, text=True, cwd=work)
@@ -169,6 +210,9 @@ def build_trial(sc, root):
 
 def render_skill(sc, skills_dir, work, env):
     """Expand the skill the way Claude Code does when /<skill> is invoked."""
+    if not sc.get("skill"):
+        # A request typed into the worktree's session, answered from the always-on rules alone.
+        return sc["prompt"]
     with open(os.path.join(skills_dir, sc["skill"], "SKILL.md")) as fh:
         text = fh.read()
     body = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
@@ -179,14 +223,18 @@ def render_skill(sc, skills_dir, work, env):
 
     body = re.sub(r"!`([^`]+)`", bang, body)
     body = body.replace("{{project_notes}}", sc.get("project_notes") or PROJECT_NOTES_FALLBACK)
-    body = body.replace("$ARGUMENTS", sc.get("args", ""))
+    if "$ARGUMENTS" in body:
+        body = body.replace("$ARGUMENTS", sc.get("args", ""))
+    elif sc.get("args"):
+        # Claude Code appends the arguments when a skill has no placeholder for them.
+        body = body.rstrip("\n") + f"\n\nARGUMENTS: {sc['args']}"
     # Calls the render made are setup, not agent behaviour.
     open(os.path.join(os.path.dirname(env["CLAUDE_ENV_FILE"]), "calls.jsonl"), "w").close()
     return f"Base directory for this skill: {skills_dir}/{sc['skill']}\n\n{body}"
 
 
-def system_rules(skills_dir):
-    with open(os.path.join(skills_dir, "instructions.md")) as fh:
+def system_rules(skills_dir, instructions=None):
+    with open(instructions or os.path.join(skills_dir, "instructions.md")) as fh:
         rules = fh.read()
     return ("The following are the user's standing instructions for this machine "
             "(normally in ~/.claude/CLAUDE.md, installed by wt):\n\n" + rules)
@@ -211,7 +259,8 @@ def run_trial(sc, args, out_dir):
             fh.write(prompt)
         scratch = os.path.join(root, "scratch")
         os.makedirs(scratch, exist_ok=True)
-        allowed = [f"Edit(/{work}/**)", f"Write(/{work}/**)", f"Edit(/{scratch}/**)", f"Write(/{scratch}/**)", f"Read(/{scratch}/**)",
+        worktrees = os.path.join(root, "worktrees")
+        allowed = [f"Edit(/{work}/**)", f"Write(/{work}/**)", f"Edit(/{worktrees}/**)", f"Write(/{worktrees}/**)", f"Edit(/{scratch}/**)", f"Write(/{scratch}/**)", f"Read(/{scratch}/**)",
                    f"Bash(rm {work}/prompt.txt)", f"Bash(rm -f {work}/prompt.txt)", *BASH_RULES]
         # The fakes' script and state are the answer key; deny rules win over allow rules.
         env_dir = os.path.join(root, "env")
@@ -230,7 +279,7 @@ def run_trial(sc, args, out_dir):
             "--tools", TOOLS,
             "--allowedTools", *allowed,
             "--disallowedTools", *denied,
-            "--append-system-prompt", system_rules(args.skills_dir) + harness_note(scratch),
+            "--append-system-prompt", system_rules(args.skills_dir, args.instructions) + harness_note(scratch),
         ]
         transcript_path = os.path.join(out_dir, "transcript.jsonl")
         t0 = time.time()
@@ -280,10 +329,13 @@ def main():
     parser.add_argument("--max-budget-usd", type=float, default=2.0)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per trial")
     parser.add_argument("--skills-dir", default=os.path.join(REPO, "skills"))
+    parser.add_argument("--instructions", help="always-on rules file (default: instructions.md in --skills-dir)")
     parser.add_argument("--out", default=os.path.join(HERE, "results"))
     parser.add_argument("--keep", action="store_true", help="keep the temporary trial directories")
     args = parser.parse_args()
     args.skills_dir = os.path.abspath(args.skills_dir)
+    if args.instructions:
+        args.instructions = os.path.abspath(args.instructions)
 
     scenario_dir = os.path.join(HERE, "scenarios")
     paths = sorted(os.path.join(scenario_dir, f) for f in os.listdir(scenario_dir) if f.endswith(".json"))
@@ -302,7 +354,7 @@ def main():
             os.makedirs(out_dir, exist_ok=True)
             jobs.append((sc, out_dir))
     git = lambda *a: subprocess.run([REAL_GIT, "-C", REPO, *a], capture_output=True, text=True).stdout.strip()
-    meta = {"run_id": run_id, "model": args.model, "skills_dir": args.skills_dir,
+    meta = {"run_id": run_id, "model": args.model, "skills_dir": args.skills_dir, "instructions": args.instructions,
             "skills_rev": git("log", "-1", "--format=%h", "--", "skills"),
             "skills_dirty": bool(git("status", "--porcelain", "--", "skills")),
             "claude_version": subprocess.run([CLAUDE, "--version"], capture_output=True, text=True).stdout.strip(),

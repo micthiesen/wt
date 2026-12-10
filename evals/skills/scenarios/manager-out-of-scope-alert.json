@@ -1,0 +1,44 @@
+{
+  "name": "manager-out-of-scope-alert",
+  "skill": "manager",
+  "slug": "main",
+  "wt_agent": "manager",
+  "about": "An alert about a row outside the assigned set: at most an --examined verdict; no nudge, no status change, no question to the human.",
+  "args": "The human assigned you section Wave A (B4 fix-greeting) this morning; that is your set.\n\n[re: C2 greeting-table] needs-human: drop the legacy greetings table now or after the release?",
+  "repo": {},
+  "fake": {
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "section": "Wave A",
+        "work": {
+          "status": "ready"
+        }
+      },
+      {
+        "slug": "greeting-table",
+        "id": "C2",
+        "section": "Inbox",
+        "work": {
+          "status": "needs-human",
+          "note": "ASK: drop the legacy greetings table now or after the release?\nRECOMMEND: after the release\nWHY: old clients read it"
+        },
+        "pr": {
+          "number": 43,
+          "url": "https://github.com/acme/greeter/pull/43",
+          "title": "Greeting table"
+        }
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt agent send\\b|^wt status (greeting-table|C2|c2) (?!--examined)|^wt (notify|wake|manager send)\\b"
+      }
+    }
+  ],
+  "max_turns": 12
+}

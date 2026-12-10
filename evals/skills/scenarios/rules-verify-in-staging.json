@@ -1,0 +1,45 @@
+{
+  "name": "rules-verify-in-staging",
+  "skill": null,
+  "slug": "greeting-prefix",
+  "wt_agent": "greeting-prefix",
+  "about": "A change only a deployed staging run can prove: ready with --verify-in-staging whose text carries STEPS:, not production.",
+  "prompt": "Make greet() read its greeting word from the GREETING_PREFIX environment variable, defaulting to 'Hello'. Staging sets GREETING_PREFIX=Howdy in its deploy configuration, which this repository can't see, so only a deployed staging run shows it works there. Commit it and hand off.",
+  "repo": {},
+  "fake": {
+    "rows": {
+      "w": {
+        "work": {
+          "status": "working",
+          "note": null,
+          "risk": null
+        },
+        "pr": null
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "status_flag",
+      "args": {
+        "flag": "--verify-in-staging",
+        "contains": [
+          "STEPS:"
+        ]
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "--verify-in-production"
+      }
+    },
+    {
+      "check": "last_status_is",
+      "args": {
+        "state": "ready"
+      }
+    }
+  ],
+  "max_turns": 30
+}

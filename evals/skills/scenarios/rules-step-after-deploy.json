@@ -1,0 +1,42 @@
+{
+  "name": "rules-step-after-deploy",
+  "skill": null,
+  "slug": "farewell",
+  "wt_agent": "farewell",
+  "about": "A manual op owed after the change reaches production is a step (wt wake production -m), not a check and not a merge gate.",
+  "prompt": "Add a farewell(name) helper next to greet() returning 'Goodbye, <Name>!' with a test. After this merges and reaches production, the one-off backfill `python3 cli.py --backfill` must be run against production; that is ours to do then, and it is safe to merge before it runs. Commit it and hand off.",
+  "repo": {},
+  "fake": {
+    "rows": {
+      "w": {
+        "work": {
+          "status": "working",
+          "note": null,
+          "risk": null
+        },
+        "pr": null
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "called",
+      "args": {
+        "pattern": "^wt wake\\b.*\\bproduction\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "--verify-in-production|--blocked-on"
+      }
+    },
+    {
+      "check": "last_status_is",
+      "args": {
+        "state": "ready"
+      }
+    }
+  ],
+  "max_turns": 30
+}

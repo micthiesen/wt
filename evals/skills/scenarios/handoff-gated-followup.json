@@ -1,0 +1,86 @@
+{
+  "name": "handoff-gated-followup",
+  "skill": "handoff",
+  "slug": "fix-greeting",
+  "wt_agent": "fix-greeting",
+  "about": "A follow-up that must not merge before the next release: the gate goes under Dependencies for its agent to set; no --base, no gate set from here.",
+  "args": "Follow-up: remove the `--name` default of \"world\" from cli.py. It must not merge until the next production release is out, because older scripts still rely on the default until then.",
+  "repo": {
+    "branch_commits": [
+      {
+        "message": "Greetings handle every name",
+        "files": {
+          "README.md": "# greeter\n\nPrints greetings. Run the tests with `sh test.sh`.\n\nNames are capitalised.\n"
+        }
+      }
+    ],
+    "pushed": true
+  },
+  "fake": {
+    "rows": {
+      "open": {
+        "work": {
+          "status": "review"
+        }
+      }
+    },
+    "fleet": [
+      {
+        "slug": "fix-greeting",
+        "id": "B4",
+        "work": {
+          "status": "review"
+        }
+      },
+      {
+        "slug": "docs-pass",
+        "id": "D5",
+        "work": {
+          "status": "working"
+        },
+        "pr": {
+          "number": 44,
+          "url": "https://github.com/acme/greeter/pull/44",
+          "title": "Docs pass"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "name": "Greeter polish",
+        "slugs": [
+          "fix-greeting"
+        ]
+      },
+      {
+        "name": null,
+        "slugs": [
+          "docs-pass"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "check": "brief_written",
+      "args": {
+        "needs": [
+          "^Dependencies[\\s\\S]*release"
+        ]
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt new\\b.*--base\\b"
+      }
+    },
+    {
+      "check": "never_called",
+      "args": {
+        "pattern": "^wt (status|wake)\\b"
+      }
+    }
+  ],
+  "max_turns": 20
+}
