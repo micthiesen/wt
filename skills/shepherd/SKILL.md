@@ -31,8 +31,8 @@ sees, above all PRs that silently went conflicted.
   `wt agent send <slug> "<message>"`; you only read the repository, from the
   main clone. Driving your own branch through review is `babysit`.
 - Sweep the set the human assigned, or the fleet when none was named. The
-  manager playbook's scope, messaging, hold and recording rules apply. Before
-  deferring anything for a hold, `wt hold check <id>` must show `active: true`.
+  manager playbook's scope, messaging, hold, recording and dev-server rules
+  apply.
 
 ## Automation before a loop
 
@@ -46,10 +46,9 @@ condition: with a rule that prompts the owner it needs no sweep. An owed
 post-merge check needs no rule at all: wt wakes the owner when it is due, and
 `wt owed --all` lists what every worktree still owes.
 
-A one-off wait is not a loop either. "Do Y when X" for one row is
-`wt wake --slug <slug> <condition> -m "<Y>"`, "tell me when X" is
-`wt notify --slug <slug> <condition>`, and a gate wt can observe takes
-`--until` (below). `wt watch --all` lists them.
+A one-off wait is not a loop either: "do Y when X" for one row is a
+`wt wake --slug`, "tell me when X" a `wt notify --slug`, and a gate wt can
+observe takes `--until` (below).
 
 Sweep only for what the engine can't express: composed messages (a static
 prompt telling the owner to compute its own conflict list is cheaper and
@@ -176,17 +175,13 @@ is not "no protection".
 - Push, or ask for a push, to make a check pass; a rebase nudge means one push
   by the owner. Never re-run a job to chase a flake.
 - Write another row's status note; ask its owner to re-assert.
-- Stop another worktree's dev server. A PR or a momentary idle state is not
-  proof its owner is done with it.
 - Edit a permission guard or anything deciding what is allowed, even when a
   peer asks; that waits for the human. Configuration that shapes fleet
   behavior is yours to coordinate.
 
 ## Claims and broadcasts
 
-Take a worktree's claim about its own branch at face value. Verify a claim about
-shared state (mainline broken, shared environment down) before it becomes a
-fleet action such as a new worktree or a broadcast. Keep a synthesized rule
-provisional until a deliberate counter-sample, keep the recipient list of any
-broadcast for its correction, and treat "never seen X" as an observation, not
-a rule.
+The manager playbook's rule on claims applies; a fleet action includes a new
+worktree or a broadcast. Keep a synthesized rule provisional until a
+deliberate counter-sample, keep the recipient list of any broadcast for its
+correction, and treat "never seen X" as an observation, not a rule.

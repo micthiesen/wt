@@ -50,11 +50,7 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
   returns at once. `settled` is checks passed or failed, `reviewed` is the
   bot finished the current head, `evicted` is the armed merge was dropped.
   Without `--any`, all must hold.
-- Prefer a background command (the harness returns you when it exits). Where
-  the harness caps foreground commands (Claude Code caps them at 10 minutes),
-  pass `--timeout 9m` and run it again on exit 124. It judges the conditions
-  itself, so wt's engine need not run, and it stores nothing: no watch,
-  nothing owed.
+- It stores nothing: no watch, nothing owed.
 - It prints each condition's state. Exit 0: one held, so read the row and
   act. Exit 124: timed out. Read the row after every exit 124, before waiting
   again: a wait that starts over can take two GitHub reads to see an eviction
@@ -64,11 +60,8 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
   minutes in the session.
 - Hand the wait to `wt wake <condition> -m "babysit: next pass"` and end the
   turn only when what remains is genuinely long: a queue or CI backed up for
-  hours, a bot out of budget until a known time, a human reviewer. A blocked
-  command dies with the session and a wake does not, but a wake depends on
-  wt's engine running (the wt service, or an open board when the service
-  is off) and one delivered after the merge is owed, so it is
-  the fallback, not the pass.
+  hours, a bot out of budget until a known time, a human reviewer. A wake
+  delivered after the merge is owed, so it is the fallback, not the pass.
 
 ```bash
 wt fleet <slug> --json | jq '.[0]'   # your slug, written out; still an array
@@ -172,11 +165,8 @@ are not failing, no open threads, not `conflicting`, and none of these holds:
 
 - `blockedOn` is set. `wt status --unblock` only if the gate is satisfied;
   otherwise hand the merge back (`wt babysit --stop`), keep the status that is
-  true (`ready` with its gate when only the gate is unmet; `needs-human` only
-  for an action outside the repository with no default), and say why you
-  stopped. A status change keeps the gate: only
-  `--unblock`, its `--until` watch, `verified` or `dropped` clears it, and a
-  new `--blocked-on` replaces it.
+  true (`ready` with its gate when only the gate is unmet), and say why you
+  stopped.
 - Your stack parent (`.base` is another live worktree's branch) has not
   landed. If the order looks wrong, `wt manager send`.
 - You cannot honestly claim `low` or `medium` risk. Verify it, or hand the
@@ -194,11 +184,9 @@ wt merge
 ```
 
 `wt merge` arms GitHub's merge-when-ready, choosing the merge queue or classic
-auto-merge from the PR's base branch, so checks still running are fine. Use `wt merge`, never
-`gh pr merge`: `--auto` fails on queue bases with a misleading "Auto merge is
-not allowed" error, and a queue sets its own merge method. Exit 75 means a
-required check has not reported yet: wait a few minutes in the session and re-run, never escalate.
-`wt merge --cancel` disarms and dequeues.
+auto-merge from the PR's base branch, so checks still running are fine. Never
+`gh pr merge`: a queue sets its own merge method. `wt merge --cancel`
+disarms and dequeues.
 
 ## Until it lands
 
@@ -215,9 +203,8 @@ after the merge is an owed step you would then have to close. After
 2. Block on `wt wait --any merged evicted closed --timeout 30m`. After a
    timeout (exit 124) read the row, then wait again while the queue or the
    checks are still moving.
-3. `merged`: run `wt dev stop` unless you still plan to use the server, and
-   do any step you owe now that it merged. A step that needs a later event
-   is a wake whose message is the step itself
+3. `merged`: do any step you owe now that it merged. A step that needs a
+   later event is a wake whose message is the step itself
    (`wt wake production -m "<the step>"`). A check is never a wake; wt wakes
    you for it. Then end the turn and say it merged.
 4. `evicted`: see below. `closed`: someone closed the PR; stop and say so.
@@ -245,14 +232,11 @@ real one.
 
 Merging alone brings you back for nothing. What does:
 
-- A check (`--verify-in-staging`, `--verify-in-production`; both may be
-  owed): wt wakes you when the change is deployed there; do not poll for it.
-  Confirm the deploy carries the change, run the steps, then
-  `wt done <stage> -m "<what you checked, where>"`. If you cannot run it
-  yet, `wt done <stage> --again <time>`, never a separate `wt wake`.
-- A step you set a wake for comes back as a due step: do it, then
-  `wt done <id> -m "<what you did and saw>"`, or `--again <condition>` to
-  come back for another part.
+- A check (`--verify-in-staging`, `--verify-in-production`): wt wakes you
+  when the change is deployed there; do not poll for it. Confirm the deploy
+  carries the change, then run the steps.
+- A step you set a wake for comes back due. `wt owed` prints how to close
+  each item, or put it off when it cannot run yet.
 - Do not remove the worktree; merge cleanup removes it.
 
 Your part ends when the PR has merged and the steps in *Until it lands* are
@@ -262,15 +246,7 @@ back. Never keep waiting on a clean current-head review; merge it.
 
 ## Next PR from this worktree
 
-When asked for more work after the merge, run
-`wt next --title "<outcome>"` (`--issue <ID>` alone takes the tracker's title;
-add `--issue none` or `--gh <N>|none` to change the links): it moves the
-worktree to a fresh branch from the latest base and keeps its sessions,
-section and history. Then `wt status working`, commit,
-`git push -u origin HEAD`, open the PR and run this loop. Never create the
-next branch in place or reset the merged branch onto the base by hand: wt
-refuses a PR from a branch it did not record, and after a reset the merged PR
-stays attached and the row can read as landed. A fix for a check that failed
-after the merge starts here the same way; the check stays owed until it passes
-on a deploy with the fix. Work that must stack on this PR before it merges
-goes to a new worktree (`handoff`), never a second PR here.
+When asked for more work after the merge, run `wt next --title "<outcome>"`:
+it moves the worktree to a fresh branch from the latest base and keeps its
+sessions, section and history. Then `wt status working`, commit,
+`git push -u origin HEAD`, open the PR and run this loop.

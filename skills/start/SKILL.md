@@ -91,12 +91,11 @@ brief or user references, sibling PRs (`gh pr list --state all --search
 ## 6. Hand off
 
 If this session started a dev server (`wt dev status`), `wt dev stop` it. End
-with `wt status ready --risk <r> -m "<note>"` in the shape your wt rules give,
-or `needs-human` for a blocker only the human can clear. When the deliverable
-is not a PR (a plan, an investigation, an ops run) and the branch has nothing
-to merge, end with `wt status verified -m "<evidence>"` instead: `ready` would
-wait for a merge that never comes. Push, and if no PR is open, open one as a
-draft (`gh pr create --draft`) unless the project's convention differs; mark it
+with `wt status ready --risk <r> -m "<note>"`, or `needs-human` for a blocker
+only the human can clear. When the deliverable is not a PR (a plan, an
+investigation, an ops run) and the branch has nothing to merge, end with
+`wt status verified -m "<evidence>"` instead. Push, and if no PR is open,
+open one as a draft (`gh pr create --draft`) unless the project's convention differs; mark it
 ready once finished when this task owns its CI or review. Keep the PR body and any change guide matching the
 final state. Unless `wt guide` prints `change guides are off` or your
 instructions exempt this change (a size threshold, say), publish a short
@@ -105,7 +104,7 @@ plain URL (not a signed or login link) first in the PR body, and record it with
 `wt guide <url>`. Give the guide the same risk, revert, and post-merge checks
 as your ready note. If it can carry a question for the human, put a
 `needs-human` question there, point the note at it, and read the answer there
-when you resume. Never merge; the human does.
+when you resume.
 
 ## User Instructions
 

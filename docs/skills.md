@@ -79,8 +79,9 @@ while independent work continues and unavailable checks remain recorded as owed.
 
 The waiting rules are in the protocol for the same reason: the moment an agent
 is about to sleep, poll or schedule its own timer is not a moment at which it
-loads a skill. The protocol carries the rule and the condition forms; the `wt`
-skill carries what the forms mean and their limits.
+loads a skill. The protocol carries the rule and one example of a
+condition; `wt wait --help` and `wt wake --help` list the forms, and the
+`wt` skill their limits.
 
 It's also the only layer that can *correct* a repo. A shared repo's own
 `CLAUDE.md`/`AGENTS.md` is written for the contributors who don't use wt, so it
@@ -94,7 +95,7 @@ that argument — which is why the dev-server rule lives there and not in the
 
 Before handoff, agents stop their own dev server with `wt dev stop` when they
 have no planned further use, retaining it for ongoing verification that needs
-it. The start and completion playbooks repeat this ownership rule. A PR or an
+it. The start skill repeats this as its hand-off step. A PR or an
 idle session does not establish disuse, and no automatic shutdown is tied to
 either signal.
 
@@ -128,9 +129,12 @@ stopping them from undoing it; the protocol is read by agents doing unrelated
 work, where provenance is context spent on every turn and gets skimmed past.
 So when a papercut teaches something, the lesson goes into the repo's
 `AGENTS.md` in full and reaches the protocol only as the shortest imperative that
-changes behaviour — or not at all, which is the common case.
+changes behaviour — or not at all, which is the common case. A rule wt
+refuses or prompts for where it applies (a note's shape, `--risk`, a second
+PR, a discarding `git` command in a shared checkout, what is due) is not
+restated there: the refusal or the printed next step is the rule.
 
-The bundle tests hold a line budget on each for the same reason: 140 lines
+The bundle tests hold a line budget on each for the same reason: 100 lines
 for the protocol and 15 for the block. The protocol, back when the block
 carried it, had grown to 2.5x its budget one reasonable-looking addition at a
 time, and no single addition was ever the problem, which is why the check is

@@ -60,8 +60,8 @@ mod tests {
     #[test]
     fn the_worker_protocol_stays_within_its_line_budget() {
         assert!(
-            WORKER_PROTOCOL.trim_end().lines().count() <= 140,
-            "skills/protocol.md exceeds its 140-line budget"
+            WORKER_PROTOCOL.trim_end().lines().count() <= 100,
+            "skills/protocol.md exceeds its 100-line budget"
         );
     }
 

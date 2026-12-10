@@ -35,12 +35,10 @@ message is about; a row you notice in passing is not a reason to act on it.
 - **One PR per worktree.** Never brief a worker to open a second PR from its
   worktree, a draft "on top" included. A follow-up that must wait or stack
   gets its own worktree with a brief:
-  `wt new <slug> --base <branch> --brief <file> --start`, gated with
-  `--blocked-on` and `--until` (below) when it must not merge yet. After a
-  PR merged, more work on the same thread, a fix for a check that failed
-  after the merge included, is `wt next` in that worktree, not a new one.
-- **Never stop another worktree's dev server** or remove a worktree that still
-  owes anything (`wt owed --slug <slug>`).
+  `wt new <slug> --base <branch> --brief <file> --start`, gated (below) when
+  it must not merge yet. More work after a merge is `wt next` in that
+  worktree.
+- **Never stop another worktree's dev server.**
 
 ## Mandate: cross-worktree facts
 
@@ -146,7 +144,7 @@ it expires on its own:
 | deliberately not started, because X | `wt status <slug> todo --blocked-on "X"` (a start gate: the status that starts the work clears it) |
 | finished but must not merge yet | `wt status <slug> ready --risk <r> --blocked-on "X"` |
 | the gate waits on something wt can observe | add `--until <condition>` (`pr:3806:production`, `wt:<slug>:merged`, `release:production`), or `wt status <slug> --until <condition>` on a gate already set; it clears itself |
-| a worker must act when something happens | `wt wake --slug <slug> <condition> -m "<what to do then>"` (after its work landed, it stays owed until the worker runs `wt done`) |
+| a worker must act when something happens | `wt wake --slug <slug> <condition> -m "<what to do then>"` |
 | the human asked to be told | `wt notify --slug <slug> <condition> [-m "<text>"]` |
 | looked, nothing to do | `wt status <slug> --examined "<verdict>"` (void once the branch moves) |
 | A merges before B | `wt edge A before B [--blocks] -m "<why>"` |
@@ -202,11 +200,10 @@ evidence; label theories, and verify a destructive remedy before proposing it.
 - **Merged and still owing** (`wt owed --all`; in JSON, `owed_phase` of
   `due` or `waiting` and the `owes` array, on live and removed rows;
   `due/<state>` or `waiting/<state>` in `wt fleet`): the worktree is kept alive
-  for what it owes, so it is not a cleanup candidate. Each item says what it
-  waits for; a check waits for its stage's deploy and wt wakes the owner when
-  it is due, so a `waiting` row needs nothing. The owning session does the
-  work and closes it with `wt done`; nudge it once an item is due. A red,
-  overdue one gets a digest line, not a second reminder.
+  for what it owes, so it is not a cleanup candidate. wt wakes the owner
+  when an item is due, so a `waiting` row needs nothing; nudge the owner
+  once an item is due, and give a red, overdue one a digest line, not a
+  second reminder.
 - **Removed is handled.** Cleanup never removes a row that owes something, so
   a removed row still owing was removed by the human on purpose: leave its
   items out of digests, nudges and suggestions unless the human asks.

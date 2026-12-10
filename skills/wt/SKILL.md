@@ -14,7 +14,7 @@ targets:
 `wt` keeps many Git worktrees in flight, one branch and coding-agent session
 each, on a TUI board (`wt` alone) and a CLI. Every subcommand runs
 non-interactively outside a TTY. Check `wt <command> --help` before guessing a
-flag. Invoke `wt` by name so session shims apply.
+flag.
 
 ## Cheat sheet
 
@@ -72,74 +72,26 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   has someone else's commits). Before discarding commits by hand, prove they landed
   (`git cherry origin/<base>`; `+` lines need a subject match against the
   base's log).
-- **Merging.** Use `wt merge`, never `gh pr merge --auto`: only `wt merge`
-  enqueues on a merge-queue base, and gh's error there looks like a
-  permission problem that isn't one.
 - **Waiting.** Never sleep, poll or set a harness timer for something wt can
-  observe. While you are driving something that resolves within about an
-  hour (CI, a review bot round, the merge queue, a dev server), stay in the
-  session and block on `wt wait <cond>…`: prefer a background command; where
-  the harness caps foreground commands (Claude Code caps them at 10 minutes),
-  pass `--timeout 9m` and run it again on exit 124. `--any` returns when the
-  first condition holds and says which; exit 0 held, 124 timed out
-  (`--timeout`, default 30m, at most 24h), 1 could not tell or can no longer hold.
-  On 1, read the reason: when it could not tell (GitHub unreachable or its
+  observe. `wt wait` blocks while you drive what resolves within about an
+  hour; for what outlives the session, `wt wake` it and end the turn,
+  `wt notify` it when the person asked to be told, `--until` it when it is a
+  merge gate. Their `--help` lists the conditions and exit codes, and
+  `wt watch check <cond>…` says what a condition means here before you set
+  it (`staging` and `production` mean deployed only where the repository
+  has a deploy probe, otherwise landed on that stage's branch). Write
+  `pr:3806`, never `#3806`: the shell reads `#` as a comment. When
+  `wt wait` exits 1 because it could not tell (GitHub unreachable or its
   budget low), run the same wait again, which paces its own reads, rather
-  than reading GitHub around it. It judges the conditions in its own process, so it works with
-  no board or wt service running, and stores nothing. It wakes on changes to wt's state, the
-  events snapshot and origin's refs, with timers only as a backstop. For what outlives the session (a
-  deploy, a release, a time hours or days away, another worktree's merge),
-  `wt wake` it and end the turn; `wt notify` it when the person asked to be
-  told, `--until` it when it is a merge gate. Conditions are one
-  argument each and all must hold: a time (`17:00`, `5pm`, `3h`,
-  `"tomorrow 09:00"`); this worktree (`merged`, `staging`, `production`,
-  `ready`, `green`, `verified`, `closed`); its open PR (`settled`: checks
-  passed or failed, `reviewed`: the review bot finished the current head,
-  `evicted`: the armed merge was dropped, with GitHub's reason when it gave
-  one); a pull request (`pr:3806`,
-  `pr:3806:production`); another worktree (`wt:<slug>:merged`,
-  `wt:<slug>:gone`); the next release (`release:production`); a configured
-  probe (`check:<id>=<arg>`). All but a time take a delay that must hold
-  unbroken: `green+1h`, `release:production+24h`. Write `pr:3806`, never
-  `#3806`: the shell reads `#` as a comment. `wt watch check <cond>…` says
-  what a condition means here before you set it; `staging` and `production`
-  mean deployed only where the repository has a deploy probe, otherwise
-  landed on that stage's branch. `--slug <slug>` sets one for another
-  worktree. wt's engine evaluates watches (`wt wake`, `wt notify`,
-  `--until`): the wt service, or an open wt board when the service is off.
-  None fires while neither runs; the commands say when that is. A wake delivered after the worktree's
-  own work landed stays owed until `wt done <id> -m "<evidence>"` closes it.
-  `wt owed` lists what a worktree owes (gate, checks per stage, steps), and
-  anything but a gate keeps it from cleanup; a notification about a landed
-  worktree outlives it.
-- **One PR per worktree.** A worktree carries one branch and one PR. Never
-  `git switch -c` or `git checkout -b` inside it to open a second PR, and
-  never `gh pr create` from a branch other than its own: wt tracks only the
-  recorded branch, so another PR's checks, conflicts and reviews go unseen.
-  wt enforces it. `gh pr create` is refused when the current branch is not the
-  recorded one or that branch already has an open or merged PR, and in the
-  main checkout unless `--head` names a worktree's branch or a base branch
-  (a release PR). A worktree
-  that was on another branch whose PR is open, or that GitHub has not answered
-  for, cannot be removed until that branch has its own worktree
-  (`wt new <branch>` adopts an existing branch). `wt status --json`,
-  `wt ls --json` and `wt fleet` list such branches as `other_prs`.
-- **More work.** Commit it to this PR unless it must land as its own. Before
-  this PR merges, its own PR is a new worktree, `wt new <slug>`, with
-  `--base <this branch>` only when it needs this branch's commits (the
-  `handoff` skill writes its brief and starts its agent). After the merge, run
-  `wt next --title "<outcome>"` here instead of a new worktree or a hand reset,
-  then push as below; a fix for a check that failed after the merge goes there
-  too, the check kept owed until it passes on a deploy with the fix.
-  `--issue <ID>` alone takes the tracker's title. When a new worktree must
-  not merge yet, such as a removal that waits a release, gate it there:
-  `wt status <state> --blocked-on "<gate>" --until <condition>`. A status
-  change keeps a merge gate; `--unblock`, its `--until` watch, `verified` or
-  `dropped` clears it and a new gate replaces it. A gate set on `todo` says
-  why work has not started, and the status that starts the work clears it.
-  A gate you inherit (from a handoff, `wt next` or another owner) is not a
-  human's until shown to be: recheck whether it still holds, and if wt can
-  observe its end, arm `--until <condition>` so it clears itself.
+  than reading GitHub around it. `--slug <slug>` sets a watch for another
+  worktree.
+- **One PR per worktree.** A worktree carries one branch and one PR; wt
+  tracks only the recorded branch, so it refuses a second (`gh pr create`
+  from another branch, `git checkout -b`) and names the routes: `wt new`
+  before this PR merges, `wt next` after. A worktree that was on another
+  branch whose PR is open cannot be removed until `wt new <branch>` adopts
+  that branch; `wt status --json`, `wt ls --json` and `wt fleet` list such
+  branches as `other_prs`.
 - **First push.** If `git push` says the upstream branch does not match the
   current branch, run `git push -u origin HEAD`. Never push to the
   `HEAD:<trunk>` it suggests.
