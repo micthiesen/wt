@@ -56,6 +56,15 @@ enum ModAttempt {
     Ambiguous(String),
 }
 
+/// How a send's wait for the mod to check in went, logged so
+/// `MOD_CHECK_IN_MAX` can be tuned from what sessions actually take.
+#[derive(Clone, Copy, Default)]
+struct ModCheckIn {
+    /// The session process's age when the wait began.
+    session_age: Duration,
+    waited: Duration,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaudeMessageTransport {
     /// wt's Claude Code mod submitted it from the session's inbox.
@@ -266,17 +275,38 @@ impl ClaudeMessenger {
             // The mod first. Once a dialog has been waited out it is not
             // tried again: a skip says why, and nothing it skipped was sent.
             if mod_skip.is_none() {
-                match self
+                let mut check_in = None;
+                let attempt = self
                     .mod_send(
                         target,
                         &tmux_name,
                         text,
                         snapshot.as_ref(),
                         idle_at_submit,
+                        &mut check_in,
                         cancel,
                     )
-                    .await
-                {
+                    .await;
+                let ModCheckIn {
+                    session_age,
+                    waited,
+                } = check_in.unwrap_or_default();
+                let (used_mod, skip_kind, skip_reason) = match &attempt {
+                    ModAttempt::Sent { .. } => (true, None, ""),
+                    ModAttempt::Skipped(skip) => (false, Some(skip.kind), skip.reason.as_str()),
+                    ModAttempt::Unsent(_) | ModAttempt::Ambiguous(_) => (false, None, ""),
+                };
+                tracing::info!(
+                    session = %tmux_name,
+                    used_mod,
+                    check_in_wait_ms = waited.as_millis() as u64,
+                    session_age_ms = session_age.as_millis() as u64,
+                    checked_in = check_in.is_some(),
+                    skip = ?skip_kind,
+                    reason = skip_reason,
+                    "Claude send tried wt's mod"
+                );
+                match attempt {
                     ModAttempt::Sent { delivered } => {
                         return Ok(ClaudeMessageOutcome::Sent {
                             transport: ClaudeMessageTransport::Mod,
@@ -302,10 +332,7 @@ impl ClaudeMessenger {
                             maybe_submitted: false,
                         });
                     }
-                    ModAttempt::Skipped(skip) => {
-                        tracing::debug!(session = %tmux_name, kind = ?skip.kind, reason = %skip.reason, "Claude send skips wt's mod");
-                        mod_skip = Some(skip);
-                    }
+                    ModAttempt::Skipped(skip) => mod_skip = Some(skip),
                 }
             }
             let since_ms = now_ms();
@@ -424,7 +451,9 @@ impl ClaudeMessenger {
     /// `MOD_CLAIM_MAX` is withdrawn, and only a successful withdrawal lets
     /// another route send it. Once claimed, it is the mod's: no other route
     /// sends it, and without a result it is confirmed against the
-    /// transcript, as an unacknowledged Inspector submit is.
+    /// transcript, as an unacknowledged Inspector submit is. `check_in` is
+    /// set once the wait for the mod to check in has ended.
+    #[allow(clippy::too_many_arguments)]
     async fn mod_send(
         &self,
         target: &ClaudeSessionTarget,
@@ -432,6 +461,7 @@ impl ClaudeMessenger {
         text: &str,
         session: Option<&super::ClaudeSessionInfo>,
         idle: bool,
+        check_in: &mut Option<ModCheckIn>,
         cancel: &CancellationToken,
     ) -> ModAttempt {
         let skip = |kind, reason: String| ModAttempt::Skipped(ClaudeModSkip { kind, reason });
@@ -464,11 +494,18 @@ impl ClaudeMessenger {
                 format!("the session's inbox could not be prepared ({error})"),
             );
         }
+        let waiting_since = (tokio::time::Instant::now(), now_ms());
         let Some(liveness) =
             await_mod_check_in(&dir, session.started_at, MOD_CHECK_IN_MAX, cancel).await
         else {
             return ModAttempt::Unsent("cancelled before wt's mod took the message".into());
         };
+        *check_in = Some(ModCheckIn {
+            session_age: Duration::from_millis(
+                u64::try_from(waiting_since.1.saturating_sub(session.started_at)).unwrap_or(0),
+            ),
+            waited: waiting_since.0.elapsed(),
+        });
         match liveness {
             InboxLiveness::Live => {}
             InboxLiveness::Disabled(reason) => return skip(ClaudeModSkipKind::LeftOut, reason),
