@@ -216,6 +216,9 @@ sender:
   `cur/<id>.result` (`submitted`, `dropped`, `refused` or `error`).
 - wt uses the mod only when its `ready` file was written after the live
   process started and within the last 20 seconds (the mod rewrites it every 5).
+  Claude Code registers a process before it loads mods, so a send to a
+  process younger than 15 seconds waits until then for `ready` before it
+  falls back; a new worktree's first prompt is such a send.
 - A message not claimed within 3 seconds is withdrawn by renaming it out of
   `new/`. Only when that rename succeeds does the next route send it.
 - A claimed message is the mod's. A `dropped` result (after Esc Claude Code

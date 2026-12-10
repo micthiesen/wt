@@ -37,6 +37,12 @@ const CONFIRM_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 /// mod looks every 250 ms; this covers a session busy enough to delay it.
 const MOD_CLAIM_MAX: Duration = Duration::from_secs(3);
 const MOD_POLL: Duration = Duration::from_millis(50);
+/// How long after a session's process starts wt waits for its mod to check
+/// in. Claude Code registers the process before it loads mods, so a send
+/// right after a start (a new worktree's first prompt) would otherwise find
+/// no mod and type the message into the terminal.
+const MOD_CHECK_IN_MAX: Duration = Duration::from_secs(15);
+const MOD_CHECK_IN_POLL: Duration = Duration::from_millis(100);
 
 enum ModAttempt {
     Sent {
@@ -470,7 +476,12 @@ impl ClaudeMessenger {
                 format!("the session's inbox could not be prepared ({error})"),
             );
         }
-        match super::plugin::inbox_liveness(&dir, session.started_at, now_ms()) {
+        let Some(liveness) =
+            await_mod_check_in(&dir, session.started_at, MOD_CHECK_IN_MAX, cancel).await
+        else {
+            return ModAttempt::Unsent("cancelled before wt's mod took the message".into());
+        };
+        match liveness {
             InboxLiveness::Live => {}
             InboxLiveness::Disabled(reason) => return skip(ClaudeModSkipKind::LeftOut, reason),
             InboxLiveness::NotLoaded(reason) => return skip(ClaudeModSkipKind::NotLoaded, reason),
@@ -1100,6 +1111,30 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
         .as_millis()
         .min(i64::MAX as u128) as i64
+}
+
+/// The inbox's liveness, waiting while the session's process is younger
+/// than `window` and its mod has not checked in yet. `None` when cancelled;
+/// nothing has been posted by then.
+async fn await_mod_check_in(
+    dir: &std::path::Path,
+    started_at_ms: i64,
+    window: Duration,
+    cancel: &CancellationToken,
+) -> Option<InboxLiveness> {
+    let until_ms = started_at_ms.saturating_add(window.as_millis() as i64);
+    loop {
+        let now = now_ms();
+        match super::plugin::inbox_liveness(dir, started_at_ms, now) {
+            InboxLiveness::NotLoaded(_) if now < until_ms => {}
+            liveness => return Some(liveness),
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return None,
+            _ = tokio::time::sleep(MOD_CHECK_IN_POLL) => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1781,5 +1816,133 @@ exec /bin/sleep 30
                 if reason.contains("was stopped")),
             "{outcome:?}"
         );
+    }
+
+    /// A session whose process started moments ago: its registry entry
+    /// says so, and its mod has not written `ready` yet.
+    fn just_started(home: &Path, inbox: &Path) {
+        std::fs::remove_file(inbox.join("ready")).unwrap();
+        let file = home
+            .join(".claude/sessions")
+            .join(format!("{}.json", std::process::id()));
+        let mut entry: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        entry["startedAt"] = now_ms().into();
+        std::fs::write(&file, entry.to_string()).unwrap();
+    }
+
+    /// A new worktree's first prompt is sent while Claude Code is still
+    /// loading mods: the send waits for the mod to check in and uses it.
+    #[tokio::test]
+    async fn a_send_to_a_starting_session_waits_for_its_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        just_started(&home, &inbox);
+        let mod_side = std::thread::spawn({
+            let (inbox, home, target) = (inbox.clone(), home.clone(), target.clone());
+            move || {
+                std::thread::sleep(Duration::from_millis(500));
+                std::fs::write(inbox.join("ready"), r#"{"protocol":1}"#).unwrap();
+                fake_mod(inbox, home, target, Some(r#"{"submitted":true}"#), true)
+                    .join()
+                    .unwrap()
+            }
+        });
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send_with_sender(&target, "hello", None, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
+        assert!(
+            matches!(
+                &outcome,
+                ClaudeMessageOutcome::Sent {
+                    transport: ClaudeMessageTransport::Mod,
+                    mod_skip: None,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mod_that_has_checked_in_is_used_without_waiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inbox = tmp.path().join("inbox");
+        super::super::plugin::prepare_inbox(&inbox).unwrap();
+        let started = now_ms() - 1000;
+        std::fs::write(inbox.join("ready"), "{}").unwrap();
+        let begun = std::time::Instant::now();
+        let liveness = await_mod_check_in(
+            &inbox,
+            started,
+            Duration::from_secs(15),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(liveness, Some(InboxLiveness::Live));
+        assert!(begun.elapsed() < MOD_CHECK_IN_POLL, "{:?}", begun.elapsed());
+    }
+
+    /// A starting session whose mod never checks in falls back once its
+    /// window is over, having posted nothing.
+    #[tokio::test]
+    async fn a_mod_that_never_checks_in_is_given_up_on_at_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inbox = tmp.path().join("inbox");
+        super::super::plugin::prepare_inbox(&inbox).unwrap();
+        let begun = std::time::Instant::now();
+        let liveness = await_mod_check_in(
+            &inbox,
+            now_ms(),
+            Duration::from_millis(600),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            matches!(liveness, Some(InboxLiveness::NotLoaded(_))),
+            "{liveness:?}"
+        );
+        assert!(
+            begun.elapsed() >= Duration::from_millis(500),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert_eq!(std::fs::read_dir(inbox.join("new")).unwrap().count(), 0);
+    }
+
+    /// A session that has been up for longer than the window, such as one
+    /// started before wt shipped the mod, falls back at once.
+    #[tokio::test]
+    async fn a_long_running_session_without_a_mod_is_not_waited_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inbox = tmp.path().join("inbox");
+        super::super::plugin::prepare_inbox(&inbox).unwrap();
+        let begun = std::time::Instant::now();
+        let liveness = await_mod_check_in(
+            &inbox,
+            now_ms() - 60_000,
+            Duration::from_secs(15),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            matches!(liveness, Some(InboxLiveness::NotLoaded(_))),
+            "{liveness:?}"
+        );
+        assert!(begun.elapsed() < MOD_CHECK_IN_POLL, "{:?}", begun.elapsed());
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_wait_for_a_mod_ends_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inbox = tmp.path().join("inbox");
+        super::super::plugin::prepare_inbox(&inbox).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let liveness = await_mod_check_in(&inbox, now_ms(), Duration::from_secs(15), &cancel).await;
+        assert_eq!(liveness, None);
     }
 }
