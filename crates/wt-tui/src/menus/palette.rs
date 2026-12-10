@@ -20,6 +20,8 @@ pub const CUSTOM_ACTION_ID: &str = "__custom__";
 pub const OPEN_EDITOR_ACTION_ID: &str = "__open_editor__";
 /// Row palette `l`: show the dev server's output.
 pub const DEV_LOGS_ACTION_ID: &str = "__dev_logs__";
+/// The built-in `! s`, listed as unavailable while no dev server runs.
+pub const DEV_STOP_ACTION_ID: &str = "dev-server-stop";
 
 /// A host's action definitions as its palettes list them. Configuration
 /// only: the prompt and command bodies stay on the host.
@@ -424,7 +426,7 @@ pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
         let detail = if row.environment_live {
             "live · scrollable".into()
         } else {
-            unavailable("dev server is not running")
+            unavailable(DEV_NOT_RUNNING)
         };
         push(
             &mut groups,
@@ -517,6 +519,8 @@ fn option(value: &str, label: String, chord: Option<char>, detail: String) -> Pi
     }
 }
 
+const DEV_NOT_RUNNING: &str = "dev server is not running";
+
 fn unavailable(reason: &str) -> String {
     format!("({reason})")
 }
@@ -530,9 +534,16 @@ fn entry_option(
     chord: Option<char>,
     blocked: Option<&str>,
 ) -> PickerOption {
-    let reason = blocked.or_else(|| {
-        blocker(entry, surface, scope.facts()).map(|blocker| blocker.reason_on(scope.display))
-    });
+    // Only what the palette shows: stopping a server that is not running
+    // is a no-op, so the host never refuses it for this.
+    let idle_dev = entry.id == DEV_STOP_ACTION_ID
+        && matches!(surface, ActionSurface::Row { .. })
+        && scope.row.is_some_and(|row| !row.environment_live);
+    let reason = blocked
+        .or_else(|| {
+            blocker(entry, surface, scope.facts()).map(|blocker| blocker.reason_on(scope.display))
+        })
+        .or(idle_dev.then_some(DEV_NOT_RUNNING));
     let group = entry.group.as_deref().unwrap_or_default();
     let label = if group.is_empty() {
         entry.name.clone()
@@ -1021,6 +1032,27 @@ pub(crate) mod tests {
         assert_eq!(detail(&options, DEV_LOGS_ACTION_ID), "live · scrollable");
         assert_eq!(detail(&options, crate::AUTO_MERGE_ACTION_ID), "(no PR)");
         assert_eq!(detail(&options, "rerun-review"), "(no PR)");
+    }
+
+    #[test]
+    fn stop_dev_server_reads_unavailable_while_no_server_runs() {
+        let mut board = board();
+        board.display.actions.row.push(ActionEntry {
+            group: Some("dev server".into()),
+            shell: true,
+            ..entry(DEV_STOP_ACTION_ID, "Stop dev server")
+        });
+        let (_, options) = picker(&board, &row_surface());
+        assert_eq!(
+            detail(&options, DEV_STOP_ACTION_ID),
+            "(dev server is not running)"
+        );
+        board.rows[0].environment_live = true;
+        let (_, options) = picker(&board, &row_surface());
+        assert_eq!(
+            detail(&options, DEV_STOP_ACTION_ID),
+            format!("$ {DEV_STOP_ACTION_ID}")
+        );
     }
 
     #[test]

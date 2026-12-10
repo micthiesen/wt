@@ -40,7 +40,7 @@ pub use menus::idle::{MANAGER_NAME as IDLE_MANAGER_NAME, idle_sessions};
 pub use menus::palette::{
     ActionCatalog, ActionDelivery, ActionEntry, ActionFacts, ActionRequirement, ActionRowSeen,
     ActionSeen, ActionState, ActiveRunView, ArgValue, Blocker, CUSTOM_ACTION_ID,
-    DEV_LOGS_ACTION_ID, OPEN_EDITOR_ACTION_ID, PrFact, blocker,
+    DEV_LOGS_ACTION_ID, DEV_STOP_ACTION_ID, OPEN_EDITOR_ACTION_ID, PrFact, blocker,
     reserved_keys as reserved_action_keys, slot_name,
 };
 pub use menus::sessions::{harness_label, offers_full_permissions, session_value, terminal_label};

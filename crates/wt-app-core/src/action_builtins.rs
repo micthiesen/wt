@@ -118,7 +118,7 @@ fn pinned(config: &Config) -> Vec<ActionDef> {
             "dev server",
         ));
         values.push(shell(
-            "dev-server-stop",
+            wt_tui::DEV_STOP_ACTION_ID,
             "Stop dev server",
             format!("{} dev stop {{{{slug}}}}", quote(&bin)),
             vec![EffectTag::Dev],
