@@ -728,6 +728,7 @@ impl Config {
         );
         warnings.extend(action_key_warnings(&actions, dev_server.is_some()));
         warnings.extend(retired_key_warnings(&raw));
+        warnings.extend(known_keys::unknown_key_warnings(&raw));
         let skills_raw: SkillsSection = section(&raw, "skills", &mut errors);
         let manager_raw: ManagerSection = section(&raw, "manager", &mut errors);
         let update_raw: StartupCheckSection = section(&raw, "update", &mut errors);
@@ -1446,9 +1447,9 @@ pub fn reserved_action_key(
 /// letter for a row of its own, or an earlier action already has it. The
 /// palette then lists the action under another letter, which the person
 /// who wrote the key must be told rather than find out.
-/// Keys that used to change behaviour and are now ignored. Unknown keys load
-/// silently, so without a warning a configuration that relied on one would
-/// change meaning unnoticed.
+/// Keys that used to change behaviour and are now ignored. A configuration
+/// that relied on one changes meaning, so its warning says the feature was
+/// removed rather than that the key is unknown.
 const RETIRED_KEYS: [(&str, &str); 8] = [
     ("remote", ""),
     ("issue_tracker", "linear"),
@@ -2135,6 +2136,9 @@ struct RawAutomation {
     event: Option<String>,
     arguments: Option<toml::Table>,
 }
+
+#[path = "known_keys.rs"]
+mod known_keys;
 
 #[cfg(test)]
 #[path = "docs_mirror.rs"]

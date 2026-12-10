@@ -816,6 +816,7 @@ pub struct Config {
     /// whether that service outlives its last board.
     pub service: ServiceConfig,
     /// Problems that skip part of the configuration instead of rejecting it,
-    /// such as an automation whose trigger this build does not know.
+    /// such as an automation whose trigger this build does not know, or a key
+    /// no section reads.
     pub warnings: Vec<String>,
 }

@@ -3,50 +3,12 @@
 //! added, renamed or removed without its documentation fails here.
 
 use super::*;
-use serde::de::value::{Error, StrDeserializer};
-use serde::de::{self, IntoDeserializer, MapAccess, Visitor};
-
-/// Each section the loader reads and the type it deserializes it into.
-fn sections() -> Vec<(&'static str, BTreeSet<String>)> {
-    vec![
-        ("instance", keys::<InstanceRaw>()),
-        ("paths", keys::<RawPaths>()),
-        ("tmux", keys::<TmuxConfig>()),
-        ("branch", keys::<BranchConfig>()),
-        ("environments.staging", keys::<EnvironmentConfig>()),
-        ("environments.production", keys::<EnvironmentConfig>()),
-        ("checks", keys::<CheckConfig>()),
-        ("notify", keys::<NotifyConfig>()),
-        ("history", keys::<HistoryConfig>()),
-        ("remotes", keys::<RawRemote>()),
-        ("managed", keys::<RawManaged>()),
-        ("lifecycle", keys::<LifecycleConfig>()),
-        ("backend", keys::<BackendRaw>()),
-        ("resources", keys::<crate::ResourcesConfig>()),
-        ("dev_server", keys::<DevServerConfig>()),
-        ("issue_tracker", keys::<RawIssueTracker>()),
-        ("harness", keys::<HarnessRaw>()),
-        ("guides", keys::<GuidesConfig>()),
-        ("github", keys::<GithubConfig>()),
-        ("review_bot", keys::<RawReviewBot>()),
-        ("diff", keys::<DiffConfig>()),
-        ("editor", keys::<EditorConfig>()),
-        ("ui", keys::<UiConfig>()),
-        ("skills", keys::<SkillsSection>()),
-        ("manager", keys::<ManagerSection>()),
-        ("update", keys::<StartupCheckSection>()),
-        ("maintenance", keys::<MaintenanceSection>()),
-        ("service", keys::<ServiceSection>()),
-        ("actions", keys::<RawAction>()),
-        ("mcp_servers", keys::<McpServerConfig>()),
-        ("automations", keys::<RawAutomation>()),
-    ]
-}
+use known_keys::{keys, sections};
 
 fn code_keys() -> BTreeSet<String> {
     sections()
         .into_iter()
-        .flat_map(|(section, keys)| keys.into_iter().map(move |key| format!("{section}.{key}")))
+        .flat_map(|(section, _, keys)| keys.into_iter().map(move |key| format!("{section}.{key}")))
         .collect()
 }
 
@@ -67,7 +29,7 @@ fn docs_mirror_section_table_matches_the_loader() {
         .collect();
     let listed: BTreeSet<&str> = sections()
         .iter()
-        .map(|(section, _)| section.split('.').next().unwrap_or(section))
+        .map(|(section, _, _)| section.split('.').next().unwrap_or(section))
         .collect();
     assert_eq!(
         loaded, listed,
@@ -149,113 +111,6 @@ fn doc_keys(doc: &str) -> BTreeSet<String> {
 
 fn spans(line: &str) -> impl Iterator<Item = &str> {
     line.split('`').skip(1).step_by(2)
-}
-
-/// Every key `T` reads, dotted: a field whose type is a table (a struct)
-/// contributes its own keys; maps, arrays and values are keys themselves.
-fn keys<T: DeserializeOwned>() -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let mut routes = vec![Vec::new()];
-    while let Some(route) = routes.pop() {
-        let mut fields = None;
-        let _ = T::deserialize(Probe {
-            route: &route,
-            fields: &mut fields,
-        });
-        match fields {
-            Some(fields) => routes.extend(fields.iter().map(|field| {
-                let mut next = route.clone();
-                next.push(*field);
-                next
-            })),
-            None => {
-                keys.insert(route.join("."));
-            }
-        }
-    }
-    keys
-}
-
-/// Walks `route` into nested structs and reports the field names of the
-/// struct at its end. serde passes a struct's field names before reading
-/// any of them, so the probe never has to produce a value.
-struct Probe<'a> {
-    route: &'a [&'static str],
-    fields: &'a mut Option<&'static [&'static str]>,
-}
-
-impl<'de> de::Deserializer<'de> for Probe<'_> {
-    type Error = Error;
-
-    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
-        Err(de::Error::custom("not a table"))
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        match self.route.split_first() {
-            None => {
-                *self.fields = Some(fields);
-                Err(de::Error::custom("probed"))
-            }
-            Some((field, rest)) => visitor.visit_map(Field {
-                key: Some(field),
-                value: Some(Probe {
-                    route: rest,
-                    fields: self.fields,
-                }),
-            }),
-        }
-    }
-
-    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        visitor.visit_some(self)
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        visitor.visit_newtype_struct(self)
-    }
-
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map enum
-        identifier ignored_any
-    }
-}
-
-/// A table holding one field, the next step of the route.
-struct Field<'a> {
-    key: Option<&'static str>,
-    value: Option<Probe<'a>>,
-}
-
-impl<'de> MapAccess<'de> for Field<'_> {
-    type Error = Error;
-
-    fn next_key_seed<K: de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Error> {
-        self.key
-            .take()
-            .map(|key| {
-                let key: StrDeserializer<'_, Error> = key.into_deserializer();
-                seed.deserialize(key)
-            })
-            .transpose()
-    }
-
-    fn next_value_seed<V: de::DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Error> {
-        seed.deserialize(self.value.take().expect("one value per key"))
-    }
 }
 
 #[test]

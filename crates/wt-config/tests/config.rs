@@ -531,9 +531,13 @@ fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_con
             .collect::<Vec<_>>(),
         ["kept"]
     );
-    assert_eq!(config.warnings.len(), 1);
+    assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
     assert!(config.warnings[0].contains("\"future\""));
     assert!(config.warnings[0].contains("status.from_a_newer_wt"));
+    assert_eq!(
+        config.warnings[1],
+        "automations[0] (\"future\"): new_field is not a setting and has no effect"
+    );
 
     let mut missing = minimal_config(root.path());
     missing.push_str("\n[[automations]]\nid='blank'\nrun='builtin:notify'\n");
@@ -784,7 +788,7 @@ fn retired_settings_load_as_unknown_keys() {
         config.warnings
     );
     // Keys that changed behaviour say they are ignored; ones that never
-    // did (`[ai]`, `[codex]`) stay quiet.
+    // did (`[ai]`, `[codex]`) are reported like any key wt does not read.
     for key in [
         "[remote]",
         "issue_tracker.linear",
@@ -800,12 +804,27 @@ fn retired_settings_load_as_unknown_keys() {
             config.warnings
         );
     }
+    for section in ["ai", "codex", "naming", "browser"] {
+        let warning = format!("[{section}] is not a section and has no effect");
+        assert!(config.warnings.contains(&warning), "{:?}", config.warnings);
+    }
+    assert!(
+        config
+            .warnings
+            .contains(&"[paths] wezterm_cli is not a setting and has no effect".to_owned()),
+        "{:?}",
+        config.warnings
+    );
     assert!(
         !config
             .warnings
             .iter()
-            .any(|warning| warning.contains("[ai]") || warning.contains("[codex]")),
-        "{:?}",
+            .any(
+                |warning| warning.contains("remote]") && warning.contains("not a section")
+                    || warning.contains("default_reviewer is not")
+                    || warning.contains("linear is not")
+            ),
+        "a retired key is said once: {:?}",
         config.warnings
     );
     let mut text = minimal_config(root.path());
@@ -831,6 +850,42 @@ state_bucket = 'b'
             config.warnings
         );
     }
+}
+
+/// A misspelt key loads as if it were absent, as it always has, and is said
+/// with the key it probably meant, at any depth and in every kind of table.
+#[test]
+fn a_key_no_section_reads_is_said_with_the_nearest_one() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let base = minimal_config(root.path());
+    let mut text = base.clone();
+    text.push_str(
+        "\n[maintenance]\nstate_record = true\n\
+         [maintenence]\nenabled = false\n\
+         [github]\nreviewers = true\n[github.events]\nport = 9000\nprot = 1\n\
+         [environments.staging]\ndeployed = ['true']\nevery_second = 60\n\
+         [mcp_servers.tracker]\nurl = 'https://example.com/mcp'\nurll = 'x'\n\
+         [harness.claude_env]\nANY_NAME = '1'\n\
+         [[actions]]\nid = 'deploy'\nname = 'Deploy'\nshell = 'true'\nnmae = 'x'\nzzz = 1\n",
+    );
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    let plain = Config::from_raw(toml_value(&base), &options(root.path(), &home, &[])).unwrap();
+    assert!(!config.maintenance.state_records);
+    assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
+    assert_eq!(
+        config.warnings,
+        [
+            "[maintenence] is not a section; did you mean [maintenance]?",
+            "[environments.staging] every_second is not a setting; did you mean every_seconds?",
+            "[github] events.prot is not a setting; did you mean events.port?",
+            "[maintenance] state_record is not a setting; did you mean state_records?",
+            "actions[0] (\"deploy\"): nmae is not a setting; did you mean name?",
+            "actions[0] (\"deploy\"): zzz is not a setting and has no effect",
+            "[mcp_servers.tracker] urll is not a setting; did you mean url?",
+        ]
+    );
 }
 
 #[test]
