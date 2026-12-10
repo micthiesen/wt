@@ -571,10 +571,14 @@ fn step_lines(steps: &[String], due: bool, indent: usize, width: usize) -> Vec<L
     let mut lines = Vec::new();
     let gutter = steps.len().max(1).to_string().len() + 2;
     for (index, step) in steps.iter().enumerate() {
+        let urls = url_ranges(step);
+        let mut from = 0;
         for (part, line) in wrap(step, inner.saturating_sub(gutter).max(1))
             .into_iter()
             .enumerate()
         {
+            let at = step[from..].find(&line).map_or(step.len(), |at| from + at);
+            from = (at + line.len()).min(step.len());
             let lead = if part == 0 {
                 Span::styled(
                     format!("{:<gutter$}", format!("{}.", index + 1)),
@@ -584,7 +588,7 @@ fn step_lines(steps: &[String], due: bool, indent: usize, width: usize) -> Vec<L
                 Span::raw(" ".repeat(gutter))
             };
             let mut spans = vec![Span::raw(" ".repeat(indent)), lead];
-            spans.extend(linked(line, theme::fg(body_color)));
+            spans.extend(linked_at(&line, at, &urls, theme::fg(body_color)));
             lines.push(Line::from(spans));
         }
     }

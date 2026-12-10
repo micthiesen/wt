@@ -38,6 +38,8 @@ struct Modes {
     active: bool,
     keyboard_supported: bool,
     keyboard_enhanced: bool,
+    /// The terminal shows the pointing hand (OSC 22) over a link.
+    pointing: bool,
 }
 
 thread_local! {
@@ -46,6 +48,7 @@ thread_local! {
             active: false,
             keyboard_supported: false,
             keyboard_enhanced: false,
+            pointing: false,
         })
     };
 }
@@ -70,6 +73,7 @@ fn restore_terminal() {
     if modes.keyboard_enhanced {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
+    let _ = set_pointer(&mut io::stdout(), false);
     let _ = execute!(
         io::stdout(),
         DisableBracketedPaste,
@@ -121,6 +125,7 @@ impl TerminalGuard {
             active: true,
             keyboard_supported: false,
             keyboard_enhanced: false,
+            pointing: false,
         });
         Ok(Self {
             _thread: PhantomData,
@@ -148,6 +153,7 @@ impl TerminalGuard {
             execute!(io::stdout(), PopKeyboardEnhancementFlags)?;
             update_modes(|modes| modes.keyboard_enhanced = false);
         }
+        set_pointer(&mut io::stdout(), false)?;
         if let Err(error) = execute!(
             io::stdout(),
             DisableBracketedPaste,
@@ -460,6 +466,9 @@ async fn run_inner<'a>(
             if let Some(buffer) = &screen {
                 write_hyperlinks(terminal.backend_mut(), buffer, &model.hyperlinks)?;
             }
+            // Links move under a resting pointer when the pane scrolls or a
+            // layer opens over them.
+            set_pointer(terminal.backend_mut(), crate::mouse::over_link(&model))?;
             if let Some(text) = copied.filter(|text| !text.trim().is_empty()) {
                 let chars = text.chars().count();
                 let lines = text.lines().count();
@@ -572,21 +581,7 @@ async fn run_inner<'a>(
                                     return Ok(Batch::Frame);
                                 }
                                 InputResult::Action(action) => {
-                                    let id = model.next_op_id();
-                                    let action = model.resolve(action);
-                                    let feedback = action.clone();
-                                    let cancellation = action.is_cancellable().then(CancellationToken::new);
-                                    match outbox.requests.try_send(crate::UiRequest { id, generation: model.ui_generation, action, cancellation: cancellation.clone() }) {
-                                        Ok(()) => {
-                                            model.begin_action(id, &feedback);
-                                            if let Some(request) = &mut model.pending_request {
-                                                request._cancel_on_drop = cancellation.map(CancellationToken::drop_guard);
-                                            }
-                                            if let Some(text) = model.sent_feedback() { model.toast = Some((text.into(), ToastTone::Info)); }
-                                        },
-                                        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => { model.request_not_sent(); model.toast = Some(("actions are busy; try again when one finishes".into(), ToastTone::Failed)) },
-                                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => { model.request_not_sent(); model.toast = Some(("action worker stopped; restart wt".into(), ToastTone::Failed)) },
-                                    }
+                                    send_action(&mut model, outbox, action);
                                     dirty = true;
                                     toast_until = Some(tokio::time::Instant::now() + Duration::from_secs(4));
                                     input_at.get_or_insert(received);
@@ -601,6 +596,15 @@ async fn run_inner<'a>(
                             dirty |= crate::mouse::scroll(&mut model, mouse, area);
                             // A click can open a menu that queued a background read.
                             send_background(&mut model, outbox);
+                            let opened = crate::mouse::click(&mut model, mouse);
+                            set_pointer(terminal.backend_mut(), crate::mouse::over_link(&model))?;
+                            if let Some(action) = opened {
+                                send_action(&mut model, outbox, action);
+                                dirty = true;
+                                toast_until = Some(tokio::time::Instant::now() + Duration::from_secs(4));
+                                input_at.get_or_insert(Instant::now());
+                                return Ok(Batch::Frame);
+                            }
                             // A released drag copies what the next frame
                             // draws under it, so nothing later may change it.
                             if model.mouse_selection.is_some_and(|selection| selection.finished) {
@@ -762,6 +766,27 @@ async fn run_inner<'a>(
     Ok(())
 }
 
+/// OSC 22 pointer shapes: the pointing hand over a link, else the
+/// terminal's own. A terminal without OSC 22 ignores both.
+const POINTER_LINK: &[u8] = b"\x1b]22;pointer\x1b\\";
+const POINTER_DEFAULT: &[u8] = b"\x1b]22;default\x1b\\";
+
+/// Show the pointing hand while the pointer rests on a link, writing only
+/// when that changes, so motion over plain text sends nothing.
+fn set_pointer(out: &mut impl io::Write, pointing: bool) -> io::Result<()> {
+    if MODES.get().pointing == pointing {
+        return Ok(());
+    }
+    out.write_all(if pointing {
+        POINTER_LINK
+    } else {
+        POINTER_DEFAULT
+    })?;
+    out.flush()?;
+    update_modes(|modes| modes.pointing = pointing);
+    Ok(())
+}
+
 /// Rewrite each linked cell wrapped in an OSC 8 hyperlink, with the cell's
 /// own colors and modifiers. ratatui cannot carry the escape in a cell (it
 /// would count as display width), so this runs after every draw, inside a
@@ -798,13 +823,22 @@ fn write_hyperlinks(
             if cell.modifier.contains(Modifier::UNDERLINED) {
                 queue!(backend, SetAttribute(Attribute::Underlined))?;
             }
-            if cell.modifier.contains(Modifier::BOLD) {
-                queue!(backend, SetAttribute(Attribute::Bold))?;
+            for (modifier, attribute) in [
+                (Modifier::BOLD, Attribute::Bold),
+                (Modifier::DIM, Attribute::Dim),
+                (Modifier::ITALIC, Attribute::Italic),
+                // A drag selection over a link stays highlighted.
+                (Modifier::REVERSED, Attribute::Reverse),
+            ] {
+                if cell.modifier.contains(modifier) {
+                    queue!(backend, SetAttribute(attribute))?;
+                }
             }
             queue!(
                 backend,
                 Print(format!(
-                    "\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\",
+                    "\x1b]8;id={};{}\x1b\\{}\x1b]8;;\x1b\\",
+                    link_id(&link.url),
                     link.url,
                     cell.symbol()
                 ))
@@ -813,6 +847,15 @@ fn write_hyperlinks(
     }
     queue!(backend, SetAttribute(Attribute::Reset), RestorePosition)?;
     io::Write::flush(backend)
+}
+
+/// One OSC 8 id per address, so a terminal that underlines a link on hover
+/// underlines all its cells, on every row it wraps to, as one link.
+fn link_id(url: &str) -> String {
+    let hash = url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("wt{hash:016x}")
 }
 
 enum HandoffResult {
@@ -906,6 +949,45 @@ fn publish_selected(outbox: Outbox<'_>, model: &Model) {
         views.selected = selected;
         true
     });
+}
+
+/// Send an action a key or click asked for to the host, and say so on the
+/// board.
+fn send_action(model: &mut Model, outbox: Outbox<'_>, action: crate::UiAction) {
+    let id = model.next_op_id();
+    let action = model.resolve(action);
+    let feedback = action.clone();
+    let cancellation = action.is_cancellable().then(CancellationToken::new);
+    match outbox.requests.try_send(crate::UiRequest {
+        id,
+        generation: model.ui_generation,
+        action,
+        cancellation: cancellation.clone(),
+    }) {
+        Ok(()) => {
+            model.begin_action(id, &feedback);
+            if let Some(request) = &mut model.pending_request {
+                request._cancel_on_drop = cancellation.map(CancellationToken::drop_guard);
+            }
+            if let Some(text) = model.sent_feedback() {
+                model.toast = Some((text.into(), ToastTone::Info));
+            }
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            model.request_not_sent();
+            model.toast = Some((
+                "actions are busy; try again when one finishes".into(),
+                ToastTone::Failed,
+            ));
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            model.request_not_sent();
+            model.toast = Some((
+                "action worker stopped; restart wt".into(),
+                ToastTone::Failed,
+            ));
+        }
+    }
 }
 
 fn publish_view(outbox: Outbox<'_>, action: &crate::UiAction) -> bool {
@@ -2016,6 +2098,18 @@ mod request_channel_tests {
 
 #[cfg(test)]
 mod hyperlink_tests {
+    #[test]
+    fn the_pointer_shape_is_written_only_when_it_changes() {
+        let mut out = Vec::new();
+        super::set_pointer(&mut out, true).unwrap();
+        super::set_pointer(&mut out, true).unwrap();
+        assert_eq!(out, b"\x1b]22;pointer\x1b\\");
+        out.clear();
+        super::set_pointer(&mut out, false).unwrap();
+        super::set_pointer(&mut out, false).unwrap();
+        assert_eq!(out, b"\x1b]22;default\x1b\\");
+    }
+
     use super::*;
 
     #[test]
@@ -2035,8 +2129,12 @@ mod hyperlink_tests {
         let out = String::from_utf8(backend).unwrap();
         assert!(out.starts_with("\x1b7"));
         assert!(out.ends_with("\x1b8"));
+        let open = format!(
+            "\x1b]8;id={};https://guides.example/g\x1b\\",
+            link_id("https://guides.example/g")
+        );
         let linked = out
-            .split("\x1b]8;;https://guides.example/g\x1b\\")
+            .split(&open)
             .skip(1)
             .map(|part| part.chars().next().unwrap())
             .collect::<String>();

@@ -160,23 +160,11 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     let scroll = usize::from(model.details_scroll).min(max_scroll);
     model.details_scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
     let total = lines.len();
-    let mut urls: Vec<String> = lines
-        .iter()
-        .flat_map(|line| &line.spans)
-        .filter(|span| span.style == link_style() && span.content.contains("://"))
-        .map(|span| span.content.to_string())
-        .collect();
-    urls.dedup();
+    model.hyperlinks.extend(link_areas(&lines, scroll, content));
     frame.render_widget(
         Paragraph::new(lines).scroll((model.details_scroll, 0)),
         content,
     );
-    // A web address cut across lines stays underlined text, not a link.
-    for url in urls {
-        if let Some(area) = find_text(frame.buffer_mut(), content, &url) {
-            model.hyperlinks.push(super::Hyperlink { area, url });
-        }
-    }
     if let Some(url) = model
         .selected_row()
         .filter(|_| model.board.display.guides)
@@ -203,6 +191,72 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             &mut state,
         );
     }
+}
+
+/// Where each web address in `lines` lands when they are drawn from line
+/// `scroll` into `area`, one rectangle per row it covers. A link is the
+/// run of link-styled spans [`linked_at`] made: a part that does not start
+/// an address and is the first on its line continues the part that ended
+/// the line before, so a wrapped address opens whole from any of its rows.
+fn link_areas(lines: &[Line<'_>], scroll: usize, area: Rect) -> Vec<super::Hyperlink> {
+    let style = link_style();
+    // Each address with its parts: line, column and width.
+    type Parts = Vec<(usize, usize, usize)>;
+    let mut links: Vec<(String, Parts)> = Vec::new();
+    let mut open = false;
+    for (index, line) in lines.iter().enumerate() {
+        let continues = std::mem::take(&mut open);
+        if matches!(
+            line.alignment,
+            Some(ratatui::layout::Alignment::Center | ratatui::layout::Alignment::Right)
+        ) {
+            continue;
+        }
+        let last = line.spans.iter().rposition(|span| !span.content.is_empty());
+        let mut first = true;
+        let mut x = 0;
+        for (at, span) in line.spans.iter().enumerate() {
+            let width = span.content.width();
+            if span.style == style && width > 0 {
+                let part = (index, x, width);
+                let text = span.content.as_ref();
+                if text.starts_with("https://") || text.starts_with("http://") {
+                    links.push((text.to_owned(), vec![part]));
+                    open = last == Some(at);
+                } else if first
+                    && continues
+                    && let Some((url, parts)) = links.last_mut()
+                {
+                    url.push_str(text);
+                    parts.push(part);
+                    open = last == Some(at);
+                }
+                first = false;
+            }
+            x += width;
+        }
+    }
+    let rows = scroll..scroll + usize::from(area.height);
+    let mut areas = Vec::new();
+    for (url, parts) in links {
+        for (line, x, width) in parts {
+            if !rows.contains(&line) {
+                continue;
+            }
+            let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(line - scroll)) else {
+                continue;
+            };
+            if x >= area.width {
+                continue;
+            }
+            let width = u16::try_from(width).unwrap_or(u16::MAX).min(area.width - x);
+            areas.push(super::Hyperlink {
+                area: Rect::new(area.x + x, area.y + y, width, 1),
+                url: url.clone(),
+            });
+        }
+    }
+    areas
 }
 
 fn pane_title(model: &Model) -> String {

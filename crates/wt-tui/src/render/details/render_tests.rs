@@ -242,3 +242,75 @@ fn the_pane_orders_header_note_facts_then_what_is_owed() {
     let lines = screen(bare, 70, 40);
     assert!(find(&lines, "tells you when").contains("ready"));
 }
+
+/// The cells each link covers, by URL, in screen order.
+fn drawn_links(row: BoardRow, width: u16, scroll: u16) -> Vec<(String, String)> {
+    let mut model = Model {
+        board: Arc::new(Board {
+            rows: vec![row],
+            ..Default::default()
+        }),
+        selected: Some(0),
+        details_scroll: scroll,
+        ..Model::default()
+    };
+    model.rebuild_items();
+    model.selected = Some(0);
+    let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut model, frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    model
+        .hyperlinks
+        .iter()
+        .map(|link| {
+            let text = (link.area.left()..link.area.right())
+                .map(|x| buffer[(x, link.area.y)].symbol().to_owned())
+                .collect();
+            (link.url.clone(), text)
+        })
+        .collect()
+}
+
+#[test]
+fn a_web_address_wrapped_across_rows_links_every_row_to_the_whole_address() {
+    let url = "https://github.com/example/repository/pull/4242/files";
+    let mut row = row();
+    if let Some(record) = row.work.as_mut().and_then(|work| work.record.as_mut()) {
+        record.note = Some(format!("See {url}. OPS: none"));
+    }
+    let links = drawn_links(row.clone(), 40, 0);
+    assert!(links.len() > 1, "the address wraps: {links:?}");
+    assert!(links.iter().all(|(target, _)| target == url), "{links:?}");
+    let shown: String = links.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(shown, url, "every drawn part is linked, the period is not");
+    // A pane wide enough for it links it once.
+    assert_eq!(drawn_links(row, 120, 0), [(url.to_owned(), url.to_owned())]);
+}
+
+#[test]
+fn a_wrapped_address_scrolled_half_away_still_opens_whole() {
+    let style = link_style();
+    let lines = vec![
+        Line::from(vec![
+            Span::raw("│ see "),
+            Span::styled("https://exa", style),
+        ]),
+        Line::from(vec![
+            Span::raw("│ "),
+            Span::styled("mple.com/a", style),
+            Span::raw(", and "),
+            Span::styled("change guide", style),
+        ]),
+    ];
+    let links = link_areas(&lines, 1, Rect::new(10, 5, 30, 4));
+    assert_eq!(
+        links,
+        [super::super::Hyperlink {
+            area: Rect::new(12, 5, 10, 1),
+            url: "https://example.com/a".into(),
+        }],
+        "underlined text that is no address is not a link"
+    );
+}

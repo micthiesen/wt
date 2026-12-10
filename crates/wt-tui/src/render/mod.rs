@@ -158,6 +158,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
     );
     footer(frame, model, panes.footer);
     overlays::render(frame, model, area);
+    // Clicks and keys belong to an open layer, and it may cover a link.
+    if model.layer_open() {
+        model.hyperlinks.clear();
+    }
 }
 
 /// One row: counts and refresh motion on the left; automation state, usage, and

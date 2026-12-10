@@ -92,6 +92,7 @@ pub(super) fn part_lines(
                 first_sentence(text)
             };
             paragraph += 1;
+            let urls = url_ranges(text);
             let mut from = 0;
             for (index, line) in wrap(text, inner.saturating_sub(indent).max(1))
                 .into_iter()
@@ -105,18 +106,16 @@ pub(super) fn part_lines(
                 };
                 // Where this line sits in the paragraph says how much of it
                 // the first sentence covers.
-                let cut = match text[from..].find(line.as_str()) {
-                    Some(at) => {
-                        let start = from + at;
-                        from = start + line.len();
-                        head.saturating_sub(start).min(line.len())
-                    }
-                    None => 0,
-                };
+                let start = text[from..].find(line.as_str()).map(|at| from + at);
+                if let Some(start) = start {
+                    from = start + line.len();
+                }
+                let cut = start.map_or(0, |start| head.saturating_sub(start).min(line.len()));
                 let cut = if line.is_char_boundary(cut) { cut } else { 0 };
+                let at = start.unwrap_or(text.len());
                 let mut spans = vec![prefix.clone(), lead];
-                spans.extend(linked(line[..cut].to_owned(), theme::fg(color)));
-                spans.extend(linked(line[cut..].to_owned(), theme::fg(rest)));
+                spans.extend(linked_at(&line[..cut], at, &urls, theme::fg(color)));
+                spans.extend(linked_at(&line[cut..], at + cut, &urls, theme::fg(rest)));
                 spans.retain(|span| !span.content.is_empty());
                 lines.push(Line::from(spans));
             }
@@ -125,31 +124,48 @@ pub(super) fn part_lines(
     lines
 }
 
-/// `text` in `style`, with each web address in it underlined in the link
-/// colour; [`render`] makes the ones it finds whole on screen clickable.
-pub(super) fn linked(text: String, style: Style) -> Spans {
-    if !text.contains("://") {
-        return vec![Span::styled(text, style)];
-    }
-    let mut spans: Spans = Vec::new();
-    let mut plain = String::new();
-    for (index, word) in text.split(' ').enumerate() {
-        if index > 0 {
-            plain.push(' ');
-        }
+/// Byte ranges of the web addresses in `text`, without the punctuation
+/// that ends a sentence around them.
+pub(super) fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    for word in text.split(' ') {
         let url = word.trim_end_matches(['.', ',', ';', ':', ')', '\'', '"']);
         if url.starts_with("https://") || url.starts_with("http://") {
-            if !plain.is_empty() {
-                spans.push(Span::styled(std::mem::take(&mut plain), style));
-            }
-            spans.push(Span::styled(url.to_owned(), link_style()));
-            plain.push_str(&word[url.len()..]);
-        } else {
-            plain.push_str(word);
+            ranges.push(at..at + url.len());
         }
+        at += word.len() + 1;
     }
-    if !plain.is_empty() {
-        spans.push(Span::styled(plain, style));
+    ranges
+}
+
+/// `line`, which starts at byte `at` of the text `urls` was found in, in
+/// `style` with the parts of web addresses underlined in the link colour.
+/// A web address too long for one line is hard-split by `wrap`; each line
+/// it spans underlines its own part, and [`render`] joins the parts into
+/// one clickable link.
+pub(super) fn linked_at(
+    line: &str,
+    at: usize,
+    urls: &[std::ops::Range<usize>],
+    style: Style,
+) -> Spans {
+    let end = at + line.len();
+    let mut spans: Spans = Vec::new();
+    let mut from = at;
+    for url in urls.iter().filter(|url| url.start < end && url.end > at) {
+        let (start, stop) = (url.start.max(at), url.end.min(end));
+        if start > from {
+            spans.push(Span::styled(line[from - at..start - at].to_owned(), style));
+        }
+        spans.push(Span::styled(
+            line[start - at..stop - at].to_owned(),
+            link_style(),
+        ));
+        from = stop;
+    }
+    if from < end || spans.is_empty() {
+        spans.push(Span::styled(line[from - at..].to_owned(), style));
     }
     spans
 }

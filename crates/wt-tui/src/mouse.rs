@@ -3,7 +3,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    Interaction, Model,
+    Interaction, Model, UiAction,
     render::{MousePane, mouse_pane, panes},
 };
 
@@ -94,6 +94,50 @@ pub(crate) fn select(model: &mut Model, event: MouseEvent, area: Rect) -> bool {
         },
         _ => false,
     }
+}
+
+/// The address of the link the last frame drew at a screen cell.
+fn link_at(model: &Model, column: u16, row: u16) -> Option<&str> {
+    let at = ratatui::layout::Position::new(column, row);
+    model
+        .hyperlinks
+        .iter()
+        .find(|link| link.area.contains(at))
+        .map(|link| link.url.as_str())
+}
+
+/// A left click on a link opens it: press and release on the same link
+/// with no drag between, as a terminal treats its own links. A drag that
+/// starts on a link selects text instead.
+pub(crate) fn click(model: &mut Model, event: MouseEvent) -> Option<UiAction> {
+    model.pointer = Some((event.column, event.row));
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            model.link_press = link_at(model, event.column, event.row).map(str::to_owned);
+            None
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let pressed = model.link_press.take()?;
+            (link_at(model, event.column, event.row) == Some(pressed.as_str()))
+                .then_some(UiAction::OpenLink { url: pressed })
+        }
+        MouseEventKind::Down(_) | MouseEventKind::Drag(_) => {
+            model.link_press = None;
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Whether the pointer rests on a link it could click; not while a drag
+/// selects text.
+pub(crate) fn over_link(model: &Model) -> bool {
+    model
+        .mouse_selection
+        .is_none_or(|selection| !selection.dragged)
+        && model
+            .pointer
+            .is_some_and(|(column, row)| link_at(model, column, row).is_some())
 }
 
 /// The inside of the pane under the pointer; overlays select from the
@@ -256,6 +300,101 @@ pub(crate) fn scroll(model: &mut Model, event: MouseEvent, area: Rect) -> bool {
 mod tests {
     use super::*;
     use crate::{AttentionLine, Board, BoardRow};
+
+    /// A link wrapped over two rows: columns 4 to 9 of row 2, 2 to 6 of row 3.
+    fn linked_model() -> Model {
+        let url = "https://example.com/pull/7";
+        Model {
+            hyperlinks: vec![
+                crate::render::Hyperlink {
+                    area: Rect::new(4, 2, 6, 1),
+                    url: url.into(),
+                },
+                crate::render::Hyperlink {
+                    area: Rect::new(2, 3, 5, 1),
+                    url: url.into(),
+                },
+            ],
+            ..Model::default()
+        }
+    }
+
+    fn at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    const PRESS: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+    const RELEASE: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
+
+    #[test]
+    fn a_click_on_any_cell_of_a_link_opens_its_whole_address() {
+        let cells = (4..10).map(|x| (x, 2)).chain((2..7).map(|x| (x, 3)));
+        for (column, row) in cells {
+            let mut model = linked_model();
+            assert_eq!(click(&mut model, at(PRESS, column, row)), None);
+            assert_eq!(
+                click(&mut model, at(RELEASE, column, row)),
+                Some(UiAction::OpenLink {
+                    url: "https://example.com/pull/7".into()
+                }),
+                "cell {column},{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_off_a_link_or_a_drag_from_one_opens_nothing() {
+        let area = Rect::new(0, 0, 40, 10);
+        for (column, row) in [(3, 2), (10, 2), (7, 3), (5, 4)] {
+            let mut model = linked_model();
+            click(&mut model, at(PRESS, column, row));
+            assert_eq!(click(&mut model, at(RELEASE, column, row)), None);
+        }
+        // Released off the link it was pressed on.
+        let mut model = linked_model();
+        click(&mut model, at(PRESS, 5, 2));
+        assert_eq!(click(&mut model, at(RELEASE, 12, 2)), None);
+        // A drag that starts on a link selects text, and opens nothing even
+        // when it ends back on the link.
+        let mut model = linked_model();
+        for event in [
+            at(PRESS, 5, 2),
+            at(MouseEventKind::Drag(MouseButton::Left), 8, 2),
+            at(RELEASE, 8, 2),
+        ] {
+            select(&mut model, event, area);
+            assert_eq!(click(&mut model, event), None);
+        }
+        assert!(model.mouse_selection.is_some_and(|s| s.finished));
+    }
+
+    #[test]
+    fn the_pointer_is_over_a_link_only_on_its_cells_and_not_mid_drag() {
+        let mut model = linked_model();
+        click(&mut model, at(MouseEventKind::Moved, 3, 3));
+        assert!(over_link(&model));
+        click(&mut model, at(MouseEventKind::Moved, 7, 3));
+        assert!(!over_link(&model));
+        let area = Rect::new(0, 0, 40, 10);
+        for event in [
+            at(PRESS, 4, 2),
+            at(MouseEventKind::Drag(MouseButton::Left), 6, 2),
+        ] {
+            select(&mut model, event, area);
+            click(&mut model, event);
+        }
+        assert!(!over_link(&model));
+        // A layer drawn over the pane takes the links away.
+        let mut model = linked_model();
+        click(&mut model, at(MouseEventKind::Moved, 5, 2));
+        model.hyperlinks.clear();
+        assert!(!over_link(&model));
+    }
 
     #[test]
     fn copying_wide_glyphs_skips_their_hidden_trailing_cells() {

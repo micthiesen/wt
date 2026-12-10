@@ -137,6 +137,7 @@ pub(crate) const LINES: &[&str] = &[
     "",
     "Mouse",
     "  Wheel              Scroll the pane under the pointer",
+    "  Click a link       Open it in the browser (p PR, i issue, z guide) // url hyperlink",
     "",
     "Selection",
     "  Mouse drag         Selects text; release copies it to the clipboard",

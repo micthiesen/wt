@@ -281,6 +281,11 @@ pub struct Model {
     /// after each draw, because a link escape inside a buffer cell would
     /// count as display width.
     pub(crate) hyperlinks: Vec<crate::render::Hyperlink>,
+    /// The link a left button press landed on; a release on the same link
+    /// opens it, a drag forgets it.
+    pub(crate) link_press: Option<String>,
+    /// The cell the mouse pointer was last reported over.
+    pub(crate) pointer: Option<(u16, u16)>,
     pub(crate) refresh_wave: crate::refresh_wave::RefreshWave,
 }
 
@@ -374,6 +379,8 @@ impl Default for Model {
             list_max_offset: usize::MAX,
             mouse_selection: None,
             hyperlinks: Vec::new(),
+            link_press: None,
+            pointer: None,
             refresh_wave: Default::default(),
         }
     }

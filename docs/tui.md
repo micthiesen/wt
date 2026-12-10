@@ -281,8 +281,8 @@ fields of a ready note (`REVERT`, `IF WRONG`, `UNTESTED`, `OPS: none`)
 and of an escalation (`ASK`, `RECOMMEND`, `WHY`) align under a hanging
 indent, with `ASK` in the rail's colour; any other `OPS` text is prose like
 the rest, because what a worktree owes is in its list, not its note. A web
-address in a note or in what a row owes is underlined in the link colour,
-and opens on click when it is whole on screen.
+address in a note or in what a row owes is underlined in the link colour
+and opens in the browser on click, from any row it wraps to.
 
 Labeled rows follow, with dim right-aligned labels and each value's text
 after its glyph (the branch's too), so every value starts in one column; a
@@ -1509,6 +1509,13 @@ viewport without moving the cursor; the next cursor move, or any key that acts
 on the selection or opens a menu, scrolls back to it.
 Dragging selects text within one pane and copies it to the clipboard on
 release.
+A click on a link in the details pane (an underlined web address, the change
+guide) opens it in the browser through the host, like `p` or `z`; a drag
+that starts on a link selects text instead. Over a link the pointer becomes a
+pointing hand where the terminal supports OSC 22 (Ghostty, kitty), and links
+are also written as OSC 8 hyperlinks for terminals that open them with the
+mouse released (in Ghostty, Cmd+Shift+click while wt holds the mouse).
+Nothing is a link while a menu or overlay is open.
 
 ## Deliberate behaviors
 

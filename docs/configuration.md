@@ -1008,8 +1008,7 @@ agent has; wt only records where it lives. With `enabled = true`:
   worktree's current HEAD; `wt guide` shows it, `--json` for scripts, and
   `--clear` forgets it. With guides off it records nothing and exits 2.
 - The details pane's `pr` line ends with a book glyph and a `guide`
-  hyperlink (OSC 8, so terminals such as Ghostty show the text and open the
-  URL). Its color says whether it still describes the row's HEAD: green when
+  link that opens the guide on click (also an OSC 8 hyperlink). Its color says whether it still describes the row's HEAD: green when
   recorded there, yellow when the branch moved since, dim when unknown. It is
   the first part a narrow pane shortens, to the glyph alone, then drops.
   Listing `guide` in `[ui].rows` instead gives it a row of its own that

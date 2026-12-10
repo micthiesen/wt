@@ -334,7 +334,7 @@ fn guide_value(row: &BoardRow) -> Spans {
 }
 
 /// Where `text` first appears inside `area`, as a one-row rectangle.
-pub(super) fn find_text(buf: &ratatui::buffer::Buffer, area: Rect, text: &str) -> Option<Rect> {
+fn find_text(buf: &ratatui::buffer::Buffer, area: Rect, text: &str) -> Option<Rect> {
     let chars = text.chars().collect::<Vec<_>>();
     let width = u16::try_from(chars.len()).ok()?;
     for y in area.top()..area.bottom() {
