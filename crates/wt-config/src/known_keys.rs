@@ -75,7 +75,10 @@ pub(super) fn unknown_key_warnings(raw: &toml::Value) -> Vec<String> {
         .collect();
     let mut warnings = Vec::new();
     for name in top.keys() {
-        if names.contains(name.as_str()) || RETIRED_KEYS.iter().any(|(section, _)| section == name)
+        if names.contains(name.as_str())
+            || RETIRED_KEYS
+                .iter()
+                .any(|(section, field)| section == name && retired_key_set(raw, section, field))
         {
             continue;
         }
@@ -101,6 +104,10 @@ pub(super) fn unknown_key_warnings(raw: &toml::Value) -> Vec<String> {
                 .enumerate()
                 .filter_map(|(index, entry)| {
                     let table = entry.as_table()?;
+                    let on = table.get("on").and_then(toml::Value::as_str);
+                    if *name == "automations" && on.is_some_and(unknown_trigger) {
+                        return None;
+                    }
                     let id = table
                         .get("id")
                         .and_then(toml::Value::as_str)

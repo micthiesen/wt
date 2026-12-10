@@ -533,13 +533,10 @@ fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_con
             .collect::<Vec<_>>(),
         ["kept"]
     );
-    assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
+    // The rule's other fields belong to the newer wt, so none is reported.
+    assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
     assert!(config.warnings[0].contains("\"future\""));
     assert!(config.warnings[0].contains("status.from_a_newer_wt"));
-    assert_eq!(
-        config.warnings[1],
-        "automations[0] (\"future\"): new_field is not a setting and has no effect"
-    );
 
     let mut missing = minimal_config(root.path());
     missing.push_str("\n[[automations]]\nid='blank'\nrun='builtin:notify'\n");
@@ -866,6 +863,7 @@ fn a_key_no_section_reads_is_said_with_the_nearest_one() {
     text.push_str(
         "\n[maintenance]\nstate_record = true\n\
          [maintenence]\nenabled = false\n\
+         [deploy]\nfoo = 1\n\
          [github]\nreviewers = true\n[github.events]\nport = 9000\nprot = 1\n\
          [environments.staging]\ndeployed = ['true']\nevery_second = 60\n\
          [mcp_servers.tracker]\nurl = 'https://example.com/mcp'\nurll = 'x'\n\
@@ -879,6 +877,7 @@ fn a_key_no_section_reads_is_said_with_the_nearest_one() {
     assert_eq!(
         config.warnings,
         [
+            "[deploy] is not a section and has no effect",
             "[maintenence] is not a section; did you mean [maintenance]?",
             "[environments.staging] every_second is not a setting; did you mean every_seconds?",
             "[github] events.prot is not a setting; did you mean events.port?",

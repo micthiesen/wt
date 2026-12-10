@@ -1471,13 +1471,15 @@ const RETIRED_KEYS: [(&str, &str); 8] = [
     ("ui", "sort"),
 ];
 
+fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
+    raw.get(section)
+        .is_some_and(|value| field.is_empty() || value.get(field).is_some())
+}
+
 fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
     RETIRED_KEYS
         .iter()
-        .filter(|(section, field)| {
-            raw.get(section)
-                .is_some_and(|value| field.is_empty() || value.get(field).is_some())
-        })
+        .filter(|(section, field)| retired_key_set(raw, section, field))
         .map(|(section, field)| {
             let key = if field.is_empty() {
                 format!("[{section}]")
@@ -1560,7 +1562,7 @@ fn parse_automations(
             errors.push(format!("{tag}.on \"{WATCH_TRIGGER}\" is wt's own trigger for watches and cannot be configured: set one with `wt wake`, `wt notify` or `wt status --blocked-on ... --until`"));
             continue;
         }
-        if !raw_on.is_empty() && parse_trigger(raw_on).is_none() {
+        if unknown_trigger(raw_on) {
             let id = value
                 .get("id")
                 .and_then(toml::Value::as_str)
@@ -1832,6 +1834,12 @@ pub const ORGANIZE_RULE_ID: &str = "wt.organize";
 /// Ids configuration cannot use: their fire keys and history belong to
 /// wt's own rules.
 const RESERVED_AUTOMATION_IDS: [&str; 3] = [WATCH_RULE_ID, CHECK_RULE_ID, ORGANIZE_RULE_ID];
+
+/// An `on` this build does not know, whose rule is skipped whole: its other
+/// fields may be ones only a newer wt reads.
+fn unknown_trigger(on: &str) -> bool {
+    !on.is_empty() && parse_trigger(on).is_none()
+}
 
 fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
     Some(match value {

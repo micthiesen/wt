@@ -136,7 +136,6 @@ def main() -> None:
                 f"cache_db = {toml_string(str(cache_root / 'cache.sqlite'))}",
                 f"lock_dir = {toml_string(str(lock_dir))}",
                 f"log_dir = {toml_string(str(scratch / 'logs'))}",
-                f"app_log_dir = {toml_string(str(scratch / 'app-logs'))}",
                 f"dotfiles = {toml_string(str(scratch / 'dotfiles'))}",
                 "[branch]",
                 'base = "main"',

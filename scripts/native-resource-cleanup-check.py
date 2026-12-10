@@ -118,7 +118,7 @@ def dev_start_diagnostics(
             )
             if sample.exists():
                 reports["supervisor stack sample"] = sample.read_text(errors="replace")[:12_000]
-    for directory in (scratch / "server-pids", scratch / "cache/dev", scratch / "app-logs"):
+    for directory in (scratch / "server-pids", scratch / "cache/dev", scratch / "logs/app"):
         if directory.is_dir():
             for path in sorted(directory.iterdir())[:10]:
                 if path.is_file():
@@ -333,7 +333,6 @@ def main() -> None:
             f"cache_db = {toml_string(str(cache_root / 'cache.sqlite'))}",
             f"lock_dir = {toml_string(str(lock_dir))}",
             f"log_dir = {toml_string(str(log_dir))}",
-            f"app_log_dir = {toml_string(str(scratch / 'app-logs'))}",
             f"dotfiles = {toml_string(str(scratch / 'dotfiles'))}",
             "[branch]",
             'base = "main"',
