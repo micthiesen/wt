@@ -406,7 +406,8 @@ struct DayLog<T> {
     from: u64,
     read: u64,
     /// The bytes just before `read`, compared before reusing the rest, so a
-    /// log truncated and written past `read` again is read afresh.
+    /// log truncated and written past `read` again is read afresh. Bytes
+    /// before the seam are taken as unchanged: wt's logger only appends.
     seam: Vec<u8>,
     lines: Vec<(u64, T)>,
 }
@@ -441,6 +442,9 @@ fn read_day<T: Clone>(
     let (mut day, mut at) = match kept {
         Some(mut day) => {
             day.lines.retain(|(at, _)| *at >= start);
+            // Lines before `start` are gone: a window that later starts
+            // earlier (the file was cut back) must read afresh.
+            day.from = start;
             let at = day.read;
             (day, at)
         }
