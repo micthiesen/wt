@@ -556,9 +556,17 @@ impl Layout {
                         }
                     }
                     // Every checkout resolves refs and upstreams through
-                    // the first two, and counts untracked files by the
-                    // excludes under the third.
-                    Some("packed-refs" | "config" | "info") => return Touch::All,
+                    // these.
+                    Some("packed-refs" | "config") => return Touch::All,
+                    // Every checkout counts untracked files by the excludes
+                    // here. `refs` is the ref list `git update-server-info`
+                    // rewrites for dumb transports, which no status reads;
+                    // the directory itself changes with each file made in it.
+                    Some("info") => match parts.next().and_then(|part| part.to_str()) {
+                        None => {}
+                        Some(file) if file == "refs" || file.starts_with("refs_") => {}
+                        Some(_) => return Touch::All,
+                    },
                     // HEAD, the index and operation state of the checkout
                     // this directory administers.
                     _ => match owner(common) {
@@ -1110,7 +1118,9 @@ impl Router {
                 // Without this a fleet-wide read has no visible cause.
                 if self.unrouted_log.allow() {
                     tracing::info!(
-                        path = ?unrouted,
+                        path = unrouted
+                            .as_deref()
+                            .map(|path| tracing::field::display(path.display())),
                         paths = git_paths.len(),
                         "a change that cannot be routed to its checkouts reads all of them"
                     );
@@ -3499,8 +3509,23 @@ mod tests {
         assert_eq!(touch("/repo/main/.git/packed-refs"), Touch::All);
         assert_eq!(touch("/repo/main/.git/config"), Touch::All);
         // The excludes every checkout counts its untracked files by.
-        assert_eq!(touch("/repo/main/.git/info"), Touch::All);
         assert_eq!(touch("/repo/main/.git/info/exclude"), Touch::All);
+        assert_eq!(touch("/repo/main/.git/info/attributes"), Touch::All);
+        // The ref list for dumb transports, rewritten through a temporary
+        // file beside it, and the directory that changes with both.
+        assert_eq!(touch("/repo/main/.git/info"), rows(&[]));
+        assert_eq!(touch("/repo/main/.git/info/refs"), rows(&[]));
+        assert_eq!(touch("/repo/main/.git/info/refs_a1B2c3"), rows(&[]));
+        assert_eq!(
+            layout.touch(
+                &[
+                    "/repo/main/.git/info".into(),
+                    "/repo/main/.git/info/refs".into()
+                ],
+                Path::new("/wt")
+            ),
+            rows(&[])
+        );
         // Where the filesystem folds case, a ref file need not be spelled
         // as its branch is.
         let folded: &[&str] = if REFS_FOLD_CASE { &["one"] } else { &[] };
