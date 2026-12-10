@@ -322,6 +322,7 @@ async fn resolve_endpoint(
     input: &str,
     removed: &[wt_store::RemovedWorktree],
 ) -> Result<String> {
+    wt_ops::commands::resolve::refuse_hosted_id(input)?;
     if let Ok(record) = resolve_named_worktree(ctx, input).await {
         return Ok(record.target.slug().to_owned());
     }

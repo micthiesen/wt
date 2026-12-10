@@ -62,6 +62,7 @@ pub async fn run(ctx: &AppContext, args: &HistoryArgs) -> Result<i32> {
 /// is taken as the slug of a removed one, whose last history is still kept.
 async fn target(ctx: &AppContext, requested: Option<&str>) -> Result<String> {
     if let Some(requested) = requested {
+        wt_ops::commands::resolve::refuse_hosted_id(requested)?;
         return Ok(match resolve_worktree(ctx, Some(requested)).await {
             Ok(record) => record.target.slug().to_owned(),
             Err(_) => wt_ops::commands::resolve::slug_of_last_id(ctx, requested)
@@ -316,6 +317,20 @@ mod tests {
     struct TestCli {
         #[command(flatten)]
         args: HistoryArgs,
+    }
+
+    /// `wt history B4@cachy` is not read as a removed slug with no history.
+    #[tokio::test]
+    async fn another_hosts_id_is_refused_with_the_command_for_that_host() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let error = target(&fixture.ctx, Some("B4@cachy")).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "B4@cachy is a worktree on cachy; run the command there: `wt remote --host cachy <command> B4`"
+        );
+        fixture.close().await.unwrap();
     }
 
     #[test]

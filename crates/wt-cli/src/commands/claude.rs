@@ -74,7 +74,8 @@ pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
         ClaudeCommand::Ls { json: as_json } => list_claude(context, &app, &routes, *as_json).await,
         ClaudeCommand::Selftest { slug } => selftest(context, &app, &routes, slug.as_deref()).await,
         ClaudeCommand::Stop { target } => {
-            let target = &wt_ops::commands::agent::numbered_target(context, target, &routes).await;
+            let target =
+                &wt_ops::commands::agent::numbered_target(context, target, &routes).await?;
             let route = resolve_target(context, target, &routes)?;
             if route.target.remote {
                 bail!(

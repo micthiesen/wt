@@ -301,6 +301,22 @@ pub fn resolve_from_inventory(
     Ok(record.clone())
 }
 
+/// Refuses another host's ID (`B4@cachy`), naming the command that acts
+/// on it there. A caller that reads an unresolved name some other way (a
+/// removed slug, an agent target) asks first, so the hint is not lost.
+pub fn refuse_hosted_id(input: &str) -> Result<()> {
+    match wt_core::HostedWorktreeId::parse(input) {
+        Some(hosted) => {
+            let host = hosted.host();
+            Err(anyhow!(
+                "{hosted} is a worktree on {host}; run the command there: `wt remote --host {host} <command> {}`",
+                hosted.on_host()
+            ))
+        }
+        None => Ok(()),
+    }
+}
+
 /// The worktree `input` names when it is written as an ID. An ID that no
 /// live worktree holds is refused and never falls back to a slug prefix:
 /// `ab` must not select `ab-billing`.
@@ -309,12 +325,8 @@ fn by_id<'a>(
     ids: &WorktreeIds,
     input: &str,
 ) -> Option<Result<&'a WorktreeRecord>> {
-    if let Some(hosted) = wt_core::HostedWorktreeId::parse(input) {
-        let host = hosted.host();
-        return Some(Err(anyhow!(
-            "{hosted} is a worktree on {host}; run the command there: `wt remote --host {host} <command> {}`",
-            hosted.on_host()
-        )));
+    if let Err(error) = refuse_hosted_id(input) {
+        return Some(Err(error));
     }
     let id = wt_core::parse_worktree_id(input)?;
     Some(

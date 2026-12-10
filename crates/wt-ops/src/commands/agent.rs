@@ -90,7 +90,7 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             text,
         } => {
             let mut text = read_message(text, &context.cancellation).await?;
-            let target = &numbered_target(context, target, &routes).await;
+            let target = &numbered_target(context, target, &routes).await?;
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt"
                     && context
@@ -116,7 +116,7 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             .await
         }
         AgentCommand::Start { target, model } => {
-            let target = &numbered_target(context, target, &routes).await;
+            let target = &numbered_target(context, target, &routes).await?;
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt" && context.config.paths.wt_source.is_none() {
                     bail!("{}", unavailable_source_message());
@@ -578,19 +578,25 @@ impl Drop for NonblockingInput {
 
 /// `target` as [`AppHarness::target_for`] reads it: a worktree ID (`b4`,
 /// `B4`) that names no route stands for the slug of the live worktree
-/// holding it.
-pub async fn numbered_target(context: &AppContext, target: &str, routes: &[AgentRoute]) -> String {
+/// holding it. Another host's ID (`B4@cachy`) is refused with the
+/// command that reaches that host.
+pub async fn numbered_target(
+    context: &AppContext,
+    target: &str,
+    routes: &[AgentRoute],
+) -> Result<String> {
     if AppHarness::target_for(target, routes).is_some() {
-        return target.to_owned();
+        return Ok(target.to_owned());
     }
+    super::resolve::refuse_hosted_id(target)?;
     let Some(id) = wt_core::parse_worktree_id(target) else {
-        return target.to_owned();
+        return Ok(target.to_owned());
     };
-    super::resolve::stored_worktree_ids(context)
+    Ok(super::resolve::stored_worktree_ids(context)
         .await
         .into_iter()
         .find_map(|(slug, held)| (held == id).then_some(slug))
-        .unwrap_or_else(|| target.to_owned())
+        .unwrap_or_else(|| target.to_owned()))
 }
 
 fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcome) -> Result<i32> {
@@ -832,6 +838,28 @@ fn claude_inspector_advice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `wt agent send B4@cachy` reaches no local agent: it names the host.
+    #[tokio::test]
+    async fn another_hosts_id_is_refused_with_the_command_for_that_host() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let error = numbered_target(&fixture.ctx, "B4@cachy", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "B4@cachy is a worktree on cachy; run the command there: `wt remote --host cachy <command> B4`"
+        );
+        assert_eq!(
+            numbered_target(&fixture.ctx, "some-slug", &[])
+                .await
+                .unwrap(),
+            "some-slug"
+        );
+        fixture.close().await.unwrap();
+    }
 
     #[test]
     fn a_model_is_named_by_family_never_by_version() {
