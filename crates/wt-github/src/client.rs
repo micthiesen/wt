@@ -4200,9 +4200,14 @@ mod transport_tests {
     async fn budget_probes_report_each_window_once() {
         let dir = tempdir().unwrap();
         // Only a probe takes a number: what else the client asks gh (the
-        // repository, a token) runs beside the probes in any order.
-        let body = r#"case "$*" in *viewer*|*repository*) exit 9;; *rateLimit*) ;; *) exit 9;; esac
-n=0; until mkdir "$0.$n" 2>/dev/null; do n=$((n + 1)); done
+        // repository, a token) runs beside the probes in any order. Each run
+        // appends a line to probe-gh.log so a failure shows which process
+        // took which number: this has failed on Linux CI alone, with the
+        // 13:00 window at 4000, as if two probes both took 0.
+        let body = r#"argv=$(printf %s "$*" | cksum)
+case "$*" in *viewer*|*repository*) echo "pid=$$ ppid=$PPID argv=$argv exit 9" >> "$0.log"; exit 9;; *rateLimit*) ;; *) echo "pid=$$ ppid=$PPID argv=$argv exit 9" >> "$0.log"; exit 9;; esac
+n=0; tries=""; until mkdir "$0.$n" 2>/dev/null; do tries="$tries $n:$?"; n=$((n + 1)); done
+echo "pid=$$ ppid=$PPID t=$(date +%s%N) n=$n failed=[$tries] argv=$argv zero=$0" >> "$0.log"
 if [ $((n % 2)) = 0 ]; then
   echo '{"data":{"rateLimit":{"cost":1,"remaining":'$((4000 - n))',"limit":5000,"resetAt":"2026-10-04T13:00:00Z"}}}'
 else
@@ -4214,16 +4219,40 @@ fi"#;
         // replies: a second round would skip a lost probe silently, leaving
         // a window's lowest figure to which probe it was.
         let replies = client.budget_replies(4, &CancellationToken::new()).await;
-        let lost: Vec<_> = replies
+        let shown = format!("{replies:?}");
+        let diagnosis = || {
+            let log = fs::read_to_string(dir.path().join("probe-gh.log")).unwrap_or_default();
+            let mut entries: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            entries.sort();
+            format!("replies: {shown}\nfake gh log:\n{log}temp dir: {entries:?}")
+        };
+        let lost = replies
             .iter()
             .filter(|reply| !matches!(reply, Ok(Some(_))))
-            .collect();
-        assert!(lost.is_empty(), "{lost:?} of {replies:?}");
+            .count();
+        assert_eq!(lost, 0, "{}", diagnosis());
         let windows = GithubClient::budget_windows_of(replies).unwrap();
-        assert_eq!(windows.len(), 2);
-        assert!(windows[0].reset_at_ms < windows[1].reset_at_ms);
-        assert!(windows[0].remaining <= 3_998, "{windows:?}");
-        assert_eq!((windows[1].remaining, windows[1].cost), (4_900, 0));
+        assert_eq!(windows.len(), 2, "{windows:?}\n{}", diagnosis());
+        assert!(
+            windows[0].reset_at_ms < windows[1].reset_at_ms,
+            "{windows:?}\n{}",
+            diagnosis()
+        );
+        assert!(
+            windows[0].remaining <= 3_998,
+            "{windows:?}\n{}",
+            diagnosis()
+        );
+        assert_eq!(
+            (windows[1].remaining, windows[1].cost),
+            (4_900, 0),
+            "{}",
+            diagnosis()
+        );
     }
 
     #[tokio::test]
