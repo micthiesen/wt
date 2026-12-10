@@ -520,12 +520,18 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
             Span::styled("?", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(" help", base.fg(theme::FG_DIM)),
         ];
-        // `t` titles the selected worktree, which history does not have.
+        // `t` titles the selected worktree, which history does not have;
+        // an empty board has nothing to title, only something to create.
+        let (key, label) = if model.item_count() == 0 {
+            ("n", " new")
+        } else {
+            ("t", " title")
+        };
         if area.width >= 80 && !model.history.active {
             spans.extend([
                 Span::styled(" · ", base.fg(theme::FG_DIM)),
-                Span::styled("t", base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-                Span::styled(" title", base.fg(theme::FG_DIM)),
+                Span::styled(key, base.fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(label, base.fg(theme::FG_DIM)),
             ]);
         }
         spans
@@ -1329,7 +1335,8 @@ mod tests {
         let footer = (0..100)
             .map(|x| buffer[(x, 29)].symbol())
             .collect::<String>();
-        assert!(footer.contains("? help · t title"), "{footer}");
+        // An empty board offers creation where a populated one offers a title.
+        assert!(footer.contains("? help · n new"), "{footer}");
     }
 
     #[test]

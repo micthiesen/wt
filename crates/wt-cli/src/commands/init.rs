@@ -25,7 +25,10 @@ pub async fn run(
     cancel: &CancellationToken,
 ) -> Result<i32> {
     let (path, namespace) = initialize(options, args, cancel).await?;
-    println!("created {}\nnamespace {namespace}", path.display());
+    println!(
+        "created {}\nnamespace {namespace}\nnext: run wt in this repository to open the board",
+        path.display()
+    );
     Ok(0)
 }
 
@@ -34,9 +37,10 @@ async fn initialize(
     args: &InitArgs,
     cancel: &CancellationToken,
 ) -> Result<(PathBuf, String)> {
-    let directory = options
-        .cwd
-        .join(args.directory.as_deref().unwrap_or(Path::new(".")));
+    let directory = match &args.directory {
+        Some(directory) => options.cwd.join(directory),
+        None => options.cwd.clone(),
+    };
     let runner = ProcessRunner::default();
     let root = git(
         &runner,
@@ -45,7 +49,12 @@ async fn initialize(
         cancel,
     )
     .await?
-    .with_context(|| format!("{} is not inside a Git repository", directory.display()))?;
+    .with_context(|| {
+        format!(
+            "{} is not inside a Git repository: run wt init from the repository wt should manage, or name it (wt init <directory>)",
+            directory.display()
+        )
+    })?;
     let root = PathBuf::from(root);
     let config_path = root.join(".wt.toml");
     if tokio::fs::try_exists(&config_path).await? {

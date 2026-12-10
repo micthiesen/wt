@@ -6,6 +6,10 @@ use std::path::PathBuf;
 pub enum ConfigError {
     #[error("configuration file not found at {path}")]
     NotFound { path: PathBuf },
+    #[error(
+        "not set up here: no .wt.toml was found from this directory upward and {user_config} does not exist.\nRun `wt init --prefix <your-branch-namespace>` inside the Git repository wt should manage."
+    )]
+    Unconfigured { user_config: PathBuf },
     #[error("failed to read configuration at {path}: {source}")]
     Read {
         path: PathBuf,

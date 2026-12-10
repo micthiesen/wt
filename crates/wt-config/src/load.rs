@@ -104,7 +104,9 @@ impl Config {
         let repository = select_repository_config(&preview, discovered, options);
 
         if repository.is_none() && !config_path.is_file() {
-            return Err(ConfigError::NotFound { path: config_path });
+            return Err(ConfigError::Unconfigured {
+                user_config: config_path,
+            });
         }
 
         let mut merged = user_raw;
@@ -159,6 +161,14 @@ impl Config {
         let paths_raw: RawPaths = section(&raw, "paths", &mut errors);
         required(&paths_raw.main_clone, "paths.main_clone", &mut errors);
         required(&paths_raw.worktree_root, "paths.worktree_root", &mut errors);
+        if repository.is_none()
+            && (paths_raw.main_clone.is_empty() || paths_raw.worktree_root.is_empty())
+        {
+            errors.push(format!(
+                "no .wt.toml was found from {} upward: run `wt init` inside the Git repository wt should manage, or set [paths] in this file",
+                options.cwd.display()
+            ));
+        }
         let main_clone = expand_home(&paths_raw.main_clone, &options.home);
         let worktree_root = expand_home(&paths_raw.worktree_root, &options.home);
         let repository_dir = repository.as_ref().map(|path| {

@@ -404,7 +404,7 @@ pub struct Contributor {
 
 #[derive(Debug, Error)]
 pub enum GithubError {
-    #[error("gh CLI is unavailable")]
+    #[error("gh (GitHub CLI) is not installed: install it, then run gh auth login")]
     MissingCli,
     #[error("cannot resolve GitHub repository: {0}")]
     Repository(String),

@@ -493,9 +493,11 @@ fn missing_required_values_are_reported_together_and_user_file_is_required() {
     assert!(error.contains("paths.main_clone is required"));
     assert!(error.contains("paths.worktree_root is required"));
     assert!(error.contains("branch.prefix is required"));
+    assert!(error.contains("no .wt.toml was found"));
 
     let error = Config::load(&opts).unwrap_err();
-    assert!(matches!(error, ConfigError::NotFound { .. }));
+    assert!(matches!(error, ConfigError::Unconfigured { .. }));
+    assert!(error.to_string().contains("wt init --prefix"));
 }
 
 #[test]

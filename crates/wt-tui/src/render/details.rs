@@ -228,6 +228,18 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<Line<'static>> {
     if let Some(section) = model.selected_section() {
         return section_lines(section, model, width, height);
     }
+    if model.item_count() == 0
+        && !super::status::status(model, super::status::LIST).loading
+        && !matches!(model.source_state, wt_runtime::SourceState::Empty)
+    {
+        return super::text::wrap(
+            "Each worktree is a branch with its own checkout. Its pull request, checks, agent session and status show here.",
+            width,
+        )
+        .into_iter()
+        .map(|line| Line::styled(line, theme::dim()))
+        .collect();
+    }
     vec![Line::styled(
         if model.board.review_requests.is_empty() {
             "No worktree selected."

@@ -529,7 +529,8 @@ timer stops when idle or covered by a modal; animation only repaints the header.
 The footer shows
 the active prompt, a toast (failures in red with a glyph), a source error,
 board-wide action progress, or a
-static key hint, and on the right the manager, main, wt, and dotfiles slot
+static key hint (`? help · t title`, or `? help · n new` on a board with no
+worktrees, whose details pane then says what a row will show), and on the right the manager, main, wt, and dotfiles slot
 sessions colored by session state: from 120 columns as named key chips
 (`m manager · . main · , wt · / dotfiles`, the dialogs' style), narrower as
 `[m] [.] [,] [/]`. The manager Claude
