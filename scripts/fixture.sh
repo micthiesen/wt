@@ -68,7 +68,9 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 # WT_ID), its build pin (WT_BUILD_ID, WT_LAUNCHED_BUILD_ID) and the live
 # install (WT_INSTALL_ROOT): inherited, the fixture answers for that agent's
 # worktree and reports the live install as its own.
-UNSET_WT=(-u BUN_INSPECT)
+# The harnesses' own directory overrides point outside HOME: an inherited
+# PI_CODING_AGENT_DIR aimed `wt skills sync` at the person's real AGENTS.md.
+UNSET_WT=(-u BUN_INSPECT -u PI_CODING_AGENT_DIR -u CODEX_HOME -u CLAUDE_CONFIG_DIR)
 while IFS= read -r variable; do
   case "$variable" in
     WT_LOG) ;;
@@ -256,6 +258,7 @@ export HOME="$FX/home"
 export WT_TMUX_SOCKET="$SOCKET"
 export WT_GITHUB=off WT_AUTOMATIONS=off WT_UPDATE=off WT_SKILLS=off
 unset WT_AGENT WT_ID WT_BUILD_ID WT_LAUNCHED_BUILD_ID WT_INSTALL_ROOT WT_INSTALL_VERSION WT_CLAUDE_INBOX
+unset PI_CODING_AGENT_DIR CODEX_HOME CLAUDE_CONFIG_DIR
 ENV
 
   printf 'building fleet '
