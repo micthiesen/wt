@@ -624,12 +624,6 @@ impl Model {
                 let Some(section) = self.selected_section() else {
                     return self.notify("no section here to fold");
                 };
-                // Folding an empty section would hide nothing now and hide
-                // the first row moved into it later; unfolding still clears
-                // a flag left from before it emptied.
-                if section.rows.is_empty() && !section.folded {
-                    return self.notify("nothing to fold in an empty section");
-                }
                 let (key, folded) = (section.key.clone(), !section.folded);
                 // Unfolding from the header lands on the section's first row.
                 if !folded
@@ -1078,6 +1072,9 @@ impl Model {
             prompt.editor.paste(text);
             self.presentation_changed();
             true
+        } else if self.paste_into_picker(text) {
+            self.presentation_changed();
+            true
         } else {
             false
         }
@@ -1092,10 +1089,6 @@ impl Model {
                 .iter()
                 .filter_map(|&index| self.board.rows.get(index))
                 .collect::<Vec<_>>();
-            // An empty section has only its name to copy.
-            if rows.is_empty() {
-                return vec![('n', "section", section.title.clone())];
-            }
             return vec![
                 ('n', "section", section.title.clone()),
                 (

@@ -411,16 +411,32 @@ fn target_index(board: &Board, target: &Target) -> Option<usize> {
     board.rows.iter().position(|row| row.key == key)
 }
 
+/// The section drawn as `key`, added where the next read will draw it
+/// when it is not on the board: a remembered section at its stored place,
+/// a new one after the stored ones, and either before the Landed block.
 fn section_index(board: &mut Board, key: &str, title: &str) -> usize {
     if let Some(index) = board.sections.iter().position(|section| section.key == key) {
         return index;
     }
-    board.sections.push(BoardSection {
-        key: key.into(),
-        title: title.into(),
-        ..Default::default()
-    });
-    board.sections.len() - 1
+    let rank = |name: &str| board.section_order.iter().position(|stored| stored == name);
+    let own = rank(key).unwrap_or(board.section_order.len());
+    let at = board
+        .sections
+        .iter()
+        .position(|section| {
+            section.owed_block()
+                || (!section.key.starts_with('\0') && rank(&section.key).is_some_and(|at| at > own))
+        })
+        .unwrap_or(board.sections.len());
+    board.sections.insert(
+        at,
+        BoardSection {
+            key: key.into(),
+            title: title.into(),
+            ..Default::default()
+        },
+    );
+    at
 }
 
 fn find_section(board: &Board, name: &str) -> Option<usize> {

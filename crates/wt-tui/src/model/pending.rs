@@ -6,7 +6,7 @@ use std::sync::Arc;
 use wt_runtime::SourceSnapshot;
 
 use super::{Board, Interaction, Model, ToastTone};
-use crate::{TextAction, UiAction, UiReply};
+use crate::{PickerAction, UiAction, UiReply};
 
 /// A section chosen while its row is still being created. The host places the
 /// row as requested at creation and can only move a row it lists, so the move
@@ -292,8 +292,8 @@ impl Model {
         {
             key.clone_from(&prepared.key);
         }
-        if let Interaction::Text(prompt) = &mut self.interaction
-            && let TextAction::NewSection { key, .. } = &mut prompt.action
+        if let Interaction::Picker(picker) = &mut self.interaction
+            && let PickerAction::Section { key, .. } = &mut picker.action
             && Some(&*key) == placeholder.as_ref()
         {
             key.clone_from(&prepared.key);

@@ -270,6 +270,7 @@ fn option(value: &str, label: String, chord: Option<char>, detail: Option<String
         verify_after_merge: None,
         verify_in: None,
         detail,
+        group: None,
     }
 }
 
@@ -437,6 +438,7 @@ pub fn harness_picker(
                 verify_after_merge: None,
                 verify_in: None,
                 detail: None,
+                group: None,
             })
             .collect(),
     }

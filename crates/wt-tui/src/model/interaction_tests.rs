@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wt_runtime::{SourceSnapshot, SourceState};
 
 use super::*;
-use crate::{ActionSurface, SessionMode, SessionSelection};
+use crate::{ActionSurface, Seen, SessionMode, SessionSelection};
 use crate::{
     ConfirmAction, PickerAction, PickerOption, SessionTarget, TextAction, UiAction, UiModal,
     UiReply,
@@ -61,18 +61,6 @@ fn model_with(keys: &[&str]) -> Model {
     model
 }
 
-fn option(index: usize, label: &str) -> PickerOption {
-    PickerOption {
-        value: Some(index.to_string()),
-        label: label.into(),
-        chord: None,
-        note: None,
-        verify_after_merge: None,
-        verify_in: None,
-        detail: None,
-    }
-}
-
 fn picker_selected(model: &Model) -> Option<usize> {
     match &model.interaction {
         Interaction::Picker(picker) => Some(picker.selected),
@@ -80,25 +68,126 @@ fn picker_selected(model: &Model) -> Option<usize> {
     }
 }
 
-#[test]
-fn new_section_prompt_esc_returns_to_the_section_picker() {
-    let mut model = model_with(&["one"]);
+/// The section picker as `l` builds it for a row filed in Batch.
+fn section_picker(model: &mut Model) {
+    let listed = |value: Option<&str>, label: &str, detail: Option<&str>| PickerOption {
+        value: value.map(str::to_owned),
+        label: label.into(),
+        chord: None,
+        note: None,
+        verify_after_merge: None,
+        verify_in: None,
+        detail: detail.map(str::to_owned),
+        group: None,
+    };
     model.reply(UiReply {
         modal: Some(UiModal::Picker {
             action: PickerAction::Section {
                 key: "one".into(),
-                seen: None,
+                seen: Some(Seen(Some("Batch".into()))),
             },
-            title: "Section".into(),
-            options: vec![option(0, "Inbox")],
+            title: "Move one to section".into(),
+            options: vec![
+                listed(None, "Inbox", None),
+                listed(Some("Batch"), "Batch", Some("here")),
+                listed(
+                    Some("Later this week"),
+                    "Later this week",
+                    Some("2 worktrees"),
+                ),
+                listed(Some("Release"), "Release", Some("3d ago")),
+            ],
             selected: 0,
         }),
         ..Default::default()
     });
-    ch(&mut model, 'n');
-    // Esc returns to the section menu, rebuilt from the board.
+}
+
+fn typed(model: &mut Model, text: &str) {
+    for letter in text.chars() {
+        ch(model, letter);
+    }
+}
+
+fn shown_choices(model: &Model) -> (Vec<crate::model::SectionChoice>, usize) {
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!("the section picker should be open")
+    };
+    let choices = crate::model::section_choices(picker);
+    let cursor = crate::model::section_cursor(picker, &choices);
+    (choices, cursor)
+}
+
+#[test]
+fn typing_in_the_section_picker_filters_and_enter_moves_to_the_match() {
+    use crate::model::SectionChoice::{Create, Listed};
+    let mut model = model_with(&["one"]);
+    section_picker(&mut model);
+    // Letters type, even the ones other pickers take as keys.
+    typed(&mut model, "l");
+    assert_eq!(
+        shown_choices(&model),
+        (vec![Listed(2), Listed(3), Create("l".into())], 0)
+    );
+    typed(&mut model, "at");
+    assert_eq!(
+        shown_choices(&model),
+        (vec![Listed(2), Create("lat".into())], 0)
+    );
+    assert_eq!(
+        press(&mut model, KeyCode::Enter),
+        InputResult::Action(UiAction::MoveSection {
+            key: "one".into(),
+            section: Some("Later this week".into()),
+            seen: Some(Seen(Some("Batch".into()))),
+        })
+    );
+}
+
+#[test]
+fn a_name_the_picker_does_not_list_is_the_one_row_and_enter_creates_it() {
+    use crate::model::SectionChoice::Create;
+    let mut model = model_with(&["one"]);
+    section_picker(&mut model);
+    model.paste("Ship Friday");
+    assert_eq!(
+        shown_choices(&model),
+        (vec![Create("Ship Friday".into())], 0)
+    );
+    assert_eq!(
+        press(&mut model, KeyCode::Enter),
+        InputResult::Action(UiAction::MoveSection {
+            key: "one".into(),
+            section: Some("Ship Friday".into()),
+            seen: Some(Seen(Some("Batch".into()))),
+        })
+    );
+    // A listed name in another case is that section, not a new one.
+    section_picker(&mut model);
+    typed(&mut model, "release");
+    assert_eq!(shown_choices(&model).0.len(), 1);
+    assert!(matches!(
+        press(&mut model, KeyCode::Enter),
+        InputResult::Action(UiAction::MoveSection { section: Some(name), .. }) if name == "Release"
+    ));
+}
+
+#[test]
+fn the_section_picker_moves_closes_and_says_when_the_row_is_already_there() {
+    let mut model = model_with(&["one"]);
+    section_picker(&mut model);
+    press(&mut model, KeyCode::Down);
+    assert_eq!(shown_choices(&model).1, 1);
+    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::None));
+    assert_eq!(
+        model.toast.as_ref().map(|(text, _)| text.as_str()),
+        Some("already in Batch")
+    );
+    section_picker(&mut model);
+    typed(&mut model, "zz");
     assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
-    assert!(matches!(model.interaction, Interaction::Picker(_)));
+    assert!(matches!(model.interaction, Interaction::None));
 }
 
 #[test]
@@ -211,6 +300,7 @@ fn shift_f12_opens_the_harness_picker_and_letters_or_f12_commit() {
                     verify_after_merge: None,
                     verify_in: None,
                     detail: None,
+                    group: None,
                 })
                 .collect(),
             selected: 0,
@@ -378,18 +468,19 @@ fn a_row_wt_moves_to_the_landed_block_keeps_the_cursor() {
     assert!(model.selected_row().is_none());
     assert_eq!(model.selected_section().unwrap().key, crate::LANDED_SECTION);
     // A row someone else files by hand still leaves the cursor in place.
-    first.sections = vec![
-        section("One", vec![1], false),
+    let mut second = board(&["a", "b", "c", "d"]);
+    second.sections = vec![
+        section("One", vec![1, 3], false),
         landed_section(vec![2, 0], false),
     ];
-    model.apply(ready(first.clone()));
+    model.apply(ready(second.clone()));
     model.select(model.row_position("b").unwrap());
-    first.sections = vec![
-        section("One", vec![], false),
+    second.sections = vec![
+        section("One", vec![3], false),
         section("Two", vec![1], false),
         landed_section(vec![2, 0], false),
     ];
-    model.apply(ready(first));
+    model.apply(ready(second));
     assert_ne!(model.selected_row().map(|row| row.key.as_str()), Some("b"));
 }
 
@@ -774,6 +865,7 @@ fn status_note_starts_empty() {
                 verify_after_merge: None,
                 verify_in: None,
                 detail: None,
+                group: None,
             }],
             selected: 0,
         }),
@@ -1073,6 +1165,7 @@ fn session_entry_on_a_row_being_removed_is_refused_without_an_action() {
                 verify_after_merge: None,
                 verify_in: None,
                 detail: None,
+                group: None,
             }],
             selected: 0,
         }),

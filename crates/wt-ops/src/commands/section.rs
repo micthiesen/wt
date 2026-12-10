@@ -12,7 +12,7 @@ use wt_app_core::context::AppContext;
 const INBOX: &str = "\0inbox";
 #[derive(Debug, Clone, Args, Default)]
 pub struct SectionArgs {
-    /// Print the sections as JSON: [{name, folded, slugs}], the inbox last.
+    /// Print the sections as JSON: [{name, folded, slugs, shown}], the inbox last.
     #[arg(long)]
     pub json: bool,
     #[command(subcommand)]
@@ -21,10 +21,11 @@ pub struct SectionArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum SectionCommand {
-    /// List the sections in board order with the worktrees filed in each.
+    /// List the sections in board order with the worktrees filed in each,
+    /// then those remembered but not on the board.
     #[command(alias = "ls")]
     List {
-        /// Print the sections as JSON: [{name, folded, slugs}], the inbox last.
+        /// Print the sections as JSON: [{name, folded, slugs, shown}], the inbox last.
         #[arg(long)]
         json: bool,
     },
@@ -49,7 +50,8 @@ pub enum SectionCommand {
         /// Its new name.
         new: String,
     },
-    /// Delete a section; its worktrees move to the inbox.
+    /// Forget a section; its worktrees move to the inbox. A section with no
+    /// worktree on the board is hidden on its own and needs no removing.
     #[command(alias = "remove")]
     Rm {
         /// The section to delete.
@@ -71,9 +73,12 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs, landed: &BTreeSet<String>
         .database
         .call(|store| Ok(store.read_wt_state()?))
         .await?;
+    let none = BTreeSet::new();
     match &args.command {
-        None => list(ctx, &state, args.json).await,
-        Some(SectionCommand::List { json }) => list(ctx, &state, *json || args.json).await,
+        None => list_with(ctx, &state, args.json, &none).await,
+        Some(SectionCommand::List { json }) => {
+            list_with(ctx, &state, *json || args.json, &none).await
+        }
         Some(SectionCommand::Mv { positionals, only }) => {
             move_members(ctx, &state, positionals, *only, landed).await
         }
@@ -82,14 +87,88 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs, landed: &BTreeSet<String>
     }
 }
 
-async fn list(ctx: &AppContext, state: &Value, json_output: bool) -> Result<i32> {
+/// Whether `args` lists the sections rather than changing them.
+pub fn lists(args: &SectionArgs) -> bool {
+    matches!(args.command, None | Some(SectionCommand::List { .. }))
+}
+
+/// List the sections. `in_landed` names the worktrees the board draws in
+/// its Landed block: a section whose rows are all there is not shown, only
+/// remembered.
+pub async fn list(
+    ctx: &AppContext,
+    args: &SectionArgs,
+    in_landed: &BTreeSet<String>,
+) -> Result<i32> {
+    let json = args.json || matches!(args.command, Some(SectionCommand::List { json: true }));
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
+    list_with(ctx, &state, json, in_landed).await
+}
+
+async fn list_with(
+    ctx: &AppContext,
+    state: &Value,
+    json_output: bool,
+    in_landed: &BTreeSet<String>,
+) -> Result<i32> {
     let records = ctx.repository.inventory(&ctx.cancellation).await?;
     let live = records
         .iter()
         .filter(|r| !r.is_main)
         .map(|r| r.target.slug().to_owned())
         .collect::<BTreeSet<_>>();
-    let sections = manual_sections(state);
+    let entries = listing(state, &live, in_landed);
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+        return Ok(0);
+    }
+    let label = |slug: &Value| {
+        let slug = slug.as_str().unwrap_or_default();
+        wt_core::worktree_display_name(wt_store::stored_worktree_id(state, slug), slug)
+    };
+    let (on_board, remembered): (Vec<&Value>, Vec<&Value>) =
+        entries.iter().partition(|entry| entry["shown"] == true);
+    if !on_board.iter().any(|entry| entry["name"].is_string()) {
+        println!(
+            "No sections on the board. File a worktree in one: wt section mv <slug> <section>"
+        );
+    }
+    for entry in on_board {
+        let rows = entry["slugs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let name = entry["name"].as_str().unwrap_or("(inbox)");
+        let folded = if entry["folded"] == true {
+            " (folded)"
+        } else {
+            ""
+        };
+        println!("{name} · {}{folded}", rows.len());
+        for slug in rows {
+            println!("  {}", label(slug));
+        }
+    }
+    let remembered: Vec<&str> = remembered
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect();
+    if !remembered.is_empty() {
+        println!(
+            "Remembered, shown again once a worktree is filed in one: {}",
+            remembered.join(", ")
+        );
+    }
+    Ok(0)
+}
+
+/// Each section in board order, then the inbox, with the live worktrees
+/// filed in it. A section is `shown` while one of them is drawn outside
+/// the Landed block (`in_landed`); the others are only remembered.
+fn listing(state: &Value, live: &BTreeSet<String>, in_landed: &BTreeSet<String>) -> Vec<Value> {
     let folded = state
         .get("foldedSections")
         .and_then(Value::as_array)
@@ -97,41 +176,20 @@ async fn list(ctx: &AppContext, state: &Value, json_output: bool) -> Result<i32>
         .flatten()
         .filter_map(Value::as_str)
         .collect::<BTreeSet<_>>();
-    let mut output = sections.iter().map(|name|json!({"name":name,"folded":folded.contains(name.as_str()),"slugs":slugs_in(state,Some(name),&live)})).collect::<Vec<_>>();
-    let inbox = slugs_in(state, None, &live);
-    if json_output {
-        output.push(json!({"name":Value::Null,"folded":folded.contains(INBOX),"slugs":inbox}));
-        println!("{}", serde_json::to_string_pretty(&output)?);
-        return Ok(0);
-    }
-    if sections.is_empty() {
-        println!("No sections. Create one: wt section mv <slug> <section>");
-    }
-    let label = |slug: &str| {
-        wt_core::worktree_display_name(wt_store::stored_worktree_id(state, slug), slug)
+    let entry = |name: Option<&str>| {
+        let slugs = slugs_in(state, name, live);
+        json!({
+            "name": name,
+            "folded": folded.contains(name.unwrap_or(INBOX)),
+            "shown": slugs.iter().any(|slug| !in_landed.contains(slug)),
+            "slugs": slugs,
+        })
     };
-    for name in sections {
-        let rows = slugs_in(state, Some(&name), &live);
-        println!(
-            "{name} · {}{}",
-            rows.len(),
-            if folded.contains(name.as_str()) {
-                " (folded)"
-            } else {
-                ""
-            }
-        );
-        for slug in rows {
-            println!("  {}", label(&slug));
-        }
-    }
-    if !inbox.is_empty() {
-        println!("(inbox) · {}", inbox.len());
-        for slug in inbox {
-            println!("  {}", label(&slug));
-        }
-    }
-    Ok(0)
+    manual_sections(state)
+        .iter()
+        .map(|name| entry(Some(name)))
+        .chain([entry(None)])
+        .collect()
 }
 
 pub fn manual_sections(state: &Value) -> Vec<String> {
@@ -398,6 +456,43 @@ mod tests {
             Some("Release")
         );
         assert_eq!(manual_sections(&state), ["Release"]);
+    }
+
+    #[test]
+    fn the_listing_says_which_sections_are_shown_and_which_only_remembered() {
+        let state = json!({
+            "sectionsOrder": ["Release", "Shipped", "Shelf"],
+            "foldedSections": ["Release"],
+            "slugs": {
+                "one": {"section": "Release"},
+                "two": {"section": "Shipped"},
+                "gone": {"section": "Shelf"},
+                "three": {"section": null},
+            },
+        });
+        let live = ["one", "two", "three"].map(String::from).into();
+        let in_landed = BTreeSet::from(["two".to_owned()]);
+        let entries = listing(&state, &live, &in_landed);
+        let summary: Vec<(Value, bool, Value)> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].clone(),
+                    entry["shown"] == true,
+                    entry["slugs"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (json!("Release"), true, json!(["one"])),
+                (json!("Shipped"), false, json!(["two"])),
+                (json!("Shelf"), false, json!([])),
+                (Value::Null, true, json!(["three"])),
+            ]
+        );
+        assert_eq!(entries[0]["folded"], true);
     }
 
     #[tokio::test]

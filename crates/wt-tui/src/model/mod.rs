@@ -7,6 +7,7 @@ mod local_menu;
 mod palette;
 mod pending;
 mod reply;
+mod section_picker;
 mod selection;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use interaction::{
     TimelinePrompt, TitlePrompt,
 };
 pub(crate) use interaction::{digit_rows, overlay_scroll};
+pub use section_picker::{PickerFilter, SectionChoice, section_choices, section_cursor};
 pub(crate) use selection::{ListAnchor, VisualItem};
 pub(crate) use wt_board::board::INBOX_SECTION;
 pub use wt_board::board::{

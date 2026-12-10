@@ -211,6 +211,7 @@ impl Model {
                     title,
                     options,
                     selected,
+                    filter: picker.filter.take(),
                 };
             }
             // A confirmation never changes what it will do while it is open:

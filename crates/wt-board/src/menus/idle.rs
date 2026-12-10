@@ -180,6 +180,7 @@ pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
             verify_after_merge: None,
             verify_in: None,
             detail: Some(Survey::of(board, rows).counts()),
+            group: None,
         });
     }
     LocalMenu::modal(UiModal::Picker {

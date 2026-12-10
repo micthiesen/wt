@@ -309,6 +309,7 @@ pub(super) fn scope_menu(board: &Board, section: Option<&str>) -> LocalMenu {
             verify_after_merge: None,
             verify_in: None,
             detail: Some(counts(&units, alone)),
+            group: None,
         });
     }
     LocalMenu::modal(UiModal::Picker {

@@ -60,6 +60,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
         verify_after_merge: None,
         verify_in: None,
         detail: None,
+        group: None,
     };
     let mut options = vec![option(None, format!("none (diff against {trunk})"))];
     options.extend(choices.into_iter().map(|branch| {

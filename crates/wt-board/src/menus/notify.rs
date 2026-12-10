@@ -85,6 +85,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
                 (None, Some(reason)) => Some(format!("({reason})")),
                 (None, None) => None,
             },
+            group: None,
         });
     }
     // The person's other notifications (`wt notify` from a shell), to cancel.
@@ -117,6 +118,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
             verify_after_merge: None,
             verify_in: None,
             detail: Some("set · pick to cancel".into()),
+            group: None,
         });
     }
     let selected = options

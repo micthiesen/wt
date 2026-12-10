@@ -258,8 +258,10 @@ fn moving_a_row_back_replaces_the_press_it_undoes() {
     assert_eq!(model.pending.len(), 1);
 }
 
+/// A section with no row on screen is not drawn, so it is never where a
+/// press lands: the row crosses into the next section drawn.
 #[test]
-fn a_press_at_the_edge_enters_the_next_section_and_keeps_going() {
+fn a_press_at_the_edge_enters_the_next_section_drawn_and_keeps_going() {
     let stored = board(&[("One", &["a", "b"]), ("Empty", &[]), ("Two", &["c", "d"])]);
     let mut model = Model::default();
     model.apply(read(stored));
@@ -275,30 +277,17 @@ fn a_press_at_the_edge_enters_the_next_section_and_keeps_going() {
                 unit: "b".into(),
                 rows: vec!["b".into()],
                 units: vec!["a".into(), "b".into()],
-                to: "Empty".into(),
-                to_units: Vec::new(),
+                to: "Two".into(),
+                to_units: vec!["c".into(), "d".into()],
                 meeting: Default::default(),
             },
         }
     );
-    assert_eq!(drawn(&model, "Empty"), ["b"]);
-    // Through the empty section to the top of the next, then past its first
-    // row: each press is resolved in the section the last one showed.
-    let UiAction::Reorder {
-        step: ReorderStep::Cross {
-            units, to_units, ..
-        },
-        ..
-    } = press(&mut model, 'J', 2)
-    else {
-        panic!("the only row of a section leaves it");
-    };
-    assert_eq!(
-        (units, to_units),
-        (vec!["b".to_owned()], vec!["c".to_owned(), "d".to_owned()])
-    );
     assert_eq!(drawn(&model, "Two"), ["b", "c", "d"]);
-    let swap = press(&mut model, 'J', 3);
+    assert!(drawn(&model, "Empty").is_empty());
+    // Past the first row of Two: each press is resolved in the section the
+    // last one showed.
+    let swap = press(&mut model, 'J', 2);
     assert_eq!(units_seen(&swap), ["b", "c", "d"]);
     assert_eq!(drawn(&model, "Two"), ["c", "b", "d"]);
     assert_eq!(drawn(&model, "One"), ["a"]);
@@ -306,18 +295,18 @@ fn a_press_at_the_edge_enters_the_next_section_and_keeps_going() {
     // One claim says where the row is filed, however often it crossed.
     assert_eq!(model.pending.len(), 1);
 
-    // Back up: to the top of Two, then out of it to the bottom of Empty.
-    press(&mut model, 'K', 4);
+    // Back up: to the top of Two, then out of it to the bottom of One.
+    press(&mut model, 'K', 3);
     assert_eq!(drawn(&model, "Two"), ["b", "c", "d"]);
-    press(&mut model, 'K', 5);
-    assert_eq!(drawn(&model, "Empty"), ["b"]);
+    press(&mut model, 'K', 4);
+    assert_eq!(drawn(&model, "One"), ["a", "b"]);
     assert_eq!(drawn(&model, "Two"), ["c", "d"]);
-    for id in 1..=5 {
+    for id in 1..=4 {
         accepted(&mut model, id);
     }
     model.apply(read(board(&[
-        ("One", &["a"]),
-        ("Empty", &["b"]),
+        ("One", &["a", "b"]),
+        ("Empty", &[]),
         ("Two", &["c", "d"]),
     ])));
     assert!(model.pending.is_empty());
@@ -438,12 +427,19 @@ fn a_section_header_moves_at_the_keypress_and_carries_the_order_seen() {
         }
         board
     };
-    let stored = folded(board(&[("One", &["a"]), ("Two", &["b"]), ("Three", &[])]));
+    // Four is stored with no row on screen: it is not drawn, so it is not
+    // among the sections seen and no press moves past it.
+    let stored = folded(board(&[
+        ("One", &["a"]),
+        ("Two", &["b"]),
+        ("Four", &[]),
+        ("Three", &["c"]),
+    ]));
     let mut model = Model::default();
     model.apply(read(stored.clone()));
     model.select(model.section_position("One").unwrap());
     let first = press(&mut model, 'J', 1);
-    assert_eq!(sections(&model), ["Two", "One", "Three"]);
+    assert_eq!(sections(&model), ["Two", "One", "Four", "Three"]);
     assert_eq!(
         first,
         UiAction::Reorder {
@@ -469,19 +465,20 @@ fn a_section_header_moves_at_the_keypress_and_carries_the_order_seen() {
     };
     assert_eq!(past, "Three");
     assert_eq!(seen, ["Two", "One", "Three"]);
-    assert_eq!(sections(&model), ["Two", "Three", "One"]);
+    assert_eq!(sections(&model), ["Two", "Four", "Three", "One"]);
     // An older read keeps showing both; the confirming one settles them.
     model.apply(read(stored));
-    assert_eq!(sections(&model), ["Two", "Three", "One"]);
+    assert_eq!(sections(&model), ["Two", "Four", "Three", "One"]);
     accepted(&mut model, 2);
     accepted(&mut model, 1);
     model.apply(read(folded(board(&[
         ("Two", &["b"]),
-        ("Three", &[]),
+        ("Four", &[]),
+        ("Three", &["c"]),
         ("One", &["a"]),
     ]))));
     assert!(model.pending.is_empty());
-    assert_eq!(sections(&model), ["Two", "Three", "One"]);
+    assert_eq!(sections(&model), ["Two", "Four", "Three", "One"]);
     assert_nothing_went_wrong(&model);
 }
 
@@ -508,7 +505,7 @@ fn a_row_still_being_created_is_not_a_unit_and_keeps_its_place() {
 fn a_remote_rows_layout_is_confirmed_by_the_controller_from_the_first_press() {
     let remote = "@remote/box/far";
     let at = |section: &str| {
-        let mut sections = vec![("One", vec![]), ("Two", vec![]), ("Three", vec![])];
+        let mut sections = vec![("One", vec!["a"]), ("Two", vec!["t"])];
         for (name, rows) in &mut sections {
             if *name == section {
                 rows.push(remote);
@@ -526,16 +523,17 @@ fn a_remote_rows_layout_is_confirmed_by_the_controller_from_the_first_press() {
     model.apply(read(at("One")));
     model.select(model.row_position(remote).unwrap());
     press(&mut model, 'J', 1);
+    assert_eq!(drawn(&model, "Two"), [remote, "t"]);
     accepted(&mut model, 1);
     // The second crossing replaces the first, accepted or not: both say
     // where the row is filed, and the controller stores that for every host.
-    press(&mut model, 'J', 2);
+    press(&mut model, 'K', 2);
     assert_eq!(model.pending.len(), 1);
-    assert_eq!(drawn(&model, "Three"), [remote]);
+    assert_eq!(drawn(&model, "One"), ["a", remote]);
     accepted(&mut model, 2);
-    model.apply(read(at("Three")));
+    model.apply(read(at("One")));
     assert!(model.pending.is_empty());
-    assert_eq!(drawn(&model, "Three"), [remote]);
+    assert_eq!(drawn(&model, "One"), ["a", remote]);
     assert_nothing_went_wrong(&model);
 }
 
@@ -592,8 +590,12 @@ fn a_row_still_being_created_does_not_move_its_section() {
 
 #[test]
 fn a_stack_that_crosses_twice_from_different_rows_is_one_claim() {
-    let mut stored = board(&[("One", &["child", "root"]), ("Two", &[]), ("Three", &[])]);
-    stored.sections[0].rows.reverse();
+    let mut stored = board(&[
+        ("One", &["a"]),
+        ("Two", &["child", "root"]),
+        ("Three", &["z"]),
+    ]);
+    stored.sections[1].rows.reverse();
     for row in &mut stored.rows {
         if row.key == "child" {
             row.stack_parent = Some("root".into());
@@ -601,22 +603,32 @@ fn a_stack_that_crosses_twice_from_different_rows_is_one_claim() {
     }
     let mut model = Model::default();
     model.apply(read(stored));
-    assert_eq!(drawn(&model, "One"), ["root", "child"]);
+    assert_eq!(drawn(&model, "Two"), ["root", "child"]);
     model.select(model.row_position("root").unwrap());
     press(&mut model, 'J', 1);
-    assert_eq!(drawn(&model, "Two"), ["root", "child"]);
+    assert_eq!(drawn(&model, "Three"), ["root", "child", "z"]);
     // From the other row of the stack, before the first crossing settles.
+    // Two has no row left on screen, so the way back up is One.
     model.select(model.row_position("child").unwrap());
-    press(&mut model, 'J', 2);
+    press(&mut model, 'K', 2);
     assert_eq!(model.pending.len(), 1);
-    assert_eq!(drawn(&model, "Three"), ["root", "child"]);
+    assert_eq!(drawn(&model, "One"), ["a", "root", "child"]);
     accepted(&mut model, 1);
     accepted(&mut model, 2);
-    let mut settled = board(&[("One", &[]), ("Two", &[]), ("Three", &["child", "root"])]);
-    settled.sections[2].rows.reverse();
+    let mut settled = board(&[
+        ("One", &["a", "child", "root"]),
+        ("Two", &[]),
+        ("Three", &["z"]),
+    ]);
+    settled.sections[0].rows[1..].reverse();
+    for row in &mut settled.rows {
+        if row.key == "child" {
+            row.stack_parent = Some("root".into());
+        }
+    }
     model.apply(read(settled));
     assert!(model.pending.is_empty());
-    assert_eq!(drawn(&model, "Three"), ["root", "child"]);
+    assert_eq!(drawn(&model, "One"), ["a", "root", "child"]);
     assert_nothing_went_wrong(&model);
 }
 
@@ -717,20 +729,20 @@ fn a_row_filed_from_the_menu_after_it_crossed_is_shown_where_it_was_filed() {
 #[test]
 fn a_row_that_crosses_after_it_was_filed_from_the_menu_is_shown_where_it_crossed() {
     let mut model = Model::default();
-    model.apply(read(board(&[("One", &["a"]), ("Two", &["c"])])));
+    model.apply(read(board(&[("One", &["a", "b"]), ("Two", &["c"])])));
     file_in(&mut model, "a", "Two", 1);
     assert_eq!(drawn(&model, "Two"), ["c", "a"]);
     model.select(model.row_position("a").unwrap());
     press(&mut model, 'K', 2);
     assert_eq!(drawn(&model, "Two"), ["a", "c"]);
     press(&mut model, 'K', 3);
-    assert_eq!(drawn(&model, "One"), ["a"]);
+    assert_eq!(drawn(&model, "One"), ["b", "a"]);
     for id in 1..=3 {
         accepted(&mut model, id);
     }
-    model.apply(read(board(&[("One", &["a"]), ("Two", &["c"])])));
+    model.apply(read(board(&[("One", &["b", "a"]), ("Two", &["c"])])));
     assert!(model.pending.is_empty());
-    assert_eq!(drawn(&model, "One"), ["a"]);
+    assert_eq!(drawn(&model, "One"), ["b", "a"]);
     assert_eq!(drawn(&model, "Two"), ["c"]);
 }
 

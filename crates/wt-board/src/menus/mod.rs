@@ -29,7 +29,7 @@ pub mod github;
 pub mod sessions;
 
 pub use confirms::new_worktree_prompt;
-pub use section::NEW_SECTION;
+pub use section::{ON_BOARD as SECTION_ON_BOARD, RECENT as RECENT_SECTIONS};
 
 use crate::{Board, SessionTarget, UiAction, UiModal};
 

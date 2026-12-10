@@ -132,10 +132,12 @@ fn read(store: &mut Store, rows: &[BoardRow]) -> Board {
 }
 
 /// What the person sees: each section's rows by key, in order.
+/// The sections drawn, with their rows: one with no row is not drawn.
 fn seen(board: &Board) -> Vec<(String, Vec<String>)> {
     board
         .sections
         .iter()
+        .filter(|section| section.drawn())
         .map(|section| {
             (
                 section.key.clone(),

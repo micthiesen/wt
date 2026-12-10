@@ -1025,9 +1025,11 @@ mod tests {
                         verify_after_merge: None,
                         verify_in: None,
                         detail: None,
+                        group: None,
                     })
                     .collect(),
                 selected: 27,
+                filter: None,
             }),
             ..Default::default()
         };
@@ -1321,8 +1323,10 @@ mod tests {
                 verify_after_merge: None,
                 verify_in: None,
                 detail: None,
+                group: None,
             }],
             selected: 0,
+            filter: None,
         });
         let mut terminal = Terminal::new(TestBackend::new(30, 7)).unwrap();
         terminal.draw(|frame| render(frame, &mut model)).unwrap();
@@ -1349,6 +1353,7 @@ mod tests {
                 title: "status".into(),
                 options: Vec::new(),
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         };

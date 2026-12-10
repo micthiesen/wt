@@ -2266,6 +2266,90 @@ fn a_worktree_made_for_the_inbox_is_unfiled_until_it_is_moved() {
 }
 
 #[test]
+fn an_unused_section_is_remembered_for_a_while_then_forgotten() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let now = 100 * DAY;
+    let mut state = json!({
+        "sectionsOrder": ["\0inbox", "Busy", "Recent", "Stale", "Unstamped"],
+        "foldedSections": ["Stale", "Busy"],
+        "sectionsUsed": {"Busy": 0, "Recent": now - 2 * DAY, "Stale": now - 31 * DAY, "Gone": 5},
+        "slugs": {"one": {"section": "Busy"}, "two": {"section": null}},
+    });
+    crate::mutations::forget_unused_sections(&mut state, now);
+    // A section a row is filed in is in use now, however old its stamp. One
+    // recorded before times were kept counts from now.
+    assert_eq!(
+        state["sectionsOrder"],
+        json!(["\0inbox", "Busy", "Recent", "Unstamped"])
+    );
+    assert_eq!(state["foldedSections"], json!(["Busy"]));
+    assert_eq!(
+        state["sectionsUsed"],
+        json!({"Busy": now, "Recent": now - 2 * DAY, "Unstamped": now})
+    );
+    assert_eq!(state["slugs"]["one"]["section"], "Busy");
+}
+
+#[test]
+fn at_most_the_newest_unused_sections_are_remembered() {
+    let names: Vec<String> = (0..40).map(|n| format!("S{n:02}")).collect();
+    let mut state = json!({
+        "sectionsOrder": names,
+        "sectionsUsed": names.iter().enumerate().map(|(at, name)| (name.clone(), json!(at))).collect::<Map<_, _>>(),
+    });
+    crate::mutations::forget_unused_sections(&mut state, 1_000);
+    let kept: Vec<String> = serde_json::from_value(state["sectionsOrder"].clone()).unwrap();
+    assert_eq!(kept, names[8..]);
+}
+
+#[test]
+fn filing_a_row_stamps_its_section_and_a_stored_layout_loads_unchanged() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("wt.sqlite");
+    let mut store = Store::open(&path, identity("repo-a", "/repos/a")).unwrap();
+    // A store from before sections aged out: an empty section and a
+    // filled one, neither stamped.
+    store
+        .mutate_wt_state(|state| {
+            state["sectionsOrder"] = json!(["\0inbox", "Filled", "Empty shelf"]);
+            state["slugs"] = json!({
+                "one": {"section": "Filled", "order": 0},
+                "two": {"section": null, "order": 0},
+            });
+            Ok(((), true))
+        })
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&path, identity("repo-a", "/repos/a")).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(
+        state["sectionsOrder"],
+        json!(["\0inbox", "Filled", "Empty shelf"])
+    );
+    assert_eq!(state["slugs"]["one"]["section"], "Filled");
+    assert!(state["slugs"]["two"]["section"].is_null());
+    // The first filing stamps what it found.
+    store.place_slug("two", Some("Later"), false).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(
+        state["sectionsOrder"],
+        json!(["\0inbox", "Filled", "Empty shelf", "Later"])
+    );
+    for name in ["Filled", "Empty shelf", "Later"] {
+        assert!(crate::section_last_used(&state, name).is_some(), "{name}");
+    }
+    assert_eq!(state["slugs"]["one"]["section"], "Filled");
+    assert_eq!(state["slugs"]["two"]["section"], "Later");
+    // A rename carries the record; a removal forgets it.
+    store.rename_section("Later", "Soon").unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert!(crate::section_last_used(&state, "Later").is_none());
+    assert!(crate::section_last_used(&state, "Soon").is_some());
+    store.remove_section("Empty shelf").unwrap();
+    assert!(crate::section_last_used(&store.read_wt_state().unwrap(), "Empty shelf").is_none());
+}
+
+#[test]
 fn sections_outlive_their_last_worktree_until_deleted() {
     let temp = tempdir().unwrap();
     let mut store = Store::open(
@@ -2289,8 +2373,10 @@ fn sections_outlive_their_last_worktree_until_deleted() {
     assert_eq!(state(&mut store)["sectionsOrder"], json!(["\0inbox"]));
 }
 
+/// A state written before sections were explicit keeps every section it
+/// stored, each remembered from now, and every row keeps its section.
 #[test]
-fn adopting_explicit_sections_keeps_only_live_ones_once() {
+fn adopting_explicit_sections_keeps_every_section_once() {
     let temp = tempdir().unwrap();
     let mut store = Store::open(
         temp.path().join("wt.sqlite"),
@@ -2299,35 +2385,25 @@ fn adopting_explicit_sections_keeps_only_live_ones_once() {
     .unwrap();
     store
         .write_repository_state_json(
-            r#"{"version":17,"sectionsOrder":["\u0000inbox","Live","Stale","Remote","Empty","Placed","Creating"],
+            r#"{"version":17,"sectionsOrder":["\u0000inbox","Live","Stale","Remote","Empty"],
                "foldedSections":["Stale","Live"],
-               "slugs":{"live":{"section":"Live"},"gone":{"section":"Stale"},
-                        "old":{"section":"Placed","creationAfter":"x","order":3},
-                        "new":{"section":"Creating","creationAfter":"x"}},
+               "slugs":{"live":{"section":"Live"},"gone":{"section":"Stale"}},
                "remoteLayouts":{"@remote/h/r":{"section":"Remote"}}}"#,
         )
         .unwrap();
-    let live = std::collections::BTreeSet::from(["live".to_owned()]);
-    assert!(store.adopt_explicit_sections(&live).unwrap());
-    let state: serde_json::Value =
-        serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
-    // A creation still in flight counts as live; a settled one does not.
-    assert_eq!(
-        state["sectionsOrder"],
-        json!(["\0inbox", "Live", "Remote", "Creating"])
-    );
-    assert_eq!(state["foldedSections"], json!(["Live"]));
-    // The stale reference is cleared so loading cannot resurrect it.
-    assert!(state["slugs"]["gone"]["section"].is_null());
-    // Afterwards an emptied section stays, and adoption never runs again.
-    store.place_slug("live", None, false).unwrap();
-    assert!(!store.adopt_explicit_sections(&live).unwrap());
+    assert!(store.adopt_explicit_sections().unwrap());
     let state: serde_json::Value =
         serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
     assert_eq!(
         state["sectionsOrder"],
-        json!(["\0inbox", "Live", "Remote", "Creating"])
+        json!(["\0inbox", "Live", "Stale", "Remote", "Empty"])
     );
+    assert_eq!(state["foldedSections"], json!(["Stale", "Live"]));
+    assert_eq!(state["slugs"]["gone"]["section"], "Stale");
+    for name in ["Live", "Stale", "Remote", "Empty"] {
+        assert!(crate::section_last_used(&state, name).is_some(), "{name}");
+    }
+    assert!(!store.adopt_explicit_sections().unwrap());
 }
 
 #[test]

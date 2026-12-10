@@ -82,6 +82,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         Interaction::Automations { scroll } => automations(frame, area, &model.board, scroll),
         Interaction::Timeline(view) => super::timeline::modal(frame, area, &model.board, view),
         Interaction::Loading(loading) => self::loading(frame, area, loading),
+        Interaction::Picker(picker) if picker.filter.is_some() => {
+            section_picker(frame, area, picker)
+        }
         Interaction::Picker(picker) => {
             let summary = session_summary(&model.board, picker);
             self::picker(frame, area, picker, &primary, summary.as_deref())
@@ -466,14 +469,10 @@ fn picker(
         );
     }
 
-    let mut title = picker.title.as_str();
+    let title = picker.title.as_str();
     let mut extra = Vec::new();
     match &picker.action {
         PickerAction::Status { .. } => extra.push(hint("m", "note")),
-        PickerAction::Section { .. } => {
-            title = title.strip_suffix(" · n new").unwrap_or(title);
-            extra.push(hint("n", "new section"));
-        }
         PickerAction::Actions {
             sessions: Some(ops),
             ..
@@ -496,7 +495,6 @@ fn picker(
         PickerAction::Status { .. } => Some("u"),
         PickerAction::Base { .. } => Some("b"),
         PickerAction::Notify { .. } => Some("W"),
-        PickerAction::Section { .. } => Some("l"),
         _ => None,
     };
     // The session palette's `k` kills, so it does not move there.
@@ -663,6 +661,175 @@ fn picker(
         offset,
         body.height as usize,
     );
+}
+
+/// The `l` picker: what is typed on top, then one list in quiet groups (the
+/// Inbox, the sections on the board, recent ones) and, for a name it does
+/// not list, the row that makes it a new section.
+fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
+    use crate::model::{SectionChoice, section_choices, section_cursor};
+    let choices = section_choices(picker);
+    let cursor = section_cursor(picker, &choices);
+    let typed = picker
+        .filter
+        .as_ref()
+        .map(|filter| &filter.editor)
+        .cloned()
+        .unwrap_or_default();
+    let mut rows = Vec::with_capacity(choices.len() + 4);
+    let mut group: Option<&str> = None;
+    for (at, choice) in choices.iter().enumerate() {
+        let here = match choice {
+            SectionChoice::Listed(index) => picker.options[*index].group.as_deref(),
+            SectionChoice::Create(_) => None,
+        };
+        if at > 0 && (here != group || matches!(choice, SectionChoice::Create(_))) {
+            rows.push(PickRow::Spacer);
+            if let Some(label) = here {
+                rows.push(PickRow::Group(label.to_owned()));
+            }
+        } else if at == 0
+            && let Some(label) = here
+        {
+            rows.push(PickRow::Group(label.to_owned()));
+        }
+        group = here;
+        rows.push(PickRow::Option(at));
+    }
+    let hints = vec![
+        hint("type", "filter or name"),
+        hint("↑↓", "move"),
+        hint("enter", "move here"),
+        hint("esc", "cancel"),
+    ];
+    let modal = Modal::new(picker.title.clone(), hints);
+    let label = |choice: &SectionChoice| match choice {
+        SectionChoice::Listed(index) => picker.options[*index].label.clone(),
+        SectionChoice::Create(name) => format!("+ new section \"{name}\""),
+    };
+    let widest = choices
+        .iter()
+        .map(|choice| {
+            let detail = match choice {
+                SectionChoice::Listed(index) => picker.options[*index]
+                    .detail
+                    .as_deref()
+                    .map_or(0, |detail| detail.width() + 3),
+                SectionChoice::Create(_) => 0,
+            };
+            label(choice).width() + detail
+        })
+        .max()
+        .unwrap_or(0);
+    const PLACEHOLDER: &str = "type to filter, or a new name";
+    let wanted = (widest + 4).max(PLACEHOLDER.width() + 6).max(40);
+    let outer = modal.place(area, wanted, rows.len() + 2, false);
+    let body = modal.draw(frame, area, outer);
+    let width = body.width as usize;
+    if body.height == 0 || width == 0 {
+        return;
+    }
+    // The filter line, with a drawn caret as the help search draws it.
+    let mut spans = vec![Span::styled("/ ", theme::bold(theme::ACCENT))];
+    let room = width.saturating_sub(3);
+    let (text, at) = typed.viewport(room);
+    if text.is_empty() {
+        spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
+        spans.push(Span::styled(fit(PLACEHOLDER, room), theme::dim()));
+    } else {
+        let split = text
+            .char_indices()
+            .scan(0usize, |cells, (index, ch)| {
+                let here = *cells;
+                *cells += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                Some((index, here))
+            })
+            .find(|(_, cells)| *cells >= usize::from(at))
+            .map_or(text.len(), |(index, _)| index);
+        let style = theme::fg(theme::FG_BRIGHT);
+        spans.push(Span::styled(text[..split].to_owned(), style));
+        spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
+        spans.push(Span::styled(text[split..].to_owned(), style));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect { height: 1, ..body },
+    );
+    let skip = 2.min(body.height);
+    let list = Rect {
+        y: body.y + skip,
+        height: body.height - skip,
+        ..body
+    };
+    let visible = list.height as usize;
+    if visible == 0 {
+        return;
+    }
+    let drawn_cursor = rows
+        .iter()
+        .position(|row| matches!(row, PickRow::Option(at) if *at == cursor))
+        .unwrap_or(0);
+    let offset = list_offset(drawn_cursor, rows.len(), visible);
+    let lines = rows
+        .iter()
+        .skip(offset)
+        .take(visible)
+        .map(|row| match row {
+            PickRow::Group(group) => Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    truncate_end(group, width.saturating_sub(2)),
+                    theme::dim().add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            PickRow::Option(at) => {
+                let selected = *at == cursor;
+                let choice = &choices[*at];
+                let (name, detail) = match choice {
+                    SectionChoice::Listed(index) => {
+                        let option = &picker.options[*index];
+                        (
+                            vec![Span::styled(option.label.clone(), label_style(selected))],
+                            option.detail.clone(),
+                        )
+                    }
+                    SectionChoice::Create(name) => (
+                        vec![
+                            Span::styled("+ ", theme::bold(theme::ACCENT)),
+                            Span::styled("new section ", label_style(selected)),
+                            Span::styled(format!("\"{name}\""), theme::bold(theme::FG_BRIGHT)),
+                        ],
+                        None,
+                    ),
+                };
+                let Some(detail) = detail else {
+                    return list_row(
+                        fit_spans(name, width.saturating_sub(2), Style::new()),
+                        selected,
+                        width,
+                    );
+                };
+                // The row's own section reads in the accent; counts and ages
+                // stay quiet.
+                let detail_style = if detail == "here" {
+                    theme::fg(theme::ACCENT)
+                } else {
+                    theme::dim()
+                };
+                let detail = truncate_end(&detail, width.saturating_sub(6) / 2);
+                let room = width.saturating_sub(2 + detail.width() + 2);
+                let name = fit_spans(name, room, Style::new());
+                let used: usize = name.iter().map(|span| span.content.width()).sum();
+                let mut spans = name;
+                spans.push(Span::raw(" ".repeat(room.saturating_sub(used) + 1)));
+                spans.push(Span::styled(detail, detail_style));
+                list_row(spans, selected, width)
+            }
+            PickRow::Spacer | PickRow::Note(..) => Line::default(),
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), list);
+    scrollbar(frame, outer, modal.border, rows.len(), offset, visible);
 }
 
 /// An action's availability reason trails its name in parentheses; the
@@ -3090,9 +3257,11 @@ mod tests {
                     verify_after_merge: None,
                     verify_in: None,
                     detail: None,
+                    group: None,
                 })
                 .collect(),
             selected: 0,
+            filter: None,
         };
         assert_eq!(
             session_summary(&board, &picker).as_deref(),
@@ -3114,6 +3283,7 @@ mod tests {
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         };
         let mut model = Model {
             interaction: Interaction::Picker(PickerPrompt {
@@ -3128,6 +3298,7 @@ mod tests {
                     option("+ new section", Some('n')),
                 ],
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         };
@@ -3155,8 +3326,10 @@ mod tests {
                     verify_after_merge: None,
                     verify_in: None,
                     detail: Some(detail.into()),
+                    group: None,
                 }],
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         };
@@ -3176,6 +3349,7 @@ mod tests {
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         };
         let mut model = Model {
             interaction: Interaction::Picker(PickerPrompt {
@@ -3195,9 +3369,11 @@ mod tests {
                         verify_after_merge: None,
                         verify_in: None,
                         detail: None,
+                        group: None,
                     },
                 ],
                 selected: 1,
+                filter: None,
             }),
             ..Model::default()
         };
@@ -3254,6 +3430,7 @@ mod tests {
                 title,
                 options,
                 selected,
+                filter: None,
             }),
             ..Model::default()
         };
@@ -3285,6 +3462,7 @@ mod tests {
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         };
         let mut model = Model {
             interaction: Interaction::Picker(PickerPrompt {
@@ -3300,6 +3478,7 @@ mod tests {
                     option("Custom prompt…", Some('c')),
                 ],
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         };
@@ -3449,6 +3628,7 @@ mod tests {
             verify_after_merge: None,
             verify_in: None,
             detail: detail.map(str::to_owned),
+            group: None,
         }
     }
 
@@ -3471,6 +3651,7 @@ mod tests {
                     action_option("Custom prompt…", Some('c'), Some("freeform")),
                 ],
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         }
@@ -3590,8 +3771,10 @@ mod tests {
                     verify_after_merge: Some("probe".into()),
                     verify_in: None,
                     detail: None,
+                    group: None,
                 }],
                 selected: 0,
+                filter: None,
             }),
             ..Model::default()
         };

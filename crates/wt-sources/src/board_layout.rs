@@ -219,16 +219,12 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
     for (index, key) in section_keys.iter().enumerate() {
         buckets.entry(key.clone()).or_default().push(index);
     }
-    // Keep explicitly named empty sections available for the move/rename UI.
+    // A stored section no row is drawn in is not laid out: the move picker
+    // offers it from `recent_sections` instead.
     let order = state["sectionsOrder"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    for section in order.iter().filter_map(Value::as_str) {
-        if !section.starts_with('\0') {
-            buckets.entry(section.to_owned()).or_default();
-        }
-    }
     let rank =
         |slug: &str| work_record_rank(parse_work_status(&state["slugs"][slug]["work"]).as_ref());
     let unit = |index: usize| {
@@ -542,6 +538,50 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
     }
 }
 
+/// How many sections the move picker offers that are not on screen.
+const RECENT_SECTIONS: usize = 6;
+
+/// The sections the move picker offers beyond those on screen: stored ones
+/// no row is drawn in, used within `wt_store::SECTION_MEMORY_MS`, most
+/// recently used first. One recorded before times were kept counts as used
+/// now, as the store counts it. Call after the last `prepare`, once rows
+/// carry what they owe, so a section whose rows are all in the Landed block
+/// counts as hidden.
+pub fn recent_sections(board: &mut Board, state: &Value, now_ms: i64) {
+    let shown = |name: &str| {
+        board
+            .sections
+            .iter()
+            .any(|section| section.key == name && section.drawn())
+    };
+    let mut recent: Vec<(i64, wt_board::RecentSection)> = board
+        .section_order
+        .iter()
+        .filter(|name| !shown(name))
+        .map(|name| {
+            (
+                wt_store::section_last_used(state, name).unwrap_or(now_ms),
+                name,
+            )
+        })
+        .filter(|(used, _)| now_ms.saturating_sub(*used) <= wt_store::SECTION_MEMORY_MS)
+        .map(|(used, name)| {
+            let section = wt_board::RecentSection {
+                name: name.clone(),
+                used: match now_ms.saturating_sub(used) {
+                    ..60_000 => "just now".to_owned(),
+                    ago => format!("{} ago", wt_core::age(ago)),
+                },
+            };
+            (used, section)
+        })
+        .collect();
+    // Newest first; a tie keeps the board's section order.
+    recent.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+    recent.truncate(RECENT_SECTIONS);
+    board.recent_sections = recent.into_iter().map(|(_, section)| section).collect();
+}
+
 fn section_title(key: &str) -> String {
     match key {
         INBOX => "Inbox".to_owned(),
@@ -589,6 +629,91 @@ mod tests {
             title: slug.into(),
             ..BoardRow::default()
         }
+    }
+
+    /// A section is drawn while a row is drawn in it, a row being removed
+    /// included. One whose rows all landed, or that holds none, is not laid
+    /// out, and stays stored.
+    #[test]
+    fn a_section_is_laid_out_only_while_a_row_is_drawn_in_it() {
+        let mut leaving = row("leaving");
+        leaving.removal = Some(wt_board::RemovalView::default());
+        let mut done = row("done");
+        done.git.landed_on = Some(wt_board::LandingKind::Base);
+        done.owed_block = Some(OwedBlock::Done);
+        let mut board = Board {
+            rows: vec![row("open"), leaving, done],
+            ..Board::default()
+        };
+        let state = json!({"slugs": {
+            "open": {"section": "Open"},
+            "leaving": {"section": "Leaving"},
+            "done": {"section": "Shipped"},
+        }, "sectionsOrder": ["\0inbox", "Shelf", "Open", "Shipped", "Leaving"]});
+        prepare(&mut board, &state, "main");
+        let drawn: Vec<&str> = board
+            .sections
+            .iter()
+            .filter(|section| section.drawn())
+            .map(|section| section.title.as_str())
+            .collect();
+        assert_eq!(drawn, ["Open", "Leaving", "Landed"]);
+        assert!(!board.sections.iter().any(|section| section.key == "Shelf"));
+        assert_eq!(board.section_order, ["Shelf", "Open", "Shipped", "Leaving"]);
+        assert_eq!(board.rows[2].filed_in.as_deref(), Some("Shipped"));
+    }
+
+    /// The picker's recent sections: stored, not on screen, used within the
+    /// memory, newest first, at most `RECENT_SECTIONS`. One stored before
+    /// times were kept counts as used now.
+    #[test]
+    fn recent_sections_are_the_hidden_ones_used_lately_newest_first() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 1_000 * 24 * HOUR;
+        let mut board = Board {
+            rows: vec![row("open")],
+            ..Board::default()
+        };
+        let names = [
+            "Open",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "Stale",
+            "Unstamped",
+        ];
+        let mut used = serde_json::Map::new();
+        for (at, name) in names.iter().enumerate().take(8) {
+            used.insert((*name).into(), json!(now - (at as i64 + 1) * 5 * HOUR));
+        }
+        used.insert("Stale".into(), json!(now - 31 * 24 * HOUR));
+        let state = json!({
+            "slugs": {"open": {"section": "Open"}},
+            "sectionsOrder": names,
+            "sectionsUsed": used,
+        });
+        prepare(&mut board, &state, "main");
+        recent_sections(&mut board, &state, now);
+        let recent: Vec<(&str, &str)> = board
+            .recent_sections
+            .iter()
+            .map(|section| (section.name.as_str(), section.used.as_str()))
+            .collect();
+        assert_eq!(
+            recent,
+            [
+                ("Unstamped", "just now"),
+                ("A", "10h ago"),
+                ("B", "15h ago"),
+                ("C", "20h ago"),
+                ("D", "1d ago"),
+                ("E", "1d ago"),
+            ]
+        );
     }
 
     #[test]
@@ -880,7 +1005,8 @@ mod tests {
                 .collect()
         };
         // Only landed local rows on the board move, into the one Landed
-        // block after the stored sections and the Inbox. With no landing
+        // block after the stored sections and the Inbox. A stored section
+        // with no row drawn in it, empty or all landed, is not laid out. With no landing
         // time known they are drawn by slug. A row being removed stays where
         // it was drawn.
         prepare(&mut board, &state, "main");
@@ -889,8 +1015,6 @@ mod tests {
             keys(&shown),
             named(&[
                 ("Batch", &["open"]),
-                ("Verify in Staging", &[]),
-                ("Empty", &[]),
                 ("Inbox", &["@remote/builder/remote", "unprepared"]),
                 (
                     "Landed",
@@ -931,14 +1055,7 @@ mod tests {
         // No landed row, no block.
         board.rows.retain(|row| row.key == "open");
         prepare(&mut board, &state, "main");
-        assert_eq!(
-            keys(&layout(&board)),
-            named(&[
-                ("Batch", &["open"]),
-                ("Verify in Staging", &[]),
-                ("Empty", &[]),
-            ])
-        );
+        assert_eq!(keys(&layout(&board)), named(&[("Batch", &["open"]),]));
     }
 
     #[test]

@@ -76,9 +76,13 @@ pub struct Board {
     /// timestamps are not all labelled is shown with relative ages instead.
     #[serde(default)]
     pub history_times: std::collections::BTreeMap<u64, LocalStamp>,
-    /// Manually ordered section names (`sectionsOrder`), for the section menu.
+    /// Manually ordered section names (`sectionsOrder`), shown or not.
     #[serde(default)]
     pub section_order: Vec<String>,
+    /// Sections remembered but not on screen, most recently used first,
+    /// for the move picker. Bounded and aged by the source.
+    #[serde(default)]
+    pub recent_sections: Vec<RecentSection>,
     /// Prepared session-picker entries keyed by [`crate::session_menu_key`]:
     /// cached conversation history joined with one live tmux inventory.
     /// Entries only nominate choices; attachment revalidates live identity.
@@ -751,6 +755,14 @@ pub struct ReviewRequestRow {
     pub checks: CheckState,
 }
 
+/// A section no row is drawn in, offered by the move picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentSection {
+    pub name: String,
+    /// How long ago it was last used, as the picker shows it (`3d ago`).
+    pub used: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoardSection {
     pub key: String,
@@ -797,12 +809,12 @@ impl Board {
 }
 
 impl BoardSection {
-    /// Whether the list draws this section. A named section stays on screen
-    /// (and is a cursor stop) while empty; a derived group such as the Inbox
-    /// or the Landed block appears only with rows. Rendering, cursor stops and
-    /// row moves all ask this, so a row never lands somewhere unseen.
+    /// Whether the list draws this section: only while a row is drawn in
+    /// it. A named section with no row on screen is remembered, not shown.
+    /// Rendering, cursor stops and row moves all ask this, so a row never
+    /// lands somewhere unseen.
     pub fn drawn(&self) -> bool {
-        !self.rows.is_empty() || !self.key.starts_with('\0')
+        !self.rows.is_empty()
     }
 
     /// The derived Landed block. Nothing is filed

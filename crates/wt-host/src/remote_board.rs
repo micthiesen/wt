@@ -499,6 +499,11 @@ fn compose(
             .then_with(|| a.key.cmp(&b.key))
     });
     wt_sources::board_layout::prepare(&mut board, &state, &config.branch.base);
+    wt_sources::board_layout::recent_sections(
+        &mut board,
+        &state,
+        wt_app_core::credentials::now_ms(),
+    );
     wt_app_core::feeds::bound_feeds(&mut board);
     snapshot.derive(Some(Arc::new(board)))
 }

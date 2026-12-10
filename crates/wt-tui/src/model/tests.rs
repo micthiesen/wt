@@ -479,7 +479,7 @@ fn section_picker_creates_from_empty_list_and_remembers_last_target() {
             seen: Some(Seen(Some("Batch".into()))),
         }
     );
-    assert_eq!(model.input(key('n'), 20), InputResult::Draw);
+    // A name the picker does not list is the one row left; Enter files it.
     model.paste("Release");
     assert_eq!(
         model.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20),
@@ -498,6 +498,7 @@ fn section_picker_creates_from_empty_list_and_remembers_last_target() {
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         })
         .to_vec();
     model.reply(UiReply {
@@ -512,8 +513,9 @@ fn section_picker_creates_from_empty_list_and_remembers_last_target() {
         }),
         ..Default::default()
     });
+    // The next picker opens on the section last chosen.
     assert_eq!(
-        model.input(key('l'), 20),
+        model.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20),
         InputResult::Action(UiAction::MoveSection {
             key: "two".into(),
             section: Some("Release".into()),
@@ -1331,6 +1333,7 @@ fn status_picker_supports_chords_notes_and_verify_steps() {
                     verify_after_merge: None,
                     verify_in: None,
                     detail: None,
+                    group: None,
                 },
                 PickerOption {
                     value: Some("ready".into()),
@@ -1340,6 +1343,7 @@ fn status_picker_supports_chords_notes_and_verify_steps() {
                     verify_after_merge: Some("probe".into()),
                     verify_in: None,
                     detail: None,
+                    group: None,
                 },
                 PickerOption {
                     value: None,
@@ -1349,6 +1353,7 @@ fn status_picker_supports_chords_notes_and_verify_steps() {
                     verify_after_merge: None,
                     verify_in: None,
                     detail: None,
+                    group: None,
                 },
             ],
             selected: 0,
@@ -1390,6 +1395,7 @@ fn status_picker_supports_chords_notes_and_verify_steps() {
                 verify_after_merge: None,
                 verify_in: None,
                 detail: None,
+                group: None,
             }],
             selected: 0,
         }),
@@ -1422,6 +1428,7 @@ fn status_picker_supports_chords_notes_and_verify_steps() {
                 verify_after_merge: Some("probe".into()),
                 verify_in: Some(wt_core::VerifyStage::Production),
                 detail: None,
+                group: None,
             }],
             selected: 0,
         }),
@@ -1913,6 +1920,12 @@ fn a_rebuild_keeps_the_section_picker_on_the_last_target() {
         let mut snapshot = grouped(&["one"], false);
         snapshot.test_data_mut().section_order =
             vec!["Batch".into(), "Next".into(), "Later".into()];
+        snapshot.test_data_mut().recent_sections = ["Next", "Later"]
+            .map(|name| wt_board::RecentSection {
+                name: name.into(),
+                used: "1h ago".into(),
+            })
+            .to_vec();
         snapshot
     };
     model.apply(board());
@@ -2364,7 +2377,7 @@ fn z_opens_the_recorded_guide_only_when_guides_are_enabled() {
 }
 
 #[test]
-fn empty_named_section_is_a_stop_and_shift_d_deletes_with_a_witness() {
+fn a_section_with_no_row_is_no_stop_and_shift_d_deletes_with_a_witness() {
     let key = KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT);
     let mut model = Model::default();
     let mut board = grouped(&["one"], false);
@@ -2374,20 +2387,11 @@ fn empty_named_section_is_a_stop_and_shift_d_deletes_with_a_witness() {
         ..Default::default()
     });
     model.apply(board);
-    // The row, then the empty section's own line.
-    assert_eq!(model.item_count(), 2);
+    // The row alone: a section with no row on screen is not drawn.
+    assert_eq!(model.item_count(), 1);
     model.input(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), 20);
-    assert_eq!(model.selected_section().unwrap().key, "Later");
-    // Nothing to lose: deleting an empty section needs no confirmation.
-    assert_eq!(
-        model.input(key, 20),
-        InputResult::Action(UiAction::DeleteSection {
-            section: "Later".into(),
-            seen: Seen(vec![]),
-        })
-    );
+    assert_eq!(model.selected_row().unwrap().key, "one");
     // A section with rows confirms first, naming the rows it will move.
-    model.input(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), 20);
     assert_eq!(model.input(key, 20), InputResult::Draw);
     let Interaction::Confirm(confirm) = &model.interaction else {
         panic!("deleting a section with rows should confirm")
@@ -2400,20 +2404,6 @@ fn empty_named_section_is_a_stop_and_shift_d_deletes_with_a_witness() {
         }
     );
     model.input(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 20);
-    // An empty section has nothing to fold and only its name to copy.
-    model.input(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), 20);
-    assert_eq!(
-        model.input(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), 20),
-        InputResult::Draw
-    );
-    assert_eq!(
-        model.toast.as_ref().map(|(text, _)| text.as_str()),
-        Some("nothing to fold in an empty section")
-    );
-    assert_eq!(
-        model.yank_choices(),
-        vec![('n', "section", "Later".to_owned())]
-    );
     // The Inbox is wt's, not the user's.
     let mut inbox = grouped(&["one"], false);
     inbox.test_data_mut().sections[0].key = "\0inbox".into();

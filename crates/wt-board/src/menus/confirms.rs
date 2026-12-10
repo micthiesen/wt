@@ -98,6 +98,7 @@ pub(super) fn create(
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         })
         .collect();
     Menu::Local(LocalMenu::modal(UiModal::Picker {

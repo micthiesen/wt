@@ -748,25 +748,20 @@ pub(super) fn section_keys(
     notes: Option<bool>,
 ) -> Vec<&'static str> {
     let fixed = section.owed_block();
-    let mut keys = Vec::new();
-    if fixed || !section.rows.is_empty() {
-        keys.push(if section.folded {
-            "tab expand"
-        } else {
-            "tab fold"
-        });
-        match notes {
-            Some(false) => keys.push("V notes"),
-            Some(true) => keys.push("V hide notes"),
-            None => {}
-        }
+    let mut keys = vec![if section.folded {
+        "tab expand"
+    } else {
+        "tab fold"
+    }];
+    match notes {
+        Some(false) => keys.push("V notes"),
+        Some(true) => keys.push("V hide notes"),
+        None => {}
     }
     if landed && super::list::landed_counts(members)[3] > 0 {
         keys.push("c clean up");
     }
-    if fixed || !section.rows.is_empty() {
-        keys.push("y copy");
-    }
+    keys.push("y copy");
     if !fixed {
         keys.extend(["L rename", "D delete", "J/K move"]);
     }

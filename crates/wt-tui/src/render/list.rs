@@ -335,33 +335,11 @@ impl RowContext<'_> {
             .iter()
             .filter_map(|&row| self.model.board.rows.get(row).map(|data| (row, data)))
             .collect();
-        if rows.is_empty() && !section.drawn() {
+        if rows.is_empty() {
             return;
         }
         if leading_blank {
             lines.push(blank());
-        }
-        if rows.is_empty() {
-            let item = positions.get(&VisualItem::Section(index)).copied();
-            // Rows filed here that are drawn in the Landed block: the
-            // section is not empty, only shown elsewhere.
-            let landed = if section.key.starts_with('\0') {
-                0
-            } else {
-                self.model.board.section_members(&section.key).len()
-            };
-            let title = if landed == 0 {
-                section.title.clone()
-            } else {
-                format!("{} · {landed} landed, shown below", section.title)
-            };
-            lines.push(empty_section(
-                &title,
-                item.is_some() && item == self.model.selected,
-                self.width,
-                item,
-            ));
-            return;
         }
         let landed = section.key == crate::LANDED_SECTION;
         let members: Vec<&BoardRow> = rows.iter().map(|(_, row)| *row).collect();
@@ -913,15 +891,6 @@ fn divider(label: &str, width: usize) -> ListLine {
     }
 }
 
-/// A named section with no rows: its rule alone, which is also its one
-/// cursor stop, so it can be renamed, deleted, moved, or filled.
-fn empty_section(label: &str, selected: bool, width: usize, item: Option<usize>) -> ListLine {
-    ListLine {
-        line: rule(label, width, selected),
-        item,
-    }
-}
-
 /// A folded group collapsed to one stop: a `[×NN]` count chip, the label,
 /// and on the right the hidden rows' markers, counted, so folding a section
 /// never hides that something inside needs attention.
@@ -1168,9 +1137,16 @@ mod tests {
         }
     }
 
+    /// A section with no row drawn in it is not drawn at all, whether it is
+    /// named, holds rows drawn under Landed, or is the Inbox.
     #[test]
-    fn an_empty_named_section_is_one_selectable_rule() {
-        let model = Model::default();
+    fn a_section_with_no_row_on_screen_draws_nothing() {
+        let mut model = Model::default();
+        std::sync::Arc::make_mut(&mut model.board).rows = vec![BoardRow {
+            key: "one".into(),
+            filed_in: Some("Later".into()),
+            ..Default::default()
+        }];
         let context = RowContext {
             model: &model,
             width: 60,
@@ -1180,95 +1156,18 @@ mod tests {
             cleanup: None,
             margin: 1,
             tail: Default::default(),
-        };
-        let text = |line: &ListLine| {
-            line.line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
         };
         let positions = std::collections::HashMap::from([(VisualItem::Section(0), 0)]);
-        let named = BoardSection {
-            key: "Later".into(),
-            title: "Later".into(),
-            ..Default::default()
-        };
-        let mut lines = Vec::new();
-        context.section(&mut lines, 0, &named, &positions, false);
-        assert_eq!(lines.len(), 1);
-        assert!(text(&lines[0]).contains("── Later ─"));
-        assert_eq!(lines[0].item, Some(0));
-        assert!(
-            lines[0]
-                .line
-                .spans
-                .iter()
-                .all(|span| span.style.bg.is_none())
-        );
-        let selected = empty_section("Later", true, 60, Some(0));
-        assert_eq!(text(&selected), text(&lines[0]));
-        for span in &selected.line.spans {
-            assert_eq!(span.style.bg, Some(theme::SELECTED_BG), "{span:?}");
-            let label = span.content.contains("Later");
-            assert_eq!(
-                span.style.fg == Some(theme::FG_BRIGHT)
-                    && span.style.add_modifier.contains(Modifier::BOLD),
-                label,
-                "{span:?}"
-            );
+        for (key, title) in [("Later", "Later"), ("\0inbox", "Inbox")] {
+            let section = BoardSection {
+                key: key.into(),
+                title: title.into(),
+                ..Default::default()
+            };
+            let mut lines = Vec::new();
+            context.section(&mut lines, 0, &section, &positions, true);
+            assert!(lines.is_empty(), "{title}");
         }
-        // Rows filed in it that are drawn in a derived
-        // block: the header says they are there.
-        let mut filed = Model::default();
-        std::sync::Arc::make_mut(&mut filed.board).rows = vec![
-            BoardRow {
-                key: "one".into(),
-                filed_in: Some("Later".into()),
-                ..Default::default()
-            },
-            BoardRow {
-                key: "two".into(),
-                filed_in: Some("Elsewhere".into()),
-                ..Default::default()
-            },
-        ];
-        let context = RowContext {
-            model: &filed,
-            width: 60,
-            gutter: 0,
-            ids: false,
-            host_column: false,
-            cleanup: None,
-            margin: 1,
-            tail: Default::default(),
-        };
-        let mut lines = Vec::new();
-        context.section(&mut lines, 0, &named, &positions, false);
-        assert!(
-            text(&lines[0]).contains("── Later · 1 landed, shown below ─"),
-            "{}",
-            text(&lines[0])
-        );
-        let context = RowContext {
-            model: &model,
-            width: 60,
-            gutter: 0,
-            ids: false,
-            host_column: false,
-            cleanup: None,
-            margin: 1,
-            tail: Default::default(),
-        };
-        // A derived group without rows (the Inbox) is not drawn.
-        let inbox = BoardSection {
-            key: "\0inbox".into(),
-            title: "Inbox".into(),
-            ..Default::default()
-        };
-        let mut lines = Vec::new();
-        context.section(&mut lines, 0, &inbox, &positions, false);
-        assert!(lines.is_empty());
     }
 
     #[test]

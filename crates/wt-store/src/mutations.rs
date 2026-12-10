@@ -21,6 +21,14 @@ const STACK_PREFIX: &str = "\0stack:";
 /// Marks a state whose sections were adopted as explicit (see
 /// `adopt_explicit_sections`).
 const EXPLICIT_SECTIONS: &str = "explicitSections";
+/// When each named section last held a row or took one in, in ms by name.
+/// The board shows a section only while a row is drawn in it; the rest are
+/// remembered for the move picker until they age out.
+pub const SECTIONS_USED: &str = "sectionsUsed";
+/// How long a section no row is filed in is remembered.
+pub const SECTION_MEMORY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// The most sections remembered with no row filed in them.
+const REMEMBERED_SECTIONS_MAX: usize = 32;
 const MERGE_ARM: &str = "mergeArm";
 const REMOVED_MAX_ENTRIES: usize = 30;
 const REMOVED_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1000;
@@ -574,6 +582,9 @@ impl Store {
             object_mut(state, collection).insert(key.to_owned(), Value::Object(entry));
             let section_key = section.unwrap_or(GROUP_INBOX);
             array_mut(state, "foldedSections").retain(|name| name.as_str() != Some(section_key));
+            if let Some(section) = section {
+                use_section(state, section, crate::store::now_ms());
+            }
             Ok((true, true))
         })
     }
@@ -745,15 +756,17 @@ impl Store {
                     }
                 }
             }
+            object_mut(state, SECTIONS_USED).remove(old_name);
+            use_section(state, &new_name, crate::store::now_ms());
             Ok(((), true))
         })
     }
 
-    /// One-time switch to explicit sections, given the live worktree slugs.
-    /// Returns whether anything changed; later calls are no-ops.
-    pub fn adopt_explicit_sections(&mut self, live: &BTreeSet<String>) -> Result<bool, StoreError> {
+    /// One-time switch to explicit sections. Returns whether anything
+    /// changed; later calls are no-ops.
+    pub fn adopt_explicit_sections(&mut self) -> Result<bool, StoreError> {
         self.mutate_wt_state(|state| {
-            let changed = adopt_explicit_sections(state, live);
+            let changed = adopt_explicit_sections(state, crate::store::now_ms());
             Ok((changed, changed))
         })
     }
@@ -2574,6 +2587,7 @@ fn remove_section_from(state: &mut WtState, name: &str) -> (usize, bool) {
     }
     array_mut(state, "foldedSections").retain(|key| key.as_str() != Some(name));
     array_mut(state, "sectionsOrder").retain(|key| key.as_str() != Some(name));
+    object_mut(state, SECTIONS_USED).remove(name);
     (local.len() + remote.len(), true)
 }
 
@@ -2704,6 +2718,64 @@ fn ensure_section(state: &mut Value, section: &str) {
     if !order.iter().any(|name| name.as_str() == Some(section)) {
         order.push(json!(section));
     }
+    use_section(state, section, crate::store::now_ms());
+}
+
+/// When a section last held a row or took one in, if recorded.
+pub fn section_last_used(state: &Value, name: &str) -> Option<i64> {
+    state[SECTIONS_USED][name].as_i64()
+}
+
+/// Record that a row was filed in `section` now, and forget sections left
+/// unused too long.
+fn use_section(state: &mut Value, section: &str, now_ms: i64) {
+    object_mut(state, SECTIONS_USED).insert(section.to_owned(), json!(now_ms));
+    forget_unused_sections(state, now_ms);
+}
+
+/// A section rows are filed in is in use now. One no row is filed in keeps
+/// the time it was last used (from now, for one recorded before times were
+/// kept) and is forgotten once unused for `SECTION_MEMORY_MS`, or when more
+/// than `REMEMBERED_SECTIONS_MAX` newer ones are remembered. Forgetting
+/// drops only its name, order and fold: no row is filed in it.
+pub(crate) fn forget_unused_sections(state: &mut Value, now_ms: i64) {
+    let filed: BTreeSet<String> = all_layouts(state)
+        .filter_map(|layout| layout["section"].as_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut unused: Vec<(i64, String)> = Vec::new();
+    for name in sections_order(state) {
+        if name.starts_with('\0') {
+            continue;
+        }
+        let used = if filed.contains(&name) {
+            None
+        } else {
+            state[SECTIONS_USED][&name].as_i64()
+        };
+        let used = used.unwrap_or_else(|| {
+            object_mut(state, SECTIONS_USED).insert(name.clone(), json!(now_ms));
+            now_ms
+        });
+        if !filed.contains(&name) {
+            unused.push((used, name));
+        }
+    }
+    unused.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let forget: BTreeSet<String> = unused
+        .into_iter()
+        .enumerate()
+        .filter(|(rank, (used, _))| {
+            *rank >= REMEMBERED_SECTIONS_MAX || now_ms.saturating_sub(*used) > SECTION_MEMORY_MS
+        })
+        .map(|(_, (_, name))| name)
+        .collect();
+    let gone = |entry: &Value| entry.as_str().is_some_and(|name| forget.contains(name));
+    array_mut(state, "sectionsOrder").retain(|entry| !gone(entry));
+    array_mut(state, "foldedSections").retain(|entry| !gone(entry));
+    let kept: BTreeSet<String> = sections_order(state).into_iter().collect();
+    object_mut(state, SECTIONS_USED).retain(|name, _| kept.contains(name));
 }
 
 /// Why a reorder was refused: the stored layout is not the one the caller
@@ -3408,56 +3480,18 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Sections are explicit: one lives from creation until it is deleted, so
-/// leaving it empty no longer removes it. Before that, an emptied section
-/// survived only while a removed or archived worktree still named it, and
-/// never rendered. Adopting the explicit model keeps the sections that hold a
-/// live worktree (or a remote layout) and drops the rest, once.
-fn adopt_explicit_sections(state: &mut Value, live: &BTreeSet<String>) -> bool {
+/// Sections are explicit: a stored one is remembered while no row is drawn
+/// in it, instead of being dropped when its last worktree leaves. Adopting
+/// that from a state written before keeps every stored section and stamps
+/// the unstamped ones as used now, so the hidden ones age out as any other
+/// unused section does. Once.
+fn adopt_explicit_sections(state: &mut Value, now_ms: i64) -> bool {
     if state[EXPLICIT_SECTIONS] == true {
         return false;
     }
-    let mut kept: BTreeSet<String> = all_remote_sections(state);
-    for (slug, layout) in state["slugs"].as_object().into_iter().flatten() {
-        // A creation records its placement before Git lists the checkout, so
-        // one in flight while the inventory was read still counts as live.
-        let creating = layout.get("creationAfter").is_some() && !layout["order"].is_number();
-        if (live.contains(slug) || creating)
-            && let Some(section) = layout.get("section").and_then(Value::as_str)
-        {
-            kept.insert(section.to_owned());
-        }
-    }
-    for layout in object_mut(state, "slugs").values_mut() {
-        let dropped = layout
-            .get("section")
-            .and_then(Value::as_str)
-            .is_some_and(|section| !kept.contains(section));
-        if dropped && let Some(layout) = layout.as_object_mut() {
-            layout.insert("section".to_owned(), Value::Null);
-        }
-    }
-    array_mut(state, "sectionsOrder").retain(|entry| {
-        entry.as_str().is_some_and(|key| {
-            key == GROUP_INBOX || key.starts_with(STACK_PREFIX) || kept.contains(key)
-        })
-    });
-    array_mut(state, "foldedSections").retain(|entry| {
-        entry
-            .as_str()
-            .is_some_and(|key| key.starts_with('\0') || kept.contains(key))
-    });
+    forget_unused_sections(state, now_ms);
     state[EXPLICIT_SECTIONS] = Value::Bool(true);
     true
-}
-
-fn all_remote_sections(state: &Value) -> BTreeSet<String> {
-    state["remoteLayouts"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(_, layout)| layout.get("section")?.as_str().map(str::to_owned))
-        .collect()
 }
 
 fn number(value: f64) -> Value {

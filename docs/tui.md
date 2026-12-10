@@ -73,14 +73,19 @@ when its recorded fork anchor is older. The same
 answer drives the glyph and `c`, and `c` never offers a row whose status is
 working or needs-human.
 
-Sections are explicit: one lasts from creation (`l n`) until you delete it with
-`D`, and stays on screen when its last worktree leaves, drawn as its rule
-alone. That rule is the section's cursor stop, so an empty section
-can be renamed, deleted, moved with `J`/`K`, or filled (`n` creates into it).
-Deleting a section that still has worktrees asks first and moves them to the
-Inbox. The Inbox and the Landed block appear only when they have rows.
+A section is on screen only while at least one row is drawn under it. Rows
+drawn in the Landed block or the history list do not count, so a section
+whose worktrees have all landed, been removed or moved away disappears with
+no header and nothing to clean up. It is remembered, not deleted: its place
+in the board order and its fold stay stored, and it comes back in that place
+when a row is filed in it again (`l`, `wt section mv` or `wt new
+--section`). A remembered section with no worktree filed in it is forgotten
+30 days after it was last used, or sooner when more than 32 such names pile
+up; a section's last use is the last time a row was moved or created into it.
+The Inbox and the Landed block follow the same rule. `D` dissolves a section
+that has rows, after a confirmation, moving them to the Inbox.
 
-Sections fold with `Tab`. Only folded and empty sections are cursor stops; an
+Sections fold with `Tab`. Only folded sections are cursor stops; an
 expanded section is just its rows. A folded header reads `[×NN] Name` with a
 right-aligned count of each marker its rows wear, most urgent first, so it
 shows exactly the glyphs you would see expanded (dim markers such as todo,
@@ -243,8 +248,8 @@ keys add `c clean up` while a row owes nothing.
 The block cannot be renamed, deleted or used as a move target, and a row in
 it cannot be moved or reordered: the notice reads `Landed is derived from
 what landed rows owe; its rows cannot be moved by hand`. The row's stored
-section is untouched. A section whose rows are all drawn in the block keeps its
-header, which says so: `Shipped · 1 landed, shown below`.
+section is untouched. A section whose rows are all drawn in the block is not
+shown until a row is filed in it again.
 
 Wherever a worktree is a row of its own it draws one prefix: the row's
 glyph, one blank, its two-character ID, then one space (`◆ B4 eng-12-fix`).
@@ -334,8 +339,9 @@ section. One limit: when the followed row moved to another
 section, or was a remote row that is gone, the new row is placed by that
 row's stored order, which need not be where it was drawn; it does not jump
 to the top. Deleting a section moves its rows
-to the Inbox in the order they had. An existing worktree keeps
-its section when its name is entered again.
+to the Inbox in the order they had. Filing a row in a remembered section
+puts the section back at its stored place; a new name goes after every
+stored section.
 
 Creation immediately selects one optimistic row with its title and the
 initializing hourglass. Normal list navigation, attention controls and default-harness switching
@@ -924,9 +930,9 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Set B4 <slug> to working; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
 | `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
 | `y` | Copy a worktree field: `b` branch, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
-| `l` / `L` | Move to a section (`l l` confirms, `l n` creates a new section; `Esc` returns to the picker) / rename the section. The picker lists every section in board order with its size |
-| `D` | Delete the current section; its worktrees move to the Inbox (confirmation when it has any) |
-| `J` / `K` | Reorder the selected row, stack, or folded or empty section. The move shows at the keypress; the cursor follows the row across sections, including into an empty one on screen, never into a hidden group. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
+| `l` / `L` | Move to a section / rename the section. The picker is one list: Inbox, then `on the board` (the sections on screen, in board order, with their sizes), then `recent` (up to 6 hidden sections used in the last 30 days, newest first, with when). The row's own section reads `here`. Typing filters the list; a name that matches no entry exactly adds `+ new section "<name>"`, the only row when nothing else matches. `Enter` moves, `Esc` closes |
+| `D` | Dissolve the current section after a confirmation; its worktrees move to the Inbox |
+| `J` / `K` | Reorder the selected row, stack, or folded section. The move shows at the keypress; the cursor follows the row across sections on screen, never into a hidden one: a section with no row drawn is skipped as if absent. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
 | `b` | Record a fork base without rebasing: another worktree's branch (never the row, its descendants or a row being removed) or none; `b b` confirms |
 | `R` | Restack or rebase the selected branch. The run fetches first and decides; when it finishes, the row's `Action:` line and the activity feed say what it did (`restacked 2 of 4 worktrees`, or `nothing to do, 4 worktrees already on their base`) |
 | `S` | Restack every stack that needs it (behind or off its base, or with commits origin lacks) and no agent is working in, after confirmation; up-to-date stacks are counted, not restacked: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `S S` takes the section and never widens to the board. See [stacked-prs.md](stacked-prs.md#restacking-idle-stacks) |
@@ -1495,10 +1501,11 @@ Use `j`/`k`, arrows, page keys, and `g`/`G` to move through lists. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with
 `n` or their opening key. `Space` never confirms. Repeating the opening key
 confirms the current selection. Digits `1`-`9` pick list entries, such as sessions, saved values,
-statuses, sections, bases, and harnesses, but not palette rows,
-which use their letters. Reviewer selection
+statuses, bases, and harnesses, but not palette rows,
+which use their letters, or the section picker, where every key types into
+its filter. Reviewer selection
 uses `Space` to toggle entries. `Esc` or `Backspace` on an empty sub-prompt,
-such as a new section or session name, returns to its picker. Text fields support cursor movement, word movement,
+such as a session name, returns to its picker. Text fields support cursor movement, word movement,
 Unicode-safe deletion, and `Ctrl+U`/`Ctrl+K` to clear to the start/end. A
 custom `! c` prompt keeps pasted line breaks.
 

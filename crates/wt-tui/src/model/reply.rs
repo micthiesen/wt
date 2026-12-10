@@ -455,6 +455,7 @@ impl Model {
                     selected,
                 );
                 Interaction::Picker(PickerPrompt {
+                    filter: super::section_picker::filters(&action),
                     action,
                     title,
                     options,

@@ -1,4 +1,3 @@
-use super::effect::NEW_SECTION;
 use super::*;
 use crate::{PrPresentation, ReviewRequestRow, UiAction};
 use wt_runtime::conformance;
@@ -410,15 +409,6 @@ fn every_action_declares_an_effect_and_toggles_use_the_shown_state() {
     assert_eq!(mutation.domains(), [Domain::Github]);
     assert_eq!(
         UiAction::PrepareRemove { key: "a".into() }.effect(&shown),
-        Effect::ReadOnly
-    );
-    assert_eq!(
-        UiAction::MoveSection {
-            key: "a".into(),
-            section: Some(NEW_SECTION.into()),
-            seen: None,
-        }
-        .effect(&shown),
         Effect::ReadOnly
     );
 }
@@ -866,4 +856,53 @@ fn a_cleared_fork_base_is_shown_by_the_trunk_the_host_records() {
     });
     assert!(stacked.observed(&on(Some("feature"))));
     assert!(!stacked.observed(&on(Some("main"))));
+}
+
+/// Filing a row in a section not on the board shows it where the next read
+/// will draw it: a remembered one at its stored place, a new one after the
+/// stored ones, either before the Landed block.
+#[test]
+fn a_section_not_on_the_board_is_shown_where_it_is_stored() {
+    let section = |key: &str, rows: Vec<usize>| BoardSection {
+        key: key.into(),
+        title: key.trim_start_matches('\0').into(),
+        rows,
+        ..Default::default()
+    };
+    let shown = Board {
+        rows: ["a", "b", "c"]
+            .map(|key| BoardRow {
+                key: key.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        sections: vec![
+            section(INBOX_SECTION, vec![0]),
+            section("First", vec![1]),
+            section("Third", vec![2]),
+            section(crate::LANDED_SECTION, vec![]),
+        ],
+        section_order: vec!["First".into(), "Second".into(), "Third".into()],
+        ..Default::default()
+    };
+    for (name, drawn) in [
+        ("Second", ["First", "Second", "Third"]),
+        ("New", ["First", "Third", "New"]),
+    ] {
+        let mut board = shown.clone();
+        row(LayoutChange::MoveSection {
+            section: Some(name.into()),
+            burst: Burst::default(),
+        })
+        .apply(&mut board);
+        let keys: Vec<&str> = board
+            .sections
+            .iter()
+            .filter(|section| section.drawn() || section.owed_block())
+            .map(|section| section.key.as_str())
+            .collect();
+        let mut expected = drawn.to_vec();
+        expected.push(crate::LANDED_SECTION);
+        assert_eq!(keys, expected, "{name}");
+    }
 }

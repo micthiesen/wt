@@ -515,6 +515,7 @@ fn option(value: &str, label: String, chord: Option<char>, detail: String) -> Pi
         verify_after_merge: None,
         verify_in: None,
         detail: Some(detail),
+        group: None,
     }
 }
 
@@ -635,6 +636,7 @@ pub fn arg_modal(
         verify_after_merge: None,
         verify_in: None,
         detail: None,
+        group: None,
     }];
     options.extend(recent.iter().map(|recent| PickerOption {
         value: Some(recent.value.clone()),
@@ -647,6 +649,7 @@ pub fn arg_modal(
         verify_after_merge: None,
         verify_in: None,
         detail: None,
+        group: None,
     }));
     UiModal::Picker {
         action: PickerAction::ActionArg {

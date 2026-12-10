@@ -882,11 +882,6 @@ pub enum TextAction {
     Create {
         placement: Option<CreatePlacement>,
     },
-    NewSection {
-        key: String,
-        #[serde(default)]
-        seen: Option<Seen<Option<String>>>,
-    },
     RenameSection {
         old: String,
     },
@@ -923,6 +918,10 @@ pub struct PickerOption {
     /// unavailable.
     #[serde(default)]
     pub detail: Option<String>,
+    /// The quiet label of the group this option is listed under, for
+    /// pickers that group their options without a label prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

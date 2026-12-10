@@ -29,9 +29,9 @@ pub use migrations::{
     CURRENT_WT_STATE_VERSION, MigrationOutcome, migrate_wt_state, raw_wt_state_version,
 };
 pub use mutations::{
-    BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle, SeenToggle,
-    ShownSection, ShownUnit, is_merged_removal, only_checks_left, verification_owed_at_removal,
-    work_status_event,
+    BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle,
+    SECTION_MEMORY_MS, SECTIONS_USED, SeenToggle, ShownSection, ShownUnit, is_merged_removal,
+    only_checks_left, section_last_used, verification_owed_at_removal, work_status_event,
 };
 pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,

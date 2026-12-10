@@ -12,6 +12,9 @@ use wt_ops::commands::section::{SectionArgs, SectionCommand};
 use super::landing::{self, RowLanding, Want};
 
 pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
+    if wt_ops::commands::section::lists(args) && ctx.config.instance.role != InstanceRole::Worker {
+        return list(ctx, args).await;
+    }
     let moves_stacks = matches!(args.command, Some(SectionCommand::Mv { only: false, .. }))
         && ctx.config.instance.role != InstanceRole::Worker;
     // A landed row is drawn by what it owes wherever it is filed: a move of
@@ -46,6 +49,30 @@ pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
         }
     }
     Ok(code)
+}
+
+/// List the sections, telling the ones the board shows from those it only
+/// remembers: a section whose worktrees are all drawn under Landed is not
+/// shown. A landing that cannot be read counts as not landed, so such a
+/// section reads as shown.
+async fn list(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
+    let rows = ctx.repository.inventory(&ctx.cancellation).await?;
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
+    let landings = landing::read(ctx, &rows, &state, Want::Phases).await;
+    let now_ms = super::watch::now_ms();
+    let in_landed: BTreeSet<String> = landings
+        .iter()
+        .filter(|(slug, landing)| {
+            super::owed::derive(&state, slug, **landing, now_ms)
+                .phase
+                .is_some()
+        })
+        .map(|(slug, _)| slug.clone())
+        .collect();
+    wt_ops::commands::section::list(ctx, args, &in_landed).await
 }
 
 /// What a move of a landed row is told: the board draws every landed row,

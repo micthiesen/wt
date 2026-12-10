@@ -156,27 +156,11 @@ pub async fn move_row(
     })
 }
 
-/// Switch the repository to explicit sections once, keeping only those that
-/// hold a live worktree. Live means listed in Git's inventory now;
-/// an inventory failure, or one listing no worktrees, adopts nothing and the
-/// next start tries again.
+/// Switch the repository to explicit sections once: every stored section
+/// is kept, remembered while no row is drawn in it.
 pub async fn adopt_explicit_sections(ctx: &AppContext) -> Result<bool> {
-    let live = ctx
-        .repository
-        .inventory(&ctx.cancellation)
-        .await?
-        .into_iter()
-        .filter(|row| !row.is_main)
-        .map(|row| row.target.slug().to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
-    // An inventory with no worktrees is more likely a misread than a fleet
-    // with nothing in any section; adopting from it would drop every section
-    // for good. Leave the state alone and try again on the next start.
-    if live.is_empty() {
-        return Ok(false);
-    }
     ctx.database
-        .call(move |store| Ok(store.adopt_explicit_sections(&live)?))
+        .call(|store| Ok(store.adopt_explicit_sections()?))
         .await
 }
 
@@ -920,7 +904,7 @@ mod tests {
         press(&ctx, &board, &board, Some(last.as_str()), "Next", true)
             .await
             .unwrap_err();
-        // An empty named section is on screen and takes the row.
+        // A section below with a row on screen takes the row.
         fixture
             .ctx
             .database
@@ -930,11 +914,7 @@ mod tests {
             })
             .await
             .unwrap();
-        board.sections.push(wt_tui::BoardSection {
-            key: "Later".into(),
-            title: "Later".into(),
-            ..Default::default()
-        });
+        drawn_alone(&mut board, "ghost", "Later");
         press(&ctx, &board, &board, Some(last.as_str()), "Next", true)
             .await
             .unwrap();
@@ -1085,7 +1065,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adoption_keeps_sections_of_listed_worktrees() {
+    async fn adoption_keeps_every_section_and_stamps_it() {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
@@ -1110,8 +1090,15 @@ mod tests {
             .unwrap();
         assert_eq!(
             state["sectionsOrder"],
-            serde_json::json!([wt_sources::board_layout::INBOX, "Live", "Shelved"])
+            serde_json::json!([wt_sources::board_layout::INBOX, "Live", "Shelved", "Stale"])
         );
+        for name in ["Live", "Shelved", "Stale"] {
+            assert!(
+                wt_store::section_last_used(&state, name).is_some(),
+                "{name}"
+            );
+        }
+        assert_eq!(state["slugs"]["gone"]["section"], "Stale");
         fixture.close().await.unwrap();
     }
 
@@ -1295,8 +1282,8 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(pinned.to_string(), wt_tui::STATUS_SORT_PINS);
-        // An empty derived group is not drawn, so moving down past the last
-        // row skips it; an empty named section is on screen and takes the row.
+        // A group with no row is not drawn, so moving down past the last row
+        // skips it; a section below with a row on screen takes the row.
         board.sections.push(wt_tui::BoardSection {
             key: wt_tui::LANDED_SECTION.into(),
             title: wt_tui::LANDED_TITLE.into(),
@@ -1316,11 +1303,7 @@ mod tests {
             })
             .await
             .unwrap();
-        board.sections.push(wt_tui::BoardSection {
-            key: "Next".into(),
-            title: "Next".into(),
-            ..Default::default()
-        });
+        drawn_alone(&mut board, "ghost", "Next");
         press(&fixture.ctx, &board, &board, Some("one"), inbox, true)
             .await
             .unwrap();
@@ -1499,6 +1482,30 @@ mod tests {
             board.rows.push(row);
         }
         relaid(fixture, &board).await
+    }
+
+    /// Draw `key`, a copy of row "one", alone in `section`: a section is on
+    /// screen only while a row is drawn in it.
+    fn drawn_alone(board: &mut wt_tui::Board, key: &str, section: &str) {
+        let mut row = board
+            .rows
+            .iter()
+            .find(|row| row.key == "one")
+            .unwrap()
+            .clone();
+        row.key = key.into();
+        row.slug = key.into();
+        row.branch = format!("feature/{key}");
+        row.id = None;
+        row.git.landed_on = None;
+        row.stack_parent = None;
+        board.rows.push(row);
+        board.sections.push(wt_tui::BoardSection {
+            key: section.into(),
+            title: section.into(),
+            rows: vec![board.rows.len() - 1],
+            ..Default::default()
+        });
     }
 
     fn is_stale(error: &anyhow::Error) -> bool {
@@ -1845,7 +1852,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let behind = board_with(&fixture, &[]).await;
+        let behind = board_with(&fixture, &["ghost"]).await;
         let named = |board: &wt_tui::Board| -> Vec<String> {
             board
                 .sections

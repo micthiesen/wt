@@ -5,10 +5,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{InputResult, Model, ToastTone};
 use crate::{
-    ConfirmAction, LineEditor, PickerAction, PickerOption, Seen, TextAction, UiAction,
+    ConfirmAction, LineEditor, PickerAction, PickerOption, TextAction, UiAction,
     cleanup::{self, CleanupPreview},
     editor::EditResult,
-    menus::NEW_SECTION,
 };
 
 pub struct TitlePrompt {
@@ -28,6 +27,8 @@ pub struct PickerPrompt {
     pub title: String,
     pub options: Vec<PickerOption>,
     pub selected: usize,
+    /// What is typed into a picker that filters as you type.
+    pub filter: Option<super::PickerFilter>,
 }
 
 pub struct ConfirmPrompt {
@@ -103,6 +104,12 @@ impl Model {
     ) -> InputResult {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let code = key.code;
+        if matches!(&interaction, Interaction::Picker(picker) if picker.filter.is_some()) {
+            let Interaction::Picker(picker) = interaction else {
+                unreachable!()
+            };
+            return self.section_picker_input(key, picker);
+        }
         match &mut interaction {
             Interaction::None => InputResult::Unchanged,
             // Its keys are handled before any other dispatch; see
@@ -248,17 +255,6 @@ impl Model {
                 }
                 let result = prompt.editor.input(key);
                 match result {
-                    // Esc or Backspace on empty input inside a picker's
-                    // sub-prompt returns to that picker; Ctrl+C closes all.
-                    EditResult::Cancel if !(control && code == KeyCode::Char('c')) => {
-                        self.toast = None;
-                        match &prompt.action {
-                            TextAction::NewSection { key, .. } => {
-                                InputResult::Action(UiAction::PrepareSection { key: key.clone() })
-                            }
-                            _ => InputResult::Draw,
-                        }
-                    }
                     EditResult::Cancel => {
                         self.toast = None;
                         InputResult::Draw
@@ -298,18 +294,6 @@ impl Model {
                                 placement: placement.clone(),
                                 input: text,
                             },
-                            TextAction::NewSection { key, seen } => {
-                                self.last_section_target = Some(Some(text.clone()));
-                                let section = Some(text.clone());
-                                if let Some(result) = self.defer_creation_move(key, &section) {
-                                    return result;
-                                }
-                                UiAction::MoveSection {
-                                    key: key.clone(),
-                                    section: Some(text),
-                                    seen: seen.clone(),
-                                }
-                            }
                             TextAction::RenameSection { old } => UiAction::RenameSection {
                                 old: old.clone(),
                                 new: text,
@@ -634,13 +618,6 @@ impl Model {
                     });
                     return InputResult::Draw;
                 }
-                if let PickerAction::Section { key, seen } = &picker.action
-                    && code == KeyCode::Char('n')
-                    && !control
-                {
-                    self.interaction = Interaction::Text(new_section_prompt(key, seen));
-                    return InputResult::Draw;
-                }
                 let opener = match &picker.action {
                     PickerAction::Host { .. } => KeyCode::Enter,
                     PickerAction::Actions {
@@ -814,12 +791,6 @@ impl Model {
                         pick.result
                     }
                     PickerAction::Section { key, seen } => {
-                        // "+ new section" opens the name prompt here; the row
-                        // is not a target to remember, its name is once typed.
-                        if option.value.as_deref() == Some(NEW_SECTION) {
-                            self.interaction = Interaction::Text(new_section_prompt(key, seen));
-                            return InputResult::Draw;
-                        }
                         self.last_section_target = Some(option.value.clone());
                         if let Some(result) = self.defer_creation_move(key, &option.value) {
                             return result;
@@ -974,20 +945,6 @@ pub(super) fn parse_harness(value: &str) -> Option<wt_core::HarnessId> {
     wt_core::HarnessId::ALL
         .into_iter()
         .find(|harness| harness.as_str() == value)
-}
-
-/// The name prompt behind "+ new section". It keeps the section the picker
-/// showed, so the move it leads to is witnessed too.
-fn new_section_prompt(key: &str, seen: &Option<Seen<Option<String>>>) -> TextPrompt {
-    TextPrompt {
-        action: TextAction::NewSection {
-            key: key.to_owned(),
-            seen: seen.clone(),
-        },
-        prompt: "New section".into(),
-        editor: LineEditor::new(""),
-        allow_empty: false,
-    }
 }
 
 pub(super) fn clear_verification_for(state: &str) -> Option<String> {

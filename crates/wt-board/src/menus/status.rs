@@ -46,6 +46,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
             verify_after_merge: None,
             verify_in: None,
             detail: None,
+            group: None,
         });
         if chord == 'y' {
             for stage in [
@@ -64,6 +65,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
                     verify_after_merge: Some(steps.unwrap_or_default()),
                     verify_in: Some(stage),
                     detail: None,
+                    group: None,
                 });
             }
         }
@@ -76,6 +78,7 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
         verify_after_merge: None,
         verify_in: None,
         detail: None,
+        group: None,
     });
     let selected = options
         .iter()

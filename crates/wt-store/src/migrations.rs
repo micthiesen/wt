@@ -61,9 +61,9 @@ pub fn migrate_wt_state(raw: Value) -> MigrationOutcome {
             // v4-v14, v17 and v18 are compatibility boundaries with no data
             // transform. Their version steps still matter for downgrade
             // detection, just as they do in the original TypeScript chain.
-            // v18: sections are explicit. The host adopts them once it knows
-            // the live worktrees (`explicitSections`); a v17 binary writing
-            // this state would still prune emptied sections.
+            // v18: sections are explicit. The host adopts them once
+            // (`explicitSections`); a v17 binary writing this state would
+            // still prune emptied sections.
             _ => {}
         }
     }

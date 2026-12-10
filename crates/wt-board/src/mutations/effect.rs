@@ -9,9 +9,6 @@ use super::{
 };
 use crate::{Board, UiAction};
 
-/// Sentinel from the section picker that opens the "new section" prompt.
-pub(super) use crate::menus::NEW_SECTION;
-
 /// How an action affects what the board shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -256,9 +253,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 folded: *folded,
             },
         ),
-        UiAction::MoveSection { section, .. } if section.as_deref() == Some(NEW_SECTION) => {
-            Effect::ReadOnly
-        }
         UiAction::MoveSection { key, section, .. } => on_row(
             board,
             host,

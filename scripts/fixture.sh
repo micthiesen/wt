@@ -366,6 +366,12 @@ IF WRONG: nothing real is behind this row" >/dev/null
   new_wt split-kid-a "$PREFIX/split-parent";    commit_in split-kid-a   "Split child A scopes the brand"
   new_wt split-kid-b "$PREFIX/split-parent";    commit_in split-kid-b   "Split child B retries the lookup"
   wtfx section mv split-parent "Hold: Verify on Dev" --only >/dev/null
+
+  # --- A section whose rows all left: hidden, only remembered ------------
+  # No header is drawn for it (nor for "Landed" above, whose rows are all
+  # under the Landed block); `l` offers both under "recent".
+  wtfx section mv fan-root "Old batch" >/dev/null
+  wtfx section mv fan-root "Fan" >/dev/null
   echo " done"
 
   cat <<'BOARD'
@@ -373,7 +379,7 @@ IF WRONG: nothing real is behind this row" >/dev/null
 board:
   Inbox                 plain / dirty / no-commit rows, plus the two split
                         children (no rail, "-> Hold: Verify on Dev" reference)
-  Landed                four merged rows = the `c` sweep's candidate set;
+  Landed block          four merged rows = the `c` sweep's candidate set;
                         landed-dirty holds uncommitted work,
                         landed-unverified still owes a post-merge check
                         and landed-asks waits on a person (red marker,
@@ -384,6 +390,8 @@ board:
                         plus a stacked row with zero commits of its own
   Fan                   two siblings sharing depth 1: no implied merge order
   Hold: Verify on Dev   the split parent its two inbox children point at
+  (not drawn)           "Landed" (every row landed) and "Old batch" (its
+                        row moved back to Fan): remembered, offered by `l`
 
 can't be fabricated locally: PR / check / merge-queue badges (need GitHub),
 fold state (press Tab on a section header), stale work statuses (need age).

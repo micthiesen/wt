@@ -79,8 +79,8 @@ queues it as `todo`, and starts its agent:
   name the gate under Dependencies, for its agent to set with
   `wt status <state> --blocked-on "<gate>" --until <condition>`.
 - `--section` is the source worktree's section: find the source in
-  `wt section ls --json` (entries have `name` and `slugs`; `name: null` is
-  Inbox, written `-`). If sections can't be read, omit it and say so in the
+  `wt section ls --json` (entries have `name`, `slugs` and `shown`; `name:
+  null` is Inbox, written `-`). If sections can't be read, omit it and say so in the
   report.
 - `--start` picks the configured harness and sends that harness's form of
   `start`; never address a harness yourself. The dependency install then

@@ -1,12 +1,15 @@
-//! `l`: the move-to-section picker, from the board's manual section order and
-//! the row's current placement.
+//! `l`: the move-to-section picker. One list: the Inbox, the sections on
+//! screen in board order, then sections used recently that no row is drawn
+//! in. Typing filters it, and a name it does not list becomes a new section
+//! (the terminal offers that row). Built from the board alone.
 
 use super::LocalMenu;
 use crate::{Board, PickerAction, PickerOption, Seen, UiModal};
 
-/// Picker value of the "+ new section" row. A leading NUL is reserved for
-/// derived groups, so no real section can collide with it.
-pub const NEW_SECTION: &str = "\0new-section";
+/// The group label of the sections on screen.
+pub const ON_BOARD: &str = "on the board";
+/// The group label of sections remembered but not on screen.
+pub const RECENT: &str = "recent";
 
 pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
     let Some(index) = board.rows.iter().position(|row| row.key == key) else {
@@ -26,50 +29,78 @@ pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
         return LocalMenu::Notice(crate::owed_block_refusal(&block.title));
     }
     let current = current_section(board, index);
-    // The Inbox (only when the row is in a section), every other section in
-    // board order with its size, then "+ new section" on its `n` chord.
-    let mut options = Vec::new();
-    if current.is_some() {
-        options.push(option(None, "Inbox".into(), None));
-    }
+    let here = |name: Option<&str>| name == current.as_deref();
+    let inbox_rows = board
+        .sections
+        .iter()
+        .find(|section| section.key == crate::board::INBOX_SECTION)
+        .map_or(0, |section| section.rows.len());
+    let mut options = vec![option(
+        None,
+        "Inbox".into(),
+        None,
+        detail(here(None), inbox_rows),
+    )];
+    let on_board: Vec<&crate::BoardSection> = board
+        .sections
+        .iter()
+        .filter(|section| !section.key.starts_with('\0') && section.drawn())
+        .collect();
+    options.extend(on_board.iter().map(|section| {
+        option(
+            Some(section.key.clone()),
+            section.title.clone(),
+            Some(ON_BOARD),
+            detail(here(Some(&section.key)), section.rows.len()),
+        )
+    }));
     options.extend(
         board
-            .section_order
+            .recent_sections
             .iter()
-            .filter(|name| Some(name.as_str()) != current.as_deref())
-            .map(|name| {
-                let mut choice = option(Some(name.clone()), name.clone(), None);
-                choice.detail = Some(size(live_rows(board, name)));
-                choice
+            .filter(|recent| !on_board.iter().any(|section| section.key == recent.name))
+            .map(|recent| {
+                option(
+                    Some(recent.name.clone()),
+                    wt_core::sanitize_terminal_text(&recent.name),
+                    Some(RECENT),
+                    Some(if here(Some(&recent.name)) {
+                        "here".into()
+                    } else {
+                        recent.used.clone()
+                    }),
+                )
             }),
     );
-    options.push(option(
-        Some(NEW_SECTION.into()),
-        "+ new section".into(),
-        Some('n'),
-    ));
+    let selected = options
+        .iter()
+        .position(|choice| !here(choice.value.as_deref()))
+        .unwrap_or(0);
     LocalMenu::modal(UiModal::Picker {
         action: PickerAction::Section {
             key: key.to_owned(),
             seen: Some(Seen(current)),
         },
-        title: format!("Move {} to section · n new", row.name()),
+        title: format!("Move {} to section", row.name()),
         options,
-        selected: 0,
+        selected,
     })
+}
+
+/// The row's own section says so; another says how many rows it draws.
+fn detail(here: bool, rows: usize) -> Option<String> {
+    if here {
+        Some("here".into())
+    } else {
+        (rows > 0).then(|| size(rows))
+    }
 }
 
 fn size(rows: usize) -> String {
     match rows {
-        0 => "empty".into(),
         1 => "1 worktree".into(),
         n => format!("{n} worktrees"),
     }
-}
-
-/// Rows still on the board filed under `name`.
-fn live_rows(board: &Board, name: &str) -> usize {
-    board.section_members(name).len()
 }
 
 /// Confirm deleting a section that still has rows: they move to the Inbox.
@@ -131,61 +162,79 @@ fn current_section(board: &Board, index: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn option(value: Option<String>, label: String, chord: Option<char>) -> PickerOption {
+fn option(
+    value: Option<String>,
+    label: String,
+    group: Option<&str>,
+    detail: Option<String>,
+) -> PickerOption {
     PickerOption {
         value,
         label,
-        chord,
+        chord: None,
         note: None,
         verify_after_merge: None,
         verify_in: None,
-        detail: None,
+        detail,
+        group: group.map(str::to_owned),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoardRow, BoardSection};
+    use crate::{BoardRow, BoardSection, RecentSection};
 
-    /// Row `one` sits in `placed_in` (or the Inbox), `two` is live in Busy,
-    /// Shipped and E1..E6 are empty.
-    fn board(removing: bool, placed_in: Option<&str>) -> Board {
-        let row = |key: &str, removing: bool| BoardRow {
+    fn row(key: &str, removing: bool) -> BoardRow {
+        BoardRow {
             key: key.into(),
             slug: key.into(),
             removal: removing.then(crate::RemovalView::default),
             ..Default::default()
-        };
-        let section = |key: &str, rows: Vec<usize>| BoardSection {
-            key: key.into(),
-            title: key.into(),
-            rows,
-            ..Default::default()
-        };
-        let mut sections = vec![section("Busy", vec![1]), section("Shipped", vec![])];
-        let mut section_order = vec!["Busy".to_owned(), "Shipped".to_owned()];
-        match placed_in {
-            Some(name) => {
-                sections.insert(0, section("\0inbox", vec![]));
-                sections.push(section(name, vec![0]));
-                section_order.push(name.into());
-            }
-            None => sections.insert(0, section("\0inbox", vec![0])),
         }
-        section_order.extend((1..=6).map(|n| format!("E{n}")));
-        Board {
-            rows: vec![row("one", removing), row("two", false)],
-            sections,
-            section_order,
+    }
+
+    fn section(key: &str, rows: Vec<usize>) -> BoardSection {
+        BoardSection {
+            key: key.into(),
+            title: key.trim_start_matches('\0').into(),
+            rows,
             ..Default::default()
         }
     }
 
-    /// Value, label, chord, and the dim size detail.
-    type Choice = (Option<String>, String, Option<char>, Option<String>);
+    /// `one` sits in `placed_in` (or the Inbox) and `two` in Busy. Shelf
+    /// is stored but has no row on screen; Old and Busy were used recently.
+    fn board(removing: bool, placed_in: Option<&str>) -> Board {
+        let mut sections = vec![section("Busy", vec![1])];
+        match placed_in {
+            Some(name) => {
+                sections.insert(0, section("\0inbox", vec![]));
+                sections.push(section(name, vec![0]));
+            }
+            None => sections.insert(0, section("\0inbox", vec![0])),
+        }
+        Board {
+            rows: vec![row("one", removing), row("two", false)],
+            sections,
+            section_order: vec!["Busy".into(), "Shelf".into()],
+            recent_sections: vec![
+                RecentSection {
+                    name: "Old".into(),
+                    used: "3d ago".into(),
+                },
+                RecentSection {
+                    name: "Busy".into(),
+                    used: "1h ago".into(),
+                },
+            ],
+            ..Default::default()
+        }
+    }
 
-    fn picker(menu: LocalMenu) -> (PickerAction, Vec<Choice>, String) {
+    /// Value, label, group, detail.
+    type Choice = (Option<String>, String, Option<String>, Option<String>);
+
+    fn picker(menu: LocalMenu) -> (PickerAction, Vec<Choice>, String, usize) {
         let LocalMenu::Modal { modal, .. } = menu else {
             panic!("expected a modal")
         };
@@ -193,7 +242,7 @@ mod tests {
             action,
             title,
             options,
-            ..
+            selected,
         } = *modal
         else {
             panic!("expected a picker")
@@ -202,22 +251,19 @@ mod tests {
             action,
             options
                 .into_iter()
-                .map(|option| (option.value, option.label, option.chord, option.detail))
+                .map(|option| (option.value, option.label, option.group, option.detail))
                 .collect(),
             title,
+            selected,
         )
     }
 
-    fn named(name: &str, size: &str) -> Choice {
-        (Some(name.into()), name.into(), None, Some(size.into()))
-    }
-
-    fn new_section() -> Choice {
+    fn choice(value: Option<&str>, group: Option<&str>, detail: Option<&str>) -> Choice {
         (
-            Some(NEW_SECTION.into()),
-            "+ new section".into(),
-            Some('n'),
-            None,
+            value.map(str::to_owned),
+            value.unwrap_or("Inbox").to_owned(),
+            group.map(str::to_owned),
+            detail.map(str::to_owned),
         )
     }
 
@@ -234,9 +280,9 @@ mod tests {
     }
 
     #[test]
-    fn inbox_row_lists_every_section_in_order_with_its_size() {
-        let (action, options, title) = picker(menu(&board(false, None), "one"));
-        assert_eq!(title, "Move one to section · n new");
+    fn the_inbox_then_sections_on_screen_then_recent_ones() {
+        let (action, options, title, selected) = picker(menu(&board(false, None), "one"));
+        assert_eq!(title, "Move one to section");
         assert_eq!(
             action,
             PickerAction::Section {
@@ -244,15 +290,23 @@ mod tests {
                 seen: Some(Seen(None)),
             }
         );
-        let mut expected = vec![named("Busy", "1 worktree"), named("Shipped", "empty")];
-        expected.extend((1..=6).map(|n| named(&format!("E{n}"), "empty")));
-        expected.push(new_section());
-        assert_eq!(options, expected);
+        // Shelf is stored but not on screen and not recent: not offered.
+        // Busy is recent and on screen: listed once, on the board.
+        assert_eq!(
+            options,
+            [
+                choice(None, None, Some("here")),
+                choice(Some("Busy"), Some(ON_BOARD), Some("1 worktree")),
+                choice(Some("Old"), Some(RECENT), Some("3d ago")),
+            ]
+        );
+        // The cursor starts on the first choice that moves the row.
+        assert_eq!(selected, 1);
     }
 
     #[test]
-    fn row_in_a_section_offers_inbox_and_the_other_sections() {
-        let (action, options, _) = picker(menu(&board(false, Some("Review")), "one"));
+    fn a_row_in_a_section_sees_it_marked_and_the_inbox_first() {
+        let (action, options, _, selected) = picker(menu(&board(false, Some("Review")), "one"));
         assert_eq!(
             action,
             PickerAction::Section {
@@ -261,13 +315,31 @@ mod tests {
             }
         );
         assert_eq!(
-            options[..2],
+            options,
             [
-                (None, "Inbox".into(), None, None),
-                named("Busy", "1 worktree")
+                choice(None, None, None),
+                choice(Some("Busy"), Some(ON_BOARD), Some("1 worktree")),
+                choice(Some("Review"), Some(ON_BOARD), Some("here")),
+                choice(Some("Old"), Some(RECENT), Some("3d ago")),
             ]
         );
-        assert!(!options.iter().any(|option| option.1 == "Review"));
+        assert_eq!(selected, 0);
+    }
+
+    #[test]
+    fn the_picker_is_built_from_the_board_alone() {
+        let board = board(false, Some("Review"));
+        assert_eq!(
+            picker(menu(&board, "one")),
+            picker(menu(&board.clone(), "one"))
+        );
+        // A board with nothing laid out still offers the Inbox.
+        let bare = Board {
+            rows: vec![row("one", false)],
+            ..Default::default()
+        };
+        let (_, options, _, _) = picker(menu(&bare, "one"));
+        assert_eq!(options, [choice(None, None, Some("here"))]);
     }
 
     #[test]
@@ -329,12 +401,6 @@ mod tests {
                 section: "Batch".into(),
                 seen: Seen(vec!["landed".into(), "open".into(), "waiting".into()]),
             }
-        );
-        // The move picker sizes a section by what is filed in it too.
-        let (_, options, _) = picker(menu(&board, "other"));
-        assert!(
-            options.contains(&named("Batch", "3 worktrees")),
-            "{options:?}"
         );
     }
 }
