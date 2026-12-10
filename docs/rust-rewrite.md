@@ -142,10 +142,12 @@ workloads, not a confidence interval or a cure for unrelated desktop freezes.
 The TypeScript runtime fixture used `bbf1696` plus a two-token tmux delimiter
 fix: tmux 3.9 and official 3.7c emit `_` for a tab delimiter. Both sides used
 tmux 3.7c. Original language-neutral goldens remain tied to `d9cd2f4`.
-Reproduce with `scripts/perf-baseline.py --rows 24 --seconds 65 --scenarios
+It was measured with `scripts/perf-baseline.py --rows 24 --seconds 65 --scenarios
 idle,navigation,refresh,lifecycle,codex_output --ui native -- target/release/wt`
-and a unique `--output` directory; use `--ui legacy -- bun <baseline>/src/main.ts`
-for the oracle. Build native with `cargo build -p wt-app --release --locked`
+and a unique `--output` directory, with `--ui legacy -- bun <baseline>/src/main.ts`
+for the oracle. Today's script has no `--ui` and no `codex_output` scenario (the
+session output view it drove is gone): run the native side with `--scenarios
+idle,navigation,refresh,lifecycle -- target/release/wt`. Build native with `cargo build -p wt-app --release --locked`
 before starting the timed run.
 
 Full metrics are retained in [rust-rewrite-performance.json](rust-rewrite-performance.json).
