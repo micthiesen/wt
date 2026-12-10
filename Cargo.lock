@@ -3016,6 +3016,7 @@ dependencies = [
  "tracing-subscriber",
  "wt-actions",
  "wt-automations",
+ "wt-board",
  "wt-config",
  "wt-core",
  "wt-dev",
@@ -3026,7 +3027,6 @@ dependencies = [
  "wt-skills",
  "wt-store",
  "wt-tmux",
- "wt-tui",
  "wt-update",
  "wt-vcs",
 ]
@@ -3304,6 +3304,7 @@ dependencies = [
  "wt-actions",
  "wt-app-core",
  "wt-automations",
+ "wt-board",
  "wt-config",
  "wt-core",
  "wt-dev",
@@ -3318,7 +3319,6 @@ dependencies = [
  "wt-stack",
  "wt-store",
  "wt-tmux",
- "wt-tui",
  "wt-update",
  "wt-vcs",
 ]
@@ -3406,6 +3406,7 @@ dependencies = [
  "wt-actions",
  "wt-app-core",
  "wt-automations",
+ "wt-board",
  "wt-config",
  "wt-core",
  "wt-dev",
@@ -3418,7 +3419,6 @@ dependencies = [
  "wt-runtime",
  "wt-store",
  "wt-tmux",
- "wt-tui",
  "wt-update",
  "wt-vcs",
 ]

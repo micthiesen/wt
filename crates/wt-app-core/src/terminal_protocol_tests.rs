@@ -52,7 +52,7 @@ fn non_utf8(prefix: &str) -> OsString {
 }
 
 fn handoff() -> HandoffStep {
-    HandoffStep::Run(wt_tui::HandoffCommand {
+    HandoffStep::Run(wt_board::HandoffCommand {
         program: non_utf8("/opt/t\u{e9}mux-"),
         args: vec!["-L".into(), "wt".into(), non_utf8("session-")],
         cwd: non_utf8("/work/tree-").into(),
@@ -95,13 +95,13 @@ async fn every_client_frame_round_trips() {
                 key: Some("child".into()),
                 section: "One".into(),
                 down: true,
-                step: wt_tui::ReorderStep::Cross {
+                step: wt_board::ReorderStep::Cross {
                     unit: "child".into(),
                     rows: vec!["child".into(), "grandchild".into()],
                     units: vec!["first".into(), "child".into()],
                     to: "Two".into(),
                     to_units: vec!["root".into(), "other".into()],
-                    meeting: Box::new(wt_tui::StackMeeting {
+                    meeting: Box::new(wt_board::StackMeeting {
                         rows: vec!["root".into(), "root-child".into()],
                         onto: Some("root".into()),
                     }),
@@ -116,7 +116,7 @@ async fn every_client_frame_round_trips() {
                 key: Some("one".into()),
                 section: "One".into(),
                 down: false,
-                step: wt_tui::ReorderStep::Pass {
+                step: wt_board::ReorderStep::Pass {
                     unit: "one".into(),
                     past: "two".into(),
                     units: vec!["two".into(), "one".into()],
@@ -131,7 +131,7 @@ async fn every_client_frame_round_trips() {
                 key: None,
                 section: "One".into(),
                 down: true,
-                step: wt_tui::ReorderStep::Section {
+                step: wt_board::ReorderStep::Section {
                     past: "Two".into(),
                     sections: vec!["One".into(), "Two".into()],
                 },
@@ -141,7 +141,7 @@ async fn every_client_frame_round_trips() {
         ClientFrame::Cancel { id: 7 },
         ClientFrame::Event(UiEvent {
             operation_id: 9,
-            kind: wt_tui::UiEventKind::HandoffExited(wt_tui::HandoffExit {
+            kind: wt_board::UiEventKind::HandoffExited(wt_board::HandoffExit {
                 code: Some(110),
                 status: "exit status: 110".into(),
                 stderr: "tail".into(),
@@ -150,14 +150,14 @@ async fn every_client_frame_round_trips() {
         }),
         ClientFrame::Event(UiEvent {
             operation_id: 10,
-            kind: wt_tui::UiEventKind::CreationBound,
+            kind: wt_board::UiEventKind::CreationBound,
         }),
         ClientFrame::Views(ViewState {
             history: true,
             perf: true,
             perf_continuous: false,
             perf_revision: 4,
-            selected: Some(wt_tui::SelectedRow {
+            selected: Some(wt_board::SelectedRow {
                 host: Some("box".into()),
                 key: "@box/one".into(),
                 slug: "one".into(),
@@ -447,7 +447,7 @@ async fn every_server_frame_round_trips() {
 /// included (a populated board, its own domains and a remote host's).
 #[tokio::test]
 async fn a_populated_board_round_trips() {
-    let mut board = wt_tui::testing::busy_board(20);
+    let mut board = wt_board::testing::busy_board(20);
     board.host_domains.insert("box".into(), domains());
     board.local_times.insert(1_800_000_000_000, "09:00".into());
     board.pending_views.push(PendingView {
@@ -499,7 +499,7 @@ async fn a_reply_carries_every_controller_only_field() {
         }),
         creation_placement: Some(CreationPlacementAccepted {
             key: "created".into(),
-            placement: wt_tui::CreatePlacement {
+            placement: wt_board::CreatePlacement {
                 section: Some("Auth".into()),
                 after: Some("one".into()),
                 unfiled: true,
@@ -507,7 +507,7 @@ async fn a_reply_carries_every_controller_only_field() {
             accepted_at: service_stamp(99),
         }),
         handoff: Some(handoff()),
-        outcome: Some(wt_tui::ReplyOutcome::Accepted(service_stamp(98))),
+        outcome: Some(wt_board::ReplyOutcome::Accepted(service_stamp(98))),
         ..UiReply::message("Saved")
     };
     let expected = serde_json::to_value(TerminalReply::from(reply.clone())).unwrap();
@@ -527,7 +527,7 @@ async fn a_reply_carries_every_controller_only_field() {
     assert_eq!(decoded.handoff, Some(handoff()));
     assert_eq!(
         decoded.outcome,
-        Some(wt_tui::ReplyOutcome::Accepted(service_stamp(98)))
+        Some(wt_board::ReplyOutcome::Accepted(service_stamp(98)))
     );
     assert_eq!(decoded.message, "Saved");
 }
@@ -538,7 +538,7 @@ async fn a_reply_carries_every_controller_only_field() {
 async fn a_handoff_command_that_is_not_utf8_arrives_byte_for_byte() {
     let step = handoff();
     assert_eq!(round_trip(&step).await, step);
-    let text = serde_json::to_string(&HandoffStep::Run(wt_tui::HandoffCommand {
+    let text = serde_json::to_string(&HandoffStep::Run(wt_board::HandoffCommand {
         program: "tmux".into(),
         args: vec!["attach".into()],
         cwd: "/work".into(),
@@ -580,7 +580,7 @@ fn the_config_fingerprint_follows_the_configuration() {
 fn board_frame_cost() {
     for rows in [20, 60] {
         let frame = ServerFrame::Board(BoardFrame {
-            data: Some(Arc::new(wt_tui::testing::busy_board(rows))),
+            data: Some(Arc::new(wt_board::testing::busy_board(rows))),
             state: SourceState::Ready,
             domains: domains(),
         });

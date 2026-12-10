@@ -92,7 +92,7 @@ async fn clean(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecuti
             reason: format!("{}: {why}", fire.slug),
         });
     }
-    let revision = wt_tui::RemovalRevision {
+    let revision = wt_board::RemovalRevision {
         key: plan.revision.key,
         path: plan.revision.path,
         branch: plan.revision.branch,
@@ -216,7 +216,7 @@ async fn restack(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecu
             }
             let revisions = cleanable
                 .into_iter()
-                .map(|plan| wt_tui::RemovalRevision {
+                .map(|plan| wt_board::RemovalRevision {
                     key: plan.revision.key,
                     path: plan.revision.path,
                     branch: plan.revision.branch,

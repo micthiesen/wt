@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use wt_board::{ActivityLine, AttentionLine};
 use wt_core::feed::{FeedEvent, NoticeLevel};
-use wt_tui::{ActivityLine, AttentionLine};
 
 pub const MAX_ACTIVITY: usize = 500;
 pub const MAX_ATTENTION: usize = 200;
@@ -37,13 +37,13 @@ impl FailureClock {
     }
 
     /// Report a lasting condition on the attention feed.
-    pub fn attention(&mut self, board: &mut wt_tui::Board, source: &str, text: &str) {
+    pub fn attention(&mut self, board: &mut wt_board::Board, source: &str, text: &str) {
         let at_ms = self.at("attention", source, text);
         append_attention_at(board, at_ms, source, text);
     }
 
     /// Report a lasting condition on the activity feed.
-    pub fn activity(&mut self, board: &mut wt_tui::Board, level: &str, source: &str, text: &str) {
+    pub fn activity(&mut self, board: &mut wt_board::Board, level: &str, source: &str, text: &str) {
         let at_ms = self.at("activity", source, text);
         append_activity_at(board, at_ms, level, source, text);
     }
@@ -64,7 +64,7 @@ pub fn epoch_ms() -> u64 {
 }
 
 pub fn append_activity_at(
-    board: &mut wt_tui::Board,
+    board: &mut wt_board::Board,
     at_ms: u64,
     level: &str,
     source: &str,
@@ -90,7 +90,7 @@ pub fn append_activity_at(
     bound_feeds(board);
 }
 
-pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, text: &str) {
+pub fn append_attention_at(board: &mut wt_board::Board, at_ms: u64, source: &str, text: &str) {
     let source = wt_core::sanitize_terminal_text(source);
     let text = wt_core::sanitize_terminal_text(text);
     if board.attention.iter().rev().take(20).any(|previous| {
@@ -166,7 +166,7 @@ pub fn record(
     })
 }
 
-pub fn bound_feeds(board: &mut wt_tui::Board) {
+pub fn bound_feeds(board: &mut wt_board::Board) {
     board.activity.sort_by_key(|event| event.at_ms);
     board.attention.sort_by_key(|event| event.at_ms);
     // Sorted feeds hold the same line twice when the in-memory copy and
@@ -219,7 +219,7 @@ mod tests {
     fn a_lasting_failure_keeps_its_first_time_until_a_compose_omits_it() {
         let mut clock = FailureClock::default();
         let compose = |clock: &mut FailureClock, failing: bool| {
-            let mut board = wt_tui::Board::default();
+            let mut board = wt_board::Board::default();
             if failing {
                 clock.attention(&mut board, "History", "History: database locked");
             }

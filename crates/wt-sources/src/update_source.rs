@@ -5,11 +5,11 @@
 
 use std::{sync::Arc, time::Duration};
 
+use wt_board::Board;
 use wt_core::Domain;
 use wt_runtime::{
     Persistence, SourceHandle, SourceSpec, Stamp, TaskScope, derived_channel, leaf_channel,
 };
-use wt_tui::Board;
 use wt_update::{ReleaseSource, StateStore};
 
 use wt_app_core::context::AppContext;

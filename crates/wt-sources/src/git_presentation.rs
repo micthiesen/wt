@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{fs, io::AsyncReadExt};
 use tokio_util::sync::CancellationToken;
+use wt_board::{Board, GitPresentation, LandingKind};
 use wt_core::Domain;
 use wt_github::{GithubData, PullRequest};
 use wt_platform::process::CommandSpec;
@@ -23,7 +24,6 @@ use wt_runtime::{
     DiskCache, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot, SourceSpec, SourceState,
     Stamp, TaskScope, derived_channel, leaf_channel,
 };
-use wt_tui::{Board, GitPresentation, LandingKind};
 use wt_vcs::WorktreeSnapshot;
 
 use crate::local_source::Metadata;
@@ -173,7 +173,7 @@ enum Probe {
 
 enum Probed {
     Enriched(String, Box<CachedRow>),
-    Diff(String, Option<wt_tui::DiffStat>, Option<u64>),
+    Diff(String, Option<wt_board::DiffStat>, Option<u64>),
 }
 
 /// What the board shows while a pass is still reading rows: last pass's
@@ -1438,7 +1438,7 @@ async fn diff_stat(
     path: &Path,
     merge_base: &str,
     cancel: &CancellationToken,
-) -> Option<wt_tui::DiffStat> {
+) -> Option<wt_board::DiffStat> {
     let diff = run_git(context, path, ["diff", "--shortstat", merge_base], cancel)
         .await
         .filter(|output| output.status.success() && !output.stdout_truncated)?;
@@ -1665,8 +1665,8 @@ fn parse_left_right(text: &str) -> Option<(u32, u32)> {
 
 /// `git diff --shortstat`: ` 3 files changed, 10 insertions(+), 2 deletions(-)`.
 /// Empty output is an empty diff.
-fn parse_shortstat(text: &str) -> wt_tui::DiffStat {
-    let mut stat = wt_tui::DiffStat::default();
+fn parse_shortstat(text: &str) -> wt_board::DiffStat {
+    let mut stat = wt_board::DiffStat::default();
     for part in text.trim().split(',') {
         let mut words = part.split_whitespace();
         let Some(count) = words.next().and_then(|count| count.parse::<u32>().ok()) else {
@@ -1920,8 +1920,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use wt_board::BoardRow;
     use wt_runtime::{DerivedPublisher, SourceSnapshot};
-    use wt_tui::BoardRow;
 
     /// Forked at the old trunk with one commit of its own, then rebased onto
     /// a trunk that moved: the title is its own commit, not the oldest of
@@ -2445,7 +2445,7 @@ mod tests {
     fn activity_parsers_read_git_output() {
         assert_eq!(
             parse_shortstat(" 3 files changed, 10 insertions(+), 2 deletions(-)\n"),
-            wt_tui::DiffStat {
+            wt_board::DiffStat {
                 files: 3,
                 added: 10,
                 removed: 2
@@ -2453,13 +2453,13 @@ mod tests {
         );
         assert_eq!(
             parse_shortstat(" 1 file changed, 1 deletion(-)"),
-            wt_tui::DiffStat {
+            wt_board::DiffStat {
                 files: 1,
                 added: 0,
                 removed: 1
             }
         );
-        assert_eq!(parse_shortstat(""), wt_tui::DiffStat::default());
+        assert_eq!(parse_shortstat(""), wt_board::DiffStat::default());
         assert_eq!(parse_left_right("4\t7\n"), Some((4, 7)));
         assert_eq!(parse_left_right("garbage"), None);
         assert_eq!(parse_merge_tree(Some(0), b"abc\0"), Some(Vec::new()));
@@ -2929,7 +2929,7 @@ mod tests {
         .await;
         assert_eq!(
             presentation.diff,
-            Some(wt_tui::DiffStat {
+            Some(wt_board::DiffStat {
                 files: 2,
                 added: 3,
                 removed: 1
@@ -2982,7 +2982,7 @@ mod tests {
                 &fixture.ctx.cancellation
             )
             .await,
-            Some(wt_tui::DiffStat {
+            Some(wt_board::DiffStat {
                 files: 2,
                 added: 4,
                 removed: 1
@@ -3154,7 +3154,7 @@ mod tests {
                     pr_title: Some("Batch GitHub reads".into()),
                     first_commit_title: Some("Batch reads by chunk".into()),
                     base_conflicts: Some(Vec::new()),
-                    diff: Some(wt_tui::DiffStat {
+                    diff: Some(wt_board::DiffStat {
                         files: 4,
                         added: 120,
                         removed: 14,

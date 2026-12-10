@@ -8,12 +8,12 @@ use std::{
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use wt_board::Board;
 use wt_core::Domain;
 use wt_runtime::{
     DiskCache, Fetched, LeafHandle, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot,
     SourceSpec, Stamp, TaskScope, derived_channel, start_skippable_source,
 };
-use wt_tui::Board;
 
 use wt_app_core::{context::AppContext, credentials, issue_identity, issue_tracker};
 
@@ -1116,8 +1116,8 @@ mod tests {
     }
 
     use super::*;
+    use wt_board::BoardRow;
     use wt_runtime::SourceState;
-    use wt_tui::BoardRow;
 
     fn snapshot<T>(value: T) -> SourceSnapshot<T> {
         SourceSnapshot::test_live(Some(value), SourceState::Ready, Domain::Issues)

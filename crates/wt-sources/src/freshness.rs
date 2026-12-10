@@ -22,13 +22,13 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use wt_app_core::watcher::{self, WtWatcher};
+use wt_board::Board;
 use wt_config::Config;
 use wt_core::Domain;
 use wt_runtime::{
     Persistence, RefreshPolicy, Request, SourceHandle, SourceSpec, SourceState, Stamp, TaskScope,
     leaf_channel,
 };
-use wt_tui::Board;
 use wt_vcs::{WorktreeRecord, WorktreeSnapshot};
 
 const BACKSTOP: Duration = Duration::from_secs(60);

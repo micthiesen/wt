@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+use wt_board::{Board, BoardRow, BoardSection, LANDED_SECTION};
 use wt_core::{
     ChainMember, SpineMember, build_display_stack_index, parse_work_status, spine_layout,
     work_record_rank,
 };
-use wt_tui::{Board, BoardRow, BoardSection, LANDED_SECTION};
 
 /// Apply explicit positions for unstarted rows. Invalid cycles retain every row.
 fn apply_creation_positions(rows: &mut Vec<usize>, positions: &[(usize, Option<usize>)]) {
@@ -149,7 +149,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         let entry = &state["slugs"][&row.key];
         row.other_prs = wt_core::stored_other_branches(entry)
             .into_iter()
-            .map(|other| wt_tui::OtherPrView {
+            .map(|other| wt_board::OtherPrView {
                 branch: other.branch,
                 number: other.number,
                 state: other.state,
@@ -163,7 +163,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         row.creation_placement = entry
             .get("creationAfter")
             .filter(|_| !entry["order"].is_number())
-            .map(|after| wt_tui::CreatePlacement {
+            .map(|after| wt_board::CreatePlacement {
                 section: (stored_keys[index] != INBOX).then(|| stored_keys[index].clone()),
                 after: after.as_str().map(str::to_owned),
                 unfiled: entry["unfiled"] == true,
@@ -545,13 +545,13 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
 fn section_title(key: &str) -> String {
     match key {
         INBOX => "Inbox".to_owned(),
-        LANDED_SECTION => wt_tui::LANDED_TITLE.to_owned(),
+        LANDED_SECTION => wt_board::LANDED_TITLE.to_owned(),
         _ => wt_core::sanitize_terminal_text(key),
     }
 }
 
 /// Identical branch names on different machines do not form a shared stack.
-pub fn branch_key(row: &wt_tui::BoardRow, branch: &str) -> String {
+pub fn branch_key(row: &wt_board::BoardRow, branch: &str) -> String {
     if wt_core::is_remote_worktree_ledger_key(&row.key) {
         let namespace = row
             .key
@@ -579,7 +579,7 @@ pub fn section_for(board: &Board, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wt_tui::{BoardRow, OwedBlock};
+    use wt_board::{BoardRow, OwedBlock};
 
     fn row(slug: &str) -> BoardRow {
         BoardRow {
@@ -729,7 +729,7 @@ mod tests {
 
     fn landed(slug: &str) -> BoardRow {
         let mut row = row(slug);
-        row.git.landed_on = Some(wt_tui::LandingKind::Base);
+        row.git.landed_on = Some(wt_board::LandingKind::Base);
         row
     }
 
@@ -746,7 +746,7 @@ mod tests {
             } else {
                 wt_core::OwedState::Waiting
             };
-            let mut item = wt_tui::OwedView::new(wt_core::OwedKind::Step, state, "x");
+            let mut item = wt_board::OwedView::new(wt_core::OwedKind::Step, state, "x");
             item.stage = stage;
             row.owes = vec![item];
         }
@@ -800,7 +800,7 @@ mod tests {
         no_code.owed_block = Some(OwedBlock::Scheduled);
         // The base commit it was cut from is older than any landing here.
         no_code.git.last_commit_ms = Some(1_000);
-        no_code.work = Some(wt_tui::WorkPresentation {
+        no_code.work = Some(wt_board::WorkPresentation {
             record: wt_core::parse_work_status(&json!({
                 "state": "verified", "at": "2026-12-03T03:20:00Z", "checks": {},
             })),
@@ -827,7 +827,7 @@ mod tests {
         remote.key = wt_core::remote_worktree_ledger_key("builder", "remote");
         remote.host = Some("builder".into());
         let mut removing = owing("removing", OwedPhase::Done, None);
-        removing.removal = Some(wt_tui::RemovalView::default());
+        removing.removal = Some(wt_board::RemovalView::default());
         // Landed, but the owed overlay has not prepared it yet.
         let unprepared = landed("unprepared");
         let mut board = Board {
@@ -1013,9 +1013,9 @@ mod tests {
         // What each row owes changes; none of them moves.
         for row in &mut board.rows {
             let (phase, block) = match row.owed_phase {
-                Some(OwedPhase::Due) => (OwedPhase::Done, wt_tui::OwedBlock::Done),
-                Some(OwedPhase::Done) => (OwedPhase::Waiting, wt_tui::OwedBlock::Scheduled),
-                _ => (OwedPhase::Due, wt_tui::OwedBlock::Due),
+                Some(OwedPhase::Due) => (OwedPhase::Done, wt_board::OwedBlock::Done),
+                Some(OwedPhase::Done) => (OwedPhase::Waiting, wt_board::OwedBlock::Scheduled),
+                _ => (OwedPhase::Due, wt_board::OwedBlock::Due),
             };
             row.owed_phase = Some(phase);
             row.owed_block = Some(block);
@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(board.rows[2].stack_prefix, "┌");
         // Landed: the head sorts by its own order with no rail; its
         // children are a stack of their own, at their own position.
-        board.rows[2].git.landed_on = Some(wt_tui::LandingKind::Base);
+        board.rows[2].git.landed_on = Some(wt_board::LandingKind::Base);
         prepare(&mut board, &state, "main");
         assert_eq!(
             section_rows(&board, "Batch"),
@@ -1181,7 +1181,7 @@ mod tests {
         assert_eq!(board.rows[1].split_parent_section, None);
         // With the Landed block, only the landed head leaves the section.
         board.rows[2].owed_phase = Some(wt_core::OwedPhase::Done);
-        board.rows[2].owed_block = Some(wt_tui::OwedBlock::Done);
+        board.rows[2].owed_block = Some(wt_board::OwedBlock::Done);
         prepare(&mut board, &state, "main");
         assert_eq!(
             section_rows(&board, "Batch"),
@@ -1219,16 +1219,16 @@ mod tests {
     fn a_row_being_removed_stays_where_it_was_drawn() {
         // Landed when the removal began; the checkout is gone already.
         let mut gone = row("gone");
-        gone.removal = Some(wt_tui::RemovalView {
+        gone.removal = Some(wt_board::RemovalView {
             checkout_absent: true,
             landed: true,
             ..Default::default()
         });
         // Not landed, filed in a section.
         let mut filed = row("filed");
-        filed.removal = Some(wt_tui::RemovalView::default());
+        filed.removal = Some(wt_board::RemovalView::default());
         let mut failed = row("failed");
-        failed.removal = Some(wt_tui::RemovalView {
+        failed.removal = Some(wt_board::RemovalView {
             error: Some("denied".into()),
             ..Default::default()
         });

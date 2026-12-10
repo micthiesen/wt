@@ -2,7 +2,7 @@
 //! (nothing to do) and a stale refusal (the state a menu showed has changed),
 //! and how every host maps an error to its reply.
 
-use wt_tui::UiReply;
+use wt_board::UiReply;
 
 /// A key with nothing to act on (no PR, already at the edge). It answers
 /// with a toast, like a success, and is not logged as a failed action.

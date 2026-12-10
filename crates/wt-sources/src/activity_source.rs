@@ -10,9 +10,9 @@ use std::{
 use notify::Watcher;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use wt_board::{ActivityLine, AttentionLine};
 use wt_core::{Domain, feed::FeedEvent};
 use wt_runtime::{LeafHandle, Persistence, RefreshPolicy, SourceSpec, TaskScope, start_source};
-use wt_tui::{ActivityLine, AttentionLine};
 
 use wt_app_core::feeds::{MAX_ACTIVITY, MAX_ATTENTION, REPEAT_WINDOW_MS, collapse_repeats};
 
@@ -694,7 +694,7 @@ mod tests {
             attention.iter().map(|line| line.at_ms).collect::<Vec<_>>(),
             [3_000, 60_000, 61_000],
         );
-        let mut board = wt_tui::Board::default();
+        let mut board = wt_board::Board::default();
         append_attention_at(&mut board, epoch_ms(), "wt", "same");
         board.attention.push(AttentionLine::from_text(
             board.attention[0].at_ms + 1_000,

@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use wt_board::{Board, BoardRow, TitleSource};
 use wt_runtime::{SourceHandle, TaskScope, derived_channel};
-use wt_tui::{Board, BoardRow, TitleSource};
 
 pub fn presented(source: wt_store::TitleSource) -> TitleSource {
     match source {

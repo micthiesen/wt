@@ -15,12 +15,12 @@ use std::ops::ControlFlow;
 
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
+use wt_board::{Board, PrPin, UiModal, UiReply};
 use wt_github::{
     CoveredPr, GhActionResult, GithubClient, GithubData, GithubOptions, MergeLanding, PrChecks,
     PrMergeTarget, PullRequest,
 };
 use wt_runtime::{Confirmed, Stamp, TaskScope};
-use wt_tui::{Board, PrPin, UiModal, UiReply};
 
 use self::{
     retry::{Retries, RetryCancel, RetryStart},
@@ -599,7 +599,7 @@ fn disarmed(reply: &UiReply) -> bool {
     !reply.failed
         && matches!(
             reply.outcome,
-            Some(wt_tui::ReplyOutcome::Accepted(_) | wt_tui::ReplyOutcome::NoChange)
+            Some(wt_board::ReplyOutcome::Accepted(_) | wt_board::ReplyOutcome::NoChange)
         )
 }
 
@@ -647,7 +647,7 @@ fn pin_matches(pin: Option<&PrPin>, pr: Option<&PullRequest>) -> bool {
     }
 }
 
-fn resolve_row<'a>(board: &'a Board, key: &str) -> Option<&'a wt_tui::BoardRow> {
+fn resolve_row<'a>(board: &'a Board, key: &str) -> Option<&'a wt_board::BoardRow> {
     let mut matching = board
         .rows
         .iter()

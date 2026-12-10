@@ -4,11 +4,13 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use wt_board::{
+    LiveSessionIdentity, SessionMenuEntry, SessionMode, SessionSelection, SessionTarget,
+};
 use wt_core::HarnessId;
 use wt_harness::{HarnessSession, HarnessSpawnRequest};
 use wt_platform::lock::FileLock;
 use wt_tmux::PaneTarget;
-use wt_tui::{LiveSessionIdentity, SessionMenuEntry, SessionMode, SessionSelection, SessionTarget};
 
 use crate::{
     context::AppContext,
@@ -324,7 +326,7 @@ pub(super) async fn prepare_selected(
         None => app.session_inventory(context).await?,
     };
     if selection.mode == SessionMode::New
-        && let Some(wt_tui::Seen(shown)) = &selection.seen_live
+        && let Some(wt_board::Seen(shown)) = &selection.seen_live
     {
         let prefix = format!("{}~", agent.slug);
         let primary = session_name(
@@ -647,7 +649,7 @@ pub async fn stop_managed_session(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdleClose {
     /// Closed, in the state a fresh read found it in.
-    Closed(wt_tui::IdleKind),
+    Closed(wt_board::IdleKind),
     /// It ended before it was reached.
     Gone,
     /// Left running: what changed since the board showed it.
@@ -656,11 +658,11 @@ pub enum IdleClose {
 
 /// Whether a session in this state has no turn in progress, and why. The
 /// rule the board's `C` menu applies to the same states.
-pub fn idle_kind(state: Option<wt_harness::DerivedState>) -> Option<wt_tui::IdleKind> {
+pub fn idle_kind(state: Option<wt_harness::DerivedState>) -> Option<wt_board::IdleKind> {
     use wt_harness::DerivedState as State;
     match state? {
-        State::Waiting | State::Idle => Some(wt_tui::IdleKind::Finished),
-        State::Asking => Some(wt_tui::IdleKind::Asking),
+        State::Waiting | State::Idle => Some(wt_board::IdleKind::Finished),
+        State::Asking => Some(wt_board::IdleKind::Asking),
         State::Working | State::Polling | State::Unknown | State::Abandoned => None,
     }
 }
@@ -676,16 +678,16 @@ type Decide = fn(&wt_core::SessionState) -> Option<wt_core::session_state::KeptR
 fn idle_now(
     session: Option<&HarnessSession>,
     decide: Decide,
-) -> Result<wt_tui::IdleKind, &'static str> {
+) -> Result<wt_board::IdleKind, &'static str> {
     use wt_harness::DerivedState as State;
     // A harness that classifies its own state decides with the shared
     // predicate, the same for every harness; a prompt is reported as
     // asking, which every caller keeps.
     if let Some(state) = session.and_then(|session| session.extras.session_state.as_ref()) {
         return match decide(state) {
-            None => Ok(wt_tui::IdleKind::Finished),
+            None => Ok(wt_board::IdleKind::Finished),
             Some(wt_core::session_state::KeptReason::AwaitingUser(_)) => {
-                Ok(wt_tui::IdleKind::Asking)
+                Ok(wt_board::IdleKind::Asking)
             }
             Some(kept) => Err(kept.text()),
         };
@@ -797,7 +799,7 @@ async fn background_work(
 pub async fn close_idle_session(
     context: &AppContext,
     selection: &SessionSelection,
-    seen: wt_tui::IdleKind,
+    seen: wt_board::IdleKind,
 ) -> Result<IdleClose> {
     close_idle_session_with(context, &AppHarness::new(context), selection, seen).await
 }
@@ -806,12 +808,12 @@ async fn close_idle_session_with(
     context: &AppContext,
     app: &AppHarness,
     selection: &SessionSelection,
-    seen: wt_tui::IdleKind,
+    seen: wt_board::IdleKind,
 ) -> Result<IdleClose> {
     if selection.target != SessionTarget::Harness || selection.mode != SessionMode::Resume {
         bail!("only a worktree's live agent session closes as idle");
     }
-    if selection.managed_name.as_deref() == Some(wt_tui::IDLE_MANAGER_NAME) {
+    if selection.managed_name.as_deref() == Some(wt_board::IDLE_MANAGER_NAME) {
         bail!("the manager session is never closed as idle");
     }
     // Only a finished turn is closable, whatever the confirmation carried.
@@ -828,7 +830,7 @@ async fn close_idle_session_with(
     {
         agent.managed_name = Some(managed_name.clone());
     }
-    let changed = |now: wt_tui::IdleKind| {
+    let changed = |now: wt_board::IdleKind| {
         IdleClose::Kept(format!(
             "it was {}, it is {} now",
             idle_label(seen),
@@ -857,9 +859,9 @@ async fn close_idle_session_with(
             .context("close the idle Claude Code session")?;
         return Ok(match outcome {
             wt_harness::IdleCloseOutcome::Closed { asking } => IdleClose::Closed(if asking {
-                wt_tui::IdleKind::Asking
+                wt_board::IdleKind::Asking
             } else {
-                wt_tui::IdleKind::Finished
+                wt_board::IdleKind::Finished
             }),
             wt_harness::IdleCloseOutcome::Gone => IdleClose::Gone,
             wt_harness::IdleCloseOutcome::Kept(why) => IdleClose::Kept(why),
@@ -940,7 +942,7 @@ async fn agent_evidence(
     session_id: &str,
     sessions: &[wt_tmux::SessionInfo],
     decide: Decide,
-) -> Result<std::result::Result<wt_tui::IdleKind, String>> {
+) -> Result<std::result::Result<wt_board::IdleKind, String>> {
     let names = sessions
         .iter()
         .map(|slot| slot.name.clone())
@@ -983,7 +985,7 @@ pub struct RestackHold {
 /// For a restack: whether no agent is at work in the worktree with this
 /// slug, on the evidence closing an idle session needs, read for a
 /// restack: only a finished turn (or no session) lets it run
-/// (`wt_tui::IdleKind::is_idle`). A session that works, runs a
+/// (`wt_board::IdleKind::is_idle`). A session that works, runs a
 /// command, asks a question, waits for an approval, has a message queued
 /// or being delivered, is starting, or whose state is unknown is at work
 /// (`Err(why)`). The checkout's gate is taken first and held in the
@@ -1020,7 +1022,7 @@ async fn hold_idle_agents_with(
         guards: vec![Box::new(gate)],
         attached: Vec::new(),
     };
-    let open_turn = |slot: &str, kind: wt_tui::IdleKind| {
+    let open_turn = |slot: &str, kind: wt_board::IdleKind| {
         (!kind.is_idle()).then(|| format!("{slot}: an agent is {}", kind.kept_reason()))
     };
     // Claude Code: the primary slot always, and every named slot that runs
@@ -1032,7 +1034,7 @@ async fn hold_idle_agents_with(
         .filter_map(|slot| {
             wt_harness::parse_claude_tmux_name(&slot.name, &agent.slug)
                 .flatten()
-                .filter(|name| name != wt_tui::IDLE_MANAGER_NAME)
+                .filter(|name| name != wt_board::IDLE_MANAGER_NAME)
         })
         .collect::<Vec<_>>();
     for managed_name in std::iter::once(None).chain(named.into_iter().map(Some)) {
@@ -1052,9 +1054,9 @@ async fn hold_idle_agents_with(
         {
             Ok(check) => {
                 let kind = if check.asking {
-                    wt_tui::IdleKind::Asking
+                    wt_board::IdleKind::Asking
                 } else {
-                    wt_tui::IdleKind::Finished
+                    wt_board::IdleKind::Finished
                 };
                 if let Some(why) = open_turn(&slot, kind) {
                     return Ok(Err(why));
@@ -1168,10 +1170,10 @@ pub async fn last_activity_ms(context: &AppContext, slug: &str) -> Result<Option
     Ok(latest)
 }
 
-fn idle_label(kind: wt_tui::IdleKind) -> &'static str {
+fn idle_label(kind: wt_board::IdleKind) -> &'static str {
     match kind {
-        wt_tui::IdleKind::Finished => "finished",
-        wt_tui::IdleKind::Asking => "asking",
+        wt_board::IdleKind::Finished => "finished",
+        wt_board::IdleKind::Asking => "asking",
     }
 }
 
@@ -1188,7 +1190,7 @@ async fn close_by_eof(
     agent: &AgentTarget,
     selection: &SessionSelection,
     live: &wt_tmux::SessionInfo,
-    kind: wt_tui::IdleKind,
+    kind: wt_board::IdleKind,
 ) -> Result<IdleClose> {
     if !close_exact_pane(context, app, agent, selection, live).await? {
         return Ok(IdleClose::Gone);
@@ -1603,15 +1605,15 @@ mod tests {
         use wt_harness::DerivedState as State;
         assert_eq!(
             idle_kind(Some(State::Waiting)),
-            Some(wt_tui::IdleKind::Finished)
+            Some(wt_board::IdleKind::Finished)
         );
         assert_eq!(
             idle_kind(Some(State::Idle)),
-            Some(wt_tui::IdleKind::Finished)
+            Some(wt_board::IdleKind::Finished)
         );
         assert_eq!(
             idle_kind(Some(State::Asking)),
-            Some(wt_tui::IdleKind::Asking)
+            Some(wt_board::IdleKind::Asking)
         );
         for busy in [
             None,
@@ -1631,7 +1633,7 @@ mod tests {
     /// this test process stands in for the live Claude.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_idle_claude_session_closes_only_on_its_live_status() {
-        use wt_tui::IdleKind::{Asking, Finished};
+        use wt_board::IdleKind::{Asking, Finished};
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
         std::sync::Arc::make_mut(&mut fixture.ctx.config)
             .tmux
@@ -1946,7 +1948,7 @@ mod tests {
         assert_eq!(close(&ended, Finished).await, IdleClose::Gone);
         // The manager and slot sessions are refused outright.
         let mut manager = shown.clone();
-        manager.managed_name = Some(wt_tui::IDLE_MANAGER_NAME.into());
+        manager.managed_name = Some(wt_board::IDLE_MANAGER_NAME.into());
         assert!(
             close_idle_session_with(&fixture.ctx, &app, &manager, Finished)
                 .await
@@ -2062,7 +2064,7 @@ mod tests {
     /// and a Ctrl+D the pane ignores is not reported as a close.
     #[tokio::test(flavor = "multi_thread")]
     async fn codex_and_pi_close_only_on_live_status_and_an_exited_pane() {
-        use wt_tui::IdleKind::Finished;
+        use wt_board::IdleKind::Finished;
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
         std::sync::Arc::make_mut(&mut fixture.ctx.config)
             .tmux
@@ -2445,14 +2447,14 @@ mod tests {
                 Some(&session(State::Waiting, true, 0)),
                 wt_core::SessionState::close_kept
             ),
-            Ok(wt_tui::IdleKind::Finished)
+            Ok(wt_board::IdleKind::Finished)
         );
         assert_eq!(
             idle_now(
                 Some(&session(State::Asking, true, 0)),
                 wt_core::SessionState::close_kept
             ),
-            Ok(wt_tui::IdleKind::Asking)
+            Ok(wt_board::IdleKind::Asking)
         );
         assert_eq!(
             idle_now(
@@ -2501,7 +2503,7 @@ mod tests {
         );
         assert_eq!(
             idle_now(Some(&errored), wt_core::SessionState::restack_blocks),
-            Ok(wt_tui::IdleKind::Finished)
+            Ok(wt_board::IdleKind::Finished)
         );
     }
 
@@ -2592,7 +2594,7 @@ mod tests {
             managed_name: None,
             mode: SessionMode::New,
             live: false,
-            seen_live: Some(wt_tui::Seen(shown)),
+            seen_live: Some(wt_board::Seen(shown)),
         };
         // The picker came from a board without this slot: reopen, never start.
         let unseen = prepare_session(&fixture.ctx, &selection(Vec::new())).await;

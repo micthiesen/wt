@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use std::path::PathBuf;
 
+use wt_board::{Board, SessionTarget, SessionView, TerminalSlotView};
 use wt_core::{HarnessId, sanitize_terminal_text};
 use wt_harness::DerivedState;
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
-use wt_tui::{Board, SessionTarget, SessionView, TerminalSlotView};
 
 use crate::session_activity::{SessionActivitySnapshot, UsagePeriodDto, UsageSnapshot};
 use crate::session_source::{SessionDiscoveries, SessionInventory, SessionSources};
@@ -72,7 +72,7 @@ fn entry_harness(
     board: &Board,
     config: &wt_config::HarnessConfig,
     agent: &AgentTarget,
-    entries: &[wt_tui::SessionMenuEntry],
+    entries: &[wt_board::SessionMenuEntry],
 ) -> HarnessId {
     let visible = &board.display.harnesses;
     let primary = board
@@ -156,7 +156,7 @@ fn compose(
                 .live_slots
                 .entry(slug.into())
                 .or_default()
-                .push(wt_tui::LiveSlotView {
+                .push(wt_board::LiveSlotView {
                     harness: harness.into(),
                     state: inventory
                         .pane_activity
@@ -286,7 +286,7 @@ fn compose(
             context_percent: session.extras.context_percent,
             output,
             session_state: Some(match entry.key.harness {
-                wt_core::HarnessId::Opencode => wt_tui::with_input_word(session_state, state),
+                wt_core::HarnessId::Opencode => wt_board::with_input_word(session_state, state),
                 _ => session_state,
             }),
             slot_retained: inventory_data
@@ -342,7 +342,7 @@ fn compose(
                 discovered,
                 &live,
             );
-            let menu_key = wt_tui::session_menu_key(Some(&row.key), SessionTarget::Harness);
+            let menu_key = wt_board::session_menu_key(Some(&row.key), SessionTarget::Harness);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
             if agent.sessions.full_permissions {
@@ -363,7 +363,7 @@ fn compose(
             let entries = wt_app_core::harness::picker_entries(
                 &visible, &agent, None, *target, discovered, &live,
             );
-            let menu_key = wt_tui::session_menu_key(None, *target);
+            let menu_key = wt_board::session_menu_key(None, *target);
             let harness = entry_harness(&board, harness_config, &agent, &entries);
             board.session_harness.insert(menu_key.clone(), harness);
             if agent.sessions.full_permissions {
@@ -384,7 +384,7 @@ fn compose(
             // A session's warnings and failed tool calls are its agent's to
             // handle, so they stay on all activity; the session's state
             // says when it needs a person.
-            board.activity.push(wt_tui::ActivityLine {
+            board.activity.push(wt_board::ActivityLine {
                 id: None,
                 at_ms,
                 level: level.into(),
@@ -402,7 +402,7 @@ fn compose(
                 ("7d", usage.opencode_seven_day),
             ] {
                 if let Some(cost) = cost.filter(|cost| cost.is_finite()) {
-                    board.usage.push(wt_tui::UsageItem {
+                    board.usage.push(wt_board::UsageItem {
                         harness: "OpenCode".into(),
                         period: period.into(),
                         cost: Some(if cost >= 100.0 {
@@ -459,7 +459,7 @@ fn terminal_slots(inventory: &SessionInventory, slug: &str) -> Vec<TerminalSlotV
 /// Claude and Codex windows in display order. Claude's matches its status
 /// line: session, each per-model weekly (already sorted busiest first), then
 /// the account weekly. Absent windows are left out, never shown as 0%.
-fn rate_limit_items(usage: &UsageSnapshot) -> Vec<wt_tui::UsageItem> {
+fn rate_limit_items(usage: &UsageSnapshot) -> Vec<wt_board::UsageItem> {
     let claude_observed = usage
         .claude_observed_at_ms
         .and_then(|ms| u64::try_from(ms).ok());
@@ -505,9 +505,9 @@ fn usage_item(
     period: &str,
     value: Option<&UsagePeriodDto>,
     observed_at_ms: Option<u64>,
-) -> Option<wt_tui::UsageItem> {
+) -> Option<wt_board::UsageItem> {
     let value = value.filter(|value| value.utilization.is_finite())?;
-    Some(wt_tui::UsageItem {
+    Some(wt_board::UsageItem {
         harness: harness.into(),
         period: period.into(),
         percent: Some(value.utilization.round().clamp(0.0, 100.0) as u8),
@@ -639,9 +639,9 @@ mod tests {
 
     use super::*;
     use crate::session_source::{DiscoveredSession, SessionKey};
+    use wt_board::BoardRow;
     use wt_core::Domain;
     use wt_harness::{HarnessExtras, HarnessSession};
-    use wt_tui::BoardRow;
 
     /// Every typed state the harness reports reaches the board as it is,
     /// with the attachment from tmux; the board's own overrides become the
@@ -1021,7 +1021,7 @@ mod tests {
                         ..Default::default()
                     },
                 ],
-                display: wt_tui::DisplayPolicy {
+                display: wt_board::DisplayPolicy {
                     harnesses: wt_core::HarnessId::ALL.to_vec(),
                     ..Default::default()
                 },
@@ -1076,7 +1076,7 @@ mod tests {
         );
         let board = result.data().unwrap();
         let entries = &board.session_menus
-            [&wt_tui::session_menu_key(Some("one"), wt_tui::SessionTarget::Harness)];
+            [&wt_board::session_menu_key(Some("one"), wt_board::SessionTarget::Harness)];
         assert_eq!(entries.len(), 1);
         assert!(entries[0].is_live);
         assert_eq!(

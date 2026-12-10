@@ -5,9 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::Args;
 use regex::Regex;
+use wt_board::CreationTitle;
 use wt_lifecycle::{CreateOptions, LifecycleService, ServiceConfig};
 use wt_store::TitleSource;
-use wt_tui::CreationTitle;
 
 use crate::commands::resolve::run_git;
 use wt_app_core::context::AppContext;

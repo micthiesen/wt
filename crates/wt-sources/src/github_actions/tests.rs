@@ -1,8 +1,8 @@
 //! Shared GitHub fixtures and executor tests.
 
 use super::*;
+use wt_board::ReplyOutcome;
 use wt_github::AutoMerge;
-use wt_tui::ReplyOutcome;
 
 use super::writes::{LedgerState, record_accepted};
 
@@ -72,12 +72,12 @@ pub fn ledger_with_accepted_enable(branch: &str, number: u64, at: Stamp) -> Ledg
 fn row_resolution_rejects_ambiguous_key_or_slug_matches() {
     let board = Board {
         rows: vec![
-            wt_tui::BoardRow {
+            wt_board::BoardRow {
                 key: "host/one".into(),
                 slug: "one".into(),
                 ..Default::default()
             },
-            wt_tui::BoardRow {
+            wt_board::BoardRow {
                 key: "one".into(),
                 slug: "two".into(),
                 ..Default::default()
@@ -185,7 +185,7 @@ async fn fake_gh() -> FakeGh {
 
 fn board() -> Board {
     Board {
-        rows: vec![wt_tui::BoardRow {
+        rows: vec![wt_board::BoardRow {
             key: "one".into(),
             slug: "one".into(),
             branch: "feature/one".into(),

@@ -2,9 +2,9 @@
 //! and the slot starts on another conversation of its own.
 
 use anyhow::{Context, Result, bail};
+use wt_board::{SessionMode, SessionSelection};
 use wt_core::HarnessId;
 use wt_platform::lock::FileLock;
-use wt_tui::{SessionMode, SessionSelection};
 
 use super::session_commands::{
     SessionEnd, ensure_harness_selection, resolve_target, session_name, stop_managed_session,
@@ -242,7 +242,7 @@ pub async fn swap_conversation(
         .context("start the harness on its new conversation")?;
     }
     record_target_harness(context, &agent, selection.harness).await;
-    let label = wt_tui::harness_label(selection.harness);
+    let label = wt_board::harness_label(selection.harness);
     Ok(match swap {
         ConversationSwap::Fresh => format!("Started a fresh {label} conversation"),
         ConversationSwap::Back => format!("Resumed the earlier {label} conversation"),
@@ -285,8 +285,8 @@ async fn full_permissions_with(
     check: LiveCheck,
 ) -> Result<String> {
     ensure_harness_selection(selection.target)?;
-    let label = wt_tui::harness_label(selection.harness);
-    if !wt_tui::offers_full_permissions(selection.harness) {
+    let label = wt_board::harness_label(selection.harness);
+    if !wt_board::offers_full_permissions(selection.harness) {
         bail!("{label} has no permission prompts for wt to turn off");
     }
     if selection.mode != SessionMode::Resume && selection.live_slot.is_some() {
@@ -310,7 +310,7 @@ async fn full_permissions_with(
             .await?
             .into_iter()
             .find(|session| session.name == name)
-            .map(|live| wt_tui::LiveSessionIdentity {
+            .map(|live| wt_board::LiveSessionIdentity {
                 id: live.id,
                 created_at: live.created_at,
             }),
@@ -490,7 +490,7 @@ async fn wait_until_closed(context: &AppContext, app: &AppHarness, name: &str) -
 pub async fn set_session_harness(
     context: &AppContext,
     key: Option<&str>,
-    target: wt_tui::SessionTarget,
+    target: wt_board::SessionTarget,
     harness: HarnessId,
 ) -> Result<String> {
     ensure_harness_selection(target)?;
@@ -507,7 +507,7 @@ pub async fn set_session_harness(
             return Ok(format!(
                 "{} uses {}",
                 agent.slug,
-                wt_tui::harness_label(harness)
+                wt_board::harness_label(harness)
             ));
         }
         bail!(
@@ -525,7 +525,7 @@ pub async fn set_session_harness(
     Ok(format!(
         "{} uses {}",
         agent.slug,
-        wt_tui::harness_label(harness)
+        wt_board::harness_label(harness)
     ))
 }
 
@@ -562,7 +562,7 @@ mod tests {
     #[tokio::test]
     async fn full_permissions_is_recorded_then_restarts_the_live_slot_it_was_shown() {
         use std::os::unix::fs::PermissionsExt;
-        use wt_tui::{LiveSessionIdentity, SessionTarget};
+        use wt_board::{LiveSessionIdentity, SessionTarget};
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
         std::sync::Arc::make_mut(&mut fixture.ctx.config)
             .tmux

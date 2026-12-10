@@ -41,9 +41,11 @@ last.
 `cargo xtask deps-check` checks that dependencies declared by the workspace are
 inherited with `workspace = true`. `wt-core`, `wt-platform`, and `wt-store`
 remain independent foundation crates; `wt-config` may use the pure domain
-types in `wt-core`. `wt-runtime` only depends on those foundations. `wt-tui`
-may depend on `wt-core` and `wt-runtime`, and cannot import service adapters
-that would move I/O into rendering or input handling.
+types in `wt-core`. `wt-runtime` only depends on those foundations. `wt-board`
+may depend on `wt-core` and `wt-runtime`, and `wt-tui` on those and `wt-board`;
+neither can import service adapters that would move I/O into rendering or input
+handling. `wt-app-core`, `wt-ops` and `wt-sources` take the board model from
+`wt-board` and cannot depend on `wt-tui`, so the engine compiles no renderer.
 
 `cargo xtask docs-check` fails when `docs/cli.md`, `docs/configuration.md` or
 `docs/tui.md` no longer mirrors the code. It runs the `docs_mirror_*` tests,

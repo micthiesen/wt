@@ -3,11 +3,11 @@
 
 use std::{path::Path, sync::Arc};
 
+use wt_board::Board;
 use wt_github::{GithubData, PrChecks, PrReview};
 use wt_runtime::{
     LeafHandle, SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel,
 };
-use wt_tui::Board;
 use wt_vcs::WorktreeSnapshot;
 
 use wt_app_core::context::AppContext;
@@ -387,7 +387,7 @@ fn compose(
     if let SourceState::Failed(error) = activity.state() {
         let text = wt_core::sanitize_terminal_text(error);
         let at_ms = failures.at("attention", "activity feed", &text);
-        board.activity.push(wt_tui::ActivityLine {
+        board.activity.push(wt_board::ActivityLine {
             id: None,
             at_ms,
             level: "ERROR".into(),
@@ -397,7 +397,7 @@ fn compose(
             event: None,
             folded: 0,
         });
-        board.attention.push(wt_tui::AttentionLine::from_text(
+        board.attention.push(wt_board::AttentionLine::from_text(
             at_ms,
             "activity feed",
             "ERROR",
@@ -406,8 +406,8 @@ fn compose(
     }
     if let Some(data) = github.data() {
         if let Some(rate) = data.rate_limit {
-            board.usage.push(wt_tui::UsageItem {
-                harness: wt_tui::UsageItem::GITHUB.into(),
+            board.usage.push(wt_board::UsageItem {
+                harness: wt_board::UsageItem::GITHUB.into(),
                 period: "gh".into(),
                 percent: Some(
                     (100 - (rate.remaining.min(rate.limit) * 100)
@@ -607,7 +607,7 @@ mod tests {
         for name in SQLITE_READERS {
             assert!(names.contains(name), "{name} is still a leaf");
         }
-        for domain in wt_tui::SETTLING_DOMAINS {
+        for domain in wt_board::SETTLING_DOMAINS {
             assert!(
                 leaf_domains.contains(domain),
                 "pending changes wait on {domain:?}, which no source publishes"
@@ -615,8 +615,8 @@ mod tests {
         }
         fixture.close().await.unwrap();
     }
+    use wt_board::BoardRow;
     use wt_runtime::{DerivedPublisher, LeafPublisher, leaf_channel};
-    use wt_tui::BoardRow;
 
     fn spec<T>(name: &'static str, domain: Domain) -> SourceSpec<T> {
         SourceSpec {
@@ -759,7 +759,7 @@ mod tests {
         assert!(row.needs_attention);
         inputs.activity.publish_live(
             crate::activity_source::ActivitySnapshot {
-                activity: vec![wt_tui::ActivityLine {
+                activity: vec![wt_board::ActivityLine {
                     id: None,
                     at_ms: 1,
                     level: "INFO".into(),
@@ -769,7 +769,7 @@ mod tests {
                     event: None,
                     folded: 0,
                 }],
-                attention: vec![wt_tui::AttentionLine::from_text(
+                attention: vec![wt_board::AttentionLine::from_text(
                     1,
                     "manager",
                     "INFO",

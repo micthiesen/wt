@@ -1,13 +1,13 @@
 //! Code-owned action definitions shared by the palette and dispatcher.
 
+use wt_board::ActionSurface;
 use wt_config::{ActionDef, ActionKind, ActionTarget, Config, EffectTag, RequireTag};
-use wt_tui::ActionSurface;
 
-pub const CUSTOM_ID: &str = wt_tui::CUSTOM_ACTION_ID;
+pub const CUSTOM_ID: &str = wt_board::CUSTOM_ACTION_ID;
 /// Slot palette `z`: open the slot's checkout in the editor.
-pub const OPEN_EDITOR_ID: &str = wt_tui::OPEN_EDITOR_ACTION_ID;
+pub const OPEN_EDITOR_ID: &str = wt_board::OPEN_EDITOR_ACTION_ID;
 /// Row palette `l`: show the dev server's output.
-pub const DEV_LOGS_ID: &str = wt_tui::DEV_LOGS_ACTION_ID;
+pub const DEV_LOGS_ID: &str = wt_board::DEV_LOGS_ACTION_ID;
 
 pub fn definitions(config: &Config, surface: &ActionSurface) -> Vec<ActionDef> {
     let mut out = match surface {
@@ -118,7 +118,7 @@ fn pinned(config: &Config) -> Vec<ActionDef> {
             "dev server",
         ));
         values.push(shell(
-            wt_tui::DEV_STOP_ACTION_ID,
+            wt_board::DEV_STOP_ACTION_ID,
             "Stop dev server",
             format!("{} dev stop {{{{slug}}}}", quote(&bin)),
             vec![EffectTag::Dev],
@@ -321,7 +321,7 @@ mod tests {
                 .iter()
                 .filter(|def| def.id != CUSTOM_ID)
                 .filter_map(|def| def.key.as_deref()?.chars().next())
-                .chain(wt_tui::reserved_action_keys(surface).iter().copied())
+                .chain(wt_board::reserved_action_keys(surface).iter().copied())
                 .collect()
         };
         let warned = |kind, target, dev_server| -> BTreeSet<char> {

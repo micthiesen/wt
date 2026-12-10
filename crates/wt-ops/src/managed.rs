@@ -51,16 +51,19 @@ impl ManagedStatus {
 /// config is generated from the controller's, so both agree on it.
 pub fn required_sign_in(
     report: &ManagedReport,
-    action: &wt_tui::UiAction,
+    action: &wt_board::UiAction,
     primary: wt_core::HarnessId,
 ) -> Option<SignIn> {
     let provider = required_provider(action, primary)?;
     report.sign_ins().contains(&provider).then_some(provider)
 }
 
-pub fn required_provider(action: &wt_tui::UiAction, primary: wt_core::HarnessId) -> Option<SignIn> {
+pub fn required_provider(
+    action: &wt_board::UiAction,
+    primary: wt_core::HarnessId,
+) -> Option<SignIn> {
+    use wt_board::{SessionTarget, UiAction};
     use wt_core::HarnessId;
-    use wt_tui::{SessionTarget, UiAction};
     let needs = Some;
     match action {
         UiAction::Create { .. } => needs(SignIn::Github),
@@ -79,7 +82,7 @@ pub fn required_provider(action: &wt_tui::UiAction, primary: wt_core::HarnessId)
     }
 }
 
-pub fn sign_in_modal(host: &str, provider: SignIn, then: wt_tui::UiAction) -> wt_tui::UiModal {
+pub fn sign_in_modal(host: &str, provider: SignIn, then: wt_board::UiAction) -> wt_board::UiModal {
     let mut lines = vec![format!(
         "{} is not signed in on {host}. Sign in now, then continue?",
         provider.label()
@@ -88,8 +91,8 @@ pub fn sign_in_modal(host: &str, provider: SignIn, then: wt_tui::UiAction) -> wt
         SignIn::Codex => "wt opens Codex's sign-in over SSH. Open the link it prints in this machine's browser; the callback is forwarded to the host.".into(),
         SignIn::Github => "wt runs `gh auth login` on the host. Signing in to gh on this machine instead lets wt supply the token automatically.".into(),
     });
-    wt_tui::UiModal::Confirm {
-        action: wt_tui::ConfirmAction::ManagedSignIn {
+    wt_board::UiModal::Confirm {
+        action: wt_board::ConfirmAction::ManagedSignIn {
             provider: provider.as_str().into(),
             then: Some(Box::new(then)),
         },
@@ -924,18 +927,18 @@ mod tests {
                 Some(SignIn::Codex),
             )],
         };
-        let session = wt_tui::UiAction::Session {
+        let session = wt_board::UiAction::Session {
             key: Some("app/feature".into()),
-            target: wt_tui::SessionTarget::Harness,
+            target: wt_board::SessionTarget::Harness,
         };
         assert_eq!(
             required_sign_in(&report, &session, HarnessId::Codex),
             Some(SignIn::Codex)
         );
         assert_eq!(required_sign_in(&report, &session, HarnessId::Claude), None);
-        let shell = wt_tui::UiAction::Session {
+        let shell = wt_board::UiAction::Session {
             key: Some("app/feature".into()),
-            target: wt_tui::SessionTarget::Shell,
+            target: wt_board::SessionTarget::Shell,
         };
         assert_eq!(required_sign_in(&report, &shell, HarnessId::Codex), None);
     }

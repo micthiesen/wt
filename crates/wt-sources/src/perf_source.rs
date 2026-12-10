@@ -5,12 +5,12 @@ use std::{future::Future, sync::Arc, time::Duration};
 use anyhow::Result;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use wt_board::{Board, PerfView};
 use wt_core::Domain;
 use wt_runtime::{
     Persistence, SourceHandle, SourceSpec, SourceState, Stamp, TaskScope, derived_channel,
     leaf_channel,
 };
-use wt_tui::{Board, PerfView};
 
 use wt_app_core::context::AppContext;
 

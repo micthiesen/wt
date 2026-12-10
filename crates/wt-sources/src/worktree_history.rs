@@ -23,13 +23,13 @@ use wt_app_core::{
         transitions,
     },
 };
+use wt_board::{Board, LandingKind};
 use wt_core::{Domain, LandedOn, ReviewChange, WorktreeEvent};
 use wt_github::{GithubData, PrChecks, PrReview, PullRequest};
 use wt_runtime::{
     Confirmed, Fetched, LeafHandle, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot,
     SourceSpec, SourceState, Stamp, TaskScope, derived_channel, start_skippable_source,
 };
-use wt_tui::{Board, LandingKind};
 use wt_vcs::WorktreeSnapshot;
 
 use crate::local_source::Metadata;
@@ -262,7 +262,7 @@ fn history_slugs(inventory: &[WorktreeSnapshot], state: &serde_json::Value) -> V
         .collect()
 }
 
-fn local_worktree(row: &wt_tui::BoardRow) -> bool {
+fn local_worktree(row: &wt_board::BoardRow) -> bool {
     !row.is_main
         && !row.pending_creation
         && row.host.is_none()
@@ -599,9 +599,9 @@ fn observed_pr(pr: &PullRequest, queued: Option<bool>, review_bot: &str) -> Obse
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_board::BoardRow;
     use wt_core::{ChecksChange, PrChange, WorktreeEventKind};
     use wt_runtime::{LeafPublisher, leaf_channel};
-    use wt_tui::BoardRow;
 
     fn pull_request(number: u64, checks: &str) -> PullRequest {
         serde_json::from_value(serde_json::json!({

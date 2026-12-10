@@ -9,7 +9,7 @@ wt is a native Rust terminal application for managing Git worktrees. The
 workspace is under `crates/`; the production binary is `wt-app`, a shim over
 the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
 `wt-host`, `wt-cli`), and its presentation model and terminal driver live in
-`wt-tui`. The engine (state database, sources, controller, automations,
+`wt-tui` over the board model and action protocol in `wt-board`. The engine (state database, sources, controller, automations,
 maintenance, remote hosts, events listener) runs in one wt service process
 per repository; the board is a client of it over a Unix socket, or composes
 the same engine itself with `[service] enabled = false` (`docs/service.md`,
@@ -57,7 +57,8 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   locked, and say so.
 - Use the existing Cargo workspace boundaries. `wt-config` owns selected
   configuration, `wt-store` durable state, `wt-platform` subprocesses and OS
-  resources, `wt-runtime` scheduled source lifetimes, `wt-vcs` Git operations,
+  resources, `wt-runtime` scheduled source lifetimes, `wt-board` the board
+  snapshot and action protocol (no rendering), `wt-vcs` Git operations,
   `wt-lifecycle` worktree safety, `wt-harness` agent adapters, and the
   application layers in order `wt-app-core`, `wt-ops`, `wt-sources`, `wt-host`,
   `wt-cli` (see `docs/architecture.md`): move an item down a layer rather than

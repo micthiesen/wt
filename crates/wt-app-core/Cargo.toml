@@ -38,14 +38,14 @@ wt-platform.workspace = true
 wt-runtime.workspace = true
 wt-store.workspace = true
 wt-skills.workspace = true
-wt-tui.workspace = true
+wt-board.workspace = true
 wt-tmux.workspace = true
 wt-update.workspace = true
 wt-vcs.workspace = true
 
 [dev-dependencies]
 wt-runtime = { workspace = true, features = ["testing"] }
-wt-tui = { workspace = true, features = ["testing"] }
+wt-board = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

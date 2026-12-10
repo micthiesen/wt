@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+use wt_board::Board;
 use wt_core::Domain;
 use wt_runtime::{
     LeafHandle, Persistence, RefreshPolicy, SourceHandle, SourceSpec, SourceState, TaskScope,
     derived_channel, start_source,
 };
-use wt_tui::Board;
 use wt_vcs::{FetchOriginOptions, FetchOriginReport, RepositoryError};
 
 use wt_app_core::context::AppContext;

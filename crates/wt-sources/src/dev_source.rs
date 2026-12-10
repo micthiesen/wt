@@ -3,13 +3,13 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use notify::{RecursiveMode, Watcher};
+use wt_board::Board;
 use wt_core::Domain;
 use wt_dev::{DevServerStatus, DevStatusRow, DevWorktree};
 use wt_runtime::{
     DiskCache, Fetched, LeafHandle, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot,
     SourceSpec, SourceState, Stamp, TaskScope, derived_channel, start_skippable_source,
 };
-use wt_tui::Board;
 
 use wt_app_core::context::AppContext;
 
@@ -272,8 +272,8 @@ fn label(status: &DevServerStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_board::BoardRow;
     use wt_runtime::{Stamp, leaf_channel};
-    use wt_tui::BoardRow;
 
     fn snapshot<T>(data: T, domain: Domain) -> SourceSnapshot<T> {
         SourceSnapshot::test_live(Some(data), SourceState::Ready, domain)

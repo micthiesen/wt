@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use wt_board::Board;
 use wt_runtime::SourceHandle;
-use wt_tui::Board;
 use wt_vcs::FetchOriginReport;
 
 use crate::github_pickers::GithubPickers;

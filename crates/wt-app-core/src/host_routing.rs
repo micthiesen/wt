@@ -1,7 +1,7 @@
 //! Central, exhaustive routing for host-owned requests. A new action must
 //! choose its ownership here; local and SSH dispatch share the same handler.
 use anyhow::{Result, bail};
-use wt_tui::{ActionSurface, UiAction};
+use wt_board::{ActionSurface, UiAction};
 
 pub fn controller_owned(action: &UiAction) -> bool {
     match action {
@@ -267,7 +267,7 @@ mod tests {
         let action = UiAction::Remove {
             key: wt_core::remote_worktree_ledger_key("host-a", "same"),
             force: false,
-            revision: Some(wt_tui::RemovalRevision {
+            revision: Some(wt_board::RemovalRevision {
                 key: wt_core::remote_worktree_ledger_key("host-b", "same"),
                 path: "/work/same".into(),
                 branch: "same".into(),
@@ -302,14 +302,14 @@ mod tests {
     fn selected_remote_session_is_rekeyed_before_worker_handoff() {
         let host = "builder [config: ~/work two.toml]";
         let action = UiAction::SelectSession {
-            selection: wt_tui::SessionSelection {
+            selection: wt_board::SessionSelection {
                 key: Some(wt_core::remote_worktree_ledger_key(host, "same")),
-                target: wt_tui::SessionTarget::Harness,
+                target: wt_board::SessionTarget::Harness,
                 harness: wt_core::HarnessId::Codex,
                 session_id: Some("exact-uuid".into()),
                 live_slot: None,
                 managed_name: None,
-                mode: wt_tui::SessionMode::Resume,
+                mode: wt_board::SessionMode::Resume,
                 live: false,
                 seen_live: None,
             },

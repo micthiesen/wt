@@ -5,13 +5,13 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use wt_board::{Board, ContributorView, ReviewerPool, UiReply};
 use wt_core::Domain;
 use wt_github::{CoveredPr, GithubClient, GithubData, GithubError, GithubOptions};
 use wt_runtime::{
     Confirmed, DiskCache, Fetched, LeafHandle, Persistence, RefreshPolicy, SourceHandle,
     SourceSpec, Stamp, TaskScope, start_skippable_source,
 };
-use wt_tui::{Board, ContributorView, ReviewerPool, UiReply};
 
 use wt_app_core::context::AppContext;
 
@@ -287,7 +287,7 @@ fn keep_current(scope: &TaskScope, pool: LeafHandle<ReviewerPool>) {
     });
 }
 
-fn resolve_row<'a>(board: &'a Board, key: &str) -> Option<&'a wt_tui::BoardRow> {
+fn resolve_row<'a>(board: &'a Board, key: &str) -> Option<&'a wt_board::BoardRow> {
     let mut matches = board
         .rows
         .iter()
@@ -325,9 +325,9 @@ fn valid_login(login: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_board::ReplyOutcome;
     use wt_github::{PrChecks, PrReview, PullRequest, SuggestedReviewer};
     use wt_runtime::TaskScope;
-    use wt_tui::ReplyOutcome;
 
     fn pr() -> PullRequest {
         PullRequest {
@@ -394,7 +394,7 @@ mod tests {
             ..GithubPickers::start(&scope, &fixture.ctx)
         };
         let board = Board {
-            rows: vec![wt_tui::BoardRow {
+            rows: vec![wt_board::BoardRow {
                 key: "one".into(),
                 slug: "one".into(),
                 branch: "feature/42".into(),
@@ -459,7 +459,7 @@ mod tests {
         pickers.reviewers_enabled = true;
         pickers.client = pickers.client.with_gh_program(fake.clone());
         let board = Board {
-            rows: vec![wt_tui::BoardRow {
+            rows: vec![wt_board::BoardRow {
                 key: "one".into(),
                 slug: "one".into(),
                 branch: "feature/42".into(),

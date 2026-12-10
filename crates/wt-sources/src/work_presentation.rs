@@ -7,11 +7,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use wt_board::{Board, BoardRow, PreparedDetailGroup, WorkPresentation};
 use wt_config::Config;
 use wt_core::sanitize_terminal_text;
 use wt_github::{GithubData, PrChecks, PrReview, PullRequest};
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
-use wt_tui::{Board, BoardRow, PreparedDetailGroup, WorkPresentation};
 
 /// `github` is display-only PR data (callers pass the leaf's `view()`); its
 /// provenance joins the board's.
@@ -76,7 +76,7 @@ fn compose(
                 presentation.merge_queue =
                     data.merge_queue
                         .get(&row.branch)
-                        .map(|queue| wt_tui::MergeQueueView {
+                        .map(|queue| wt_board::MergeQueueView {
                             position: queue.position,
                             state: merge_queue_state(&queue.state).into(),
                         });
@@ -85,7 +85,7 @@ fn compose(
                 Some(presentation)
             })
             .or_else(|| match github.state() {
-                SourceState::Failed(error) => Some(wt_tui::PrPresentation {
+                SourceState::Failed(error) => Some(wt_board::PrPresentation {
                     error: Some(sanitize_terminal_text(error)),
                     ..Default::default()
                 }),
@@ -158,8 +158,8 @@ pub(crate) fn pick_pr<'a>(row: &BoardRow, data: &'a GithubData) -> Option<&'a Pu
     wt_github::pick_pr_for_worktree(Some(&row.branch), Path::new(&row.path), &data.prs)
 }
 
-fn pr_presentation(pr: &PullRequest) -> wt_tui::PrPresentation {
-    wt_tui::PrPresentation {
+fn pr_presentation(pr: &PullRequest) -> wt_board::PrPresentation {
+    wt_board::PrPresentation {
         head_sha: pr.head_ref_oid.clone(),
         number: Some(pr.number),
         url: Some(sanitize_terminal_text(&pr.url)),
@@ -168,10 +168,10 @@ fn pr_presentation(pr: &PullRequest) -> wt_tui::PrPresentation {
         draft: pr.is_draft,
         base_branch: Some(sanitize_terminal_text(&pr.base_ref_name)),
         checks: match pr.checks {
-            PrChecks::Pass => wt_tui::CheckState::Pass,
-            PrChecks::Fail => wt_tui::CheckState::Fail,
-            PrChecks::Pending => wt_tui::CheckState::Pending,
-            PrChecks::None => wt_tui::CheckState::None,
+            PrChecks::Pass => wt_board::CheckState::Pass,
+            PrChecks::Fail => wt_board::CheckState::Fail,
+            PrChecks::Pending => wt_board::CheckState::Pending,
+            PrChecks::None => wt_board::CheckState::None,
         },
         failed_checks: pr
             .failed_checks
@@ -179,11 +179,11 @@ fn pr_presentation(pr: &PullRequest) -> wt_tui::PrPresentation {
             .map(|line| sanitize_terminal_text(line))
             .collect(),
         review: match pr.review {
-            PrReview::Approved => wt_tui::ReviewState::Approved,
-            PrReview::ChangesRequested => wt_tui::ReviewState::ChangesRequested,
-            PrReview::Pending => wt_tui::ReviewState::Pending,
-            PrReview::Unrequested => wt_tui::ReviewState::Unrequested,
-            PrReview::None => wt_tui::ReviewState::None,
+            PrReview::Approved => wt_board::ReviewState::Approved,
+            PrReview::ChangesRequested => wt_board::ReviewState::ChangesRequested,
+            PrReview::Pending => wt_board::ReviewState::Pending,
+            PrReview::Unrequested => wt_board::ReviewState::Unrequested,
+            PrReview::None => wt_board::ReviewState::None,
         },
         reviewers: pr
             .requested_reviewers
@@ -193,13 +193,13 @@ fn pr_presentation(pr: &PullRequest) -> wt_tui::PrPresentation {
         suggested_reviewers: pr
             .suggested_reviewers
             .iter()
-            .map(|reviewer| wt_tui::SuggestedReviewerView {
+            .map(|reviewer| wt_board::SuggestedReviewerView {
                 login: sanitize_terminal_text(&reviewer.login),
                 author: reviewer.is_author,
                 commenter: reviewer.is_commenter,
             })
             .collect(),
-        review_bot: pr.review_bot.as_ref().map(|bot| wt_tui::ReviewBotView {
+        review_bot: pr.review_bot.as_ref().map(|bot| wt_board::ReviewBotView {
             state: sanitize_terminal_text(&bot.state).to_ascii_lowercase(),
             unresolved: bot.unresolved,
             stale: bot.stale.unwrap_or(false),
@@ -225,10 +225,10 @@ fn merge_queue_state(state: &wt_github::MergeQueueState) -> &'static str {
     }
 }
 
-fn comments(pr: &PullRequest, now_ms: i64) -> Vec<wt_tui::PrCommentView> {
+fn comments(pr: &PullRequest, now_ms: i64) -> Vec<wt_board::PrCommentView> {
     pr.comments
         .iter()
-        .map(|comment| wt_tui::PrCommentView {
+        .map(|comment| wt_board::PrCommentView {
             author: sanitize_terminal_text(&comment.author),
             body: sanitize_terminal_text(&comment.body),
             age: wt_core::work_age(&comment.created_at, now_ms),
@@ -342,9 +342,9 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                 pr.base_branch
                     .as_deref()
                     .map(|base| format!("base: {}", sanitize_terminal_text(base))),
-                (pr.checks != wt_tui::CheckState::None)
+                (pr.checks != wt_board::CheckState::None)
                     .then(|| format!("checks: {:?}", pr.checks).to_lowercase()),
-                (pr.review != wt_tui::ReviewState::None)
+                (pr.review != wt_board::ReviewState::None)
                     .then(|| format!("review: {:?}", pr.review).to_lowercase()),
                 pr.review_bot.as_ref().map(|bot| {
                     format!("review bot: {} · {} unresolved", bot.state, bot.unresolved)
@@ -394,7 +394,7 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                         "{} {} · {}{}",
                         sanitize_terminal_text(&session.harness),
                         sanitize_terminal_text(&session.name),
-                        wt_tui::session_words(&session.session(), None),
+                        wt_board::session_words(&session.session(), None),
                         if session.queued > 0 {
                             format!(" · {} queued", session.queued)
                         } else {
@@ -439,8 +439,8 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
                 lines.push(format!(
                     "Landed on {}",
                     match landing {
-                        wt_tui::LandingKind::Base => "base",
-                        wt_tui::LandingKind::Production => "production",
+                        wt_board::LandingKind::Base => "base",
+                        wt_board::LandingKind::Production => "production",
                     }
                 ));
             }
@@ -497,8 +497,8 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_board::GitPresentation;
     use wt_core::{WorkRisk, WorkState, WorkStatusRecord};
-    use wt_tui::GitPresentation;
 
     fn config(rows: &[&str]) -> Config {
         let root = tempfile::tempdir().unwrap();
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn guide_group_appears_only_when_guides_are_enabled_and_no_pr_line_carries_it() {
         let row = BoardRow {
-            guide: Some(wt_tui::GuideView {
+            guide: Some(wt_board::GuideView {
                 url: "https://guides.example/g".into(),
                 current: Some(true),
             }),
@@ -645,7 +645,7 @@ mod tests {
             checks_mirror: None,
             extra: Default::default(),
         });
-        row.git.landed_on = Some(wt_tui::LandingKind::Base);
+        row.git.landed_on = Some(wt_board::LandingKind::Base);
         prepare_work(&mut row, false, 200_000_000);
         let work = row.work.as_ref().unwrap();
         assert_eq!(work.effective_state, Some(WorkState::NeedsTesting));
@@ -703,7 +703,7 @@ mod tests {
                 record: Some(record),
                 ..Default::default()
             }),
-            pr: Some(wt_tui::PrPresentation {
+            pr: Some(wt_board::PrPresentation {
                 state: Some("MERGED".into()),
                 head_sha: Some("old".into()),
                 ..Default::default()
@@ -721,7 +721,7 @@ mod tests {
             row.work.as_ref().unwrap().effective_state,
             Some(WorkState::Ready)
         );
-        row.git.landed_on = Some(wt_tui::LandingKind::Base);
+        row.git.landed_on = Some(wt_board::LandingKind::Base);
         prepare_work(&mut row, false, 1_800_000_000_000);
         assert_eq!(
             row.work.as_ref().unwrap().effective_state,
@@ -738,7 +738,7 @@ mod tests {
         };
         let mut row = BoardRow {
             git: GitPresentation {
-                landed_on: Some(wt_tui::LandingKind::Base),
+                landed_on: Some(wt_board::LandingKind::Base),
                 ..Default::default()
             },
             needs_attention: false,
@@ -752,7 +752,7 @@ mod tests {
         let work = row.work.as_ref().unwrap();
         assert_eq!(work.effective_state, Some(WorkState::Ready));
         assert!(!row.needs_attention);
-        row.git.landed_on = Some(wt_tui::LandingKind::Production);
+        row.git.landed_on = Some(wt_board::LandingKind::Production);
         prepare_work(&mut row, true, 1_800_000_000_000);
         let work = row.work.as_ref().unwrap();
         assert_eq!(work.effective_state, Some(WorkState::NeedsTesting));
@@ -770,7 +770,7 @@ mod tests {
         };
         let mut row = BoardRow {
             git: GitPresentation {
-                landed_on: Some(wt_tui::LandingKind::Base),
+                landed_on: Some(wt_board::LandingKind::Base),
                 deploys: wt_core::StageDeploys {
                     staging: Some(false),
                     production: None,
@@ -807,7 +807,7 @@ mod tests {
     #[test]
     fn asking_session_derives_needs_human_without_asserting_persisted_work() {
         let mut row = BoardRow {
-            sessions: vec![wt_tui::SessionView {
+            sessions: vec![wt_board::SessionView {
                 live: true,
                 state: "asking".into(),
                 ..Default::default()

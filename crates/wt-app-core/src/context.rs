@@ -53,7 +53,7 @@ impl AppContext {
 
     /// Use the controller's scheduling classification at both local and remote
     /// execution boundaries. Cloning this view never creates a new process pool.
-    pub fn for_action(&self, action: &wt_tui::UiAction) -> anyhow::Result<Self> {
+    pub fn for_action(&self, action: &wt_board::UiAction) -> anyhow::Result<Self> {
         use crate::lanes::Lane;
         let mut context = self.clone();
         let interactive = matches!(
@@ -180,8 +180,8 @@ mod tests {
     #[tokio::test]
     async fn user_awaited_processes_bypass_saturated_background_admission() -> anyhow::Result<()> {
         use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+        use wt_board::UiAction;
         use wt_platform::process::{CommandSpec, ProcessRunner};
-        use wt_tui::UiAction;
 
         let mut fixture = crate::test_support::CommandFixture::new().await?;
         fixture.ctx.processes = ProcessRunner::new(NonZeroUsize::new(1).unwrap());
@@ -214,7 +214,7 @@ mod tests {
                 },
                 UiAction::PrepareSessions {
                     key: Some("one".into()),
-                    target: wt_tui::SessionTarget::Harness,
+                    target: wt_board::SessionTarget::Harness,
                 },
                 UiAction::SetTitle {
                     key: "one".into(),
@@ -253,8 +253,8 @@ mod tests {
     async fn one_budget_serves_a_user_awaited_action_past_saturated_background_reads()
     -> anyhow::Result<()> {
         use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+        use wt_board::UiAction;
         use wt_platform::process::{CommandSpec, ProcessBudget, ProcessClass, ProcessRunner};
-        use wt_tui::UiAction;
 
         let mut fixture = crate::test_support::CommandFixture::new().await?;
         // As the application composes it: one budget, three handles.
@@ -314,9 +314,9 @@ mod tests {
         use wt_platform::process::{CommandSpec, ProcessRunner};
         let mut fixture = crate::test_support::CommandFixture::new().await?;
         fixture.ctx.interactive_processes = ProcessRunner::new(NonZeroUsize::new(1).unwrap());
-        let action = wt_tui::UiAction::PrepareSessions {
+        let action = wt_board::UiAction::PrepareSessions {
             key: Some("one".into()),
-            target: wt_tui::SessionTarget::Harness,
+            target: wt_board::SessionTarget::Harness,
         };
         let first = fixture.ctx.for_action(&action)?;
         let (cancel, blocker) = hold_process_permit(first.processes).await;

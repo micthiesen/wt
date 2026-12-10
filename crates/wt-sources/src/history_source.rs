@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
+use wt_board::{Board, RemovedHistoryRow, RemovedHistorySnapshot};
 use wt_core::{Domain, sanitize_terminal_text};
 use wt_platform::process::CommandSpec;
 use wt_runtime::{
@@ -22,7 +23,6 @@ use wt_runtime::{
     derived_channel, leaf_channel,
 };
 use wt_store::RemovedWorktree;
-use wt_tui::{Board, RemovedHistoryRow, RemovedHistorySnapshot};
 use wt_vcs::WorktreeSnapshot;
 
 use crate::local_source::Metadata;
@@ -305,13 +305,13 @@ fn keep_strongest_landing(
             .iter()
             .find(|old| old.key == row.key && old.removed_at == row.removed_at)
             .and_then(|old| old.landed_on);
-        if earlier == Some(wt_tui::LandingKind::Production) {
+        if earlier == Some(wt_board::LandingKind::Production) {
             row.landed_on = earlier;
             row.production_landed = Some(true);
         } else if row.landed_on.is_none() {
             row.landed_on = earlier;
         }
-        if row.landed_on == Some(wt_tui::LandingKind::Production)
+        if row.landed_on == Some(wt_board::LandingKind::Production)
             && let Some(record) = records
                 .iter()
                 .find(|record| record.slug == row.slug && record.removed_at == row.removed_at)
@@ -455,9 +455,9 @@ fn present(
     let production_landed = landing_override.or(saved_landing);
     let landed_on = production_landed.map(|production| {
         if production {
-            wt_tui::LandingKind::Production
+            wt_board::LandingKind::Production
         } else {
-            wt_tui::LandingKind::Base
+            wt_board::LandingKind::Base
         }
     });
     let issue_status = issue_id
@@ -1037,18 +1037,21 @@ mod tests {
         let mut fallback = RemovedHistorySnapshot {
             rows: vec![row(None)],
         };
-        assert_eq!(fallback.rows[0].landed_on, Some(wt_tui::LandingKind::Base));
+        assert_eq!(
+            fallback.rows[0].landed_on,
+            Some(wt_board::LandingKind::Base)
+        );
         keep_strongest_landing(&mut fallback, &previous, &records);
         assert_eq!(
             fallback.rows[0].landed_on,
-            Some(wt_tui::LandingKind::Production)
+            Some(wt_board::LandingKind::Production)
         );
         // Once recorded, a fresh read starts at production and owes nothing.
         let mut recorded = records[0].clone();
         recorded.extra.insert(LANDED_ON.into(), json!("production"));
         assert_eq!(saved_landing(&recorded), Some(true));
         let fresh = present(None, recorded.clone(), &BTreeMap::new(), None, None, false);
-        assert_eq!(fresh.landed_on, Some(wt_tui::LandingKind::Production));
+        assert_eq!(fresh.landed_on, Some(wt_board::LandingKind::Production));
         let mut again = RemovedHistorySnapshot { rows: vec![fresh] };
         assert!(keep_strongest_landing(&mut again, &previous, &[recorded]).is_empty());
     }

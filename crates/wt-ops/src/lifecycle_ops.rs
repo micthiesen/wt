@@ -1322,7 +1322,7 @@ async fn published_tip(
 /// another row became eligible while the dialog was open.
 pub async fn cleanup_confirmed(
     ctx: &AppContext,
-    confirmed: &[wt_tui::RemovalRevision],
+    confirmed: &[wt_board::RemovalRevision],
 ) -> Result<String> {
     start_cleanup_with_evidence(ctx, confirmed, Evidence::Fresh, None)
         .await?
@@ -1334,7 +1334,7 @@ pub async fn cleanup_confirmed(
 /// GitHub evidence can prove a PR landing; local hazards are checked again.
 pub async fn cleanup_targets_cached(
     ctx: &AppContext,
-    targets: &[wt_tui::CleanupTarget],
+    targets: &[wt_board::CleanupTarget],
     github: Option<&Confirmed<GithubData>>,
 ) -> Result<String> {
     start_cleanup_targets_cached(ctx, targets, github)
@@ -1363,7 +1363,7 @@ pub async fn cleanup_targets_cached(
 /// abandons only the wait: the workers are durable and finish on their own.
 pub async fn start_cleanup_targets_cached(
     ctx: &AppContext,
-    targets: &[wt_tui::CleanupTarget],
+    targets: &[wt_board::CleanupTarget],
     github: Option<&Confirmed<GithubData>>,
 ) -> Result<CleanupStarts> {
     start_cleanup_with_evidence(ctx, &[], Evidence::Cached(github), Some(targets)).await
@@ -1430,9 +1430,9 @@ enum Evidence<'a> {
 
 async fn start_cleanup_with_evidence(
     ctx: &AppContext,
-    confirmed: &[wt_tui::RemovalRevision],
+    confirmed: &[wt_board::RemovalRevision],
     evidence: Evidence<'_>,
-    targets: Option<&[wt_tui::CleanupTarget]>,
+    targets: Option<&[wt_board::CleanupTarget]>,
 ) -> Result<CleanupStarts> {
     // Board selections carry identity only. Current hazards and landing proof
     // must pass before the worker receives its locked removal revision.
@@ -1727,8 +1727,8 @@ where
 }
 
 enum CleanupSelection<'a> {
-    Revision(&'a wt_tui::RemovalRevision),
-    Target(&'a wt_tui::CleanupTarget),
+    Revision(&'a wt_board::RemovalRevision),
+    Target(&'a wt_board::CleanupTarget),
 }
 
 impl CleanupSelection<'_> {
@@ -1766,7 +1766,7 @@ impl CleanupSelection<'_> {
     }
 }
 
-fn target_matches(row: &WorktreeRecord, target: &wt_tui::CleanupTarget) -> bool {
+fn target_matches(row: &WorktreeRecord, target: &wt_board::CleanupTarget) -> bool {
     target.key == wt_core::worktree_target_key(&row.target)
         && target.path == row.target.path
         && target.branch == row.target.branch
@@ -1774,7 +1774,10 @@ fn target_matches(row: &WorktreeRecord, target: &wt_tui::CleanupTarget) -> bool 
         && !target.head.is_empty()
 }
 
-fn same_revision(plan: &wt_lifecycle::RemovalRevision, expected: &wt_tui::RemovalRevision) -> bool {
+fn same_revision(
+    plan: &wt_lifecycle::RemovalRevision,
+    expected: &wt_board::RemovalRevision,
+) -> bool {
     plan.key == expected.key
         && plan.path == expected.path
         && plan.branch == expected.branch
@@ -1829,7 +1832,7 @@ mod tests {
 
     #[test]
     fn board_confirmation_rejects_head_changes_during_planning() {
-        let target = wt_tui::CleanupTarget {
+        let target = wt_board::CleanupTarget {
             key: "one".into(),
             path: "/worktrees/one".into(),
             branch: "feature/one".into(),
@@ -1997,7 +2000,7 @@ mod tests {
         assert!(ended.ended && !ended.landed);
         assert!(ended.hazards.is_empty(), "{:?}", ended.hazards);
         let row = row_one(ctx).await;
-        let target = wt_tui::CleanupTarget {
+        let target = wt_board::CleanupTarget {
             key: wt_core::worktree_target_key(&row.target),
             path: row.target.path.clone(),
             branch: row.target.branch.clone(),
@@ -2581,7 +2584,7 @@ mod tests {
         assert!(!wt_store::is_merged_removal(
             &loading.rows[0].removed_snapshot
         ));
-        let target = wt_tui::CleanupTarget {
+        let target = wt_board::CleanupTarget {
             key: wt_core::worktree_target_key(&row.target),
             path: row.target.path.clone(),
             branch: row.target.branch.clone(),
@@ -2641,15 +2644,15 @@ mod tests {
             .await
             .unwrap();
         for changed in [
-            wt_tui::CleanupTarget {
+            wt_board::CleanupTarget {
                 head: base.clone(),
                 ..target.clone()
             },
-            wt_tui::CleanupTarget {
+            wt_board::CleanupTarget {
                 path: "/different-checkout".into(),
                 ..target.clone()
             },
-            wt_tui::CleanupTarget {
+            wt_board::CleanupTarget {
                 branch: "different-branch".into(),
                 ..target.clone()
             },
@@ -2857,14 +2860,14 @@ mod tests {
     async fn a_row_that_cannot_be_planned_keeps_only_itself() {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
-        let targets: Vec<wt_tui::CleanupTarget> = ctx
+        let targets: Vec<wt_board::CleanupTarget> = ctx
             .repository
             .inventory(&ctx.cancellation)
             .await
             .unwrap()
             .into_iter()
             .filter(|row| !row.is_main)
-            .map(|row| wt_tui::CleanupTarget {
+            .map(|row| wt_board::CleanupTarget {
                 key: wt_core::worktree_target_key(&row.target),
                 path: row.target.path.clone(),
                 branch: row.target.branch.clone(),
@@ -2946,15 +2949,15 @@ mod tests {
             .iter()
             .map(|slug| fake_row(&template, slug))
             .collect();
-        let target = |row: &WorktreeRecord| wt_tui::CleanupTarget {
+        let target = |row: &WorktreeRecord| wt_board::CleanupTarget {
             key: wt_core::worktree_target_key(&row.target),
             path: row.target.path.clone(),
             branch: row.target.branch.clone(),
             head: row.head_sha.clone().unwrap(),
         };
-        let mut confirmed: Vec<wt_tui::CleanupTarget> = live[..4].iter().map(target).collect();
+        let mut confirmed: Vec<wt_board::CleanupTarget> = live[..4].iter().map(target).collect();
         confirmed[3].head = "an-older-head".into();
-        confirmed.push(wt_tui::CleanupTarget {
+        confirmed.push(wt_board::CleanupTarget {
             key: "gone".into(),
             path: "/fixture/gone".into(),
             branch: "feature/gone".into(),
@@ -3308,9 +3311,9 @@ mod tests {
             .iter()
             .map(|slug| fake_row(&template, slug))
             .collect();
-        let confirmed: Vec<wt_tui::CleanupTarget> = live
+        let confirmed: Vec<wt_board::CleanupTarget> = live
             .iter()
-            .map(|row| wt_tui::CleanupTarget {
+            .map(|row| wt_board::CleanupTarget {
                 key: wt_core::worktree_target_key(&row.target),
                 path: row.target.path.clone(),
                 branch: row.target.branch.clone(),
@@ -3380,9 +3383,9 @@ mod tests {
             .iter()
             .map(|slug| fake_row(&template, slug))
             .collect();
-        let confirmed: Vec<wt_tui::CleanupTarget> = live
+        let confirmed: Vec<wt_board::CleanupTarget> = live
             .iter()
-            .map(|row| wt_tui::CleanupTarget {
+            .map(|row| wt_board::CleanupTarget {
                 key: wt_core::worktree_target_key(&row.target),
                 path: row.target.path.clone(),
                 branch: row.target.branch.clone(),
@@ -3496,9 +3499,9 @@ mod tests {
             .iter()
             .map(|slug| fake_row(&template, slug))
             .collect();
-        let confirmed: Vec<wt_tui::CleanupTarget> = live
+        let confirmed: Vec<wt_board::CleanupTarget> = live
             .iter()
-            .map(|row| wt_tui::CleanupTarget {
+            .map(|row| wt_board::CleanupTarget {
                 key: wt_core::worktree_target_key(&row.target),
                 path: row.target.path.clone(),
                 branch: row.target.branch.clone(),

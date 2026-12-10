@@ -1,7 +1,7 @@
 use serde_json::Value;
+use wt_board::{Board, BoardRow};
 use wt_config::Config;
 use wt_core::parse_work_status;
-use wt_tui::{Board, BoardRow};
 use wt_vcs::WorktreeSnapshot;
 
 pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> Board {
@@ -17,7 +17,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
             || {
                 (
                     wt_app_core::issue_identity::slug_title(target.slug()),
-                    wt_tui::TitleSource::Slug,
+                    wt_board::TitleSource::Slug,
                 )
             },
             |(title, source)| (title, crate::titles::presented(source)),
@@ -48,7 +48,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                 record.note = record.note.as_deref().map(clean_text);
                 record.blocked_on = record.blocked_on.as_deref().map(clean_text);
                 record.verify_after_merge = record.verify_after_merge.as_deref().map(clean_text);
-                wt_tui::WorkPresentation {
+                wt_board::WorkPresentation {
                     record: Some(record.clone()),
                     effective_state: Some(record.state),
                     blocked: wt_core::is_gated(Some(&record)),
@@ -63,10 +63,10 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                                 .or(snapshot.worktree.head_sha.as_deref()),
                         )
                         .map(|(recorded, current)| recorded != current),
-                    ..wt_tui::WorkPresentation::default()
+                    ..wt_board::WorkPresentation::default()
                 }
             }),
-            git: wt_tui::GitPresentation {
+            git: wt_board::GitPresentation {
                 head_sha: snapshot
                     .status
                     .as_ref()
@@ -88,7 +88,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                     .map(clean_text),
                 ahead: snapshot.status.as_ref().and_then(|status| status.ahead),
                 behind: snapshot.status.as_ref().and_then(|status| status.behind),
-                ..wt_tui::GitPresentation::default()
+                ..wt_board::GitPresentation::default()
             },
             automations_paused: stored["automationsPaused"].as_bool() == Some(true),
             babysat: wt_store::stored_babysat(state, target.slug(), &target.branch).is_some(),
@@ -101,7 +101,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                         .as_ref()
                         .and_then(|status| status.head_sha.as_deref())
                         .or(snapshot.worktree.head_sha.as_deref());
-                    wt_tui::GuideView {
+                    wt_board::GuideView {
                         current: guide.sha.as_deref().zip(head).map(|(at, head)| at == head),
                         url: guide.url,
                     }
@@ -168,7 +168,7 @@ fn apply_removals(rows: &mut Vec<BoardRow>, state: &Value) {
         };
         let row = &mut rows[index];
         let error = removal["error"].as_str().map(clean_text);
-        row.removal = Some(wt_tui::RemovalView {
+        row.removal = Some(wt_board::RemovalView {
             error: error.clone(),
             job_id: removal["jobId"]
                 .as_str()
@@ -189,7 +189,7 @@ fn apply_removals(rows: &mut Vec<BoardRow>, state: &Value) {
             });
         } else {
             row.badge = "Removing".into();
-            row.busy = Some(wt_tui::BusyView {
+            row.busy = Some(wt_board::BusyView {
                 op: "remove".into(),
                 label: "removing".into(),
                 ..Default::default()
@@ -199,8 +199,8 @@ fn apply_removals(rows: &mut Vec<BoardRow>, state: &Value) {
 }
 
 /// Configuration the renderer needs, resolved once per board.
-pub fn display_policy(config: &Config) -> wt_tui::DisplayPolicy {
-    wt_tui::DisplayPolicy {
+pub fn display_policy(config: &Config) -> wt_board::DisplayPolicy {
+    wt_board::DisplayPolicy {
         hidden_badges: config.ui.hidden_badges.iter().cloned().collect(),
         review_bot_carrot: config.review_bot.login == "coderabbitai",
         review_bot_checklist: config.review_bot.unresolved_via
@@ -231,19 +231,19 @@ pub fn display_policy(config: &Config) -> wt_tui::DisplayPolicy {
 
 /// The action definitions the palettes list, without their prompt and
 /// command bodies.
-fn action_catalog(config: &Config) -> wt_tui::ActionCatalog {
-    let entries = |surface: wt_tui::ActionSurface| {
+fn action_catalog(config: &Config) -> wt_board::ActionCatalog {
+    let entries = |surface: wt_board::ActionSurface| {
         wt_app_core::action_builtins::definitions(config, &surface)
             .iter()
             .map(action_entry)
             .collect()
     };
-    wt_tui::ActionCatalog {
-        row: entries(wt_tui::ActionSurface::Row { key: String::new() }),
-        manager: entries(wt_tui::ActionSurface::Manager { key: None }),
+    wt_board::ActionCatalog {
+        row: entries(wt_board::ActionSurface::Row { key: String::new() }),
+        manager: entries(wt_board::ActionSurface::Manager { key: None }),
         // Every slot lists the same actions.
-        slot: entries(wt_tui::ActionSurface::Slot {
-            target: wt_tui::SessionTarget::Main,
+        slot: entries(wt_board::ActionSurface::Slot {
+            target: wt_board::SessionTarget::Main,
         }),
         groups_last: config.ui.action_groups_last.clone(),
         dev_server: config.dev_server.is_some(),
@@ -252,26 +252,26 @@ fn action_catalog(config: &Config) -> wt_tui::ActionCatalog {
 
 /// One definition as a palette lists it. The host checks a commit against
 /// the entry it derives here from its own definition.
-pub fn action_entry(definition: &wt_config::ActionDef) -> wt_tui::ActionEntry {
-    wt_tui::ActionEntry {
+pub fn action_entry(definition: &wt_config::ActionDef) -> wt_board::ActionEntry {
+    wt_board::ActionEntry {
         id: definition.id.clone(),
         name: definition.name.clone(),
         group: definition.group.clone(),
         key: definition.key.clone(),
         shell: definition.kind == wt_config::ActionKind::Shell,
         target: match definition.target {
-            wt_config::ActionTarget::Headless => wt_tui::ActionDelivery::Headless,
-            wt_config::ActionTarget::Session => wt_tui::ActionDelivery::Session,
-            wt_config::ActionTarget::Manager => wt_tui::ActionDelivery::Manager,
-            wt_config::ActionTarget::Slot => wt_tui::ActionDelivery::Slot,
+            wt_config::ActionTarget::Headless => wt_board::ActionDelivery::Headless,
+            wt_config::ActionTarget::Session => wt_board::ActionDelivery::Session,
+            wt_config::ActionTarget::Manager => wt_board::ActionDelivery::Manager,
+            wt_config::ActionTarget::Slot => wt_board::ActionDelivery::Slot,
         },
         requires: definition
             .requires
             .iter()
             .map(|requirement| match requirement {
-                wt_config::RequireTag::Pr => wt_tui::ActionRequirement::Pr,
-                wt_config::RequireTag::PrReady => wt_tui::ActionRequirement::PrReady,
-                wt_config::RequireTag::IssueTracker => wt_tui::ActionRequirement::IssueTracker,
+                wt_config::RequireTag::Pr => wt_board::ActionRequirement::Pr,
+                wt_config::RequireTag::PrReady => wt_board::ActionRequirement::PrReady,
+                wt_config::RequireTag::IssueTracker => wt_board::ActionRequirement::IssueTracker,
             })
             .collect(),
         arg_prompt: definition

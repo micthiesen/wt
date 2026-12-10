@@ -3,8 +3,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use wt_board::{Board, UiAction, UiReply};
 use wt_runtime::SourceState;
-use wt_tui::{Board, UiAction, UiReply};
 
 /// 4: concurrent command replies and cancellation of read-only preparations.
 /// 5: boards carry the action catalog and facts the palettes are built from;
@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn a_cached_snapshot_holds_no_argument_values() {
         let mut board = Board::default();
-        let value = wt_tui::ArgValue {
+        let value = wt_board::ArgValue {
             value: "SECRET-1 customer text".into(),
             shown: "SECRET-1 customer text".into(),
             label: Some("Customer".into()),
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn duplicate_or_remote_keys_reject_the_entire_snapshot() {
-        let row = wt_tui::BoardRow {
+        let row = wt_board::BoardRow {
             key: "one".into(),
             ..Default::default()
         };

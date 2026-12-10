@@ -77,7 +77,7 @@ impl Lane {
     }
 }
 
-pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
+pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
     if is_cleanup_action(action) {
         // A single confirmation can contain revisions from several hosts.
         // Serialize it as one accepted operation so shutdown drains the whole
@@ -93,7 +93,7 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         // Menu ownership stays in UiAction::menu, not in the scheduler.
         return Ok(Lane::Preparation(host));
     }
-    use wt_tui::UiAction as A;
+    use wt_board::UiAction as A;
     // Exhaustive by design: adding an action requires choosing the resources
     // it actually owns, rather than silently taking a whole-host lock.
     Ok(match action {
@@ -167,10 +167,10 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
         A::RunAction { surface, .. } => Lane::Action(
             host,
             match surface {
-                wt_tui::ActionSurface::Row { key }
-                | wt_tui::ActionSurface::Manager { key: Some(key) } => Some(key),
-                wt_tui::ActionSurface::Manager { key: None }
-                | wt_tui::ActionSurface::Slot { .. } => None,
+                wt_board::ActionSurface::Row { key }
+                | wt_board::ActionSurface::Manager { key: Some(key) } => Some(key),
+                wt_board::ActionSurface::Manager { key: None }
+                | wt_board::ActionSurface::Slot { .. } => None,
             },
         ),
         // Which checkouts a restack replays is read from the board; without
@@ -196,22 +196,22 @@ pub fn lane_for(action: &wt_tui::UiAction) -> Result<Lane> {
 /// Restacking idle stacks is the same kind of confirmation. Its start only
 /// queues one durable restack per stack, so it owns the stacks' checkouts
 /// (as a restack does) only while it queues them.
-fn idle_close_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result<Option<Lane>> {
+fn idle_close_lane(action: &wt_board::UiAction, explicit: Option<&str>) -> Result<Option<Lane>> {
     let (keys, restack): (Vec<&str>, bool) = match action {
-        wt_tui::UiAction::OnHost { host, action } => {
-            if matches!(**action, wt_tui::UiAction::OnHost { .. }) {
+        wt_board::UiAction::OnHost { host, action } => {
+            if matches!(**action, wt_board::UiAction::OnHost { .. }) {
                 anyhow::bail!("nested host routing is not allowed");
             }
             return idle_close_lane(action, host.as_deref());
         }
-        wt_tui::UiAction::CloseIdleSessions { sessions } => (
+        wt_board::UiAction::CloseIdleSessions { sessions } => (
             sessions
                 .iter()
                 .filter_map(|session| session.selection.key.as_deref())
                 .collect(),
             false,
         ),
-        wt_tui::UiAction::RestackIdle { units } => (
+        wt_board::UiAction::RestackIdle { units } => (
             units
                 .iter()
                 .flat_map(|unit| &unit.members)
@@ -250,13 +250,13 @@ fn idle_close_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result<
 /// [`lane_for`], with the board the request was made against. A restack then
 /// owns only its stack's checkouts. When the board does not show the row or
 /// its stack, the restack keeps the whole host.
-pub fn lane_on_board(action: &wt_tui::UiAction, board: Option<&wt_tui::Board>) -> Result<Lane> {
+pub fn lane_on_board(action: &wt_board::UiAction, board: Option<&wt_board::Board>) -> Result<Lane> {
     let lane = lane_for(action)?;
     let (Lane::Host(host), Some(board)) = (&lane, board) else {
         return Ok(lane);
     };
     let (_, resolved, _) = crate::host_routing::resolve(action.clone())?;
-    let wt_tui::UiAction::Restack { key } = resolved else {
+    let wt_board::UiAction::Restack { key } = resolved else {
         return Ok(lane);
     };
     Ok(match stack_members(board, host, &key) {
@@ -268,7 +268,7 @@ pub fn lane_on_board(action: &wt_tui::UiAction, board: Option<&wt_tui::Board>) -
 /// The slugs of the stack `slug` belongs to on `host`, inferred from fork
 /// bases the same way the restack itself infers its chain.
 fn stack_members(
-    board: &wt_tui::Board,
+    board: &wt_board::Board,
     host: &Option<String>,
     slug: &str,
 ) -> Option<BTreeSet<String>> {
@@ -308,15 +308,15 @@ fn stack_members(
 /// Collects the `(host, slug)` checkouts a cleanup removes, in the same form
 /// host routing gives Removal and Terminal lanes. Local keys inside an
 /// explicit `OnHost` wrapper belong to that host; on a worker they are local.
-pub fn cleanup_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result<Lane> {
+pub fn cleanup_lane(action: &wt_board::UiAction, explicit: Option<&str>) -> Result<Lane> {
     let keys: Vec<&str> = match action {
-        wt_tui::UiAction::OnHost { host, action } => {
-            if matches!(**action, wt_tui::UiAction::OnHost { .. }) {
+        wt_board::UiAction::OnHost { host, action } => {
+            if matches!(**action, wt_board::UiAction::OnHost { .. }) {
                 anyhow::bail!("nested host routing is not allowed");
             }
             return cleanup_lane(action, host.as_deref());
         }
-        wt_tui::UiAction::CleanupTargets { targets } => {
+        wt_board::UiAction::CleanupTargets { targets } => {
             targets.iter().map(|target| target.key.as_str()).collect()
         }
         _ => unreachable!("caller checked is_cleanup_action"),
@@ -334,10 +334,10 @@ pub fn cleanup_lane(action: &wt_tui::UiAction, explicit: Option<&str>) -> Result
     Ok(Lane::FleetCleanup(targets))
 }
 
-fn is_cleanup_action(action: &wt_tui::UiAction) -> bool {
+fn is_cleanup_action(action: &wt_board::UiAction) -> bool {
     match action {
-        wt_tui::UiAction::CleanupTargets { .. } => true,
-        wt_tui::UiAction::OnHost { action, .. } => is_cleanup_action(action),
+        wt_board::UiAction::CleanupTargets { .. } => true,
+        wt_board::UiAction::OnHost { action, .. } => is_cleanup_action(action),
         _ => false,
     }
 }
@@ -663,7 +663,7 @@ fn cleanup_conflicts(targets: &BTreeSet<(Option<String>, String)>, other: &Lane)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_tui::{ActionSurface, SessionTarget, UiAction};
+    use wt_board::{ActionSurface, SessionTarget, UiAction};
 
     fn removal(key: &str) -> Lane {
         Lane::Removal(None, key.into())
@@ -713,7 +713,7 @@ mod tests {
             UiAction::OpenEditor { key: "row".into() },
             UiAction::OpenUrl {
                 key: "row".into(),
-                kind: wt_tui::UrlKind::PullRequest,
+                kind: wt_board::UrlKind::PullRequest,
             },
         ] {
             assert_eq!(lane_for(&action).unwrap(), Lane::Device, "{action:?}");
@@ -906,8 +906,8 @@ mod tests {
 
     /// Two stacks on this machine (a ← b ← c and x ← y), a single (solo),
     /// and a stack with the same branch names on a remote host.
-    fn stacked_board() -> wt_tui::Board {
-        let row = |key: &str, base: &str, host: Option<&str>| wt_tui::BoardRow {
+    fn stacked_board() -> wt_board::Board {
+        let row = |key: &str, base: &str, host: Option<&str>| wt_board::BoardRow {
             key: match host {
                 Some(host) => wt_core::remote_worktree_ledger_key(host, key),
                 None => key.into(),
@@ -922,7 +922,7 @@ mod tests {
             host: host.map(str::to_owned),
             ..Default::default()
         };
-        let mut board = wt_tui::Board {
+        let mut board = wt_board::Board {
             rows: vec![
                 row("a", "main", None),
                 row("b", "a", None),
@@ -1151,19 +1151,19 @@ mod tests {
 
     #[test]
     fn closing_idle_sessions_takes_its_hosts_session_lane_without_a_checkout() {
-        let idle = |key: &str| wt_tui::IdleSession {
-            selection: wt_tui::SessionSelection {
+        let idle = |key: &str| wt_board::IdleSession {
+            selection: wt_board::SessionSelection {
                 key: Some(key.into()),
                 target: SessionTarget::Harness,
                 harness: wt_core::HarnessId::Claude,
                 session_id: Some("id".into()),
                 live_slot: None,
                 managed_name: None,
-                mode: wt_tui::SessionMode::Resume,
+                mode: wt_board::SessionMode::Resume,
                 live: true,
                 seen_live: None,
             },
-            seen: wt_tui::Seen(wt_tui::IdleKind::Finished),
+            seen: wt_board::Seen(wt_board::IdleKind::Finished),
         };
         let close = |keys: &[String]| {
             lane_for(&UiAction::CloseIdleSessions {
@@ -1194,10 +1194,10 @@ mod tests {
 
     #[test]
     fn restacking_idle_stacks_owns_their_checkouts_on_their_host() {
-        let unit = |keys: &[&str]| wt_tui::RestackUnit {
+        let unit = |keys: &[&str]| wt_board::RestackUnit {
             members: keys
                 .iter()
-                .map(|key| wt_tui::RestackMember {
+                .map(|key| wt_board::RestackMember {
                     key: (*key).into(),
                     branch: format!("feature/{key}"),
                     head: None,

@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use wt_app_core::feeds::FailureClock;
+use wt_board::{Board, ReviewerPool};
 use wt_core::Domain;
 use wt_github::GithubData;
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
-use wt_tui::{Board, ReviewerPool};
 
 use crate::local_source::Metadata;
 
@@ -131,7 +131,7 @@ fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_tui::{BoardRow, PrPresentation};
+    use wt_board::{BoardRow, PrPresentation};
 
     fn pr(removed_at_ms: Option<u64>, auto_merge: bool) -> wt_github::PullRequest {
         let mut value = serde_json::json!({

@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+use wt_board::Board;
 use wt_config::Config;
 use wt_core::Domain;
 use wt_runtime::{
@@ -11,7 +12,6 @@ use wt_runtime::{
     SourceHandle, SourceSnapshot, SourceSpec, SourceState, TaskScope, derived_channel,
     start_keyed_source, start_source,
 };
-use wt_tui::Board;
 use wt_vcs::{GitRepository, GitStatus, WorktreeRecord, WorktreeSnapshot};
 
 use crate::{freshness, inventory};
@@ -1375,15 +1375,15 @@ mod tests {
         for row in &board.rows {
             let key = row.key.clone();
             let actions = [
-                wt_tui::UiAction::Remove {
+                wt_board::UiAction::Remove {
                     key: key.clone(),
                     force: false,
                     revision: None,
                     seen: None,
                 },
-                wt_tui::UiAction::Restack { key: key.clone() },
-                wt_tui::UiAction::CleanupTargets {
-                    targets: vec![wt_tui::CleanupTarget {
+                wt_board::UiAction::Restack { key: key.clone() },
+                wt_board::UiAction::CleanupTargets {
+                    targets: vec![wt_board::CleanupTarget {
                         key: key.clone(),
                         path: row.path.clone(),
                         branch: String::new(),

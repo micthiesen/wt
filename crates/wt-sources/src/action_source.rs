@@ -11,6 +11,7 @@ use std::{
 
 use notify::{RecursiveMode, Watcher};
 use wt_actions::{ActionRun, ActionRunStatus, ActionService};
+use wt_board::{Board, LogView};
 use wt_config::EffectTag;
 use wt_core::Domain;
 use wt_core::feed::{ActionOutcome, FeedEvent};
@@ -20,7 +21,6 @@ use wt_runtime::{
     SourceSnapshot, SourceSpec, SourceState, Stamp, Target, TaskScope, derived_channel,
     start_source,
 };
-use wt_tui::{Board, LogView};
 
 use crate::issue_source::StatusBatch;
 use wt_app_core::context::AppContext;
@@ -108,7 +108,7 @@ pub const PR_EVIDENCE_AGE: Duration = Duration::from_secs(10 * 60);
 /// history file rather than from run records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CheckoutFacts {
-    recent_args: BTreeMap<String, Vec<wt_tui::ArgValue>>,
+    recent_args: BTreeMap<String, Vec<wt_board::ArgValue>>,
     slots_blocked: BTreeMap<String, String>,
 }
 
@@ -116,16 +116,16 @@ struct CheckoutFacts {
 /// row. `None` for an available slot and for a target that is not a slot.
 pub fn slot_unavailable(
     config: &wt_config::Config,
-    target: wt_tui::SessionTarget,
+    target: wt_board::SessionTarget,
 ) -> Option<String> {
     let paths = &config.paths;
     let (path, missing) = match target {
-        wt_tui::SessionTarget::WtSource => match &paths.wt_source {
+        wt_board::SessionTarget::WtSource => match &paths.wt_source {
             None => return Some("paths.wt_source not set".into()),
             Some(path) => (path, "wt source checkout missing"),
         },
-        wt_tui::SessionTarget::Dotfiles => (&paths.dotfiles, "dotfiles checkout missing"),
-        wt_tui::SessionTarget::Main | wt_tui::SessionTarget::Manager => {
+        wt_board::SessionTarget::Dotfiles => (&paths.dotfiles, "dotfiles checkout missing"),
+        wt_board::SessionTarget::Main | wt_board::SessionTarget::Manager => {
             (&paths.main_clone, "main clone missing")
         }
         _ => return None,
@@ -135,12 +135,12 @@ pub fn slot_unavailable(
 
 /// The palette's reading of the facts a dispatch checks requirements
 /// against. The host derives its commit check from the same function.
-pub fn action_facts(row: &wt_actions::ActionRow) -> wt_tui::ActionFacts {
-    wt_tui::ActionFacts {
+pub fn action_facts(row: &wt_actions::ActionRow) -> wt_board::ActionFacts {
+    wt_board::ActionFacts {
         pr: match &row.pr {
-            wt_actions::ActionPrObservation::Unknown => wt_tui::PrFact::Unknown,
-            wt_actions::ActionPrObservation::ConfirmedAbsent => wt_tui::PrFact::Absent,
-            wt_actions::ActionPrObservation::Present(pr) => wt_tui::PrFact::Present {
+            wt_actions::ActionPrObservation::Unknown => wt_board::PrFact::Unknown,
+            wt_actions::ActionPrObservation::ConfirmedAbsent => wt_board::PrFact::Absent,
+            wt_actions::ActionPrObservation::Present(pr) => wt_board::PrFact::Present {
                 open: pr.state == "OPEN",
                 draft: pr.is_draft,
             },
@@ -167,15 +167,15 @@ async fn checkout_facts(
     let probed = config.clone();
     let slots_blocked = tokio::task::spawn_blocking(move || {
         [
-            wt_tui::SessionTarget::WtSource,
-            wt_tui::SessionTarget::Main,
-            wt_tui::SessionTarget::Manager,
-            wt_tui::SessionTarget::Dotfiles,
+            wt_board::SessionTarget::WtSource,
+            wt_board::SessionTarget::Main,
+            wt_board::SessionTarget::Manager,
+            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| {
             Some((
-                wt_tui::slot_name(target).to_owned(),
+                wt_board::slot_name(target).to_owned(),
                 slot_unavailable(&probed, target)?,
             ))
         })
@@ -188,7 +188,7 @@ async fn checkout_facts(
         let values = wt_actions::recent_values(&history, id)
             .await
             .into_iter()
-            .map(|entry| wt_tui::ArgValue {
+            .map(|entry| wt_board::ArgValue {
                 shown: wt_core::sanitize_terminal_text(&entry.value),
                 label: entry.label.as_deref().map(wt_core::sanitize_terminal_text),
                 value: entry.value,
@@ -362,10 +362,10 @@ pub fn overlay(
         .collect();
     let config = context.config.clone();
     let definitions = [
-        wt_tui::ActionSurface::Row { key: String::new() },
-        wt_tui::ActionSurface::Manager { key: None },
-        wt_tui::ActionSurface::Slot {
-            target: wt_tui::SessionTarget::Main,
+        wt_board::ActionSurface::Row { key: String::new() },
+        wt_board::ActionSurface::Manager { key: None },
+        wt_board::ActionSurface::Slot {
+            target: wt_board::SessionTarget::Main,
         },
     ]
     .iter()
@@ -1102,7 +1102,7 @@ struct Tracker {
     /// Expectations of runs that were running at the last observation.
     running: BTreeMap<String, IssueExpectation>,
     settled: BTreeSet<String>,
-    attention: VecDeque<wt_tui::AttentionLine>,
+    attention: VecDeque<wt_board::AttentionLine>,
     /// Each worktree's ID (or the one it held last), from the last
     /// state read, so a run's line names its worktree after it is gone.
     ids: BTreeMap<String, wt_core::WorktreeId>,
@@ -1442,7 +1442,7 @@ fn compose(
         if !data.activity.iter().any(|line| {
             line.at_ms == event.at_ms && line.source == event.source && line.text == event.text
         }) {
-            data.activity.push(wt_tui::ActivityLine {
+            data.activity.push(wt_board::ActivityLine {
                 id: None,
                 at_ms: event.at_ms,
                 level: "INFO".into(),
@@ -1493,7 +1493,7 @@ fn palette_facts(data: &mut Board, history: Option<&ActionHistory>, inputs: &Pal
         ) {
             // Newest first: the first run of a slot is the one to stop.
             runs.entry(action_slot(&run.meta).to_owned())
-                .or_insert_with(|| wt_tui::ActiveRunView {
+                .or_insert_with(|| wt_board::ActiveRunView {
                     action_key: action_slot(&run.meta).to_owned(),
                     run_id: run.meta.run_id.clone(),
                     action_name: wt_core::sanitize_terminal_text(&run.meta.action_name),
@@ -1517,13 +1517,13 @@ fn palette_facts(data: &mut Board, history: Option<&ActionHistory>, inputs: &Pal
             observation,
             pr.map(|pr| pr.number.to_string()),
         );
-        row.action_facts = wt_tui::ActionFacts {
+        row.action_facts = wt_board::ActionFacts {
             // A local row's key is its slug, which is also its action slot.
             active_run: runs.get(&row.key).cloned(),
             ..action_facts(&action_row)
         };
     }
-    data.actions = wt_tui::ActionState {
+    data.actions = wt_board::ActionState {
         recent_args: facts
             .map(|facts| facts.recent_args.clone())
             .unwrap_or_default(),
@@ -1615,19 +1615,19 @@ mod tests {
         }];
         config.ui.action_groups_last = vec!["stage".into()];
         let catalog = crate::inventory::display_policy(&config).actions;
-        let row = wt_tui::ActionSurface::Row { key: String::new() };
+        let row = wt_board::ActionSurface::Row { key: String::new() };
         assert_eq!(
             catalog.entry(&row, "deploy"),
-            Some(&wt_tui::ActionEntry {
+            Some(&wt_board::ActionEntry {
                 id: "deploy".into(),
                 name: "Deploy".into(),
                 group: Some("stage".into()),
                 key: Some("p".into()),
                 shell: true,
-                target: wt_tui::ActionDelivery::Headless,
+                target: wt_board::ActionDelivery::Headless,
                 requires: vec![
-                    wt_tui::ActionRequirement::Pr,
-                    wt_tui::ActionRequirement::IssueTracker
+                    wt_board::ActionRequirement::Pr,
+                    wt_board::ActionRequirement::IssueTracker
                 ],
                 arg_prompt: Some("Stage".into()),
                 direct: false,
@@ -1638,16 +1638,16 @@ mod tests {
             catalog
                 .entry(&row, "agent-continue")
                 .map(|entry| entry.target),
-            Some(wt_tui::ActionDelivery::Session)
+            Some(wt_board::ActionDelivery::Session)
         );
         // Every surface ends with its freeform prompt, as the host lists them.
         for entries in [&catalog.row, &catalog.manager, &catalog.slot] {
             assert_eq!(
                 entries.last().map(|entry| entry.id.as_str()),
-                Some(wt_tui::CUSTOM_ACTION_ID)
+                Some(wt_board::CUSTOM_ACTION_ID)
             );
         }
-        let manager = wt_tui::ActionSurface::Manager { key: None };
+        let manager = wt_board::ActionSurface::Manager { key: None };
         assert!(catalog.entry(&manager, "manager-digest").unwrap().fleet);
         assert!(!catalog.entry(&manager, "manager-ask-row").unwrap().fleet);
         assert!(catalog.entry(&manager, "manager-compact").unwrap().direct);
@@ -1669,7 +1669,7 @@ mod tests {
     /// checkout and the active run of each row's own action slot.
     #[test]
     fn palette_facts_are_what_a_dispatch_would_resolve_for_each_row() {
-        let row = |key: &str, branch: &str| wt_tui::BoardRow {
+        let row = |key: &str, branch: &str| wt_board::BoardRow {
             key: key.into(),
             slug: key.into(),
             branch: branch.into(),
@@ -1677,7 +1677,7 @@ mod tests {
             ..Default::default()
         };
         let remote_key = wt_core::remote_worktree_ledger_key("studio", "far");
-        let prepared_elsewhere = wt_tui::ActionFacts {
+        let prepared_elsewhere = wt_board::ActionFacts {
             tracker_id: true,
             ..Default::default()
         };
@@ -1685,7 +1685,7 @@ mod tests {
             rows: vec![
                 row("eng-12-one", "feature/one"),
                 row("eng-13-two", "feature/two"),
-                wt_tui::BoardRow {
+                wt_board::BoardRow {
                     action_facts: prepared_elsewhere.clone(),
                     ..row(&remote_key, "feature/far")
                 },
@@ -1704,7 +1704,7 @@ mod tests {
         let checkouts = CheckoutFacts {
             recent_args: BTreeMap::from([(
                 "deploy".to_owned(),
-                vec![wt_tui::ArgValue {
+                vec![wt_board::ArgValue {
                     value: "staging".into(),
                     shown: "staging".into(),
                     label: None,
@@ -1747,7 +1747,7 @@ mod tests {
             ),
         }));
         let data = output.data().unwrap();
-        let active = |slot: &str, id: &str| wt_tui::ActiveRunView {
+        let active = |slot: &str, id: &str| wt_board::ActiveRunView {
             action_key: slot.into(),
             run_id: id.into(),
             // Run names come from files; the terminal never sees their controls.
@@ -1755,8 +1755,8 @@ mod tests {
         };
         assert_eq!(
             data.rows[0].action_facts,
-            wt_tui::ActionFacts {
-                pr: wt_tui::PrFact::Present {
+            wt_board::ActionFacts {
+                pr: wt_board::PrFact::Present {
                     open: true,
                     draft: true,
                 },
@@ -1766,9 +1766,9 @@ mod tests {
         );
         assert_eq!(
             data.rows[1].action_facts,
-            wt_tui::ActionFacts {
+            wt_board::ActionFacts {
                 // The read did not cover this branch: unknown, not "no PR".
-                pr: wt_tui::PrFact::Unknown,
+                pr: wt_board::PrFact::Unknown,
                 tracker_id: false,
                 active_run: None,
             }
@@ -1793,7 +1793,7 @@ mod tests {
             checkouts: SourceSnapshot::default(),
         }));
         let data = unread.data().unwrap();
-        assert_eq!(data.rows[0].action_facts.pr, wt_tui::PrFact::Unknown);
+        assert_eq!(data.rows[0].action_facts.pr, wt_board::PrFact::Unknown);
         assert!(data.rows[1].action_facts.tracker_id, "no stored clear");
         assert!(data.actions.recent_args.is_empty());
     }
@@ -1807,19 +1807,19 @@ mod tests {
         std::fs::create_dir_all(&config.paths.main_clone).unwrap();
         let reason = |target| slot_unavailable(&config, target);
         assert_eq!(
-            reason(wt_tui::SessionTarget::WtSource).as_deref(),
+            reason(wt_board::SessionTarget::WtSource).as_deref(),
             Some("paths.wt_source not set")
         );
         assert_eq!(
-            reason(wt_tui::SessionTarget::Dotfiles).as_deref(),
+            reason(wt_board::SessionTarget::Dotfiles).as_deref(),
             Some("dotfiles checkout missing")
         );
-        assert_eq!(reason(wt_tui::SessionTarget::Main), None);
-        assert_eq!(reason(wt_tui::SessionTarget::Manager), None);
-        assert_eq!(reason(wt_tui::SessionTarget::Harness), None);
+        assert_eq!(reason(wt_board::SessionTarget::Main), None);
+        assert_eq!(reason(wt_board::SessionTarget::Manager), None);
+        assert_eq!(reason(wt_board::SessionTarget::Harness), None);
         config.paths.wt_source = Some(root.path().join("gone"));
         assert_eq!(
-            slot_unavailable(&config, wt_tui::SessionTarget::WtSource).as_deref(),
+            slot_unavailable(&config, wt_board::SessionTarget::WtSource).as_deref(),
             Some("wt source checkout missing")
         );
     }
@@ -2021,11 +2021,11 @@ mod tests {
         let compose_with = |runs: Vec<ActionRun>| {
             let board = Board {
                 rows: vec![
-                    wt_tui::BoardRow {
+                    wt_board::BoardRow {
                         key: "row".into(),
                         ..Default::default()
                     },
-                    wt_tui::BoardRow {
+                    wt_board::BoardRow {
                         key: "other".into(),
                         ..Default::default()
                     },
@@ -2110,7 +2110,7 @@ mod tests {
 
         let queued = |install_waiting: BTreeSet<String>, runs: Vec<ActionRun>| {
             let board = Board {
-                rows: vec![wt_tui::BoardRow {
+                rows: vec![wt_board::BoardRow {
                     key: key.clone(),
                     ..Default::default()
                 }],
@@ -2460,11 +2460,11 @@ mod tests {
         let mut tracker = Tracker::new(100);
         tracker.observe(&[run("new", "running", 110)], tokio::time::Instant::now());
         let board = Board {
-            rows: vec![wt_tui::BoardRow {
+            rows: vec![wt_board::BoardRow {
                 key: "row".into(),
                 issue_id: Some("ENG-1".into()),
                 issue_status: Some("Todo".into()),
-                ..wt_tui::BoardRow::default()
+                ..wt_board::BoardRow::default()
             }],
             ..Board::default()
         };

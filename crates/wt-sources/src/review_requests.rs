@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use wt_board::{Board, ReviewRequestRow};
 use wt_core::Domain;
 use wt_github::{GithubClient, GithubOptions, PrChecks, ReviewRequestPr};
 use wt_lifecycle::{CreateOptions, CreateResult};
@@ -14,7 +15,6 @@ use wt_runtime::{
     SourceSnapshot, SourceSpec, SourceState, TaskScope, derived_channel, start_source,
 };
 use wt_store::ReviewRequestDismissal;
-use wt_tui::{Board, ReviewRequestRow};
 
 use wt_app_core::context::AppContext;
 
@@ -491,10 +491,10 @@ fn review_rows(board: &Board, snapshot: &ReviewRequestSnapshot) -> Vec<ReviewReq
                 issue_url: issue_url.map(|url| wt_core::sanitize_terminal_text(&url)),
                 draft: pr.is_draft,
                 checks: match pr.checks {
-                    PrChecks::Pass => wt_tui::CheckState::Pass,
-                    PrChecks::Fail => wt_tui::CheckState::Fail,
-                    PrChecks::Pending => wt_tui::CheckState::Pending,
-                    PrChecks::None => wt_tui::CheckState::None,
+                    PrChecks::Pass => wt_board::CheckState::Pass,
+                    PrChecks::Fail => wt_board::CheckState::Fail,
+                    PrChecks::Pending => wt_board::CheckState::Pending,
+                    PrChecks::None => wt_board::CheckState::None,
                 },
             })
         })
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn projection_hides_only_exact_dismissal_and_live_branch() {
         let mut board = Board::default();
-        board.rows.push(wt_tui::BoardRow {
+        board.rows.push(wt_board::BoardRow {
             branch: "feature/live".into(),
             ..Default::default()
         });

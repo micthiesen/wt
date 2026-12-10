@@ -10,10 +10,10 @@ use std::{
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+use wt_board::Board;
 use wt_dev::DevStatusRow;
 use wt_github::{GithubClient, GithubData, GithubOptions, PrComment};
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
-use wt_tui::Board;
 
 use crate::{
     issue_source::StatusBatch,
@@ -205,7 +205,7 @@ pub fn overlay(
 
 fn compose(
     board: SourceSnapshot<Board>,
-    events: &VecDeque<wt_tui::AttentionLine>,
+    events: &VecDeque<wt_board::AttentionLine>,
     seen_ms: u64,
 ) -> SourceSnapshot<Board> {
     let Some(existing) = board.data() else {
@@ -228,7 +228,7 @@ fn compose(
 /// carry lines this tracker holds, and several lines can share a
 /// millisecond (one state read narrates every change in it), so a repeat
 /// is not always next to its original.
-fn merge_lines(lines: &mut Vec<wt_tui::AttentionLine>) {
+fn merge_lines(lines: &mut Vec<wt_board::AttentionLine>) {
     lines.sort_by_key(|event| event.at_ms);
     let mut shown = BTreeSet::new();
     lines.retain(|event| shown.insert((event.at_ms, event.source.clone(), event.text.clone())));
@@ -298,7 +298,7 @@ struct TransitionTracker {
     /// Each worktree's ID (or the one it held last), from the last
     /// state read, for lines whose producer has no state at hand.
     ids: BTreeMap<String, wt_core::WorktreeId>,
-    events: VecDeque<wt_tui::AttentionLine>,
+    events: VecDeque<wt_board::AttentionLine>,
     /// Every event narrated, attention or not, for tests to read.
     #[cfg(test)]
     narrated: Vec<FeedEvent>,
@@ -720,7 +720,7 @@ mod tests {
         // Lines the board already carries are not said twice, even when
         // several share a millisecond and the repeats are not adjacent.
         let line = |at_ms, source: &str, text: &str| {
-            wt_tui::AttentionLine::from_text(at_ms, source, "INFO", text)
+            wt_board::AttentionLine::from_text(at_ms, source, "INFO", text)
         };
         let block = [
             line(5, "clean", "ready to merge"),

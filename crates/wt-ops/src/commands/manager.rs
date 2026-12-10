@@ -10,7 +10,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::process::Command;
-use wt_tui::SessionTarget;
+use wt_board::SessionTarget;
 
 use crate::commands::agent::send_to;
 use wt_app_core::{context::AppContext, harness::ui_session};

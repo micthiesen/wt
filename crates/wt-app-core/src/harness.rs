@@ -13,6 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use wt_board::SessionTarget;
 use wt_harness::{
     ClaudeHarness, ClaudeInjector, ClaudePaths, ClaudeSessionManager, ClaudeSessionTarget,
     CodexPaths, DiscoveryRequest, HarnessId, HarnessMessageOutcome, HarnessService,
@@ -21,7 +22,6 @@ use wt_harness::{
 use wt_tmux::{
     CreateSession, SessionInfo, SessionShortcut, TmuxClient, TmuxServer, write_terminal_config,
 };
-use wt_tui::SessionTarget;
 
 use crate::context::AppContext;
 
@@ -273,7 +273,7 @@ pub struct SessionNavigation<'a> {
     app: AppHarness,
     key: Option<String>,
     worktree: Option<AgentTarget>,
-    agent: Option<wt_tui::SessionSelection>,
+    agent: Option<wt_board::SessionSelection>,
     /// The attached agent slot and the tmux listing taken at attach, kept
     /// until the worktree is known and `agent` can be built from them.
     attached: Option<(String, Vec<SessionInfo>)>,
@@ -390,7 +390,7 @@ impl<'a> SessionNavigation<'a> {
             SessionTarget::Harness => self
                 .agent
                 .as_ref()
-                .map_or("agent", |agent| wt_tui::harness_label(agent.harness)),
+                .map_or("agent", |agent| wt_board::harness_label(agent.harness)),
             SessionTarget::Shell => "shell",
             SessionTarget::Diff => "diff",
             SessionTarget::Manager => "manager",
@@ -515,7 +515,7 @@ fn retained_agent(
     key: Option<String>,
     live: &[SessionInfo],
     attached: &str,
-) -> Result<wt_tui::SessionSelection> {
+) -> Result<wt_board::SessionSelection> {
     let slot = live
         .iter()
         .find(|slot| slot.id == attached || slot.name == attached)
@@ -1061,12 +1061,12 @@ impl AppHarness {
 
     /// The slot agents a session picker can name, with the same checks as
     /// [`Self::slot_agent`]. Reads the checkout directories, never Git.
-    pub fn slot_agents(&self) -> Vec<(wt_tui::SessionTarget, AgentTarget)> {
+    pub fn slot_agents(&self) -> Vec<(wt_board::SessionTarget, AgentTarget)> {
         [
-            wt_tui::SessionTarget::Manager,
-            wt_tui::SessionTarget::Main,
-            wt_tui::SessionTarget::WtSource,
-            wt_tui::SessionTarget::Dotfiles,
+            wt_board::SessionTarget::Manager,
+            wt_board::SessionTarget::Main,
+            wt_board::SessionTarget::WtSource,
+            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| Some((target, self.slot_agent(target)?)))
@@ -1074,7 +1074,7 @@ impl AppHarness {
     }
 
     /// The agent for one slot target, or `None` when its checkout is absent.
-    pub fn slot_agent(&self, target: wt_tui::SessionTarget) -> Option<AgentTarget> {
+    pub fn slot_agent(&self, target: wt_board::SessionTarget) -> Option<AgentTarget> {
         slot_agent_at(
             &self.main_clone,
             &self.dotfiles,
@@ -1557,7 +1557,7 @@ pub async fn enter_session_by_slug<'a>(
 /// from the same single resolution as [`enter_session`].
 pub async fn enter_selected_session<'a>(
     context: &'a AppContext,
-    selection: &wt_tui::SessionSelection,
+    selection: &wt_board::SessionSelection,
 ) -> Result<(PreparedSession, SessionNavigation<'a>)> {
     session_commands::ensure_harness_selection(selection.target)?;
     let app = AppHarness::new(context);
@@ -2322,7 +2322,7 @@ mod tests {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.live_slot.clone()),
-                Some(wt_tui::LiveSessionIdentity {
+                Some(wt_board::LiveSessionIdentity {
                     id: codex.id.clone(),
                     created_at: codex.created_at,
                 })
@@ -2402,7 +2402,7 @@ mod tests {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.live_slot.clone()),
-                Some(wt_tui::LiveSessionIdentity {
+                Some(wt_board::LiveSessionIdentity {
                     id: slot.id.clone(),
                     created_at: slot.created_at,
                 })
@@ -2686,14 +2686,14 @@ mod tests {
             }
             anyhow::ensure!(agent_pane().await.dead, "the killed pane stayed live");
             // What F12 on the row sends: the slot's own conversation.
-            let selection = wt_tui::SessionSelection {
+            let selection = wt_board::SessionSelection {
                 key: Some("one".into()),
                 target: SessionTarget::Harness,
                 harness: HarnessId::Claude,
                 session_id: Some(own.clone()),
                 live_slot: None,
                 managed_name: None,
-                mode: wt_tui::SessionMode::Resume,
+                mode: wt_board::SessionMode::Resume,
                 live: false,
                 seen_live: None,
             };
@@ -2758,14 +2758,14 @@ mod tests {
             Some(HarnessId::Pi),
         )
         .await;
-        let selection = wt_tui::SessionSelection {
+        let selection = wt_board::SessionSelection {
             key: Some("one".into()),
             target: SessionTarget::Harness,
             harness: HarnessId::Pi,
             session_id: Some("foreign-thread".into()),
             live_slot: None,
             managed_name: None,
-            mode: wt_tui::SessionMode::Resume,
+            mode: wt_board::SessionMode::Resume,
             live: true,
             seen_live: None,
         };
@@ -2779,9 +2779,9 @@ mod tests {
             .unwrap();
         let unknown = prepare_session(
             &fixture.ctx,
-            &wt_tui::SessionSelection {
+            &wt_board::SessionSelection {
                 session_id: None,
-                live_slot: Some(wt_tui::LiveSessionIdentity {
+                live_slot: Some(wt_board::LiveSessionIdentity {
                     id: slot.id,
                     created_at: slot.created_at,
                 }),

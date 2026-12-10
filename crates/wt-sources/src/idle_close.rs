@@ -3,7 +3,7 @@
 //! start a closed session again when they fire, so a landed row's idle
 //! session only holds resources and keeps its harness from updating.
 //!
-//! The rule is `C`'s (`wt_tui::idle_sessions`), over exactly the rows the
+//! The rule is `C`'s (`wt_board::idle_sessions`), over exactly the rows the
 //! board draws in the Landed block, and each close is the host's own idle
 //! close, which reads the session again under its locks and keeps one that
 //! changed since the board showed it. A session closes only once it has been
@@ -14,8 +14,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use wt_app_core::{context::AppContext, harness::IdleClose};
+use wt_board::{Board, BoardRow, IdleSession};
 use wt_core::{HarnessId, watch::Delay};
-use wt_tui::{Board, BoardRow, IdleSession};
 
 /// How often closes are tried. Idleness is observed on every pass, so a turn
 /// between two tries still restarts the clock.
@@ -98,7 +98,7 @@ impl LandedIdleClose {
             .rows
             .iter()
             .filter(|row| crate::board_layout::in_landed_block(row) && row.removal.is_none());
-        let idle = wt_tui::idle_sessions(board, landed);
+        let idle = wt_board::idle_sessions(board, landed);
         let previous = std::mem::take(&mut self.idle_since);
         let mut ready = Vec::new();
         for (row, session) in idle {
@@ -153,7 +153,7 @@ impl LandedIdleClose {
                         event_source = %slug,
                         event_text = %format!(
                             "closed the {} session after {} idle in Landed",
-                            wt_tui::harness_label(harness),
+                            wt_board::harness_label(harness),
                             self.after
                         ),
                         "closed an idle Landed session"
@@ -212,11 +212,11 @@ pub(crate) async fn close(context: AppContext, due: Vec<Due>) -> Vec<Closed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_core::{OwedKind, OwedState};
-    use wt_tui::{
+    use wt_board::{
         BoardSection, LiveSessionIdentity, OwedView, SessionMenuEntry, SessionMode,
         SessionSelection, SessionTarget,
     };
+    use wt_core::{OwedKind, OwedState};
 
     const MINUTE: i64 = 60_000;
 
@@ -304,7 +304,7 @@ mod tests {
             due,
             [Due {
                 slug: "done".into(),
-                session: wt_tui::idle_sessions(&board, &board.rows[..1])
+                session: wt_board::idle_sessions(&board, &board.rows[..1])
                     .pop()
                     .unwrap()
                     .1,

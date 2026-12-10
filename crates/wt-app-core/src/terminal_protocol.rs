@@ -5,18 +5,18 @@
 //! docs/architecture.md ("Terminal service").
 //!
 //! The terminal presents what it hears as the same `SourceHandle<Board>`
-//! and `wt_tui::UiActions` an in-process board gets; the frames carry
+//! and `wt_board::UiActions` an in-process board gets; the frames carry
 //! exactly what crosses those two.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use wt_runtime::{Demand, DomainMap, SourceState};
-use wt_tui::{
+use wt_board::{
     Board, CreationPlacementAccepted, CreationPrepared, HandoffStep, UiAction, UiEvent, UiReply,
     ViewState,
 };
+use wt_runtime::{Demand, DomainMap, SourceState};
 
 /// The bound on one frame over the terminal socket. Remote host streams
 /// keep 8 MiB, which guards against a damaged SSH stream; this socket is

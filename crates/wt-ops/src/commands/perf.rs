@@ -6,8 +6,8 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use wt_board::{PerfGroupView, PerfProcessView, PerfTone, PerfView};
 use wt_platform::process::CommandSpec;
-use wt_tui::{PerfGroupView, PerfProcessView, PerfTone, PerfView};
 
 use wt_app_core::context::AppContext;
 

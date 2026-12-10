@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use wt_actions::{ActionRequest, ActionRunKind};
+use wt_board::{Board, UiReply};
 use wt_config::EffectTag;
 use wt_github::{GithubClient, GithubData, GithubOptions};
 use wt_platform::lock::FileLock;
@@ -10,7 +11,6 @@ use wt_stack::{
     RestackOptions, RestackOutcome, StackConfig, StackEvent, StackService, StateConfig,
 };
 use wt_store::RepositoryIdentity;
-use wt_tui::{Board, UiReply};
 
 use wt_app_core::{context::AppContext, harness::AppHarness};
 
@@ -370,7 +370,7 @@ fn complete_label(replayed: usize, total: usize) -> String {
 /// Say how the run ended, for its row and the attention feed. `skipped`:
 /// it did nothing on purpose (`S` keeping a stack whose agent is at work),
 /// recorded as a skipped run rather than a success or a failure.
-fn report(label: &str, detail: String, handoffs: Vec<wt_tui::RestackHandoff>, skipped: bool) {
+fn report(label: &str, detail: String, handoffs: Vec<wt_board::RestackHandoff>, skipped: bool) {
     wt_actions::report_outcome(&wt_actions::ActionOutcome {
         label: label.to_owned(),
         detail: Some(detail),
@@ -390,7 +390,7 @@ async fn hand_off(
     branch: &str,
     found_text: &str,
     found: &Found<'_>,
-) -> (String, Option<wt_tui::RestackHandoff>) {
+) -> (String, Option<wt_board::RestackHandoff>) {
     let row = local_row(context, branch).await;
     let previous = match &row {
         Some((slug, Some(head))) => unanswered_handoff(context, slug, head, found_text).await,
@@ -406,7 +406,7 @@ async fn hand_off(
             eprintln!("{}", handoff_report(&handoff));
             let handed = match (&handoff, &row) {
                 (Ok(Handoff::Delivered), Some((slug, Some(head)))) => {
-                    Some(wt_tui::RestackHandoff {
+                    Some(wt_board::RestackHandoff {
                         slug: slug.clone(),
                         head: head.clone(),
                         reason: found_text.to_owned(),
@@ -451,7 +451,7 @@ async fn unanswered_handoff(
     slug: &str,
     head: &str,
     reason: &str,
-) -> Option<wt_tui::RestackHandoff> {
+) -> Option<wt_board::RestackHandoff> {
     let runs = wt_app_core::actions::service(context)
         .ok()?
         .list_runs(200)
@@ -464,7 +464,9 @@ async fn unanswered_handoff(
                 && run.meta.status != wt_actions::ActionRunStatus::Running
         })
         .filter_map(|run| run.meta.extra.get("outcomeData"))
-        .filter_map(|data| serde_json::from_value::<Vec<wt_tui::RestackHandoff>>(data.clone()).ok())
+        .filter_map(|data| {
+            serde_json::from_value::<Vec<wt_board::RestackHandoff>>(data.clone()).ok()
+        })
         .flatten()
         .filter(|handoff| handoff.slug == slug && handoff.head == head && handoff.reason == reason)
         .max_by_key(|handoff| handoff.at_ms)?;
@@ -643,7 +645,7 @@ fn idle_guard_with(
 /// every member is still there at the head shown.
 pub async fn start_idle(
     context: &AppContext,
-    units: Vec<wt_tui::RestackUnit>,
+    units: Vec<wt_board::RestackUnit>,
     github: Option<&Confirmed<GithubData>>,
     board: Option<&Board>,
 ) -> Result<UiReply> {
@@ -659,7 +661,7 @@ pub async fn start_idle(
         if let Some(board) = board
             && let Some(handoff) = unit.members.iter().find_map(|member| {
                 let row = board.rows.iter().find(|row| row.key == member.key)?;
-                wt_tui::RestackHandoff::unanswered(board, row)
+                wt_board::RestackHandoff::unanswered(board, row)
             })
         {
             skipped.push(format!(
@@ -706,7 +708,7 @@ pub async fn start_idle(
         let reply = enqueue(context, &root.key, &row, Some(&members)).await?;
         if reply.failed {
             skipped.push(format!("{}: {}", root.key, reply.message));
-        } else if reply.outcome == Some(wt_tui::ReplyOutcome::Uncertain) {
+        } else if reply.outcome == Some(wt_board::ReplyOutcome::Uncertain) {
             uncertain.push(format!("{}: {}", root.key, reply.message));
         } else {
             started.push(root.key.clone());
@@ -1173,7 +1175,7 @@ mod tests {
         assert_eq!(reply.message, "Skipped 1: row0: an agent is working");
         // A start that may have happened is never sent again.
         let reply = idle_reply(&[], &[], &["c: lost reply".into()]);
-        assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::Uncertain));
+        assert_eq!(reply.outcome, Some(wt_board::ReplyOutcome::Uncertain));
     }
 
     /// The recheck under the stack's locks refuses a stack a shown row has
@@ -1202,8 +1204,8 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let unit = |key: &str, head: &str| wt_tui::RestackUnit {
-            members: vec![wt_tui::RestackMember {
+        let unit = |key: &str, head: &str| wt_board::RestackUnit {
+            members: vec![wt_board::RestackMember {
                 key: key.into(),
                 branch: format!("feature/{key}"),
                 head: Some(head.into()),

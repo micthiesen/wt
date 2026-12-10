@@ -17,14 +17,14 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use wt_app_core::watch_view::{Shown, headline, shown};
+use wt_board::{
+    Board, BoardRow, OwedView, WatchActionKind, WatchConditionView, WatchTruth, WatchView,
+};
 use wt_core::{
     OwedItem, OwedKind, OwedWhen, WorktreeId, sanitize_terminal_text,
     watch::{Condition, LocalClock, Watch, WatchAction, WatchCondition},
 };
 use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
-use wt_tui::{
-    Board, BoardRow, OwedView, WatchActionKind, WatchConditionView, WatchTruth, WatchView,
-};
 
 use crate::local_source::Metadata;
 
@@ -200,7 +200,7 @@ fn attach(
 pub fn row_landing(row: &BoardRow, separate_production: bool) -> wt_core::Landing {
     wt_core::Landing::new(
         row.git.landed_on.is_some(),
-        row.git.landed_on == Some(wt_tui::LandingKind::Production),
+        row.git.landed_on == Some(wt_board::LandingKind::Production),
         separate_production,
     )
     .with_deploys(row.git.deploys)
@@ -448,7 +448,7 @@ mod tests {
         (snapshot.data().unwrap().as_ref().clone(), next)
     }
 
-    fn landed(slug: &str, on: wt_tui::LandingKind) -> BoardRow {
+    fn landed(slug: &str, on: wt_board::LandingKind) -> BoardRow {
         let mut row = row(slug);
         row.git.landed_on = Some(on);
         row
@@ -592,8 +592,8 @@ mod tests {
             wake("Drop the shim."),
         );
         let rows = vec![
-            landed("one", wt_tui::LandingKind::Base),
-            landed("two", wt_tui::LandingKind::Base),
+            landed("one", wt_board::LandingKind::Base),
+            landed("two", wt_board::LandingKind::Base),
         ];
         let (board, _) = prepared(rows, &[running, timed, pull], None);
         let [one, two] = board.rows.as_slice() else {
@@ -684,7 +684,7 @@ mod tests {
         };
         // Landed on base with a separate production branch: the step that
         // came due and the staging check are due, production still waits.
-        let base = || landed("one", wt_tui::LandingKind::Base);
+        let base = || landed("one", wt_board::LandingKind::Base);
         let (board, next) = prepared_state(vec![base()], state(false, true), true);
         assert_eq!(next, None, "nothing here changes with time");
         let one = &board.rows[0];
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(one.owes[0].when, "awaiting staging deploy");
         // In production everything it owes is due.
         let (board, _) = prepared_state(
-            vec![landed("one", wt_tui::LandingKind::Production)],
+            vec![landed("one", wt_board::LandingKind::Production)],
             state(false, false),
             true,
         );
@@ -817,7 +817,7 @@ mod tests {
         let mut dirty = clean();
         dirty.git.tracked_changes = Some(2);
         let mut open = clean();
-        open.pr = Some(wt_tui::PrPresentation {
+        open.pr = Some(wt_board::PrPresentation {
             state: Some("OPEN".into()),
             ..Default::default()
         });

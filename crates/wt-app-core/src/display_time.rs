@@ -5,8 +5,8 @@ use std::{
     sync::Arc,
 };
 
+use wt_board::Board;
 use wt_runtime::{SourceHandle, TaskScope, derived_channel};
-use wt_tui::Board;
 
 const MAX_LABELLED_TIMESTAMPS: usize = 1_024;
 /// Row history timestamps labelled per board; the newest win past this.
@@ -24,7 +24,7 @@ pub fn overlay(scope: &TaskScope, board: SourceHandle<Board>) -> SourceHandle<Bo
         let mut updates = board.subscribe();
         updates.mark_changed();
         let mut cache = BTreeMap::<u64, String>::new();
-        let mut history = BTreeMap::<u64, wt_tui::LocalStamp>::new();
+        let mut history = BTreeMap::<u64, wt_board::LocalStamp>::new();
         let mut history_day = None::<(i64, tokio::time::Instant)>;
         loop {
             tokio::select! {
@@ -205,7 +205,7 @@ fn local_day(timestamp_ms: u64) -> Option<i64> {
 /// Day and clock labels for a worktree's history: `today`, `yesterday` or a
 /// date such as `Mon 23 Nov`, and `02:32PM`; and the terse label a narrow
 /// column takes, as `wt_core::watch::terse_instant` words it.
-fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::LocalStamp> {
+fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_board::LocalStamp> {
     timestamps
         .into_iter()
         .filter_map(|timestamp_ms| {
@@ -230,7 +230,7 @@ fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::Loc
                     format!("{} {day} {}", &weekday[..3], &month[..3])
                 }
             };
-            Some((timestamp_ms, wt_tui::LocalStamp { day, clock, terse }))
+            Some((timestamp_ms, wt_board::LocalStamp { day, clock, terse }))
         })
         .collect()
 }
@@ -311,9 +311,9 @@ pub fn local_utc_offset_minutes(_timestamp_ms: u64) -> Option<i32> {
 mod tests {
     use std::time::Duration;
 
+    use wt_board::{ActivityLine, AttentionLine, Board};
     use wt_core::Domain;
     use wt_runtime::{SourceSnapshot, SourceState, TaskScope, derived_channel};
-    use wt_tui::{ActivityLine, AttentionLine, Board};
 
     use super::{history_stamps, local_day, overlay, visible_timestamps};
 
@@ -381,33 +381,33 @@ mod tests {
     #[test]
     fn the_instants_rows_wait_for_are_labelled_with_their_history() {
         let board = Board {
-            rows: vec![wt_tui::BoardRow {
-                watches: vec![wt_tui::WatchView {
+            rows: vec![wt_board::BoardRow {
+                watches: vec![wt_board::WatchView {
                     conditions: vec![
-                        wt_tui::WatchConditionView {
+                        wt_board::WatchConditionView {
                             at_ms: Some(1_800_000_000_000),
                             ..Default::default()
                         },
-                        wt_tui::WatchConditionView::default(),
+                        wt_board::WatchConditionView::default(),
                     ],
                     ..Default::default()
                 }],
                 owes: vec![
-                    wt_tui::OwedView {
+                    wt_board::OwedView {
                         due_at_ms: Some(1_750_000_000_000),
-                        ..wt_tui::OwedView::new(
+                        ..wt_board::OwedView::new(
                             wt_core::OwedKind::Step,
                             wt_core::OwedState::Due,
                             "confirm the logs",
                         )
                     },
-                    wt_tui::OwedView {
+                    wt_board::OwedView {
                         next_at_ms: Some(1_860_000_000_000),
-                        conditions: vec![wt_tui::WatchConditionView {
+                        conditions: vec![wt_board::WatchConditionView {
                             at_ms: Some(1_850_000_000_000),
                             ..Default::default()
                         }],
-                        ..wt_tui::OwedView::new(
+                        ..wt_board::OwedView::new(
                             wt_core::OwedKind::Step,
                             wt_core::OwedState::Waiting,
                             "rerun the check",

@@ -12,9 +12,9 @@ use tokio::{
     task::JoinSet,
 };
 use wt_automations::{AutomationLedger, fire_identity};
+use wt_board::Board;
 use wt_core::feed::{AutomationReport, FeedEvent};
 use wt_runtime::{Confirmed, LeafHandle, SourceHandle, SourceState, TaskScope, derived_channel};
-use wt_tui::Board;
 
 use crate::{
     automation_facts::{self, AutomationInputs, PreparedAutomationFacts},
@@ -118,7 +118,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
     // Until its first pass the engine is running with nothing to show, not
     // switched off.
     let (status_tx, status_rx) = watch::channel(EngineStatus {
-        view: wt_tui::AutomationsView {
+        view: wt_board::AutomationsView {
             enabled: true,
             ..Default::default()
         },
@@ -1394,7 +1394,7 @@ fn overlay(
 struct EngineStatus {
     pending: usize,
     error: Option<String>,
-    view: wt_tui::AutomationsView,
+    view: wt_board::AutomationsView,
 }
 
 /// The engine's state as the board shows it: the chip's count and the
@@ -1404,12 +1404,12 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
     EngineStatus {
         pending: queued.len(),
         error,
-        view: wt_tui::AutomationsView {
+        view: wt_board::AutomationsView {
             enabled: true,
             running: engine
                 .running()
                 .into_iter()
-                .map(|fire| wt_tui::AutomationRunView {
+                .map(|fire| wt_board::AutomationRunView {
                     rule: fire.rule,
                     target: fire.target,
                     detail: wt_core::sanitize_terminal_text(&fire.detail),
@@ -1418,7 +1418,7 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
                 .collect(),
             queued: queued
                 .into_iter()
-                .map(|fire| wt_tui::AutomationQueueView {
+                .map(|fire| wt_board::AutomationQueueView {
                     rule: fire.rule,
                     target: fire.target,
                     detail: wt_core::sanitize_terminal_text(&fire.detail),
@@ -1430,7 +1430,7 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
             recent: engine
                 .recent()
                 .iter()
-                .map(|record| wt_tui::AutomationRecordView {
+                .map(|record| wt_board::AutomationRecordView {
                     rule: record.rule_id.clone(),
                     target: record.slug.clone(),
                     state: record.state.clone(),

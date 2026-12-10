@@ -15,7 +15,8 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-sources` | Everything that feeds the board: the host-local source graph (`sources::start`), its leaves and derived stages. Depends on `wt-app-core` and `wt-ops` |
 | `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, remote hosts and the fleet board, the terminal palette loop, and the terminal hub, server and client that carry boards to the controller. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
 | `wt-cli` (library crate `wt`) | Process composition (`wt::main`, the engine shared by the wt service and the in-process board) and the CLI command implementations, `wt service` included |
-| `wt-tui` | Board and modal models, input state machine, terminal rendering and action protocol |
+| `wt-board` | The board snapshot, the action protocol (`UiAction`, its effect and menu declarations, witnesses), the pure menu builders and optimistic mutations: data only, no Ratatui or Crossterm. The engine crates depend on it and not on `wt-tui` |
+| `wt-tui` | Modal model, input state machine and terminal rendering over `wt-board`, whose items it re-exports under the same names |
 | `wt-config` | Config discovery, merge, validation, resolved process configuration, and the keys each section reads (`known_keys`) |
 | `wt-core` | Pure identity, work-status, section and safety rules shared across domains, the feed's event kinds (`feed`) and how times read to a person (`time`) |
 | `wt-store` | Durable SQLite state, repository scoping, payload migrations, worktree IDs (`ids`) |
@@ -287,8 +288,9 @@ The session pane shows that identity uncertainty as `unknown`.
 The attention watermark is stored in
 the repository-scoped state and projected into every board snapshot.
 
-`wt-tui::model` owns cursor, pane, modal, and key dispatch state. The terminal
-driver polls input and prepared snapshots and renders them with Ratatui. Actions
+`wt-tui::model` owns cursor, pane, modal, and key dispatch state over the
+`wt-board` snapshot. The terminal driver polls input and prepared snapshots and
+renders them with Ratatui. Actions
 cross a typed `UiAction` boundary into the application controller. This keeps
 terminal rendering separate from I/O and lets the same host service handle
 local and SSH-routed requests.
@@ -305,7 +307,7 @@ frame derives (a clamp, a viewport top) has to stay correct across several
 events.
 
 Menus are presentation of the board, not host requests. `UiAction::menu`
-(`wt-tui/src/menus`) declares for every action, without a wildcard arm,
+(`wt-board/src/menus`) declares for every action, without a wildcard arm,
 whether its menu is built from the presented board (`Menu::Local`), is
 content its host fetches live into an overlay that opens at the keypress
 (`Menu::Overlay`: failed-check logs and dev-server logs), is a read a host
@@ -365,7 +367,7 @@ reads its own host's policy from `Board.host_display`. The action source
 publishes `BoardRow.action_facts` (pull request fact, tracker id, active
 run) and `Board.actions` (recent argument values, active runs by
 slot, unavailable slots), and remote hosts' state arrives as
-`Board.host_actions`. `wt_tui::blocker` is the one availability rule: the
+`Board.host_actions`. `wt_board::blocker` is the one availability rule: the
 palette lists entries by it and the host applies it again. An active run
 opens the Stop confirmation with the run id the board shows. The TUI opens
 argument and extras prompts itself and sends one `RunAction` carrying `seen`:
@@ -628,7 +630,7 @@ could have shown it and did not still expires it at the deadline. A fleet-wide c
 controller folds the owning hosts' answers into accepted (its own stamp, taken
 after the last answer), unconfirmed only when a host's reply was ambiguous, or
 failed. A change waits only on domains that a
-leaf publishes (`wt_tui::SETTLING_DOMAINS`, checked by the source registry
+leaf publishes (`wt_board::SETTLING_DOMAINS`, checked by the source registry
 test). While a write waits, `hold_for_settlement` lets identical refetches carry
 their newer stamps through derived stages and remote frames, which otherwise
 skip republishing when nothing visible changed. An older or out-of-order
@@ -1098,7 +1100,7 @@ erase feedback from newer input, including a worktree still being created.
 One controller serves any number of terminals, none included: it keeps
 running with no terminal attached. `wt_host::terminal_hub::TerminalHub`
 (`Controller::hub`) attaches a terminal and returns its `TerminalId` and its
-own `wt_tui::UiActions`; dropping that endpoint detaches it. The in-process
+own `wt_board::UiActions`; dropping that endpoint detaches it. The in-process
 board attaches through the same call (`AttachOptions::in_process`), so it
 and the service's socket clients share one code path. An endpoint
 holds only channels, so a server can carry it across a process boundary

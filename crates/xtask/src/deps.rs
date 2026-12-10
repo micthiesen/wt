@@ -122,18 +122,32 @@ pub fn check(root: &Path) -> Result<()> {
                 ));
             }
         }
-        if name == "wt-tui" {
+        let presentation: &[&str] = match name {
+            "wt-board" => &["wt-core", "wt-runtime"],
+            "wt-tui" => &["wt-core", "wt-runtime", "wt-board"],
+            _ => &[],
+        };
+        if !presentation.is_empty() {
             let forbidden: Vec<_> = internal_dependencies
                 .iter()
                 .copied()
-                .filter(|name| !matches!(*name, "wt-core" | "wt-runtime"))
+                .filter(|name| !presentation.contains(name))
                 .collect();
             if !forbidden.is_empty() {
                 errors.push(format!(
-                    "wt-tui cannot depend on I/O adapters: {}",
+                    "{name} cannot depend on I/O adapters: {}",
                     forbidden.join(", ")
                 ));
             }
+        }
+        // The engine reads the board model from wt-board, so it compiles no
+        // renderer.
+        if matches!(name, "wt-app-core" | "wt-ops" | "wt-sources")
+            && internal_dependencies.contains("wt-tui")
+        {
+            errors.push(format!(
+                "{name} cannot depend on wt-tui; take the board model from wt-board"
+            ));
         }
     }
     errors.extend(identity_reads(&root.join("crates"))?);

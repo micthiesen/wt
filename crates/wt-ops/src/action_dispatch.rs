@@ -9,11 +9,11 @@ use wt_actions::{
     ActionContext, ActionDestination, ActionHarness, ActionPlan, ActionPr, ActionPrObservation,
     ActionRow, prepare_action, prepare_action_with_vars,
 };
+use wt_board::{ActionSurface, Board, SessionTarget};
 use wt_config::{ActionDef, HarnessId};
 use wt_github::GithubData;
 use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, HarnessMessageOutcome, Message};
 use wt_runtime::Confirmed;
-use wt_tui::{ActionSurface, Board, SessionTarget};
 use wt_vcs::WorktreeRecord;
 
 use wt_app_core::context::AppContext;
@@ -1195,9 +1195,9 @@ mod tests {
     #[test]
     fn a_frozen_fire_takes_its_pr_from_the_row_when_none_was_captured() {
         let mut board = Board {
-            rows: vec![wt_tui::BoardRow {
+            rows: vec![wt_board::BoardRow {
                 slug: "one".into(),
-                pr: Some(wt_tui::PrPresentation {
+                pr: Some(wt_board::PrPresentation {
                     number: Some(7),
                     state: Some("MERGED".into()),
                     ..Default::default()

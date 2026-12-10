@@ -61,10 +61,10 @@ impl MissingRemoteBuild {
         }
     }
 
-    pub fn reply(&self) -> wt_tui::UiReply {
-        wt_tui::UiReply {
-            modal: Some(wt_tui::UiModal::Confirm {
-                action: wt_tui::ConfirmAction::CopyDetails {
+    pub fn reply(&self) -> wt_board::UiReply {
+        wt_board::UiReply {
+            modal: Some(wt_board::UiModal::Confirm {
+                action: wt_board::ConfirmAction::CopyDetails {
                     details: self.details.clone(),
                 },
                 title: "Cannot open remote session".into(),
@@ -75,7 +75,7 @@ impl MissingRemoteBuild {
                 ],
                 cancel_key: None,
             }),
-            ..wt_tui::UiReply::failure("Cannot open remote session")
+            ..wt_board::UiReply::failure("Cannot open remote session")
         }
     }
 }
@@ -1007,8 +1007,8 @@ mod missing_build_tests {
         let reply = missing.reply();
         assert!(reply.failed);
         assert!(reply.handoff.is_none());
-        let Some(wt_tui::UiModal::Confirm {
-            action: wt_tui::ConfirmAction::CopyDetails { details },
+        let Some(wt_board::UiModal::Confirm {
+            action: wt_board::ConfirmAction::CopyDetails { details },
             title,
             ..
         }) = reply.modal
