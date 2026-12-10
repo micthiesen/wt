@@ -398,4 +398,98 @@ mod cost {
             );
         }
     }
+
+    /// This thread's CPU time: what a frame costs, without the waits a
+    /// loaded machine adds to wall time.
+    fn cpu() -> Duration {
+        let mut spec = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `spec` is a valid, writable timespec for the call.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spec) };
+        Duration::new(spec.tv_sec as u64, spec.tv_nsec as u32)
+    }
+
+    /// What each pane costs, the Landed block's pane and both feeds
+    /// included, in CPU time.
+    #[test]
+    #[ignore = "prints timings; not an assertion"]
+    fn frame_cost_by_pane() {
+        let mut model = busy_model(150);
+        let mut test = Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
+        let mut time = |model: &mut crate::Model, what: &str, pane: u8| {
+            let mut samples = Vec::new();
+            for _ in 0..300 {
+                test.draw(|frame| {
+                    let layout = crate::render::panes(frame.area(), false);
+                    let start = cpu();
+                    match pane {
+                        0 => crate::render::list::render(frame, model, layout.list),
+                        1 => crate::render::details::render(frame, model, layout.details),
+                        2 => {
+                            let _ = model.output_view(
+                                layout.activity.height.saturating_sub(2) as usize,
+                                layout.activity.width.saturating_sub(2) as usize,
+                            );
+                        }
+                        _ => crate::render::render(frame, model),
+                    }
+                    samples.push(cpu() - start);
+                })
+                .unwrap();
+            }
+            let min = *samples.iter().min().unwrap();
+            println!("{what}: min {min:?} p50 {:?}", percentile(&mut samples, 50));
+        };
+        // Folded, so its header is a stop and its pane can be drawn.
+        std::sync::Arc::make_mut(&mut model.board).sections[3].folded = true;
+        model.rebuild_items();
+        model.selected = Some(5);
+        time(&mut model, "list", 0);
+        time(&mut model, "details of a row", 1);
+        time(&mut model, "whole frame on a row", 3);
+        for position in 0..model.item_count() {
+            if let Some(crate::model::VisualItem::Section(index)) = model.item(position) {
+                model.selected = Some(position);
+                let name = format!("details of {:?}", model.board.sections[index].title);
+                time(&mut model, &name, 1);
+            }
+        }
+        model.selected = Some(5);
+        time(&mut model, "attention feed", 2);
+        model.output.target = crate::output::OutputTarget::Activity;
+        time(&mut model, "activity feed", 2);
+        time(&mut model, "whole frame with the activity feed", 3);
+    }
+
+    /// Where the bytes of a board frame over the service socket go.
+    #[test]
+    #[ignore = "prints sizes; not an assertion"]
+    fn board_size_by_field() {
+        fn largest(value: &serde_json::Value) -> Vec<(String, usize)> {
+            let mut fields: Vec<(String, usize)> = value
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| (key.clone(), serde_json::to_vec(value).unwrap().len()))
+                .collect();
+            fields.sort_by_key(|field| std::cmp::Reverse(field.1));
+            fields.truncate(8);
+            fields
+        }
+        for rows in [20, 150] {
+            let board = super::busy_board(rows);
+            let value = serde_json::to_value(&board).unwrap();
+            println!(
+                "{rows} rows: {} bytes; {:?}",
+                value.to_string().len(),
+                largest(&value)
+            );
+            println!(
+                "  one row: {:?}",
+                largest(&serde_json::to_value(&board.rows[0]).unwrap())
+            );
+        }
+    }
 }

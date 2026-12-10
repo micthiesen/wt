@@ -82,6 +82,26 @@ impl OutputState {
         // one left the viewport, not where the last frame drew it.
         self.last_top = self.top.unwrap_or(self.last_max);
     }
+
+    /// Show `identity`'s output. One not shown last frame starts on its
+    /// first stream, following its newest lines.
+    fn adopt(&mut self, identity: String, count: usize) {
+        if self.identity != identity {
+            self.identity = identity;
+            self.stream = 0;
+            self.top = None;
+        }
+        self.stream_count = count;
+    }
+
+    fn hint(&self) -> &'static str {
+        if self.top.is_some() {
+            " · scrolled"
+        } else {
+            ""
+        }
+    }
+
     fn viewport(&mut self, lines: usize, height: usize) -> usize {
         self.last_max = lines.saturating_sub(height);
         self.last_top = self.top.map_or(self.last_max, |top| top.min(self.last_max));
@@ -221,47 +241,7 @@ impl Model {
                 };
                 (title, lines, "attention".into(), 0)
             }
-            OutputTarget::Activity => {
-                let board = Arc::clone(&self.board);
-                let events = &board.activity;
-                let rows = feed_lines::Rows::of(&board);
-                let selected = self.selected_row().map(|row| row.key.clone());
-                let layout = FeedLayout::new(
-                    width,
-                    events
-                        .first()
-                        .map(|event| self.display_time(event.at_ms))
-                        .as_deref(),
-                    ids,
-                );
-                // One row per event: the firehose is for scanning, and the
-                // full text stays in the log file.
-                let mut lines = events
-                    .iter()
-                    .flat_map(|line| {
-                        let event = line.feed_event();
-                        let row = rows.row_for(&line.source, &event);
-                        layout.lines(
-                            &FeedEntry {
-                                time: self.display_time(line.at_ms),
-                                label: &line.source,
-                                id: line.number,
-                                row,
-                                event: &event,
-                                repeats: 1,
-                                seen: false,
-                                selected: row
-                                    .is_some_and(|row| selected.as_ref() == Some(&row.key)),
-                            },
-                            false,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if lines.is_empty() {
-                    lines.push(Line::styled("no events yet", theme::dim()));
-                }
-                ("all activity".to_owned(), lines, "activity".into(), 0)
-            }
+            OutputTarget::Activity => return self.activity_view(height, width, ids),
             OutputTarget::Selected | OutputTarget::Slot(_) => {
                 let row = self.selected_row();
                 let (sessions, logs, label, identity) = match &target {
@@ -378,12 +358,7 @@ impl Model {
         {
             lines.pop();
         }
-        if self.output.identity != identity {
-            self.output.identity = identity;
-            self.output.stream = 0;
-            self.output.top = None;
-        }
-        self.output.stream_count = count;
+        self.output.adopt(identity, count);
         let top = self.output.viewport(lines.len(), height);
         // Following the newest entries keeps the last row on the pane's last
         // row. When that cuts an entry at the top, its visible rows show the
@@ -421,24 +396,61 @@ impl Model {
             }
             lines[top + shown - 1] = head;
         }
-        let hint = if self.output.top.is_some() {
-            " · scrolled"
-        } else {
-            ""
-        };
         (
-            format!("{title}{hint}"),
-            lines
-                .into_iter()
-                .skip(top)
-                .take(height)
-                .map(|line| {
-                    let mut spans = vec![Span::raw(" ")];
-                    spans.extend(line.spans);
-                    Line::from(spans).style(line.style)
-                })
-                .collect(),
+            format!("{title}{}", self.output.hint()),
+            padded(lines.into_iter().skip(top).take(height)),
         )
+    }
+
+    /// All activity, one row per event. Rows never wrap, so the viewport
+    /// is known before layout and only the rows on screen are classified
+    /// and laid out: a frame costs the pane's height, not the feed's 500
+    /// lines.
+    fn activity_view(
+        &mut self,
+        height: usize,
+        width: usize,
+        ids: bool,
+    ) -> (String, Vec<Line<'static>>) {
+        let board = Arc::clone(&self.board);
+        let events = &board.activity;
+        self.output.adopt("activity".into(), 0);
+        let top = self.output.viewport(events.len().max(1), height);
+        let lines = if events.is_empty() {
+            vec![Line::styled("no events yet", theme::dim())]
+        } else {
+            let rows = feed_lines::Rows::of(&board);
+            let selected = self.selected_row().map(|row| row.key.clone());
+            let layout = FeedLayout::new(
+                width,
+                Some(self.display_time(events[0].at_ms).as_str()),
+                ids,
+            );
+            // One row per event: the firehose is for scanning, and the
+            // full text stays in the log file.
+            events[top..]
+                .iter()
+                .take(height)
+                .flat_map(|line| {
+                    let event = line.feed_event();
+                    let row = rows.row_for(&line.source, &event);
+                    layout.lines(
+                        &FeedEntry {
+                            time: self.display_time(line.at_ms),
+                            label: &line.source,
+                            id: line.number,
+                            row,
+                            event: &event,
+                            repeats: 1,
+                            seen: false,
+                            selected: row.is_some_and(|row| selected.as_ref() == Some(&row.key)),
+                        },
+                        false,
+                    )
+                })
+                .collect()
+        };
+        (format!("all activity{}", self.output.hint()), padded(lines))
     }
 
     fn display_time(&self, at_ms: u64) -> String {
@@ -448,6 +460,18 @@ impl Model {
             .cloned()
             .unwrap_or_else(|| format!("{}Z", utc_time_of_day(at_ms)))
     }
+}
+
+/// One cell of padding on the left, as in the list.
+fn padded(lines: impl IntoIterator<Item = Line<'static>>) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(line.spans);
+            Line::from(spans).style(line.style)
+        })
+        .collect()
 }
 
 fn utc_time_of_day(at_ms: u64) -> String {
@@ -597,6 +621,80 @@ mod tests {
         assert_eq!(lines[1].spans[2].style.fg, Some(theme::WARN));
         assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(theme::WARN));
     }
+
+    fn activity(lines: u64) -> Model {
+        let mut model = Model {
+            board: Arc::new(crate::Board {
+                activity: (0..lines)
+                    .map(|n| crate::ActivityLine {
+                        at_ms: n * 60_000,
+                        level: "INFO".into(),
+                        channel: "activity".into(),
+                        source: "test".into(),
+                        text: format!("line {n}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        model.output.choose(OutputTarget::Activity);
+        model
+    }
+
+    #[test]
+    fn all_activity_scrolls_stays_put_on_append_and_refollows_at_bottom() {
+        let mut model = activity(20);
+        let shown = |model: &mut Model| {
+            model
+                .output_view(4, 40)
+                .1
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>()
+        };
+        let rows = shown(&mut model);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].ends_with("line 16") && rows[3].ends_with("line 19"));
+        model.output.scroll(true);
+        assert!(shown(&mut model)[0].ends_with("line 13"));
+        let (title, _) = model.output_view(4, 40);
+        assert_eq!(title, "all activity · scrolled");
+        let mut board = (*model.board).clone();
+        board.activity.push(crate::ActivityLine {
+            at_ms: 20 * 60_000,
+            text: "line 20".into(),
+            source: "test".into(),
+            ..Default::default()
+        });
+        model.board = Arc::new(board);
+        assert!(shown(&mut model)[0].ends_with("line 13"));
+        model.output.scroll(false);
+        model.output_view(4, 40);
+        model.output.scroll(false);
+        assert!(shown(&mut model)[3].ends_with("line 20"));
+        assert_eq!(model.output_view(4, 40).0, "all activity");
+    }
+
+    /// A frame lays out the rows on screen, whatever the feed's length.
+    #[test]
+    fn an_activity_frame_costs_the_pane_not_the_feed() {
+        let cost = |lines: u64| {
+            let mut model = activity(lines);
+            (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    model.output_view(20, 120);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let (pane, feed) = (cost(40), cost(40_000));
+        assert!(feed < pane * 10, "40 lines {pane:?}, 40000 lines {feed:?}");
+    }
+
     use std::sync::Arc;
     #[test]
     fn scrolling_stays_put_on_append_and_refollows_at_bottom() {
