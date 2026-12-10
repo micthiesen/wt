@@ -13,7 +13,7 @@ namespaces. It refuses to overwrite an existing file.
 
 `--prefix` sets the branch namespace (`branch.prefix`). It is required when the
 user config does not already provide one, and must be a valid nonempty Git
-branch namespace.
+branch namespace. It prints the file it created, the namespace, and the next step (run `wt` in the repository); outside a Git repository it exits 1 and says to run it from one or to name it.
 
 Use `wt init --primary codex` (or `pi` / `opencode` / `claude`) to write
 `[harness] primary` into the repository config. Omit the flag to inherit

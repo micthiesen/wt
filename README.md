@@ -6,7 +6,7 @@
 
 Each row shows live status, PR state, preview deployment, issue link, and coding-agent session activity (Claude Code, Codex, OpenCode, Pi) for one worktree, so the whole pile of in-progress work is visible on one screen. The configured coding-agent harness can also generate a title and description for each branch through its existing CLI authentication.
 
-The design principle behind all of it: **the human does only the work only a human can do** (merges, logins, judgment calls). Agents assert a per-worktree work status (`wt status` — blocked-on-you / needs-testing / ready-to-merge, with a merge-risk level), the list auto-sorts by what needs you, automations ping only when human action is genuinely required, and a singleton manager session coordinates the fleet. The full rationale and agency model: **[docs/fleet.md](docs/fleet.md)**.
+The design principle behind all of it: **the human does only the work only a human can do** (merges, logins, judgment calls). Agents assert a per-worktree work status (`wt status`: `needs-human`, `needs-testing`, `ready` with a merge-risk level, and the rest), the list auto-sorts by what needs you, automations ping only when human action is genuinely required, and a singleton manager session coordinates the fleet. The full rationale and agency model: **[docs/fleet.md](docs/fleet.md)**.
 
 ![wt showing work statuses, sections, a stacked branch, and the attention feed in a demo repository](docs/screenshot.png)
 
@@ -27,7 +27,6 @@ needed to run an installed release.
 - Dev server — one supervised `npm run dev`-style process per worktree (`[dev_server]`): wt-owned ports, crash restarts with give-up, tmux-backed so it survives wt restarts.
 - Review bot — the CodeRabbit badge/automation track, retargetable at any PR-review bot (`[review_bot]`), including checklist-style GitHub Actions reviewers.
 - Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `codex`, `opencode`, `pi`). Claude, Codex and Pi support native queued delivery. See [Pi setup and managed hosts](docs/pi.md) for the supported runtime and provider configuration.
-- A coding-agent CLI (`claude`, `codex`, `opencode`, or `pi`) for live sessions.
 - [`rift`](https://github.com/anomalyco/rift) — required only when `[backend] kind = "rift"`; see [docs/backends.md](docs/backends.md).
 
 ## Install
@@ -51,24 +50,29 @@ native build identity and target.
 
 ## Configure
 
-Keep personal defaults in `~/.config/wt/config.toml`, then initialize each
-repository from anywhere inside it:
+Initialize each repository once, from anywhere inside it, then open the board:
 
 ```sh
-wt init
+cd ~/Code/your-repo
+wt init --prefix yourname   # branches you create are named yourname/<slug>
+wt
 ```
 
-This creates a repository-local `.wt.toml`, detects the trunk branch, and
-assigns a path-derived namespace (`~/dev/cz/cozee-dev` becomes
-`dev-cz-cozee-dev`). The minimal merged configuration is:
+`wt init` writes a repository-local `.wt.toml`: the clone's path, a sibling
+`~/Code/your-repo-worktrees` directory for new worktrees, the detected trunk
+branch, and a path-derived namespace (`~/Code/your-repo` becomes
+`code-your-repo`) that keeps each repository's state, cache and tmux sessions
+apart. Once `[branch] prefix` is in your user config
+(`~/.config/wt/config.toml`), a bare `wt init` reuses it. The minimal merged
+configuration is:
 
 ```toml
 [paths]
 main_clone    = "~/Code/your-repo"
-worktree_root = "~/Code/your-repo-wt"
+worktree_root = "~/Code/your-repo-worktrees"
 
 [branch]
-prefix = "yourname"   # branches you create get `yourname/<id>-<slug>`
+prefix = "yourname"
 ```
 
 Everything else is optional and section-gated: add `[issue_tracker]`, `[review_bot]`, or `[github.events]` to turn on or retarget that integration; omit it and the related rows hide themselves (the review-bot track defaults to CodeRabbit). The loader validates everything at startup and prints every missing or malformed field at once.
@@ -79,9 +83,9 @@ The full reference — every option, default, the `[[actions]]` menu, and `[[aut
 
 ## Use
 
-`wt` with no arguments launches the TUI; press `?` inside for the full keymap and glyph legend. The board is a client of the repository's [wt service](docs/service.md), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
+`wt` with no arguments launches the TUI; press `n` to create a worktree and `?` for the full keymap and glyph legend. Each row starts with its status glyph and a two-character ID (`B4`), which every command accepts in place of the slug (`wt rm B4`). The board is a client of the repository's [wt service](docs/service.md), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
 
-The bottom pane defaults to a curated **attention feed** (status transitions, needs-you signals, errors); `"` cycles to the full event firehose. `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
+The bottom pane defaults to a curated **attention feed** (status transitions, needs-you signals, errors); `"` toggles it with the full activity feed. `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
 
 wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine — see [docs/skills.md](docs/skills.md).
 

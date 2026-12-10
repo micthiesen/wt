@@ -21,7 +21,7 @@ file or explicit selection.
 already-valid wt config. Pass `--primary codex`, `--primary pi`, `--primary opencode`, or
 `--primary claude` to set a repository coding-agent default; omitting the flag
 preserves inheritance from the user config. It derives a readable repository id from the config
-directory (`~/dev/cz/cozee-dev` → `dev-cz-cozee-dev`). That id partitions the
+directory (`~/Code/your-repo` → `code-your-repo`). That id partitions the
 global durable state database and names the default cache directory and tmux
 socket, so existing and future worktrees in different repositories cannot
 reap or rearrange one another.
@@ -51,7 +51,7 @@ base = "develop"
 
 The repository file may be committed when its values are useful to every contributor, or ignored when it contains machine-specific paths.
 
-The loader is fail-fast: it validates the merged result at startup and exits with **one aggregated error message** listing every missing or malformed field. A user config file must exist, but required fields may come from either layer. When `[paths]` is missing and no `.wt.toml` was found from the current directory upward, the error names both candidate homes — run `wt` inside the repo, or keep `[paths]` in the user config as the fallback. There is no hot reload; edits require restarting `wt`.
+The loader is fail-fast: it validates the merged result at startup and exits with **one aggregated error message** listing every missing or malformed field. Neither file is required on its own: required fields may come from either layer. With no `.wt.toml` from the current directory upward and no user config, the error says to run `wt init --prefix <your-branch-namespace>` inside the repository; when `[paths]` is missing and no `.wt.toml` was found, the error names both candidate homes: run `wt init` inside the repository, or keep `[paths]` in the user config as the fallback. There is no hot reload; edits require restarting `wt`.
 
 Only three fields are required in the merged result. Everything else has a generic default or is an optional integration that turns on when its section is present.
 
