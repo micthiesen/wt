@@ -29,9 +29,18 @@ use crate::{
 
 /// Conflicting files listed before collapsing into a `+N more` tail.
 const MAX_CONFLICT_FILES: usize = 8;
-/// Labels recognized at the start of a structured ready note. A label must
-/// be followed by a colon; `OPS` only as `OPS: none`.
-const NOTE_LABELS: [&str; 4] = ["IF WRONG", "UNTESTED", "REVERT", "OPS"];
+/// Labels recognized in a structured note or owed text: a ready note's and
+/// an escalation's. A label must be followed by a colon; `OPS` only as
+/// `OPS: none`.
+const NOTE_LABELS: [&str; 7] = [
+    "IF WRONG",
+    "UNTESTED",
+    "REVERT",
+    "OPS",
+    "ASK",
+    "RECOMMEND",
+    "WHY",
+];
 
 /// Fewest cells a note section's body needs beside its label.
 const NOTE_BODY_MIN_CELLS: usize = 8;
@@ -149,10 +158,23 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     let scroll = usize::from(model.details_scroll).min(max_scroll);
     model.details_scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
     let total = lines.len();
+    let mut urls: Vec<String> = lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.style == link_style() && span.content.contains("://"))
+        .map(|span| span.content.to_string())
+        .collect();
+    urls.dedup();
     frame.render_widget(
         Paragraph::new(lines).scroll((model.details_scroll, 0)),
         content,
     );
+    // A web address cut across lines stays underlined text, not a link.
+    for url in urls {
+        if let Some(area) = find_text(frame.buffer_mut(), content, &url) {
+            model.hyperlinks.push(super::Hyperlink { area, url });
+        }
+    }
     if let Some(url) = model
         .selected_row()
         .filter(|_| model.board.display.guides)
@@ -458,16 +480,20 @@ fn branch_value(row: &BoardRow, group: &PreparedDetailGroup, width: usize) -> Sp
         .map(String::as_str)
         .filter(|base| !base.is_empty())
         .or_else(|| row_base(row));
+    // The glyph puts the branch in the column every other value starts in.
+    let glyph = Span::styled(format!("{}  ", glyphs::BRANCH), theme::dim());
+    let width = width.saturating_sub(glyph.content.width());
     let Some(base) = base else {
-        return vec![Span::styled(
-            truncate_end(branch, width),
-            theme::fg(theme::FG),
-        )];
+        return vec![
+            glyph,
+            Span::styled(truncate_end(branch, width), theme::fg(theme::FG)),
+        ];
     };
     let forked = group.lines.get(2).is_some_and(|tag| tag == "forked");
     let tail = format!(" → {base}{}", if forked { " (forked)" } else { "" });
     let branch = truncate_end(branch, width.saturating_sub(tail.width()).max(8));
     let mut spans = vec![
+        glyph,
         Span::styled(branch, theme::fg(theme::FG)),
         Span::styled(" → ", theme::dim()),
         Span::styled(base.to_owned(), theme::fg(theme::FG)),
@@ -1303,8 +1329,11 @@ fn instant_text(cond: &WatchConditionView, times: &Times) -> String {
         .unwrap_or_else(|| cond.text.clone())
 }
 
+/// An instant as the owed list's "when" names it (`10:32PM`, `Fri 06:12PM`),
+/// so a time reads the same on every line of the pane.
 fn stamp_text(at_ms: u64, times: &Times) -> Option<String> {
     times.get(&at_ms).map(|stamp| match stamp.day.as_str() {
+        _ if !stamp.terse.is_empty() => stamp.terse.clone(),
         "today" => stamp.clock.clone(),
         day @ ("tomorrow" | "yesterday") => format!("{} {day}", stamp.clock),
         day => format!("{day} {}", stamp.clock),
@@ -1554,6 +1583,42 @@ fn gate_clears(item: &OwedView, times: &Times) -> Spans {
     spans
 }
 
+/// Too narrow to set `detail` apart beside `head` in `inner` cells, it
+/// follows `head` instead.
+fn keep_apart(
+    detail: &mut Option<(String, ratatui::style::Color)>,
+    head: &mut Spans,
+    inner: usize,
+) {
+    if let Some((text, color)) =
+        detail.take_if(|(text, _)| inner < text.width() + 2 + OWED_WHEN_MIN_CELLS)
+    {
+        head.push(Span::styled(" · ", theme::dim()));
+        head.push(Span::styled(text, theme::fg(color)));
+    }
+}
+
+/// Cells a right-aligned detail takes from its line, with its gap.
+fn detail_cells(detail: Option<&(String, ratatui::style::Color)>) -> usize {
+    detail.map_or(0, |(text, _)| text.width() + 2)
+}
+
+/// `detail` at the right edge of the first line, so every countdown and
+/// pointer in the pane ends in one column.
+fn at_right_edge(
+    lines: &mut [Line<'static>],
+    detail: Option<(String, ratatui::style::Color)>,
+    width: usize,
+) {
+    if let Some((text, color)) = detail
+        && let Some(first) = lines.first_mut()
+    {
+        let pad = width.saturating_sub(first.width() + text.width());
+        first.spans.push(Span::raw(" ".repeat(pad)));
+        first.spans.push(Span::styled(text, theme::fg(color)));
+    }
+}
+
 /// Where an item stands in the block's order: what is due, then what waits
 /// for staging, for production, for a known time (soonest first), for
 /// anything else, and the merge gate last.
@@ -1604,53 +1669,33 @@ fn owed_item_lines(item: &OwedView, own: &str, times: &Times, width: usize) -> V
         own,
         detail.as_ref().map(|(text, _)| text.as_str()),
     ));
-    // Too narrow to set the detail apart, it follows the "when".
-    if let Some((text, color)) = detail
-        .as_ref()
-        .filter(|(text, _)| inner < text.width() + 2 + OWED_WHEN_MIN_CELLS)
-    {
-        head.push(Span::styled(" · ", theme::dim()));
-        head.push(Span::styled(text.clone(), theme::fg(*color)));
-        detail = None;
-    }
-    let detail_cells = detail.as_ref().map_or(0, |(text, _)| text.width() + 2);
+    keep_apart(&mut detail, &mut head, inner);
     let mut lines = wrap_under(
         vec![Span::styled(format!("{glyph} "), theme::fg(mark_color))],
         head,
-        width.saturating_sub(detail_cells),
+        width.saturating_sub(detail_cells(detail.as_ref())),
     );
-    if let Some((text, color)) = detail
-        && let Some(first) = lines.first_mut()
-    {
-        let pad = width.saturating_sub(first.width() + text.width());
-        first.spans.push(Span::raw(" ".repeat(pad)));
-        first.spans.push(Span::styled(text, theme::fg(color)));
-    }
+    at_right_edge(&mut lines, detail, width);
     let (preamble, steps) = if gate {
         (item.what.clone(), Vec::new())
     } else {
         parse_verify_steps(&item.what)
     };
-    let color = if gate {
-        theme::WARN
+    // The first line says what the item is; the author's later lines (a
+    // check's why, a prompt's list) recede a step behind it.
+    let lead = if gate {
+        (theme::WARN, theme::WARN)
     } else if item.due() {
-        theme::FG
+        (theme::FG, theme::FG_MID)
     } else {
-        theme::FG_MID
+        (theme::FG_MID, theme::FG_DIM)
     };
-    // The author's own lines are kept: a prompt is often a short list.
-    for paragraph in preamble
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        for line in wrap(paragraph, inner) {
-            lines.push(Line::from(vec![
-                indent(),
-                Span::styled(line, theme::fg(color)),
-            ]));
-        }
-    }
+    let sections = if gate {
+        vec![(None, preamble)]
+    } else {
+        split_note_sections(&preamble)
+    };
+    lines.extend(part_lines(sections, &indent(), mark_color, lead, width));
     lines.extend(step_lines(&steps, item.due(), OWED_LEAD_CELLS, width));
     if gate {
         for line in wrap_at_hyphens(gate_clears(item, times), inner) {
@@ -1778,11 +1823,9 @@ fn step_lines(steps: &[String], due: bool, indent: usize, width: usize) -> Vec<L
             } else {
                 Span::raw(" ".repeat(gutter))
             };
-            lines.push(Line::from(vec![
-                Span::raw(" ".repeat(indent)),
-                lead,
-                Span::styled(line, theme::fg(body_color)),
-            ]));
+            let mut spans = vec![Span::raw(" ".repeat(indent)), lead];
+            spans.extend(linked(line, theme::fg(body_color)));
+            lines.push(Line::from(spans));
         }
     }
     lines
@@ -1841,7 +1884,23 @@ fn notify_lines_cut(
             },
             theme::dim(),
         )];
-        spans.extend(conditions_spans(&watch.conditions, times, !lone));
+        // A lone time's countdown ends at the right edge, in the column the
+        // owed list's countdowns end in.
+        let mut detail = match watch.conditions.as_slice() {
+            [only] if lone && only.state == WatchTruth::NotYet => only
+                .due_in
+                .as_ref()
+                .map(|due_in| (format!("in {due_in}"), theme::FG_DIM)),
+            _ => None,
+        };
+        if detail.is_some() {
+            spans.push(Span::styled(
+                instant_text(&watch.conditions[0], times),
+                theme::fg(theme::FG_MID),
+            ));
+        } else {
+            spans.extend(conditions_spans(&watch.conditions, times, !lone));
+        }
         let mut suffix = Vec::new();
         if !watch.by.is_empty() && watch.by != row.slug && watch.by != "human" {
             suffix.push(Span::styled(
@@ -1850,6 +1909,12 @@ fn notify_lines_cut(
             ));
         }
         suffix.extend(delivery_tail(watch.met, watch.held));
+        keep_apart(
+            &mut detail,
+            &mut suffix,
+            width.saturating_sub(bell.content.width()),
+        );
+        let right = detail_cells(detail.as_ref());
         if let Some(headline) = watch
             .headline
             .as_deref()
@@ -1862,14 +1927,21 @@ fn notify_lines_cut(
             spans.push(if all {
                 Span::styled(headline.to_owned(), theme::fg(theme::FG_DIM))
             } else {
-                let span =
-                    headline_span(headline, used, spans_width(&suffix), width, theme::FG_DIM);
+                let span = headline_span(
+                    headline,
+                    used,
+                    spans_width(&suffix) + right,
+                    width,
+                    theme::FG_DIM,
+                );
                 cut |= span.content != headline;
                 span
             });
         }
         spans.extend(suffix);
-        lines.extend(wrap_under(vec![bell], spans, width));
+        let mut watch_lines = wrap_under(vec![bell], spans, width.saturating_sub(right));
+        at_right_edge(&mut watch_lines, detail, width);
+        lines.extend(watch_lines);
     }
     if told.len() > shown {
         cut = true;
@@ -1894,19 +1966,37 @@ fn banner_glyph(state: WorkState) -> &'static str {
 }
 
 /// The note behind a state-colored rail. Structured `LABEL:` sections line
-/// up under a hanging indent; `REVERT` reads green when safe and red when
-/// not, `OPS: none` recedes, and `UNTESTED` warns.
+/// up under a hanging indent; `ASK` wears the rail's colour, `REVERT` reads
+/// green when safe and red when not, `OPS: none` recedes, and `UNTESTED`
+/// warns.
 fn note_lines(note: &str, color: ratatui::style::Color, width: usize) -> Vec<Line<'static>> {
-    let sections = split_note_sections(note);
+    part_lines(
+        split_note_sections(note),
+        &Span::styled("│ ", theme::fg(color)),
+        color,
+        (theme::FG_MID, theme::FG_MID),
+        width,
+    )
+}
+
+/// Labelled parts after `prefix` on every line, each body hanging under
+/// one gutter. The unlabelled lead keeps its author's lines: the first in
+/// `lead.0`, the rest in `lead.1`. `accent` colours the `ASK` label.
+fn part_lines(
+    sections: Vec<(Option<&'static str>, String)>,
+    prefix: &Span<'static>,
+    accent: ratatui::style::Color,
+    lead: (ratatui::style::Color, ratatui::style::Color),
+    width: usize,
+) -> Vec<Line<'static>> {
     let gutter = sections
         .iter()
         .filter_map(|(label, _)| label.map(str::width))
         .max()
         .map_or(0, |widest| widest + 2);
-    let inner = width.saturating_sub(2).max(1);
+    let inner = width.saturating_sub(prefix.content.width()).max(1);
     // A pane too narrow for the gutter gives each label its own line.
     let stacked = inner < gutter + NOTE_BODY_MIN_CELLS;
-    let rail = || Span::styled("│ ", theme::fg(color));
     let mut lines = Vec::new();
     for (label, body) in sections {
         let indent = match label {
@@ -1926,41 +2016,124 @@ fn note_lines(note: &str, color: ratatui::style::Color, width: usize) -> Vec<Lin
                 }
             }
             Some("OPS") => theme::FG_DIM,
+            Some("ASK") => theme::FG,
             _ => theme::FG_MID,
         };
-        let label_color = if label == Some("UNTESTED") {
-            theme::WARN
-        } else {
-            theme::FG_DIM
+        let label_color = match label {
+            Some("UNTESTED") => theme::WARN,
+            Some("ASK") => accent,
+            _ => theme::FG_DIM,
         };
         if let (Some(label), true) = (label, stacked) {
             lines.push(Line::from(vec![
-                rail(),
+                prefix.clone(),
                 Span::styled(truncate_end(label, inner), theme::fg(label_color)),
             ]));
         }
-        for (index, line) in wrap(&body, inner.saturating_sub(indent).max(1))
-            .into_iter()
-            .enumerate()
-        {
-            let lead = match label {
-                Some(label) if index == 0 && !stacked => {
-                    Span::styled(format!("{label:<gutter$}"), theme::fg(label_color))
-                }
-                _ => Span::raw(" ".repeat(indent)),
+        // A lead of one paragraph is a prompt: its first sentence says
+        // what it is, and the rest recedes behind it.
+        let single =
+            label.is_none() && body.lines().filter(|text| !text.trim().is_empty()).count() == 1;
+        let mut paragraph = 0;
+        for (number, text) in body.split('\n').enumerate() {
+            let text = text.trim();
+            if label.is_none() && text.is_empty() {
+                continue;
+            }
+            let (color, rest) = match label {
+                Some(_) => (body_color, body_color),
+                None if paragraph == 0 && single => (lead.0, lead.1),
+                None if paragraph == 0 => (lead.0, lead.0),
+                None => (lead.1, lead.1),
             };
-            lines.push(Line::from(vec![
-                rail(),
-                lead,
-                Span::styled(line, theme::fg(body_color)),
-            ]));
+            let head = if color == rest {
+                text.len()
+            } else {
+                first_sentence(text)
+            };
+            paragraph += 1;
+            let mut from = 0;
+            for (index, line) in wrap(text, inner.saturating_sub(indent).max(1))
+                .into_iter()
+                .enumerate()
+            {
+                let lead = match label {
+                    Some(label) if number == 0 && index == 0 && !stacked => {
+                        Span::styled(format!("{label:<gutter$}"), theme::fg(label_color))
+                    }
+                    _ => Span::raw(" ".repeat(indent)),
+                };
+                // Where this line sits in the paragraph says how much of it
+                // the first sentence covers.
+                let cut = match text[from..].find(line.as_str()) {
+                    Some(at) => {
+                        let start = from + at;
+                        from = start + line.len();
+                        head.saturating_sub(start).min(line.len())
+                    }
+                    None => 0,
+                };
+                let cut = if line.is_char_boundary(cut) { cut } else { 0 };
+                let mut spans = vec![prefix.clone(), lead];
+                spans.extend(linked(line[..cut].to_owned(), theme::fg(color)));
+                spans.extend(linked(line[cut..].to_owned(), theme::fg(rest)));
+                spans.retain(|span| !span.content.is_empty());
+                lines.push(Line::from(spans));
+            }
         }
     }
     lines
 }
 
-/// Split a ready note at `IF WRONG:`, `UNTESTED:`, `REVERT:` and `OPS: none`,
-/// where the label starts a word and is followed by whitespace. Text before
+/// `text` in `style`, with each web address in it underlined in the link
+/// colour; [`render`] makes the ones it finds whole on screen clickable.
+fn linked(text: String, style: Style) -> Spans {
+    if !text.contains("://") {
+        return vec![Span::styled(text, style)];
+    }
+    let mut spans: Spans = Vec::new();
+    let mut plain = String::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            plain.push(' ');
+        }
+        let url = word.trim_end_matches(['.', ',', ';', ':', ')', '\'', '"']);
+        if url.starts_with("https://") || url.starts_with("http://") {
+            if !plain.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut plain), style));
+            }
+            spans.push(Span::styled(url.to_owned(), link_style()));
+            plain.push_str(&word[url.len()..]);
+        } else {
+            plain.push_str(word);
+        }
+    }
+    if !plain.is_empty() {
+        spans.push(Span::styled(plain, style));
+    }
+    spans
+}
+
+/// Where the first sentence of `text` ends, when another follows it: at a
+/// `. ` before a capital or a digit, so `e.g. this` reads on.
+fn first_sentence(text: &str) -> usize {
+    text.match_indices(". ")
+        .map(|(at, _)| at + 1)
+        .find(|end| {
+            text[*end..]
+                .trim_start()
+                .starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+        })
+        .unwrap_or(text.len())
+}
+
+fn link_style() -> Style {
+    theme::fg(theme::INFO).add_modifier(Modifier::UNDERLINED)
+}
+
+/// Split a note at `IF WRONG:`, `UNTESTED:`, `REVERT:`, `OPS: none`, `ASK:`,
+/// `RECOMMEND:` and `WHY:`, where the label starts a word and is followed
+/// by whitespace. Text before
 /// the first label is the unlabeled lead. What a worktree owes is tracked
 /// in its owed list, so any other `OPS` text is prose like the rest.
 fn split_note_sections(note: &str) -> Vec<(Option<&'static str>, String)> {
@@ -2021,7 +2194,15 @@ fn parse_verify_steps(text: &str) -> (String, Vec<String>) {
             }
             let dotted = bytes.get(end) == Some(&b'.')
                 && bytes.get(end + 1).is_some_and(u8::is_ascii_whitespace);
-            if dotted && region[index..end].parse::<u32>() == Ok(want) {
+            // `fewer than 3. 3. Switch`: a number ending the previous step's
+            // sentence is not the marker that follows it.
+            if dotted
+                && region[index..end].parse::<u32>() == Ok(want)
+                && !region[end + 1..]
+                    .trim_start()
+                    .strip_prefix(&region[index..=end])
+                    .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            {
                 offsets.push(index);
                 want += 1;
                 index = end + 1;
@@ -3692,8 +3873,17 @@ mod tests {
     fn labels_are_right_aligned_in_one_column_with_shared_glyphs() {
         let lines = screen(row(), 70, 40);
         // Widest label "branch" plus one gap: values start at the same cell.
-        let branch = find(&lines, "branch feature/eng-12 → main");
+        let branch = find(
+            &lines,
+            &format!("branch {}  feature/eng-12 → main", glyphs::BRANCH),
+        );
         let git = find(&lines, "   git ");
+        // Every value's text starts past a glyph, the branch's too.
+        assert_eq!(
+            branch.find("feature/"),
+            git.find("dirty"),
+            "{branch}\n{git}"
+        );
         let pr = find(&lines, "    pr ");
         let ai = find(&lines, "    ai ");
         let column = |line: &str, label: &str| line.find(label).unwrap() + label.len();
@@ -3900,7 +4090,63 @@ mod tests {
         );
         assert_eq!(preamble, "Check prod after deploy.");
         assert_eq!(steps, ["open /health", "expect 200 within 30s"]);
+        // A step ending in the next step's number does not start it early.
+        let (_, steps) = parse_verify_steps(
+            "STEPS: 1. open two tabs 2. expect fewer than 3. 3. switch tabs 4. done",
+        );
+        assert_eq!(
+            steps,
+            [
+                "open two tabs",
+                "expect fewer than 3.",
+                "switch tabs",
+                "done"
+            ]
+        );
+        let escalation = split_note_sections(
+            "ASK:       rotate the secret\nRECOMMEND: rotate it now\nWHY:       it leaked",
+        );
+        assert_eq!(
+            escalation,
+            [
+                (Some("ASK"), "rotate the secret".to_owned()),
+                (Some("RECOMMEND"), "rotate it now".to_owned()),
+                (Some("WHY"), "it leaked".to_owned()),
+            ]
+        );
+        let asked = note_lines("ASK: rotate the secret WHY: it leaked", theme::ERR, 40);
+        assert_eq!(
+            plain(&asked),
+            ["│ ASK  rotate the secret", "│ WHY  it leaked"]
+        );
+        assert_eq!(color_of(&asked, "ASK"), Some(theme::ERR));
         assert_eq!(truncate_start("/a/b/worktree", 8), "…orktree");
+    }
+
+    #[test]
+    fn an_owed_prompt_leads_with_its_first_sentence_and_underlines_links() {
+        let item = step(
+            OwedState::Waiting,
+            "Publish the report. Read the brief at https://example.com/brief, then post it.",
+        );
+        let lines = owed_item_lines(&item, "eng-12-fix", &Times::new(), 120);
+        assert_eq!(color_of(&lines, "Publish the report."), Some(theme::FG_MID));
+        assert_eq!(color_of(&lines, "Read the brief"), Some(theme::FG_DIM));
+        let link = lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content == "https://example.com/brief")
+            .expect("the address is a span of its own, without its comma");
+        assert_eq!(link.style, link_style());
+        // A check's opening line leads; the why after it recedes.
+        let check = check(
+            VerifyStage::Staging,
+            OwedState::Due,
+            "Logins survive a deploy\nOnly staging restarts the workers.",
+        );
+        let lines = owed_item_lines(&check, "eng-12-fix", &Times::new(), 120);
+        assert_eq!(color_of(&lines, "Logins survive"), Some(theme::FG));
+        assert_eq!(color_of(&lines, "Only staging"), Some(theme::FG_MID));
     }
 
     #[test]
@@ -4509,7 +4755,7 @@ mod tests {
                 at("Fix the flaky login test"),
                 at("⊘ blocked · ready · risk low · 2h ago · owes 6"),
                 at("REVERT"),
-                at("branch feature/eng-12"),
+                at(&format!("branch {}  feature/eng-12", glyphs::BRANCH)),
                 at("   git "),
                 at("● since 11:36"),
                 at("○ staging"),
@@ -4634,8 +4880,10 @@ mod tests {
             plain(&styled),
             [
                 format!("{bell} tells you when ○ merged"),
-                format!(
-                    "{bell} tells you at 17:00 (in 2h10m) · time to cut the release · by manager"
+                edge(
+                    &format!("{bell} tells you at 17:00 · time to cut the release · by manager"),
+                    "in 2h10m",
+                    200
                 ),
             ]
         );

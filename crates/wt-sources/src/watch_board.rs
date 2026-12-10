@@ -292,7 +292,7 @@ pub(crate) fn owed_view(
             OwedWhen::Stage {
                 not_before_ms: Some(at_ms),
                 ..
-            } if at_ms > clock.now_ms => Some(remaining(at_ms - clock.now_ms)),
+            } if at_ms > clock.now_ms => Some(wt_core::watch::countdown(at_ms - clock.now_ms)),
             _ => None,
         },
         by: item.by.as_deref().map(sanitize_terminal_text),
@@ -336,26 +336,7 @@ fn condition(
         at_ms: at_ms.and_then(|at_ms| u64::try_from(at_ms).ok()),
         due_in: at_ms
             .filter(|at_ms| *at_ms > clock.now_ms)
-            .map(|at_ms| remaining(at_ms - clock.now_ms)),
-    }
-}
-
-/// A countdown in its two coarsest units, as the header prints rate-limit
-/// resets: `1d13h`, `2h5m`, `5m`.
-fn remaining(ms: i64) -> String {
-    let seconds = ms / 1000;
-    let (days, hours, minutes) = (
-        seconds / 86_400,
-        seconds % 86_400 / 3600,
-        seconds % 3600 / 60,
-    );
-    match (days, hours, minutes) {
-        (1.., 0, _) => format!("{days}d"),
-        (1.., _, _) => format!("{days}d{hours}h"),
-        (0, 1.., 0) => format!("{hours}h"),
-        (0, 1.., _) => format!("{hours}h{minutes}m"),
-        (0, 0, 0) => "under 1m".to_owned(),
-        _ => format!("{minutes}m"),
+            .map(|at_ms| wt_core::watch::countdown(at_ms - clock.now_ms)),
     }
 }
 
@@ -544,7 +525,7 @@ mod tests {
         assert_eq!(step.what, "Run it\nthen say so");
         assert_eq!(step.headline, "Run it");
         assert_eq!(step.by.as_deref(), Some("manager"));
-        assert_eq!(step.conditions[0].due_in.as_deref(), Some("2h10m"));
+        assert_eq!(step.conditions[0].due_in.as_deref(), Some("2h 10m"));
         // What only tells the person is not owed; every watch stays listed
         // for the menus that need it.
         assert_eq!(one.watches.len(), 3);
@@ -875,7 +856,7 @@ mod tests {
         let due = &timed.conditions[0];
         assert_eq!(due.text, "02:10PM");
         assert_eq!(due.at_ms, Some(u64::try_from(NOON).unwrap() + 130 * 60_000));
-        assert_eq!(due.due_in.as_deref(), Some("2h10m"));
+        assert_eq!(due.due_in.as_deref(), Some("2h 10m"));
         assert_eq!(due.state, WatchTruth::NotYet);
 
         let two = &board.rows[1];
@@ -969,21 +950,6 @@ mod tests {
             state(Some(ENGINE_OFF)),
             (WatchTruth::Unknown, Some(ENGINE_OFF.to_owned()))
         );
-    }
-
-    #[test]
-    fn countdowns_use_the_two_coarsest_units() {
-        let minute = 60_000;
-        for (ms, expected) in [
-            (59_000, "under 1m"),
-            (5 * minute, "5m"),
-            (2 * 60 * minute, "2h"),
-            (130 * minute, "2h10m"),
-            (24 * 60 * minute, "1d"),
-            (37 * 60 * minute + 5 * minute, "1d13h"),
-        ] {
-            assert_eq!(remaining(ms), expected);
-        }
     }
 
     #[test]

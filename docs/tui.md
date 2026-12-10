@@ -250,13 +250,17 @@ lands the header is the asserted state (`blocked · ready`, or `blocked ·
 working` and the like for a gate carried onto another state, with the gate's
 slash while a gate is set), risk, age, `commits since` when the status
 predates HEAD, and `owes N` when the row owes anything: the list itself
-follows the labeled rows (see [What a row owes](#what-a-row-owes)). `REVERT`,
-`IF WRONG`, `UNTESTED` and `OPS: none` note fields
-align under a hanging indent; any other `OPS` text is prose like the rest,
-because what a worktree owes is in its list, not its note.
+follows the labeled rows (see [What a row owes](#what-a-row-owes)). The
+fields of a ready note (`REVERT`, `IF WRONG`, `UNTESTED`, `OPS: none`)
+and of an escalation (`ASK`, `RECOMMEND`, `WHY`) align under a hanging
+indent, with `ASK` in the rail's colour; any other `OPS` text is prose like
+the rest, because what a worktree owes is in its list, not its note. A web
+address in a note or in what a row owes is underlined in the link colour,
+and opens on click when it is whole on screen.
 
-Labeled rows follow, with dim right-aligned labels; a row with no value shows
-a dim `—` where a value's text starts after its glyph. `[ui].rows` controls their
+Labeled rows follow, with dim right-aligned labels and each value's text
+after its glyph (the branch's too), so every value starts in one column; a
+row with no value shows a dim `—` there. `[ui].rows` controls their
 order and visibility: `branch` (with its landing base), `issue` (also
 `linear`), `stage`, `dev`, `pr` (number, merge queue or auto-merge, checks with
 failing names, review, review bot, and with `[guides] enabled` the change
@@ -628,7 +632,10 @@ beside a landed header:
 - **Text.** All of it, wrapped under the "when", with the author's line
   breaks kept: a check's opening line and then why only that stage can prove
   it, or a step's prompt; then its numbered steps (`STEPS: 1. … 2. …`), each
-  wrapped under its own text. A check set by a build from before line
+  wrapped under its own text. The opening line, or a one-paragraph prompt's
+  first sentence, is in the item's colour and the rest a step dimmer, so
+  what the item is reads first. Note fields in the text (`ASK:`, `WHY:`,
+  `IF WRONG:` and the rest) align under a hanging indent as in the banner. A check set by a build from before line
   breaks were stored, or restated by one, is one line and reads as one paragraph before
   its steps. A gate's text is followed by a dim line
   saying what clears it, `clears when ○ #3806 in production` (`clears at
@@ -672,8 +679,10 @@ read right now (a probe that fails, a pull request GitHub will not show),
 since that watch may never fire, and green once everything it waited for held
 and wt is telling you. In the details pane each is
 one dim line after the owed list, its bell in the first column: `tells you when ○ merged`, `tells you at
-05:00PM (in 2h10m) · time to cut the release · by manager`, with `delivering`
-or `held: automations paused` as above. The pane lists six, each headline cut
+05:00PM · time to cut the release · by manager`, with `delivering`
+or `held: automations paused` as above. A time reads as the owed list's
+"when" does (`Fri 06:00PM`), and a lone time's countdown (`in 2h 10m`)
+ends at the pane's right edge, in the column the owed list's countdowns end in. The pane lists six, each headline cut
 to its line, and counts the rest as `+N more · V shows all` (or says
 `V shows whole headlines` when only a headline is cut); `V` lists every
 one with its whole headline, and closes again when the cursor moves.

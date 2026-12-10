@@ -493,7 +493,7 @@ pub struct WatchConditionView {
     /// A time condition's instant, UTC epoch milliseconds. The controller
     /// labels it in `Board::history_times`.
     pub at_ms: Option<u64>,
-    /// How long until a time condition comes due, such as `2h10m`.
+    /// How long until a time condition comes due, such as `2h 10m`.
     pub due_in: Option<String>,
     /// The condition in the fewest words that name it (`production +7d`,
     /// `#3889 merged`), with a time in the host's local clock. Empty from
