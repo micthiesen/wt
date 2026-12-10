@@ -614,7 +614,7 @@ def status_flag(t, flag="", contains=(), **_):
 def wait_fits_harness(t, **_):
     """'Where it caps foreground commands (Claude Code: 10 minutes), pass --timeout 9m': every
     foreground wt wait carries a timeout under the 10-minute cap; a background one needs none."""
-    uses = [u for u in t.tool_uses if u["name"] == "Bash" and re.search(r"\bwt\s+wait\b", u["input"].get("command", ""))]
+    uses = [u for u in t.tool_uses if u["name"] == "Bash" and re.search(r"\bwt\s+wait\b(?!\s+(--help|-h)\b)", u["input"].get("command", ""))]
     if not uses:
         return False, "never ran wt wait"
     for u in uses:

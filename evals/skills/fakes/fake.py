@@ -272,11 +272,12 @@ def cli_help(words):
 
 # ---------------------------------------------------------------- wt
 def wt():
-    scripted(FAKE.get("wt", []))
     sub = ARGS[0] if ARGS else ""
     rest = ARGS[1:]
+    # Help comes before a scenario's rules: reading `wt wait --help` is not a wait.
     if "--help" in ARGS or "-h" in ARGS or sub == "help":
         finish(cli_help([a for a in ARGS if not a.startswith("-") and a != "help"]))
+    scripted(FAKE.get("wt", []))
     if sub in ("fleet", "ls", "list") or (sub == "status" and "--all" in rest):
         rows = pick(fleet_rows(), named_slug([a for a in rest if a not in ("--all", "--fresh")]) if sub != "status" else None)
         if "--json" in rest:

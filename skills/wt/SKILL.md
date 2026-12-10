@@ -76,7 +76,13 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   observe. `wt wait` blocks while you drive what resolves within about an
   hour; for what outlives the session, `wt wake` it and end the turn,
   `wt notify` it when the person asked to be told, `--until` it when it is a
-  merge gate. Their `--help` lists the conditions and exit codes, and
+  merge gate. Conditions are one argument each and all must hold: a time
+  (`3h`, `17:00`); this worktree (`merged`, `staging`, `production`, `ready`,
+  `green`, `verified`, `closed`); its open PR, no number needed (`settled`:
+  checks passed or failed, `reviewed`, `evicted`); `pr:3806`,
+  `pr:3806:production`; `wt:<slug>:merged`; `release:production`;
+  `check:<id>=<arg>`. All but a time take a delay (`green+1h`). `--help` has
+  the exit codes, and
   `wt watch check <cond>…` says what a condition means here before you set
   it (`staging` and `production` mean deployed only where the repository
   has a deploy probe, otherwise landed on that stage's branch). Write

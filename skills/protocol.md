@@ -58,8 +58,11 @@ refuses what it can check and says what to do instead; bare `wt status` and
 - What outlives the session is
   `wt wake <condition>... -m "<what to do then>"`, then end the turn; "tell
   me when X" is `wt notify`. Never sleep or poll.
-- Conditions are one argument each and all must hold (`pr:3806:production`,
-  `release:production+24h`); `wt watch check <condition>` says what one
+- Conditions are one argument each and all must hold: a time (`3h`); this
+  worktree's `merged`, `production`, `green`, `settled` (checks finished),
+  `reviewed`, `evicted`; `pr:3806:production`; `wt:<slug>:merged`;
+  `check:<id>=<arg>`; `release:production`. All but a time take a delay
+  (`release:production+24h`); `wt watch check <condition>` says what one
   means here.
 
 ### Dev servers and the shared checkout
