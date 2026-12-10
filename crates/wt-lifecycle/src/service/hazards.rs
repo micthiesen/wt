@@ -317,7 +317,7 @@ impl LifecycleService {
                             repository,
                             ["rev-parse", "--verify", local.as_str()],
                             cancellation,
-                            "read other branch tip",
+                            GitOp::ReadOtherBranchTip,
                         )
                         .await?;
                     hazards.push(unpushed_branch_hazard(count, &branch, tip.trim()));

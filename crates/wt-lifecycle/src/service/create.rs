@@ -320,15 +320,15 @@ impl LifecycleService {
                         &main,
                         ["fetch", "--no-tags", "origin", &refspec],
                         cancellation,
-                        "fetch reviewed pull-request head",
+                        GitOp::FetchReviewedPullRequestHead,
                     )
                     .await?;
                 if !fetched_output.status.success() {
                     return Err(process_error(
-                        "fetch reviewed pull-request head",
+                        GitOp::FetchReviewedPullRequestHead.text(),
                         &main,
                         fetched_output
-                            .checked("fetch reviewed pull-request head")
+                            .checked(GitOp::FetchReviewedPullRequestHead.text())
                             .unwrap_err(),
                     ));
                 }
@@ -650,7 +650,7 @@ impl LifecycleService {
                 path,
                 ["rev-parse", "--verify", "HEAD"],
                 cancellation,
-                "record fork point",
+                GitOp::RecordForkPoint,
             )
             .await?;
         self.mutate_store(cancellation, {
@@ -664,7 +664,7 @@ impl LifecycleService {
                     path,
                     ["merge-base", base_reference, "HEAD"],
                     cancellation,
-                    "record review branch fork point",
+                    GitOp::RecordReviewBranchForkPoint,
                 )
                 .await?;
             let slug = slug.to_owned();
@@ -728,7 +728,7 @@ impl LifecycleService {
             &self.config.main_clone,
             ["check-ref-format", "--branch", branch],
             cancellation,
-            "validate branch name",
+            GitOp::ValidateBranchName,
         )
         .await?;
         Ok(())
@@ -752,7 +752,7 @@ impl LifecycleService {
                     &commit_ref,
                 ],
                 cancellation,
-                "resolve Git ref",
+                GitOp::ResolveGitRef,
             )
             .await?;
         match output.status.code() {
@@ -767,7 +767,7 @@ impl LifecycleService {
                 Ok(Some(resolved.to_ascii_lowercase()))
             }
             _ => Err(process_error(
-                "resolve Git ref",
+                GitOp::ResolveGitRef.text(),
                 cwd,
                 output.checked("git").unwrap_err(),
             )),
@@ -839,7 +839,7 @@ impl LifecycleService {
                 } else {
                     args.extend([path.to_string_lossy().into_owned().into(), branch.into()]);
                 }
-                self.run_git(main, args, cancellation, "create Git worktree")
+                self.run_git(main, args, cancellation, GitOp::CreateGitWorktree)
                     .await?;
                 progress.checkout_created = true;
             }
@@ -904,12 +904,12 @@ impl LifecycleService {
                         path,
                         ["update-index", "--refresh"],
                         cancellation,
-                        "refresh copied Git index",
+                        GitOp::RefreshCopiedGitIndex,
                     )
                     .await?;
                 if !matches!(refreshed.status.code(), Some(0 | 1)) {
                     return Err(process_error(
-                        "refresh copied Git index",
+                        GitOp::RefreshCopiedGitIndex.text(),
                         path,
                         refreshed.checked("git").unwrap_err(),
                     ));
@@ -926,7 +926,7 @@ impl LifecycleService {
                                 normalize_head_ref(base).into(),
                             ],
                             cancellation,
-                            "fetch stacked base into Rift clone",
+                            GitOp::FetchStackedBaseIntoRiftClone,
                         )
                         .await?;
                     if !fetch.status.success()
@@ -935,7 +935,7 @@ impl LifecycleService {
                             .await?
                     {
                         return Err(process_error(
-                            "fetch stacked base into Rift clone",
+                            GitOp::FetchStackedBaseIntoRiftClone.text(),
                             path,
                             fetch.checked("git").unwrap_err(),
                         ));
@@ -947,7 +947,7 @@ impl LifecycleService {
                             path,
                             ["switch", "--discard-changes", branch],
                             cancellation,
-                            "switch Rift clone branch",
+                            GitOp::SwitchRiftCloneBranch,
                         )
                         .await?
                     }
@@ -963,7 +963,7 @@ impl LifecycleService {
                                 "FETCH_HEAD",
                             ],
                             cancellation,
-                            "create branch in Rift clone",
+                            GitOp::CreateBranchInRiftClone,
                         )
                         .await?
                     }
@@ -979,7 +979,7 @@ impl LifecycleService {
                                 base,
                             ],
                             cancellation,
-                            "create branch in Rift clone",
+                            GitOp::CreateBranchInRiftClone,
                         )
                         .await?
                     }
@@ -1003,7 +1003,7 @@ impl LifecycleService {
                     path,
                     ["rev-parse", "--abbrev-ref", "@{u}"],
                     cancellation,
-                    "check branch upstream",
+                    GitOp::CheckBranchUpstream,
                 )
                 .await?;
             if !upstream.status.success() {
@@ -1018,7 +1018,7 @@ impl LifecycleService {
                             branch,
                         ],
                         cancellation,
-                        "set branch upstream",
+                        GitOp::SetBranchUpstream,
                     )
                     .await?;
                 }
@@ -1029,7 +1029,7 @@ impl LifecycleService {
                 path,
                 ["config", "--get", &format!("branch.{branch}.gh-merge-base")],
                 cancellation,
-                "read GitHub merge base",
+                GitOp::ReadGitHubMergeBase,
             )
             .await?;
         let merge_base = if existing && configured.status.success() {
@@ -1044,7 +1044,7 @@ impl LifecycleService {
                 path,
                 ["config", &format!("branch.{branch}.gh-merge-base"), &base],
                 cancellation,
-                "set GitHub merge base",
+                GitOp::SetGitHubMergeBase,
             )
             .await?;
         }
@@ -1279,7 +1279,7 @@ impl LifecycleService {
                 main,
                 ["worktree", "list", "--porcelain", "-z"],
                 cancellation,
-                "read Git worktree locks",
+                GitOp::ReadGitWorktreeLocks,
             )
             .await
             .ok()?;
@@ -1336,7 +1336,7 @@ impl LifecycleService {
                 main,
                 ["worktree", "prune"],
                 cancellation,
-                "prune Git worktree metadata after failed creation",
+                GitOp::PruneAfterFailedCreation,
             )
             .await?;
         }
@@ -1357,7 +1357,7 @@ impl LifecycleService {
                                 main,
                                 vec![OsString::from("worktree"), "unlock".into(), path.into()],
                                 cancellation,
-                                "unlock interrupted Git worktree",
+                                GitOp::UnlockInterruptedGitWorktree,
                             )
                             .await;
                     }
@@ -1378,7 +1378,7 @@ impl LifecycleService {
                 main,
                 ["branch", "-D", branch],
                 cancellation,
-                "remove branch after failed creation",
+                GitOp::RemoveBranchAfterFailedCreation,
             )
             .await?;
         }
@@ -1439,7 +1439,7 @@ impl LifecycleService {
                     path,
                     ["merge-base", reference.as_str(), "HEAD"],
                     cancellation,
-                    "record adopted branch fork point",
+                    GitOp::RecordAdoptedBranchForkPoint,
                 )
                 .await?;
             if found.status.success() {

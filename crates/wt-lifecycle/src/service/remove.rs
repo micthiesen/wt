@@ -755,7 +755,7 @@ impl LifecycleService {
             main,
             ["worktree", "prune"],
             cancellation,
-            "prune Git worktree metadata",
+            GitOp::PruneGitWorktreeMetadata,
         )
         .await?;
         if self.still_registered(row, cancellation).await? {
@@ -844,7 +844,7 @@ impl LifecycleService {
                 main,
                 ["worktree", "prune"],
                 cancellation,
-                "prune Git worktree metadata",
+                GitOp::PruneGitWorktreeMetadata,
             )
             .await;
         if matches!(fs::try_exists(path).await, Ok(false))
@@ -1021,7 +1021,7 @@ impl LifecycleService {
                 main,
                 ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
                 cancellation,
-                "read origin's default branch",
+                GitOp::ReadOriginDefaultBranch,
             )
             .await
             && head.trim().strip_prefix("refs/remotes/origin/") == Some(branch)
@@ -1061,7 +1061,7 @@ impl LifecycleService {
             main,
             ["branch", "-D", branch],
             cancellation,
-            "delete worktree branch",
+            GitOp::DeleteWorktreeBranch,
         )
         .await?;
         Ok(true)

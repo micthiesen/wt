@@ -214,7 +214,7 @@ impl LifecycleService {
                     proof_repository,
                     ["ls-remote", "--exit-code", "--refs", "origin", reference],
                     cancellation,
-                    "revalidate published removal base",
+                    GitOp::RevalidatePublishedRemovalBase,
                 )
                 .await?;
             let output = advertised.stdout_text();
