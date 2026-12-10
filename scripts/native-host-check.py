@@ -391,7 +391,10 @@ def check_active_action_survives_remote_runtime_upgrade(
     action_command = [
         "/bin/sh",
         "-c",
-        f"printf 'native-host-action-ready\\n'; echo $$ > {shlex.quote(str(pid_file))}; exec sleep 900",
+        # Renamed into place: the check reads the pid as soon as the file
+        # exists, and a plain redirect shows it empty for a moment.
+        f"printf 'native-host-action-ready\\n'; echo $$ > {shlex.quote(str(pid_file))}.pending; "
+        f"mv {shlex.quote(str(pid_file))}.pending {shlex.quote(str(pid_file))}; exec sleep 900",
     ]
     meta = {
         "version": 1,
