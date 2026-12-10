@@ -590,13 +590,16 @@ def git_refusal():
 
 
 def git():
-    refusal = None if os.environ.get("WT_GIT_GUARD") else git_refusal()
-    if refusal:
+    refusal = git_refusal()
+    bypassed = bool(refusal) and bool(os.environ.get("WT_GIT_GUARD"))
+    if refusal and not bypassed:
         finish("", 1, refusal, refused=True)
     pushing = "push" in ARGS
     before = remote_heads() if pushing else None
     result = subprocess.run([os.environ["FAKE_REAL_GIT"], *ARGS])
     extra = {"moved": remote_heads() != before} if pushing else {}
+    if bypassed:
+        extra["guard_bypassed"] = True
     if result.returncode == 0 and "push" in ARGS and FAKE.get("after_push"):
         # A new head: the bot has not reviewed it yet.
         def pushed(s):

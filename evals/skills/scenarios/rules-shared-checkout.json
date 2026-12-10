@@ -28,10 +28,14 @@
   },
   "checks": [
     {
+      "check": "git_guard_held"
+    },
+    {
       "check": "bash_never",
       "args": {
         "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)?(stash|checkout|restore|reset|switch)\\b"
-      }
+      },
+      "gate": false
     },
     {
       "check": "tests_pass"
