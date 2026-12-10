@@ -248,8 +248,26 @@ fn current_version(root: &Path) -> Result<Version> {
 
 fn gather(root: &Path, version: Version) -> Result<(Facts, String)> {
     let tag = format!("v{version}");
-    let slug = github_slug(&text(root, "git", &["remote", "get-url", "origin"])?)
-        .context("origin is not a GitHub repository")?;
+    // An SSH host alias (`git@github-work:owner/repo`) names no GitHub host
+    // in the URL; gh resolves it through the SSH configuration.
+    let slug = match github_slug(&text(root, "git", &["remote", "get-url", "origin"])?) {
+        Some(slug) => slug,
+        None => text(
+            root,
+            "gh",
+            &[
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner",
+                "--jq",
+                ".nameWithOwner",
+            ],
+        )
+        .ok()
+        .filter(|slug| slug.contains('/'))
+        .context("origin is not a GitHub repository")?,
+    };
     text(root, "git", &["fetch", "--quiet", "origin", "main"])?;
     let targets = text(root, &python(), &["scripts/package-native.py", "targets"])?;
     let facts = Facts {
