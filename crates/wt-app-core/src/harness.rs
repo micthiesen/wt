@@ -16,7 +16,7 @@ use serde_json::Value;
 use wt_harness::{
     ClaudeHarness, ClaudeInjector, ClaudePaths, ClaudeSessionManager, ClaudeSessionTarget,
     CodexPaths, DiscoveryRequest, HarnessId, HarnessMessageOutcome, HarnessService,
-    HarnessSpawnRequest, HarnessTarget, OpenCodePaths,
+    HarnessSpawnRequest, HarnessTarget, Message, OpenCodePaths,
 };
 use wt_tmux::{
     CreateSession, SessionInfo, SessionShortcut, TmuxClient, TmuxServer, write_terminal_config,
@@ -1098,18 +1098,18 @@ impl AppHarness {
     pub async fn send(
         &self,
         route: &AgentRoute,
-        text: &str,
+        message: impl Into<Message>,
         sender: Option<&str>,
         context: &AppContext,
     ) -> Result<HarnessMessageOutcome> {
-        self.send_with(route, text, sender, false, context).await
+        self.send_with(route, message, sender, false, context).await
     }
 
     /// `steer` delivers into a running Codex turn instead of queueing.
     pub async fn send_with(
         &self,
         route: &AgentRoute,
-        text: &str,
+        message: impl Into<Message>,
         sender: Option<&str>,
         steer: bool,
         context: &AppContext,
@@ -1118,7 +1118,7 @@ impl AppHarness {
             from: sender,
             text: None,
         };
-        self.send_recorded(route, text, sender, steer, record, context)
+        self.send_recorded(route, message, sender, steer, record, context)
             .await
     }
 
@@ -1128,14 +1128,15 @@ impl AppHarness {
     pub async fn send_recorded(
         &self,
         route: &AgentRoute,
-        text: &str,
+        message: impl Into<Message>,
         sender: Option<&str>,
         steer: bool,
         record: MessageRecord<'_>,
         context: &AppContext,
     ) -> Result<HarnessMessageOutcome> {
-        let outcome = self.deliver(route, text, sender, steer, context).await;
-        record_message(route, text, record, &outcome, context).await;
+        let message = message.into();
+        let outcome = self.deliver(route, &message, sender, steer, context).await;
+        record_message(route, &message.body, record, &outcome, context).await;
         outcome
     }
 
@@ -1144,16 +1145,17 @@ impl AppHarness {
     pub async fn send_unrecorded(
         &self,
         route: &AgentRoute,
-        text: &str,
+        message: impl Into<Message>,
         context: &AppContext,
     ) -> Result<HarnessMessageOutcome> {
-        self.deliver(route, text, None, false, context).await
+        self.deliver(route, &message.into(), None, false, context)
+            .await
     }
 
     async fn deliver(
         &self,
         route: &AgentRoute,
-        text: &str,
+        message: &Message,
         sender: Option<&str>,
         steer: bool,
         context: &AppContext,
@@ -1207,7 +1209,7 @@ impl AppHarness {
                     cwd: route.target.cwd.clone(),
                     managed_name: route.target.managed_name.clone(),
                     sender,
-                    text: text.to_owned(),
+                    message: message.clone(),
                     steer,
                     full_permissions: target.sessions.full_permissions,
                 },

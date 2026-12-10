@@ -11,7 +11,7 @@ use wt_actions::{
 };
 use wt_config::{ActionDef, HarnessId};
 use wt_github::GithubData;
-use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, HarnessMessageOutcome};
+use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, HarnessMessageOutcome, Message};
 use wt_runtime::Confirmed;
 use wt_tui::{ActionSurface, Board, SessionTarget};
 use wt_vcs::WorktreeRecord;
@@ -190,13 +190,13 @@ pub async fn dispatch_automation(
             else {
                 return AutomationOutcome::NotStarted;
             };
-            let text = if manager_prefix {
-                format!(
-                    "[re: {}] {prompt}",
-                    crate::commands::resolve::worktree_label(context, &fire.slug).await
+            let message = if manager_prefix {
+                Message::about(
+                    crate::commands::resolve::message_subject(context, &fire.slug).await,
+                    prompt,
                 )
             } else {
-                prompt
+                Message::from(prompt)
             };
             let slot = if target == "manager" {
                 DeliverySlot::Manager
@@ -205,7 +205,7 @@ pub async fn dispatch_automation(
             };
             prompt_outcome(
                 deliver_prompt(
-                    context, route_slug, cwd, branch, managed, &text, true, false,
+                    context, route_slug, cwd, branch, managed, message, true, false,
                 )
                 .await,
                 slot,
@@ -285,7 +285,7 @@ async fn deliver_prompt(
     cwd: PathBuf,
     branch: Option<String>,
     managed: Option<String>,
-    text: &str,
+    message: impl Into<Message>,
     recorded: bool,
     attended: bool,
 ) -> PromptDelivery {
@@ -308,10 +308,10 @@ async fn deliver_prompt(
             text: None,
         };
         harness
-            .send_recorded(&route, text, None, false, record, context)
+            .send_recorded(&route, message, None, false, record, context)
             .await
     } else {
-        harness.send_unrecorded(&route, text, context).await
+        harness.send_unrecorded(&route, message, context).await
     };
     match sent {
         Ok(outcome) => match outcome {
@@ -836,20 +836,21 @@ pub async fn dispatch_prepared(
                     bail!("headless action did not produce a tracked plan")
                 }
             };
-            let mut text = prompt;
-            if manager_row_prefix {
-                text = format!(
-                    "[re: {}] {text}",
-                    crate::commands::resolve::worktree_label(context, &action_context.slug).await
-                );
-            }
+            let message = if manager_row_prefix {
+                Message::about(
+                    crate::commands::resolve::message_subject(context, &action_context.slug).await,
+                    prompt,
+                )
+            } else {
+                Message::from(prompt)
+            };
             let (harness, route) = delivery
                 .with_context(|| format!("no live target for action slot {route_slug:?}"))?;
             if route.target.remote || route.choice.source == SelectionSource::RemoteUnavailable {
                 bail!("action target {route_slug:?} is remote and cannot be delivered locally");
             }
             let outcome = harness
-                .send(&route, &text, None, context)
+                .send(&route, message, None, context)
                 .await
                 .with_context(|| format!("deliver {}", definition.name))?;
             report_delivery(&definition.name, &route_slug, outcome)

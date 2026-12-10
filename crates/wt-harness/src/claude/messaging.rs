@@ -143,23 +143,12 @@ impl ClaudeMessenger {
 
     /// Serialize, cold-start if needed, prefer wt's mod, then Inspector
     /// submission, and use guarded literal terminal paste only when neither
-    /// may have reached Claude.
+    /// may have reached Claude. `text` is sent as rendered; nothing is added
+    /// to it here.
     pub async fn send(
         &self,
         target: &ClaudeSessionTarget,
         text: &str,
-        cancel: &CancellationToken,
-    ) -> Result<ClaudeMessageOutcome, ClaudeSessionManagerError> {
-        let sender = std::env::var("WT_AGENT").ok();
-        self.send_with_sender(target, text, sender.as_deref(), cancel)
-            .await
-    }
-
-    pub async fn send_with_sender(
-        &self,
-        target: &ClaudeSessionTarget,
-        text: &str,
-        sender: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<ClaudeMessageOutcome, ClaudeSessionManagerError> {
         if text.trim().is_empty() {
@@ -194,7 +183,6 @@ impl ClaudeMessenger {
             }
             Err(error) => return Ok(unsent(error)),
         };
-        let text = stamp_sender(text, sender);
         let (session, cold_started) = match self.sessions.ensure(target, cancel).await {
             Ok(ensured) => ensured,
             Err(error) => return Ok(unsent(error)),
@@ -226,7 +214,7 @@ impl ClaudeMessenger {
             }
             return Ok(
                 match self
-                    .terminal_send(target, &tmux_name, &text, cold_started, cancel)
+                    .terminal_send(target, &tmux_name, text, cold_started, cancel)
                     .await?
                 {
                     TerminalOutcome::Sent { delivered, resent } => ClaudeMessageOutcome::Sent {
@@ -282,7 +270,7 @@ impl ClaudeMessenger {
                     .mod_send(
                         target,
                         &tmux_name,
-                        &text,
+                        text,
                         snapshot.as_ref(),
                         idle_at_submit,
                         cancel,
@@ -325,7 +313,7 @@ impl ClaudeMessenger {
                 .injector
                 .deliver(
                     &tmux_name,
-                    &text,
+                    text,
                     if cold_started {
                         Duration::from_secs(20)
                     } else {
@@ -362,7 +350,7 @@ impl ClaudeMessenger {
             match outcome {
                 ClaudeInjectOutcome::Submitted { .. } => {
                     let delivered = self
-                        .confirm(target, &text, since_ms, idle_at_submit, cancel)
+                        .confirm(target, text, since_ms, idle_at_submit, cancel)
                         .await;
                     return Ok(ClaudeMessageOutcome::Sent {
                         transport: ClaudeMessageTransport::Inspector,
@@ -378,7 +366,7 @@ impl ClaudeMessenger {
                     kind: ClaudeInjectFailureKind::SubmittedUnknown,
                     reason,
                 } => {
-                    if self.confirm(target, &text, since_ms, true, cancel).await == Some(true) {
+                    if self.confirm(target, text, since_ms, true, cancel).await == Some(true) {
                         return Ok(ClaudeMessageOutcome::Sent {
                             transport: ClaudeMessageTransport::Inspector,
                             cold_started,
@@ -398,7 +386,7 @@ impl ClaudeMessenger {
                 }
                 ClaudeInjectOutcome::Failed { kind, reason } => {
                     let delivered = self
-                        .terminal_send(target, &tmux_name, &text, cold_started, cancel)
+                        .terminal_send(target, &tmux_name, text, cold_started, cancel)
                         .await?;
                     return Ok(match delivered {
                         TerminalOutcome::Sent { delivered, resent } => ClaudeMessageOutcome::Sent {
@@ -448,7 +436,7 @@ impl ClaudeMessenger {
     ) -> ModAttempt {
         let skip = |kind, reason: String| ModAttempt::Skipped(ClaudeModSkip { kind, reason });
         let message = match text.strip_prefix('/') {
-            Some(_) if is_harness_command(text) => {
+            Some(_) if is_command(text) => {
                 let (command, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
                 InboxMessage::Command {
                     name: command.trim_start_matches('/').to_owned(),
@@ -907,7 +895,7 @@ impl ClaudeMessenger {
             if tokio::time::Instant::now() >= deadline {
                 // Not every command leaves a transcript record, so a missing
                 // one proves nothing.
-                return if idle && !is_harness_command(text) {
+                return if idle && !is_command(text) {
                     Some(false)
                 } else {
                     None
@@ -990,7 +978,7 @@ fn transcript_has_prompt(
     let command = text
         .split_whitespace()
         .next()
-        .filter(|token| token.starts_with('/') && is_harness_command(text))
+        .filter(|token| token.starts_with('/') && is_command(text))
         .map(|token| format!("<command-name>{token}</command-name>"));
     body.lines()
         .skip(usize::from(start > 0))
@@ -1078,7 +1066,9 @@ fn normalize_for_match(text: &str) -> String {
         .take(160)
         .collect()
 }
-fn is_harness_command(text: &str) -> bool {
+/// Whether Claude may take `text` as a command rather than a prompt:
+/// its mod API and transcript treat the two differently.
+fn is_command(text: &str) -> bool {
     let token = text.split_whitespace().next().unwrap_or("");
     let Some(rest) = token.strip_prefix('/').or_else(|| token.strip_prefix('$')) else {
         return false;
@@ -1087,16 +1077,6 @@ fn is_harness_command(text: &str) -> bool {
         && rest
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
-fn stamp_sender(text: &str, sender: Option<&str>) -> String {
-    let Some(tag) = sender.map(str::trim).filter(|x| !x.is_empty()) else {
-        return text.to_owned();
-    };
-    if text.trim_start().starts_with('[') || is_harness_command(text) {
-        text.to_owned()
-    } else {
-        format!("[{tag}] {text}")
-    }
 }
 fn turn_length(limit: Duration) -> String {
     match limit.as_secs() {
@@ -1390,7 +1370,7 @@ mod tests {
         };
         let entry = register(&home, &target, "waiting");
         let cancel = CancellationToken::new();
-        let send = messenger.send_with_sender(&target, "hello", None, &cancel);
+        let send = messenger.send(&target, "hello", &cancel);
         let exit = async {
             tokio::time::sleep(Duration::from_millis(600)).await;
             std::fs::remove_file(&entry).unwrap();
@@ -1463,9 +1443,7 @@ mod tests {
             cwd,
             managed_name: Some("review".into()),
         };
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await;
+        let outcome = messenger.send(&target, "hello", &cancel).await;
         let _ = tmux.kill_server(&cancel).await;
         let outcome = outcome.expect("a start failure surfaced as an error");
         assert!(
@@ -1529,9 +1507,7 @@ exec /bin/sleep 30
             managed_name: Some("review".into()),
         };
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await;
+        let outcome = messenger.send(&target, "hello", &cancel).await;
         let registered = std::fs::read_dir(home.join(".claude/sessions"))
             .unwrap()
             .flatten()
@@ -1575,7 +1551,7 @@ exec /bin/sleep 30
         let cancel = CancellationToken::new();
         let waiting = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send_with_sender(&target, "hello", None, &cancel),
+            messenger.send(&target, "hello", &cancel),
         )
         .await
         .expect("a limited send outlived its turn")
@@ -1597,7 +1573,7 @@ exec /bin/sleep 30
         .unwrap();
         let queued = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send_with_sender(&target, "hello", None, &cancel),
+            messenger.send(&target, "hello", &cancel),
         )
         .await
         .expect("a limited send outlived its turn")
@@ -1614,7 +1590,7 @@ exec /bin/sleep 30
         let started = tokio::time::Instant::now();
         let delivering = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send_with_sender(&target, "hello", None, &cancel),
+            messenger.send(&target, "hello", &cancel),
         )
         .await
         .expect("a limited send outlived its queue")
@@ -1727,10 +1703,7 @@ exec /bin/sleep 30
             true,
         );
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await
-            .unwrap();
+        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(
@@ -1756,10 +1729,7 @@ exec /bin/sleep 30
         let tmp = tempfile::tempdir().unwrap();
         let (messenger, target, _home, inbox) = mod_fixture(tmp.path());
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await
-            .unwrap();
+        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
         assert_eq!(std::fs::read_dir(inbox.join("new")).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(inbox.join("cur")).unwrap().count(), 0);
         // No terminal exists here, so the fallback fails, and says the mod
@@ -1780,10 +1750,7 @@ exec /bin/sleep 30
         let (messenger, target, home, inbox) = mod_fixture(tmp.path());
         let mod_side = fake_mod(inbox, home, target.clone(), None, false);
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await
-            .unwrap();
+        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: true }
@@ -1806,10 +1773,7 @@ exec /bin/sleep 30
             false,
         );
         let cancel = CancellationToken::new();
-        let outcome = messenger
-            .send_with_sender(&target, "hello", None, &cancel)
-            .await
-            .unwrap();
+        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: false }

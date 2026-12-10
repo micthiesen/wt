@@ -680,6 +680,7 @@ impl OpenCodeHarness {
         id: &str,
         cwd: &Path,
         text: &str,
+        skill: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), OpenCodeError> {
         if text.trim().is_empty() {
@@ -687,7 +688,7 @@ impl OpenCodeHarness {
         }
         self.validate_session_sync(cwd, id)?;
         let message_id = format!("msg_{}", unique_id());
-        let body = prompt_body(&message_id, text);
+        let body = prompt_body(&message_id, text, skill);
         let result = self
             .api("session.prompt", cwd, Some(id), Some(body), cancel)
             .await;
@@ -742,11 +743,14 @@ impl OpenCodeHarness {
         Ok(())
     }
 
+    /// `skill` is the one the message's own body invokes, which a
+    /// `[re: …]` ahead of it does not hide.
     pub async fn send_message(
         &self,
         slug: &str,
         cwd: &Path,
         text: &str,
+        skill: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<OpenCodeSendOutcome, OpenCodeError> {
         if text.trim().is_empty() {
@@ -805,7 +809,7 @@ impl OpenCodeHarness {
                 )
             })?;
         } else {
-            self.submit(&id, cwd, text, cancellation).await?;
+            self.submit(&id, cwd, text, skill, cancellation).await?;
         }
         Ok(OpenCodeSendOutcome { cold_started })
     }
@@ -1119,24 +1123,25 @@ fn ensure_unique_owner(
     Ok(())
 }
 
-fn prompt_body(id: &str, text: &str) -> Value {
+fn prompt_body(id: &str, text: &str, skill: Option<&str>) -> Value {
     let mut body = serde_json::json!({"id":id,"text":text,"delivery":"queue"});
-    let command = text.trim_start();
-    let command = command
-        .strip_prefix("[re: ")
-        .and_then(|rest| rest.split_once("] "))
-        .map_or(command, |(_, command)| command.trim_start());
-    if let Some(token) = command
-        .strip_prefix('@')
-        .and_then(|text| text.split_whitespace().next())
-        && !token.is_empty()
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        body["skills"] = serde_json::json!([{"id":token}]);
+    if let Some(skill) = skill {
+        body["skills"] = serde_json::json!([{"id":skill}]);
     }
     body
+}
+
+/// The skill a message body opens with as OpenCode invokes one, `@name`.
+pub(crate) fn leading_skill(body: &str) -> Option<&str> {
+    body.trim_start()
+        .strip_prefix('@')
+        .and_then(|text| text.split_whitespace().next())
+        .filter(|token| {
+            !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
 }
 
 fn prompt_is_recorded(
@@ -1472,28 +1477,25 @@ mod tests {
     }
     #[test]
     fn native_skill_invocations_attach_only_explicit_leading_skill_names() {
-        assert_eq!(
-            prompt_body("msg_a", "@start do the task")["skills"][0]["id"],
-            "start"
+        assert_eq!(leading_skill("@start do the task"), Some("start"));
+        assert_eq!(leading_skill(" @cz-test"), Some("cz-test"));
+        assert_eq!(leading_skill("Ask @someone"), None);
+        assert_eq!(leading_skill("@someone@example.org"), None);
+        assert_eq!(leading_skill("[wt] @start"), None);
+        // A briefing names its worktree ahead of the body; the skill is the
+        // body's, read before the two are joined.
+        let message = crate::Message::about(
+            crate::Subject {
+                id: wt_core::parse_worktree_id("B4"),
+                slug: "task-1".into(),
+            },
+            "@start do the task",
         );
-        assert_eq!(
-            prompt_body("msg_a", "[re: task-1] @start do the task")["skills"][0]["id"],
-            "start"
-        );
-        assert_eq!(
-            prompt_body("msg_a", "[re: B4 task-1] @start do the task")["skills"][0]["id"],
-            "start"
-        );
-        assert_eq!(
-            prompt_body("msg_a", " @cz-test")["skills"][0]["id"],
-            "cz-test"
-        );
-        assert!(prompt_body("msg_a", "Ask @someone").get("skills").is_none());
-        assert!(
-            prompt_body("msg_a", "@someone@example.org")
-                .get("skills")
-                .is_none()
-        );
+        let text = message.render(None);
+        let body = prompt_body("msg_a", &text, leading_skill(&message.body));
+        assert_eq!(body["text"], "[re: B4 task-1] @start do the task");
+        assert_eq!(body["skills"][0]["id"], "start");
+        assert!(prompt_body("msg_a", "hello", None).get("skills").is_none());
     }
     #[test]
     fn same_checkout_does_not_authorize_adopting_another_live_slot_identity() {

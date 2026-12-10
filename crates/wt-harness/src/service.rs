@@ -10,7 +10,7 @@ use crate::{
     ClaudeMessageOutcome, ClaudeMessenger, ClaudePaths, ClaudeSessionManager,
     ClaudeSessionManagerError, ClaudeSessionTarget, CodexHarness, CodexHarnessError,
     CodexMessageOutcome, CodexMessageTarget, CodexPaths, DiscoveryRequest, HarnessId,
-    HarnessSession, HarnessSpawnRequest, OpenCodeError, OpenCodeHarness, OpenCodePaths,
+    HarnessSession, HarnessSpawnRequest, Message, OpenCodeError, OpenCodeHarness, OpenCodePaths,
     OpenCodeSendOutcome, PiError, PiHarness, PiPaths, PiSendOutcome, SpawnCommand,
 };
 
@@ -22,8 +22,10 @@ pub struct HarnessTarget {
     pub managed_name: Option<String>,
     /// A Claude slot's stored conversation generation.
     pub generation: u32,
+    /// Who the message is from, as the agent should read it (`B4 slug`,
+    /// `manager`, `wt`).
     pub sender: Option<String>,
-    pub text: String,
+    pub message: Message,
     /// Codex only: deliver into a running turn instead of queueing.
     pub steer: bool,
     /// A cold start begins without permission prompts.
@@ -299,14 +301,14 @@ impl HarnessService {
         target: &HarnessTarget,
         cancel: &CancellationToken,
     ) -> Result<HarnessMessageOutcome, HarnessServiceError> {
-        if target.text.trim().is_empty() {
+        if target.message.body.trim().is_empty() {
             return Err(HarnessServiceError::EmptyMessage);
         }
-        let text = stamp_sender(&target.text, target.sender.as_deref());
+        let text = target.message.render(target.sender.as_deref());
         match target.id {
             HarnessId::Claude => Ok(HarnessMessageOutcome::Claude(
                 self.claude_messenger
-                    .send_with_sender(
+                    .send(
                         &ClaudeSessionTarget {
                             generation: target.generation,
                             slug: target.slug.clone(),
@@ -314,8 +316,7 @@ impl HarnessService {
                             managed_name: target.managed_name.clone(),
                             full_permissions: target.full_permissions,
                         },
-                        &target.text,
-                        target.sender.as_deref(),
+                        &text,
                         cancel,
                     )
                     .await?,
@@ -337,7 +338,13 @@ impl HarnessService {
             )),
             HarnessId::Opencode => Ok(HarnessMessageOutcome::OpenCode(
                 self.opencode
-                    .send_message(&target.slug, &target.cwd, &text, cancel)
+                    .send_message(
+                        &target.slug,
+                        &target.cwd,
+                        &text,
+                        crate::opencode::leading_skill(&target.message.body),
+                        cancel,
+                    )
                     .await?,
             )),
             HarnessId::Pi => Ok(HarnessMessageOutcome::Pi(
@@ -361,66 +368,9 @@ impl HarnessService {
     }
 }
 
-fn stamp_sender(text: &str, sender: Option<&str>) -> String {
-    let Some(agent) = sender.map(str::trim).filter(|sender| !sender.is_empty()) else {
-        return text.to_owned();
-    };
-    if text.trim_start().starts_with('[') || is_harness_command(text) {
-        return text.to_owned();
-    }
-    format!("[{agent}] {text}")
-}
-
-fn is_harness_command(text: &str) -> bool {
-    let first = text.split_whitespace().next().unwrap_or_default();
-    if let Some(skill) = first.strip_prefix("/skill:") {
-        return !skill.is_empty()
-            && skill
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    }
-    let Some(command) = first
-        .strip_prefix('/')
-        .or_else(|| first.strip_prefix('$'))
-        .or_else(|| first.strip_prefix('@'))
-    else {
-        return false;
-    };
-    !command.is_empty()
-        && command
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase())
-        && command
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sender_tagging_preserves_commands_and_existing_attribution() {
-        assert!(is_harness_command("  /compact"));
-        assert!(is_harness_command("$start now"));
-        assert!(is_harness_command("@start now"));
-        assert_eq!(stamp_sender("@start now", Some("manager")), "@start now");
-        assert!(is_harness_command("/skill:start now"));
-        assert_eq!(
-            stamp_sender("/skill:start now", Some("manager")),
-            "/skill:start now"
-        );
-        assert!(!is_harness_command("/skill:"));
-        assert!(!is_harness_command("/Users/mike/file"));
-        assert!(!is_harness_command("/$path"));
-        assert_eq!(
-            stamp_sender("[re: branch] hello", Some("agent")),
-            "[re: branch] hello"
-        );
-        assert_eq!(stamp_sender("hello", None), "hello");
-        assert_eq!(stamp_sender("hello", Some("agent")), "[agent] hello");
-    }
 
     /// The messenger cold-starts through its own manager copy; it must use
     /// the launch settings applied after construction (account and PATH).
@@ -472,7 +422,7 @@ mod tests {
                     cwd: wt_source,
                     managed_name: None,
                     sender: None,
-                    text: "hello".into(),
+                    message: "hello".into(),
                     steer: false,
                 },
                 &CancellationToken::new(),
@@ -539,7 +489,7 @@ mod tests {
                         cwd: dir.path().to_owned(),
                         managed_name: None,
                         sender: None,
-                        text: "hello".into(),
+                        message: "hello".into(),
                         steer: false,
                     },
                     &cancel,

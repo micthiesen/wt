@@ -7,6 +7,7 @@ mod claude;
 pub use claude::{hooks as claude_hooks, state as claude_state};
 mod codex;
 pub mod locks;
+mod message;
 mod opencode;
 pub use opencode::service::{OpenCodeConnection, OpenCodeService};
 mod output;
@@ -46,6 +47,7 @@ pub use codex::{
     CodexThreadStatus, CodexTrustError, CodexUsage, PendingInteraction, QueueState,
     ensure_trusted_project, read_codex_tail, read_codex_usage,
 };
+pub use message::{Message, Subject};
 pub use opencode::{
     OpenCodeActivityBatch, OpenCodeActivityTracker, OpenCodeCost, OpenCodeError, OpenCodeEvent,
     OpenCodeEventLevel, OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, OpenCodeSendOutcome,

@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ClaudeMessenger::new(setup.manager(), ClaudeInjector::new(&setup.paths.cache_dir));
             let outcome = tokio::time::timeout(
                 Duration::from_secs(120),
-                messenger.send_with_sender(&setup.target(), text, None, &cancel),
+                messenger.send(&setup.target(), text, &cancel),
             )
             .await??;
             println!("{}", describe(&outcome));

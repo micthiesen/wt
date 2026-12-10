@@ -245,7 +245,14 @@ async fn send_route(
         text: history_text,
     };
     let outcome = app
-        .send_recorded(route, body, sender.as_deref(), steer, record, context)
+        .send_recorded(
+            route,
+            body.as_str(),
+            sender.as_deref(),
+            steer,
+            record,
+            context,
+        )
         .await?;
     log_claude_delivery(&route.target.slug, &outcome);
     if let Some(notice) = app.claude_auth_restart_notice(route, context).await {

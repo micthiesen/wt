@@ -149,9 +149,21 @@ pub async fn worktree_ids(ctx: &AppContext, records: &[WorktreeRecord]) -> Resul
 /// How a command names a worktree to a person: `B4 <slug>`, or the
 /// slug alone when the ID cannot be read or it has none.
 pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
+    id_label(stored_worktree_id(ctx, slug).await, slug)
+}
+
+/// The worktree a message from wt is about, for the session to read as
+/// `[re: B4 <slug>]`.
+pub async fn message_subject(ctx: &AppContext, slug: &str) -> wt_harness::Subject {
+    wt_harness::Subject {
+        id: stored_worktree_id(ctx, slug).await,
+        slug: slug.to_owned(),
+    }
+}
+
+async fn stored_worktree_id(ctx: &AppContext, slug: &str) -> Option<WorktreeId> {
     let owned = slug.to_owned();
-    let number = ctx
-        .database
+    ctx.database
         .call(move |store| {
             Ok(wt_store::stored_worktree_id(
                 &store.read_wt_state()?,
@@ -160,8 +172,7 @@ pub async fn worktree_label(ctx: &AppContext, slug: &str) -> String {
         })
         .await
         .ok()
-        .flatten();
-    id_label(number, slug)
+        .flatten()
 }
 
 /// The IDs the live worktrees hold, as stored; nothing is issued, and a
