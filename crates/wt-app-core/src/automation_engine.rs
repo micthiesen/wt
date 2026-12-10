@@ -264,6 +264,9 @@ struct Deferral {
     frozen: BTreeMap<String, String>,
     /// Runs of this fire that exited non-zero so far.
     failed_runs: u32,
+    /// A run of it ended and it runs again (a retry, or a hold for its
+    /// credential): the breaker counted its first dispatch already.
+    rerun: bool,
     /// The intent as it was when a pass stopped producing the fire, and
     /// when that was. It resumes from there if the same occurrence returns.
     dormant: Option<(i64, AutomationIntent)>,
@@ -362,6 +365,9 @@ pub struct FailedRun {
     pub retried: bool,
     /// When it runs again; `None` when it has ended as failed.
     pub retry_in_ms: Option<i64>,
+    /// It exited [`crate::credentials::EXIT_CODE`]: held for its credential
+    /// and not counted as a failed run.
+    pub credential: bool,
 }
 
 /// Queue and ledger coordinator. The caller drives `tick` on source changes
@@ -636,6 +642,9 @@ impl AutomationEngine {
                     failed_runs: record["failedRuns"]
                         .as_u64()
                         .map_or(0, |runs| u32::try_from(runs).unwrap_or(u32::MAX)),
+                    rerun: record["rerun"]
+                        .as_bool()
+                        .unwrap_or_else(|| record["failedRuns"].as_u64().unwrap_or(0) > 0),
                     dormant: None,
                     deferred_at_ms: now_ms,
                     board_view: None,
@@ -1176,7 +1185,7 @@ impl AutomationEngine {
                 || self
                     .deferrals
                     .get(&id)
-                    .is_some_and(|deferral| deferral.failed_runs > 0);
+                    .is_some_and(|deferral| deferral.rerun);
             let retry_on_failure = input
                 .context
                 .actions
@@ -1708,11 +1717,11 @@ impl AutomationEngine {
                 } else {
                     DEFER_SLOW_RETRY_MS
                 };
-                let (reported, failed_runs) = self
+                let (reported, failed_runs, rerun) = self
                     .deferrals
                     .get(&claim.id)
-                    .map_or((false, 0), |deferral| {
-                        (deferral.reported, deferral.failed_runs)
+                    .map_or((false, 0, false), |deferral| {
+                        (deferral.reported, deferral.failed_runs, deferral.rerun)
                     });
                 let report = !reported && age >= DEFER_REPORT_AFTER_MS;
                 if report {
@@ -1725,6 +1734,7 @@ impl AutomationEngine {
                         reported: reported || report,
                         frozen: carried,
                         failed_runs,
+                        rerun,
                         dormant: None,
                         deferred_at_ms: now_ms,
                         board_view: None,
@@ -1847,7 +1857,14 @@ impl AutomationEngine {
                 return Ok(None);
             }
         };
-        let runs = run.failed_runs.saturating_add(1);
+        // A refused credential says nothing about the action: the fire
+        // waits for a person to fix it without spending its retries.
+        let credential = run.retry_on_failure && exit_code == crate::credentials::EXIT_CODE;
+        let runs = if credential {
+            run.failed_runs
+        } else {
+            run.failed_runs.saturating_add(1)
+        };
         let failed = |retry_in_ms| FailedRun {
             slug: run.fire.slug.clone(),
             rule: run.fire.rule.id.clone(),
@@ -1855,11 +1872,15 @@ impl AutomationEngine {
             runs,
             retried: run.retry_on_failure,
             retry_in_ms,
+            credential,
         };
-        let delay = run
-            .retry_on_failure
-            .then(|| RUN_RETRY_DELAYS_MS.get(run.failed_runs as usize).copied())
-            .flatten();
+        let delay = if credential {
+            Some(credential_wait_ms(now_ms.saturating_sub(run.queued_at_ms)))
+        } else {
+            run.retry_on_failure
+                .then(|| RUN_RETRY_DELAYS_MS.get(run.failed_runs as usize).copied())
+                .flatten()
+        };
         let Some(delay) = delay else {
             let ended = self
                 .ledger
@@ -1875,16 +1896,21 @@ impl AutomationEngine {
             // Another process read the same exit first and reported it.
             return Ok(ended.then(|| failed(None)));
         };
-        let reason = format!(
-            "retry {runs} of {} after exit {exit_code}",
-            RUN_RETRY_DELAYS_MS.len()
-        );
+        let reason = if credential {
+            format!("its credential was refused (exit {exit_code}); not counted as a failed run")
+        } else {
+            format!(
+                "retry {runs} of {} after exit {exit_code}",
+                RUN_RETRY_DELAYS_MS.len()
+            )
+        };
         let record = serde_json::json!({
             "fire": serde_json::to_value(&run.fire).context("encode failed fire")?,
             "queuedAtMs": run.queued_at_ms,
             "reason": reason,
             "frozen": {},
             "failedRuns": runs,
+            "rerun": true,
             "retryAtMs": now_ms.saturating_add(delay),
         });
         let released = self
@@ -1912,6 +1938,7 @@ impl AutomationEngine {
                 reported: false,
                 frozen: BTreeMap::new(),
                 failed_runs: runs,
+                rerun: true,
                 dormant: None,
                 deferred_at_ms: now_ms,
                 board_view: None,
@@ -2087,6 +2114,14 @@ fn manager_bound(fire: &AutomationFire, context: &wt_automations::AutomationEval
 }
 
 /// How a fire that ended failed is described in the ledger and on the feed.
+/// How long a fire held for its credential waits before it runs again: as
+/// long again as it has waited so far, from the readers' retry interval up
+/// to an hour, so a login left broken overnight costs a few runs, not one
+/// every few minutes.
+fn credential_wait_ms(waited_ms: i64) -> i64 {
+    waited_ms.clamp(crate::credentials::RETRY_MS, 60 * 60 * 1000)
+}
+
 pub fn failed_reason(exit_code: i32, runs: u32) -> String {
     if runs > 1 {
         format!("exit {exit_code} after {runs} runs")
@@ -4426,6 +4461,107 @@ mod tests {
             .await
             .unwrap();
         assert!(ledger.deferred().await.unwrap().is_empty());
+    }
+
+    /// A run that exits 77 says its credential was refused: the fire waits
+    /// for it, longer each time up to an hour, without spending a retry,
+    /// so a login left broken overnight never ends the fire as failed.
+    #[tokio::test]
+    async fn a_refused_credential_holds_the_fire_without_counting_a_failed_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+        let rules = [AutomationDef {
+            on: AutomationTrigger::WtMerged,
+            ..rule("tracker", 0.0)
+        }];
+        let rows = [AutomationRow {
+            local_merged: Some(true),
+            clean_candidate: true,
+            ..row()
+        }];
+        let mut context = AutomationEvalContext::default();
+        context.actions.insert(
+            "tracker".into(),
+            wt_automations::ActionTraits {
+                shell: true,
+                external: false,
+                audience: wt_automations::ActionAudience::None,
+                retry_on_failure: true,
+            },
+        );
+        let requirements = BTreeMap::from([("test|worktree".into(), RequirementState::Ready)]);
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let cancel = CancellationToken::new();
+        let launched = AutomationOutcome::Delivered {
+            slot: DeliverySlot::Headless,
+        };
+        let refused = RunEnd::ShellFailed {
+            exit_code: crate::credentials::EXIT_CODE,
+        };
+        let mut at = now_ms();
+        let pass = |at| {
+            input(
+                &rules,
+                &rows,
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                at,
+            )
+        };
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let tick = engine.tick(pass(at)).await.unwrap();
+            let claim = tick.claims.first().unwrap().clone();
+            let keys = claim.fire().fire_keys.clone();
+            engine.finish(&claim, launched.clone(), at).await.unwrap();
+            let report = engine
+                .run_ended(&keys, at, refused, at + 1, &cancel)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(report.credential);
+            assert_eq!(report.runs, 0, "a refused credential is no failed run");
+            let wait = report.retry_in_ms.unwrap();
+            // A restart keeps the hold.
+            engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
+            assert_eq!(engine.restore_deferred(at + 1).await.unwrap(), 1);
+            assert!(engine.tick(pass(at + 2)).await.unwrap().claims.is_empty());
+            assert!(
+                engine
+                    .queued()
+                    .first()
+                    .is_some_and(|fire| fire.waiting_for.contains("credential was refused")),
+                "{waits:?} {:?}",
+                engine.queued()
+            );
+            waits.push(wait / 60_000);
+            at += 1 + wait.max(DEFER_RETRY_MS);
+        }
+        assert_eq!(waits, [5, 5, 10, 20, 40, 60]);
+
+        // Any other exit still counts.
+        let tick = engine.tick(pass(at)).await.unwrap();
+        let claim = tick.claims.first().unwrap().clone();
+        let keys = claim.fire().fire_keys.clone();
+        engine.finish(&claim, launched, at).await.unwrap();
+        let report = engine
+            .run_ended(
+                &keys,
+                at,
+                RunEnd::ShellFailed { exit_code: 2 },
+                at + 1,
+                &cancel,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!report.credential);
+        assert_eq!(report.runs, 1);
+        assert_eq!(report.retry_in_ms, Some(RUN_RETRY_DELAYS_MS[0]));
     }
 
     /// A shell action that exits non-zero is run again on a backoff, a

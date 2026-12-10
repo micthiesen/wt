@@ -879,6 +879,14 @@ async fn read_issue_statuses(
     if ids.is_empty() {
         return BTreeMap::new();
     }
+    let credentials = &context.credentials;
+    let tracker = wt_app_core::credentials::ISSUE_TRACKER;
+    if credentials
+        .held(tracker, wt_app_core::credentials::now_ms())
+        .is_some()
+    {
+        return BTreeMap::new();
+    }
     let mut argv = Vec::new();
     for arg in command {
         if arg == "{ids}" {
@@ -896,6 +904,14 @@ async fn read_issue_statuses(
     spec.timeout = Duration::from_secs(30);
     let output = match context.processes.run(spec, cancellation).await {
         Ok(output) if output.status.success() => output,
+        Ok(output)
+            if wt_app_core::credentials::refused(output.status.code(), &output.stderr_text()) =>
+        {
+            let detail = wt_app_core::credentials::last_line(&output.stderr_text())
+                .unwrap_or_else(|| format!("issue status reader exited {}", output.status));
+            credentials.refuse(tracker, &detail, wt_app_core::credentials::now_ms());
+            return BTreeMap::new();
+        }
         Ok(output) => {
             tracing::warn!(
                 status = %output.status,
@@ -911,6 +927,7 @@ async fn read_issue_statuses(
             return BTreeMap::new();
         }
     };
+    credentials.accept(tracker);
     let Some(statuses) = parse_issue_statuses(&output.stdout, &ids) else {
         tracing::warn!("removed-history issue status reader returned invalid JSON");
         return BTreeMap::new();

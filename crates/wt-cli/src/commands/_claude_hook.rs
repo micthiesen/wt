@@ -177,6 +177,7 @@ async fn merged_at(options: LoadOptions) -> Option<u64> {
             processes.clone(),
         )),
         caches: wt_app_core::query_cache::store(&config),
+        credentials: Default::default(),
         config,
         home,
         cwd: cwd.clone(),

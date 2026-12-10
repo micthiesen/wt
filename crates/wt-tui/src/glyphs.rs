@@ -94,6 +94,7 @@ pub(crate) const RISK_LOW: &str = "\u{F510}"; // shield with a check
 pub(crate) const RISK_MEDIUM: &str = "\u{F49C}"; // plain shield
 pub(crate) const RISK_HIGH: &str = "\u{F513}"; // shield with a cross
 pub(crate) const PLUG: &str = "\u{F492}"; // an MCP server's event delivery
+pub(crate) const KEY: &str = "\u{F43D}"; // a credential refused, or working again
 pub(crate) const SKIP: &str = "\u{F517}"; // an action that had nothing to do
 pub(crate) const MANAGER: &str = "\u{F4FD}"; // people: the manager session
 pub(crate) const GEAR: &str = "\u{F423}"; // configuration

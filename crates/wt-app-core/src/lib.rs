@@ -11,6 +11,7 @@ pub mod bootstrap;
 pub mod build_info;
 pub mod codex_reauth;
 pub mod context;
+pub mod credentials;
 pub mod database;
 pub mod dev;
 pub mod display_time;

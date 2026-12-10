@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use wt_app_core::context::AppContext;
+use wt_app_core::{
+    context::AppContext,
+    credentials::{self, CredentialDown},
+};
 use wt_config::{AutomationDef, AutomationTrigger, McpDelivery, McpServerConfig};
 use wt_core::feed::{FeedEvent, McpDropped, McpHealth};
 use wt_platform::process::{CommandSpec, ProcessError};
@@ -303,6 +306,16 @@ impl Poller {
             if token.is_cancelled() {
                 return;
             }
+            if let Some(wait) = self.credential_held() {
+                self.board.update(&self.rule.id, |entry| {
+                    entry.reason = Some("waiting: the server's credential was refused".into());
+                });
+                tokio::select! {
+                    _ = token.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => {}
+                }
+                continue;
+            }
             if plan.is_none() && self.stream_due() {
                 match self.plan(&mut discovered, &token).await {
                     Ok((next, notice)) => {
@@ -354,7 +367,10 @@ impl Poller {
                                 entry.last_error = Some(message.clone());
                                 entry.last_error_ms = Some(now_ms());
                             });
-                            self.report(message);
+                            match error.downcast_ref::<CredentialDown>() {
+                                Some(down) => self.refused(down),
+                                None => self.report(message),
+                            }
                             let wait = retry;
                             retry = (retry * 2).min(MAX_POLL);
                             wait
@@ -383,9 +399,31 @@ impl Poller {
     }
 
     fn recovered(&mut self) {
+        self.ctx.credentials.accept(&self.credential());
         if self.reported.take().is_some() {
             health(&self.rule, McpHealth::Recovered, None);
         }
+    }
+
+    /// The server's credential, which every rule on it shares.
+    fn credential(&self) -> String {
+        credentials::mcp_server(&self.shared.name)
+    }
+
+    /// The server or the token helper refused the credential: one line for
+    /// the server, not one per rule and failed request.
+    fn refused(&mut self, down: &CredentialDown) {
+        self.ctx
+            .credentials
+            .refuse(&self.credential(), &down.detail, credentials::now_ms());
+    }
+
+    /// How long to leave the server alone while its credential is refused.
+    fn credential_held(&self) -> Option<Duration> {
+        let now = credentials::now_ms();
+        let refusal = self.ctx.credentials.held(&self.credential(), now)?;
+        let wait = u64::try_from(refusal.retry_at_ms.saturating_sub(now)).unwrap_or(0);
+        Some(Duration::from_millis(wait.max(1)))
     }
 
     /// Read what the server offers (once per server) and decide.
@@ -500,8 +538,8 @@ impl Poller {
         let message = format!("{error:#}");
         let now = Instant::now();
         let since = *self.stream.failing_since.get_or_insert(now);
-        if error.downcast_ref::<CredentialRefused>().is_some() {
-            self.report(message.clone());
+        if let Some(down) = error.downcast_ref::<CredentialDown>() {
+            self.refused(down);
         } else if !self.stream.failing_told && now - since >= self.timing.failing_notice {
             self.stream.failing_told = true;
             attention_warn(
@@ -953,18 +991,6 @@ struct McpClient {
     next_id: u64,
 }
 
-/// The server refused the bearer token, even after fetching it again.
-#[derive(Debug)]
-struct CredentialRefused(String);
-
-impl std::fmt::Display for CredentialRefused {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for CredentialRefused {}
-
 /// What opening a stream got.
 enum Opened {
     Stream(SseReader, u64),
@@ -1190,16 +1216,17 @@ impl McpClient {
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                return Err(CredentialRefused(format!(
-                    "{} refused the credential (HTTP {})",
-                    self.server.url,
-                    status.as_u16()
-                ))
+                return Err(CredentialDown {
+                    detail: format!("{} answered HTTP {}", self.server.url, status.as_u16()),
+                }
                 .into());
             }
             return Ok((response, self.next_id));
         }
-        Err(CredentialRefused(format!("{} refused the credential twice", self.server.url)).into())
+        Err(CredentialDown {
+            detail: format!("{} refused a freshly fetched token", self.server.url),
+        }
+        .into())
     }
 }
 
@@ -1394,6 +1421,13 @@ async fn fetch_token(
             _ => anyhow!("token_command {program} could not be run"),
         })?;
     if !output.status.success() {
+        // Its stderr decides, but is never repeated.
+        if credentials::refused(output.status.code(), &output.stderr_text()) {
+            return Err(CredentialDown {
+                detail: format!("token_command {program} says its login was refused"),
+            }
+            .into());
+        }
         bail!("token_command {program} failed");
     }
     let token = String::from_utf8(output.stdout)
@@ -1409,6 +1443,39 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A helper whose login was refused is a refused credential; one that
+    /// cannot reach its server is not. Neither repeats what it printed.
+    #[tokio::test]
+    async fn a_token_helper_refusal_is_a_refused_credential_and_nothing_else_is() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let helper = |stderr: &str, code: i32| {
+            vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                format!("echo 'secret-ish {stderr}' >&2; exit {code}"),
+            ]
+        };
+        for (stderr, code) in [("login refused (invalid_grant)", 1), ("", 77)] {
+            let error = fetch_token(&fixture.ctx, &helper(stderr, code), &cancel)
+                .await
+                .unwrap_err();
+            let down = error.downcast_ref::<CredentialDown>().unwrap();
+            assert_eq!(
+                down.detail,
+                "token_command /bin/sh says its login was refused"
+            );
+        }
+        let error = fetch_token(&fixture.ctx, &helper("cannot reach the server", 1), &cancel)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<CredentialDown>().is_none());
+        assert!(!format!("{error:#}").contains("secret-ish"));
+        fixture.close().await.unwrap();
+    }
 
     /// A stateless fake MCP server: each poll is answered from `replies` by
     /// the cursor it carries, and every request it saw is kept.

@@ -31,6 +31,8 @@ pub struct AppContext {
     pub section_writes: SectionWrites,
     /// Disposable per-source snapshot cache for this configuration.
     pub caches: wt_runtime::CacheStore,
+    /// Which credentials were refused, shared by this process's readers.
+    pub credentials: crate::credentials::Credentials,
 }
 
 impl AppContext {

@@ -112,6 +112,7 @@ impl CommandFixture {
             cancellation: CancellationToken::new(),
             section_writes: Default::default(),
             caches,
+            credentials: Default::default(),
         };
         Ok(Self { _root: root, ctx })
     }

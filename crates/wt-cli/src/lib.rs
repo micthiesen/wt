@@ -834,6 +834,7 @@ pub(crate) async fn open_context(
     let repository = repository(&config, processes.clone());
     let database = wt_app_core::database::Database::open(&config).await?;
     let caches = wt_app_core::query_cache::store(&config);
+    let credentials = wt_app_core::credentials::Credentials::open(&config);
     Ok(wt_app_core::context::AppContext {
         config,
         home: options.home.clone(),
@@ -846,6 +847,7 @@ pub(crate) async fn open_context(
         cancellation: token,
         section_writes: Default::default(),
         caches,
+        credentials,
     })
 }
 

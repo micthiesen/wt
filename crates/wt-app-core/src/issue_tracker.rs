@@ -43,10 +43,16 @@ pub async fn read(
         .await
         .context("issue status reader")?;
     if !output.status.success() {
+        let stderr = output.stderr_text();
+        if crate::credentials::refused(output.status.code(), &stderr) {
+            let detail = crate::credentials::last_line(&stderr)
+                .unwrap_or_else(|| format!("issue status reader exited {}", output.status));
+            return Err(crate::credentials::CredentialDown { detail }.into());
+        }
         bail!(
             "issue status reader exited {}: {}",
             output.status,
-            output.stderr_text().trim()
+            stderr.trim()
         );
     }
     parse(&output.stdout, ids)

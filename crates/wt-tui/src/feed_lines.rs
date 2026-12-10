@@ -18,8 +18,8 @@ use unicode_width::UnicodeWidthStr;
 use wt_core::{
     WorkRisk, WorkState, WorktreeId,
     feed::{
-        ActionOutcome, AutomationReport, FeedEvent, McpDropped, McpHealth, MergeWhenReady,
-        NoticeLevel, Prompt,
+        ActionOutcome, AutomationReport, CredentialHealth, FeedEvent, McpDropped, McpHealth,
+        MergeWhenReady, NoticeLevel, Prompt,
     },
 };
 
@@ -214,6 +214,15 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
             "mcp plug",
         ),
         (
+            FeedEvent::Credential {
+                name: String::new(),
+                health: CredentialHealth::Refused,
+                detail: None,
+            },
+            "a credential refused (green: works again)",
+            "credential key login",
+        ),
+        (
             FeedEvent::Automation {
                 rule: String::new(),
                 report: AutomationReport::StillWaiting { minutes: 0 },
@@ -319,6 +328,7 @@ fn about_a_worktree(event: &FeedEvent) -> bool {
             | FeedEvent::ConfigWarning { .. }
             | FeedEvent::OriginFetched { .. }
             | FeedEvent::DeployProbe { .. }
+            | FeedEvent::Credential { .. }
             | FeedEvent::HostOperation { .. }
             | FeedEvent::Notice { .. }
     )
@@ -668,6 +678,24 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             bold(&format!("{stage} deploy probe failing"), theme::ERR),
             Some(error.clone()),
         ),
+        FeedEvent::Credential {
+            name,
+            health,
+            detail,
+        } => {
+            let (color, words) = match health {
+                CredentialHealth::Refused => (theme::ERR, "credential refused"),
+                CredentialHealth::Restored => (theme::OK, "credential works again"),
+            };
+            (
+                Badge {
+                    glyph: glyphs::KEY,
+                    color,
+                },
+                bold(&format!("{name} {words}"), color),
+                detail.clone(),
+            )
+        }
         FeedEvent::HostOperation {
             operation,
             host,
@@ -773,6 +801,7 @@ fn wraps(event: &FeedEvent) -> bool {
         }
         FeedEvent::RemovalRefused { .. } | FeedEvent::LateWatches { .. } => true,
         FeedEvent::MergeWhenReady { outcome, .. } => *outcome == MergeWhenReady::Failed,
+        FeedEvent::Credential { health, .. } => *health == CredentialHealth::Refused,
         FeedEvent::HostOperation { uncertain, .. } => !uncertain,
         FeedEvent::Notice { level, .. } => *level == NoticeLevel::Failed,
         _ => false,
@@ -781,7 +810,8 @@ fn wraps(event: &FeedEvent) -> bool {
 
 /// What makes two lines the same report, for folding: who said it, and
 /// what. An MCP rule's health is one state, whatever each report said, and
-/// so is each stage's deploy probe; every origin fetch is the same fact.
+/// so is each stage's deploy probe and each credential; every origin fetch is
+/// the same fact.
 pub(crate) fn fold_key<'a>(
     event: &'a FeedEvent,
     source: &'a str,
@@ -791,6 +821,7 @@ pub(crate) fn fold_key<'a>(
         FeedEvent::Mcp { .. } => (source, "mcp events"),
         FeedEvent::DeployProbe { stage, .. } => (stage, "deploy probe"),
         FeedEvent::OriginFetched { .. } => (source, "origin fetched"),
+        FeedEvent::Credential { name, .. } => (name, "credential"),
         _ => (source, text),
     }
 }
@@ -884,6 +915,10 @@ impl FeedLayout {
             tokens.push(dim(match entry.event {
                 FeedEvent::Mcp {
                     health: McpHealth::Recovered | McpHealth::StreamRecovered,
+                    ..
+                }
+                | FeedEvent::Credential {
+                    health: CredentialHealth::Restored,
                     ..
                 } => format!("after {} reports", entry.repeats - 1),
                 _ => format!("×{}", entry.repeats),
@@ -1071,7 +1106,10 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
     use wt_core::{
         WorktreeId,
-        feed::{AutomationReport, FeedEvent, McpDropped, McpHealth, MergeWhenReady, Prompt},
+        feed::{
+            AutomationReport, CredentialHealth, FeedEvent, McpDropped, McpHealth, MergeWhenReady,
+            Prompt,
+        },
     };
 
     use crate::{AttentionLine, Board, BoardRow, Model, glyphs, theme};
@@ -1589,6 +1627,49 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains("MCP events arriving again  after 3 reports  mcp-feedback"),
+            "{shown:#?}"
+        );
+    }
+
+    /// A credential's reports are one state: refused with a new reason is
+    /// the same row, and working again replaces it.
+    #[test]
+    fn a_credential_folds_into_its_latest_state() {
+        let line = |at, health, detail: Option<&str>| {
+            AttentionLine::of(
+                at,
+                "issue tracker",
+                FeedEvent::Credential {
+                    name: "issue tracker".into(),
+                    health,
+                    detail: detail.map(Into::into),
+                },
+            )
+        };
+        let refused = CredentialHealth::Refused;
+        let mut model = model(
+            vec![
+                line(1_000, refused, Some("refresh_token_not_found")),
+                line(2_000, refused, Some("run `make fix` to sign in again")),
+            ],
+            &[],
+        );
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains(&format!(
+                "{}   issue tracker credential refused  ×2  run `make fix` to sign in again",
+                glyphs::KEY
+            )),
+            "{shown:#?}"
+        );
+        let mut lines = Arc::make_mut(&mut model.board).attention.clone();
+        lines.push(line(3_000, CredentialHealth::Restored, None));
+        Arc::make_mut(&mut model.board).attention = lines;
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains("issue tracker credential works again  after 2 reports"),
             "{shown:#?}"
         );
     }

@@ -481,7 +481,8 @@ failed or waits long the gears (red failed, yellow outcome unknown or still
 waiting), merge when ready that did not arm the merge-queue mark before its PR
 number, timed watches that fired late and a wake-up or check prompt not
 confirmed the bell, a session's failed terminal command the terminal prompt,
-a configuration warning the gear, a deploy probe a rocket, and a notice an
+a configuration warning the gear, a deploy probe a rocket, a refused
+credential a red key (green when it works again), and a notice an
 info mark, a yellow warning or a red cross by level. Routine news from the manager, the
 git remote or configuration wears that source's glyph. Anything that is not
 a worktree is named in the message by its own words (`origin`,
@@ -494,7 +495,7 @@ over-long branch keeps its two ends); everything else stays on one row. In
 both feeds, a worktree that says the same thing again folds its
 earlier line into the later one with a dim `×N`, and MCP delivery for one
 rule folds into its latest state (`after N reports` once it recovers), as
-does each stage's deploy probe. Origin fetches, most of what all activity
+do each stage's deploy probe and each credential. Origin fetches, most of what all activity
 records, fold the same way into the latest one, whatever asked for it
 (`fetched origin  ×41  events daemon  1.2s`); anything else origin reports,
 such as a failing fetch, keeps the fetches on either side of it apart.

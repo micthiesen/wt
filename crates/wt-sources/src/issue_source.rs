@@ -15,7 +15,7 @@ use wt_runtime::{
 };
 use wt_tui::Board;
 
-use wt_app_core::{context::AppContext, issue_identity, issue_tracker};
+use wt_app_core::{context::AppContext, credentials, issue_identity, issue_tracker};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +48,10 @@ pub fn start(scope: &TaskScope, context: &AppContext, board: SourceHandle<Board>
         .and_then(|tracker| tracker.status_command.clone());
     let prefix = tracker.as_ref().and_then(|tracker| tracker.prefix.clone());
     let enabled = command.is_some();
-    let unavailable = Arc::new(Unavailable::default());
+    let unavailable = Arc::new(Unavailable {
+        credentials: context.credentials.clone(),
+        ..Unavailable::default()
+    });
     let retry = unavailable.clone();
     let statuses = start_skippable_source(scope, statuses_spec(context), {
         let context = context.clone();
@@ -164,6 +167,9 @@ struct Unavailable {
     /// The issues of the latest passes in which each was refused alone and
     /// nothing was read, and how many such passes ran in a row.
     blind: std::sync::Mutex<(Vec<String>, u32)>,
+    /// A refused tracker credential holds the reader until a person fixes
+    /// it; it is no outage and no issue's fault.
+    credentials: credentials::Credentials,
 }
 
 impl Unavailable {
@@ -272,6 +278,8 @@ impl Unavailable {
     /// issue on the next pass, and start each wait over. What was already
     /// reported is not reported again.
     fn retry_now(&self) {
+        self.credentials
+            .retry_now(credentials::ISSUE_TRACKER, credentials::now_ms());
         let now = tokio::time::Instant::now();
         if let Some((until, _)) = self.outage().as_mut() {
             *until = now;
@@ -334,6 +342,13 @@ async fn read_with_fallback(
     let started = tokio::time::Instant::now();
     if let Some(error) = unavailable.held(started) {
         return Err(anyhow::Error::msg(error));
+    }
+    let credentials = &unavailable.credentials;
+    if let Some(refusal) = credentials.held(credentials::ISSUE_TRACKER, credentials::now_ms()) {
+        return Err(credentials::CredentialDown {
+            detail: refusal.detail,
+        }
+        .into());
     }
     let (mut healthy, due, waiting) = unavailable.plan(ids, started);
     let mut pass = Pass {
@@ -430,6 +445,7 @@ async fn read_with_fallback(
         });
     }
     unavailable.up();
+    credentials.accept(credentials::ISSUE_TRACKER);
     let now = tokio::time::Instant::now();
     for (id, error) in &pass.alone {
         if unavailable.failed(id, error, now) {
@@ -485,6 +501,15 @@ impl Pass<'_> {
                 Ok(true)
             }
             Err(error) if self.cancel.is_cancelled() => Err(error),
+            // Says nothing about any id: every run would be refused alike.
+            Err(error) if error.is::<credentials::CredentialDown>() => {
+                self.unavailable.credentials.refuse(
+                    credentials::ISSUE_TRACKER,
+                    &error.to_string(),
+                    credentials::now_ms(),
+                );
+                Err(error)
+            }
             Err(error) if incomplete(&error) => {
                 self.unavailable
                     .down(&format!("{error:#}"), tokio::time::Instant::now());
@@ -871,6 +896,66 @@ mod tests {
         assert_eq!(read().await.unwrap().len(), 8);
         assert_eq!(runs(), 1);
         assert!(unavailable.outage().is_none());
+        fixture.close().await.unwrap();
+    }
+
+    /// A refused login is one run, not a batch, probes and halves: it says
+    /// nothing about any issue. Passes then run nothing until a refresh,
+    /// and the first read that works clears it.
+    #[tokio::test]
+    async fn a_refused_tracker_login_costs_one_run_and_holds_the_reader() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let script = fixture.ctx.config.paths.main_clone.join("statuses.sh");
+        let log = fixture.ctx.config.paths.main_clone.join("runs");
+        let expired = fixture.ctx.config.paths.main_clone.join("expired");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {log:?}\n[ -e {expired:?} ] && {{ echo 'tracker: login refused (invalid_grant); run `make fix` to sign in again' >&2; exit 1; }}\nprintf '{{\"issues\":['\nsep=''\nfor id in \"$@\"; do printf '%s{{\"id\":\"%s\",\"status\":\"Done\"}}' \"$sep\" \"$id\"; sep=','; done\nprintf ']}}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let command = vec![script.to_string_lossy().into_owned(), "{ids}".into()];
+        let ids = (1..=8).map(|n| format!("COZ-{n}")).collect::<Vec<_>>();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let unavailable = Unavailable::default();
+        let read = || {
+            read_with_fallback(
+                &fixture.ctx,
+                &command,
+                &ids,
+                READ_TIMEOUT,
+                &cancel,
+                &unavailable,
+            )
+        };
+
+        std::fs::write(&expired, "").unwrap();
+        let error = read().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "tracker: login refused (invalid_grant); run `make fix` to sign in again"
+        );
+        assert_eq!(runs(&fixture), 1);
+        assert!(unavailable.seen().is_empty(), "no issue is to blame");
+        assert!(read().await.is_err());
+        assert_eq!(runs(&fixture), 0, "held until it is due or refreshed");
+
+        // Signed in again; a refresh reads at once.
+        std::fs::remove_file(&expired).unwrap();
+        unavailable.retry_now();
+        assert_eq!(read().await.unwrap().len(), 8);
+        assert_eq!(runs(&fixture), 1);
+        assert!(
+            unavailable
+                .credentials
+                .held(credentials::ISSUE_TRACKER, i64::MAX - 1)
+                .is_none()
+        );
         fixture.close().await.unwrap();
     }
 

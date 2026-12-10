@@ -623,6 +623,9 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
     ) {
         println!("{line}");
     }
+    for line in wt_app_core::credentials::doctor_lines(&ctx.config) {
+        println!("{line}");
+    }
     let messaging = claude_shim_check(
         &ctx.config.paths.cache_root,
         std::env::var("WT_INSPECT").is_ok_and(|value| value.eq_ignore_ascii_case("off")),

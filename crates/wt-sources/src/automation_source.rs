@@ -925,6 +925,15 @@ async fn settle(
             }
             continue;
         };
+        if failed.credential {
+            tracing::info!(
+                rule = %failed.rule,
+                slug = %failed.slug,
+                retry_in_seconds = retry_in_ms / 1000,
+                "automation held: its credential was refused"
+            );
+            continue;
+        }
         tracing::warn!(
             rule = %failed.rule,
             slug = %failed.slug,

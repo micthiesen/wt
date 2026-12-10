@@ -110,6 +110,16 @@ pub enum FeedEvent {
     OriginFetched { elapsed_ms: u64, trigger: String },
     /// A stage's deploy probe keeps failing.
     DeployProbe { stage: String, error: String },
+    /// A credential wt reads with (the issue tracker's, an MCP server's)
+    /// was refused, or works again: one state per credential, so the feed
+    /// folds its reports into the latest. `detail` says what refused it
+    /// and, when the command said, how to fix it.
+    Credential {
+        name: String,
+        health: CredentialHealth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// A request a host ran for the board failed, or its outcome is
     /// unknown. `target` names the worktrees it was for.
     HostOperation {
@@ -178,6 +188,13 @@ pub enum Prompt {
     Check { stage: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CredentialHealth {
+    Refused,
+    Restored,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwedCheckLine {
     pub stage: String,
@@ -227,6 +244,8 @@ const MCP_STREAM_RECOVERED: &str = "the MCP event stream is working again";
 const TERMINAL_FAILED: &str = "Terminal command failed. F12 starts an agent session again; open any session to read its error, Enter there retries, and its key returns to wt.";
 const NOT_SENT_AGAIN: &str =
     "was sent but its delivery is not confirmed, and wt will not send it again. Check the session";
+const CREDENTIAL_REFUSED: &str = " credential refused";
+const CREDENTIAL_RESTORED: &str = " credential works again";
 /// How an action run that stopped on a restack conflict reads. Its worker
 /// has already handed the conflict to the failing worktree's session.
 pub const CONFLICT_LABEL: &str = "stopped on a conflict";
@@ -297,6 +316,10 @@ impl FeedEvent {
             Self::ConfigWarning { warning } => clean(warning),
             Self::OriginFetched { trigger, .. } => clean(trigger),
             Self::DeployProbe { stage, error } => [stage, error].into_iter().for_each(clean),
+            Self::Credential { name, detail, .. } => {
+                clean(name);
+                detail.iter_mut().for_each(clean);
+            }
             Self::HostOperation {
                 operation,
                 host,
@@ -446,6 +469,17 @@ impl FeedEvent {
             Self::DeployProbe { stage, error } => {
                 format!("Deploy probe for {stage} is failing: {error}")
             }
+            Self::Credential {
+                name,
+                health,
+                detail,
+            } => match (health, detail) {
+                (CredentialHealth::Refused, Some(detail)) => {
+                    format!("{name}{CREDENTIAL_REFUSED}: {detail}")
+                }
+                (CredentialHealth::Refused, None) => format!("{name}{CREDENTIAL_REFUSED}"),
+                (CredentialHealth::Restored, _) => format!("{name}{CREDENTIAL_RESTORED}"),
+            },
             Self::HostOperation {
                 operation,
                 host,
@@ -491,6 +525,7 @@ impl FeedEvent {
             | Self::TerminalFailed
             | Self::ConfigWarning { .. }
             | Self::DeployProbe { .. }
+            | Self::Credential { .. }
             | Self::HostOperation { .. }
             | Self::Notice { .. } => true,
         }
@@ -510,6 +545,14 @@ impl FeedEvent {
             }
             Self::Mcp {
                 health: McpHealth::Recovered | McpHealth::StreamRecovered,
+                ..
+            } => NoticeLevel::Info,
+            Self::Credential {
+                health: CredentialHealth::Refused,
+                ..
+            } => NoticeLevel::Failed,
+            Self::Credential {
+                health: CredentialHealth::Restored,
                 ..
             } => NoticeLevel::Info,
             Self::Mcp { .. }
