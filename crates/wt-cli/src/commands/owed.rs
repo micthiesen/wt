@@ -179,20 +179,24 @@ const OWN: &str = "This worktree";
 /// One line of the list as its own worktree reads it.
 #[cfg(test)]
 fn item_line(item: &OwedItem, slug: &str, clock: LocalClock) -> String {
-    item_line_from(item, slug, clock, false, false)
+    item_line_from(item, slug, clock, false, false, 0)
 }
 
-/// One line of the list: state, headline, when, and what closes it. The
-/// closing command must run as printed from where the reader is: `away`
-/// from the worktree (another directory, or a removed row) it names the
-/// slug.
+/// One item of the list: state, headline and when, then each command that
+/// closes it on a line of its own under the headline, `indent` being the
+/// column the item starts at. The closing command must run as printed from
+/// where the reader is: `away` from the worktree (another directory, or a
+/// removed row) it names the slug.
 fn item_line_from(
     item: &OwedItem,
     slug: &str,
     clock: LocalClock,
     away: bool,
     removed: bool,
+    indent: usize,
 ) -> String {
+    // Under the headline, past the state column.
+    let under = format!("\n{:indent$}         ", "");
     let mut line = format!(
         "{:<8} {} ({})",
         state_word(item),
@@ -215,7 +219,7 @@ fn item_line_from(
         && let Some(target) = item.done_target()
     {
         // Runs as printed, with only the evidence to fill in.
-        line.push_str(&format!(" · wt done {target}"));
+        line.push_str(&format!("{under}wt done {target}"));
         if away {
             line.push_str(&format!(" --slug {slug}"));
         }
@@ -223,7 +227,7 @@ fn item_line_from(
         // Putting a check off is a form of the same command; a separate
         // wake would leave the check due beside it.
         if item.kind == OwedKind::Check {
-            line.push_str(&format!(" · not yet: wt done {target}"));
+            line.push_str(&format!("{under}not yet: wt done {target}"));
             if away {
                 line.push_str(&format!(" --slug {slug}"));
             }
@@ -242,7 +246,7 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
         format!("{who} owes:")
     };
     for item in &owed.items {
-        let line = item_line_from(item, slug, clock, who != OWN, false);
+        let line = item_line_from(item, slug, clock, who != OWN, false, 2);
         text.push_str(&format!("\n  {line}"));
     }
     if owed.landing.is_unknown() {
@@ -565,7 +569,8 @@ fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalCloc
                     .iter()
                     .filter(move |item| wt_core::OwedBlock::of_item(item) == block)
                     .map(move |item| {
-                        let line = item_line_from(item, slug, clock, true, *kind == "removed");
+                        let line =
+                            item_line_from(item, slug, clock, true, *kind == "removed", width + 4);
                         let label = &labels[slug.as_str()];
                         format!("  {label:<width$}  {line}")
                     })
@@ -1286,7 +1291,7 @@ mod tests {
         assert_eq!(owed.phase, Some(OwedPhase::Due));
         assert_eq!(
             owed_text("This worktree", "one", &owed, clock()),
-            "This worktree owes:\n  due      check: 1. check staging (due in staging) · wt done staging -m \"<evidence>\" · not yet: wt done staging --again <time>"
+            "This worktree owes:\n  due      check: 1. check staging (due in staging)\n           wt done staging -m \"<evidence>\"\n           not yet: wt done staging --again <time>"
         );
         // One due: closed without naming it.
         assert_eq!(
@@ -1322,7 +1327,7 @@ mod tests {
         assert_eq!(left.items[0].id.as_deref(), Some(second.as_str()));
         assert!(
             item_line(&left.items[0], "one", clock()).ends_with(&format!(
-                ") · before release · wt done {second} -m \"<evidence>\""
+                ") · before release\n         wt done {second} -m \"<evidence>\""
             )),
             "{}",
             item_line(&left.items[0], "one", clock())
@@ -1610,13 +1615,15 @@ mod tests {
         assert_eq!(lines[0], "one owes:");
         assert!(lines[1].starts_with("  due      confirm the logs (due since "));
         // Read from elsewhere, the closing command names the worktree.
-        assert!(lines[1].ends_with(&format!(
-            " · before release · wt done {step} --slug one -m \"<evidence>\""
-        )));
+        assert!(lines[1].ends_with(") · before release"), "{text}");
+        assert_eq!(
+            lines[2],
+            format!("           wt done {step} --slug one -m \"<evidence>\"")
+        );
         // No GitHub answers here and Git shows no landing: the list says
         // the landing is unknown instead of calling the work unmerged.
         assert_eq!(
-            lines[2..],
+            lines[3..],
             [
                 "  gate     mobile release (until a person clears it)",
                 // A list names a check by the first line its author wrote.
@@ -1647,7 +1654,15 @@ mod tests {
             titles,
             ["Due", "Waiting for production", "Waiting on other work"]
         );
-        assert!(grouped.contains(&format!(" · wt done {step} --slug one -m \"<evidence>\"")));
+        // The closing command sits under the headline, past the label and
+        // the state column.
+        let under = " ".repeat(2 + label.len() + " one".len() + 2 + 9);
+        assert!(
+            grouped.contains(&format!(
+                "\n{under}wt done {step} --slug one -m \"<evidence>\""
+            )),
+            "{grouped}"
+        );
         assert_eq!(
             run_owed(
                 ctx,
@@ -1797,7 +1812,7 @@ mod tests {
         );
         assert_eq!(
             brief(Landing::new(true, true, true))[0],
-            "due      check: 1. check prod (due in production) · wt done production -m \"<evidence>\" · not yet: wt done production --again <time>"
+            "due      check: 1. check prod (due in production)\n         wt done production -m \"<evidence>\"\n         not yet: wt done production --again <time>"
         );
 
         // This build writes: a fresh assertion that carries the check. The
