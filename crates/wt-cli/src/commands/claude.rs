@@ -51,7 +51,7 @@ pub enum ClaudeCommand {
 pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
     if let ClaudeCommand::Send { target, text } = &args.command {
         eprintln!("`wt claude send` is deprecated; routing through `wt agent send`");
-        return send_to(context, target, &text.join(" "), None).await;
+        return send_to(context, target, &text.join(" "), None, false).await;
     }
     if let ClaudeCommand::Stop { target } = &args.command
         && let Some((remote, slug)) = remote_claude_target(context, target)?

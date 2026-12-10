@@ -266,6 +266,16 @@ pub fn inbox_liveness(dir: &Path, started_at_ms: i64, now_ms: i64) -> InboxLiven
     InboxLiveness::Live
 }
 
+/// Whether the mod that last checked in honours a steer flag. A mod from
+/// before wt could steer ignores the flag and queues the message, so it is
+/// not asked to.
+pub fn inbox_steers(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("ready"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|ready| ready.get("steer").and_then(Value::as_bool) == Some(true))
+}
+
 /// The liveness of a slot's inbox for a check that has no registry entry
 /// to compare against (`wt claude selftest`): recency alone.
 pub fn inbox_liveness_now(cache_dir: &Path, tmux_name: &str) -> InboxLiveness {
@@ -276,13 +286,21 @@ pub fn inbox_liveness_now(cache_dir: &Path, tmux_name: &str) -> InboxLiveness {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InboxMessage {
     Prompt(String),
-    Command { name: String, args: String },
+    /// A prompt for the running turn: Claude Code takes it in after the
+    /// tool calls under way, interrupting nothing, or starts a turn with it
+    /// when none is running.
+    Steer(String),
+    Command {
+        name: String,
+        args: String,
+    },
 }
 
 impl InboxMessage {
     fn to_json(&self) -> Value {
         match self {
             Self::Prompt(text) => serde_json::json!({"text": text}),
+            Self::Steer(text) => serde_json::json!({"text": text, "steer": true}),
             Self::Command { name, args } => serde_json::json!({"command": name, "args": args}),
         }
     }
@@ -467,6 +485,33 @@ mod tests {
         );
         // Ids sort in posting order, which is the order the mod takes them.
         assert!(posted.id() < command.id());
+        let steer = post(&dir, &InboxMessage::Steer("look at B4 first".into())).unwrap();
+        let body =
+            fs::read_to_string(dir.join("new").join(format!("{}.json", steer.id()))).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            serde_json::json!({"text": "look at B4 first", "steer": true})
+        );
+    }
+
+    /// A session started before wt could steer runs a mod that would queue
+    /// a steer message as an ordinary one; its ready says nothing of steer.
+    #[test]
+    fn only_a_mod_that_says_so_is_asked_to_steer() {
+        let (_tmp, dir) = inbox();
+        assert!(!inbox_steers(&dir));
+        fs::write(dir.join("ready"), r#"{"protocol":1,"at":1}"#).unwrap();
+        assert!(!inbox_steers(&dir));
+        fs::write(dir.join("ready"), r#"{"protocol":1,"at":1,"steer":true}"#).unwrap();
+        assert!(inbox_steers(&dir));
+    }
+
+    /// The mod's ready line and wt's reading of it agree.
+    #[test]
+    fn the_shipped_mod_says_it_steers() {
+        assert!(REGISTER_JS.contains("steer: STEERS"));
+        assert!(REGISTER_JS.contains("const STEERS = true"));
+        assert!(REGISTER_JS.contains("args.wait = false"));
     }
 
     #[test]

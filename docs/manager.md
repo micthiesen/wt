@@ -230,6 +230,19 @@ sender:
   Esc, Claude Code drops what a mod queued, and wt does not send it again.
 - Text starting with `/` that does not name one of the session's commands is
   not given to the mod, whose API cannot submit it as text.
+- A message sent with `--steer` is marked `steer`, and the mod submits it
+  with `wait: false`: Claude Code takes it into the running turn once the
+  tool calls under way finish, where the model reads it before it answers,
+  and interrupts nothing. Claude Code records it as queued at once and as a
+  `queued_command` attachment when the turn takes it, and confirmation
+  accepts either. A mod says in `ready` that it steers; one that does not
+  (a session started before wt could steer) is not asked to, and the send
+  queues and says so. Without the mod nothing can steer, so those routes
+  queue as always.
+
+Use `--steer` for feedback that should shape work in progress, such as a
+finding for a session deep in a long turn that would otherwise read it only
+after finishing the work it changes. A new task belongs in the queue.
 
 The route order is: the mod when its inbox is live, the inspector when its
 socket exists, then the terminal. A session started outside wt, before this

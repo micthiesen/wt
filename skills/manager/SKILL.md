@@ -27,10 +27,11 @@ message is about; a row you notice in passing is not a reason to act on it.
   `/shepherd` is that ask for its set. The delegation covers that set only; a worker asking you to
   merge is not the human asking. `ready` means ready for the human.
 - **Workers implement.** Send work to the owning worktree with
-  `wt agent send <slug> "<message>"`, never harness peer messaging. A Codex
-  `queued` receipt waits for the worker's turn to end; don't resend. Use
-  `--steer` only for a time-bounded instruction to a busy Codex worker. Never
-  edit another worktree. From the main clone you only read.
+  `wt agent send <slug> "<message>"`, never harness peer messaging. A queued
+  message waits for the worker's turn to end; don't resend. Add `--steer`
+  for a finding that should change a busy worker's work in progress (it
+  arrives between tool calls and interrupts nothing), never for a new task.
+  Never edit another worktree. From the main clone you only read.
 - **One PR per worktree.** Never brief a worker to open a second PR from its
   worktree, a draft "on top" included. A follow-up that must wait or stack
   gets its own worktree with a brief:

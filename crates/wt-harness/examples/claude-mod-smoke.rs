@@ -65,7 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return record_hook(&args[1..]);
     }
     let [step, home, cache, socket, cwd, rest @ ..] = args.as_slice() else {
-        return Err("usage: <start|send|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]".into());
+        return Err(
+            "usage: <start|send|steer|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]".into(),
+        );
     };
     let setup = Setup {
         paths: ClaudePaths::new(PathBuf::from(home), PathBuf::from(cache)),
@@ -81,12 +83,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             println!("started {}", setup.session_id());
         }
-        ("send", [text]) => {
+        (step @ ("send" | "steer"), [text]) => {
             let messenger =
                 ClaudeMessenger::new(setup.manager(), ClaudeInjector::new(&setup.paths.cache_dir));
             let outcome = tokio::time::timeout(
                 Duration::from_secs(120),
-                messenger.send(&setup.target(), text, &cancel),
+                messenger.send(&setup.target(), text, step == "steer", &cancel),
             )
             .await??;
             println!("{}", describe(&outcome));
@@ -114,6 +116,7 @@ fn describe(outcome: &ClaudeMessageOutcome) -> serde_json::Value {
             resent,
             fallback,
             mod_skip,
+            unsteered,
             ..
         } => serde_json::json!({
             "sent": true,
@@ -125,6 +128,7 @@ fn describe(outcome: &ClaudeMessageOutcome) -> serde_json::Value {
                 "kind": format!("{:?}", skip.kind),
                 "reason": skip.reason,
             })),
+            "unsteered": unsteered,
         }),
         ClaudeMessageOutcome::Failed {
             reason,

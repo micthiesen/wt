@@ -53,8 +53,9 @@ pub enum AgentCommand {
         /// with `wt hold check`.
         #[arg(long)]
         hold: Option<String>,
-        /// Codex only: deliver into the agent's running turn instead of
-        /// queueing behind it.
+        /// Deliver into the agent's running turn, once the tool calls under
+        /// way finish, instead of queueing behind it (Claude Code and Codex;
+        /// other harnesses queue it and say so). Interrupts nothing.
         #[arg(long)]
         steer: bool,
         /// The message, joined with spaces; omit to read it from stdin.
@@ -190,6 +191,7 @@ pub async fn send_to(
     requested: &str,
     text: &str,
     hold: Option<&str>,
+    steer: bool,
 ) -> Result<i32> {
     let app = AppHarness::new(context);
     let routes = app.routes(context).await?;
@@ -222,7 +224,7 @@ pub async fn send_to(
         );
     }
     let mut body = text.trim().to_owned();
-    send_route(context, &app, route, &mut body, hold, false, None).await
+    send_route(context, &app, route, &mut body, hold, steer, None).await
 }
 
 async fn send_route(
@@ -234,9 +236,6 @@ async fn send_route(
     steer: bool,
     history_text: Option<&str>,
 ) -> Result<i32> {
-    if steer && route.choice.selected != Some(wt_harness::HarnessId::Codex) {
-        bail!("--steer applies to Codex sessions; nothing was sent");
-    }
     if route.target.remote {
         bail!(
             "remote agent messaging is not wired to the remote runtime yet; refusing local delivery to {}",
@@ -273,7 +272,7 @@ async fn send_route(
         eprintln!("note: {notice}");
     }
     let who = super::resolve::worktree_label(context, &route.target.slug).await;
-    print_delivery(context, &who, outcome)
+    print_delivery(context, &who, outcome, steer)
 }
 
 fn inspector_disabled() -> bool {
@@ -609,7 +608,19 @@ pub async fn numbered_target(
         .unwrap_or_else(|| target.to_owned()))
 }
 
-fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcome) -> Result<i32> {
+fn print_delivery(
+    context: &AppContext,
+    who: &str,
+    outcome: HarnessMessageOutcome,
+    steer: bool,
+) -> Result<i32> {
+    let unsteerable = |harness: &str| {
+        if steer {
+            println!(
+                "note: {harness} cannot take a message into a running turn, so this one waits for the turn to end"
+            );
+        }
+    };
     match outcome {
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
             transport,
@@ -619,11 +630,16 @@ fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcom
             fallback,
             fallback_reason: _,
             mod_skip,
+            unsteered,
         }) => {
+            let steered = steer && unsteered.is_none();
             println!(
                 "{}",
-                claude_sent_line(who, transport, cold_started, delivered, resent)
+                claude_sent_line(who, transport, cold_started, steered, delivered, resent)
             );
+            if let Some(reason) = unsteered {
+                println!("note: not steered, so it waits for the turn to end: {reason}");
+            }
             for (level, advice) in claude_fallback_advice(
                 &context.config.paths.cache_root,
                 mod_skip.as_ref(),
@@ -699,6 +715,7 @@ fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcom
                 "sent to {} through OpenCode (cold_started={})",
                 who, outcome.cold_started
             );
+            unsteerable("OpenCode");
             Ok(0)
         }
         HarnessMessageOutcome::Pi(outcome) => {
@@ -707,6 +724,7 @@ fn print_delivery(context: &AppContext, who: &str, outcome: HarnessMessageOutcom
             } else {
                 println!("Submitted to Pi");
             }
+            unsteerable("Pi");
             Ok(0)
         }
     }
@@ -716,6 +734,7 @@ fn claude_sent_line(
     slug: &str,
     transport: wt_harness::ClaudeMessageTransport,
     cold_started: bool,
+    steered: bool,
     delivered: Option<bool>,
     resent: bool,
 ) -> String {
@@ -734,6 +753,9 @@ fn claude_sent_line(
     let mut notes = Vec::new();
     if cold_started {
         notes.push("started the session");
+    }
+    if steered {
+        notes.push("as a steering message");
     }
     if resent {
         notes.push("pasted twice before the terminal showed it");
@@ -922,14 +944,18 @@ mod tests {
     fn a_sent_line_states_the_receipt_in_words() {
         use wt_harness::ClaudeMessageTransport::{Inspector, Mod, Terminal};
         assert_eq!(
-            claude_sent_line("task", Inspector, false, Some(true), false),
+            claude_sent_line("task", Inspector, false, false, Some(true), false),
             "sent to task through its prompt; delivered: confirmed in its transcript"
         );
         assert_eq!(
-            claude_sent_line("task", Mod, false, Some(true), false),
+            claude_sent_line("task", Mod, false, false, Some(true), false),
             "sent to task through wt's mod; delivered: confirmed in its transcript"
         );
-        let unconfirmed = claude_sent_line("task", Terminal, true, None, true);
+        assert_eq!(
+            claude_sent_line("task", Mod, false, true, Some(true), false),
+            "sent to task through wt's mod (as a steering message); delivered: confirmed in its transcript"
+        );
+        let unconfirmed = claude_sent_line("task", Terminal, true, false, None, true);
         assert!(
             unconfirmed.starts_with(
                 "sent to task through its terminal (started the session, pasted twice"
@@ -951,6 +977,7 @@ mod tests {
                 fallback,
                 fallback_reason: fallback.map(|_| "prompt element not found".to_owned()),
                 mod_skip: None,
+                unsteered: None,
             }
         };
         let fell_back = sent(

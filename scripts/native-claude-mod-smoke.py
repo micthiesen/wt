@@ -10,8 +10,10 @@ login, registry and transcript under the real HOME, as it does for any
 session. Every prompt is a trivial one-word reply.
 
 Cases: a message to an idle session with a draft in its input box, a slash
-command, a message to a busy session, a message after Esc, and one with the
-mod switched off (WT_INSPECT=off).
+command, a message to a busy session, a message after Esc, one with the
+mod switched off (WT_INSPECT=off), and a steering message taken into a
+running turn between its tool calls. The project allows `sleep` in Bash so
+that turn has a tool call to wait on.
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ def main() -> None:
     cwd = scratch / "project"
     (cwd / ".claude" / "commands").mkdir(parents=True)
     (cwd / ".claude" / "commands" / "wtsmoke.md").write_text("Reply with only the word beta.\n")
+    (cwd / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(sleep:*)"]}}))
     socket = scratch / "tmux.sock"
     env = {
         name: os.environ[name]
@@ -122,8 +125,8 @@ def main() -> None:
                 texts.append(content)
         return texts
 
-    def send(text: str, environ: dict[str, str] | None = None) -> dict:
-        outcome = json.loads(step("send", text, environ=environ))
+    def send(text: str, environ: dict[str, str] | None = None, how: str = "send") -> dict:
+        outcome = json.loads(step(how, text, environ=environ))
         print(f"  {text!r} -> {json.dumps(outcome)}")
         return outcome
 
@@ -214,9 +217,44 @@ def main() -> None:
             outcome,
         )
         wait_for("the turn to end", idle, 90, screen)
+
+        print("Case 6: steering into a running turn")
+        start = len(records())
+        send("Use the Bash tool to run exactly `sleep 20`. When it finishes, reply with only the word done.")
+        wait_for(
+            "the sleep to start",
+            lambda: any(
+                block.get("type") == "tool_use"
+                for record in records()[start:]
+                if record.get("type") == "assistant"
+                for block in record.get("message", {}).get("content", [])
+                if isinstance(block, dict)
+            ),
+            60,
+            screen,
+        )
+        steer = "Also put the word zeta after done in that same reply."
+        outcome = send(steer, how="steer")
+        check("sent by wt's mod as a steering message", outcome.get("transport") == "Mod" and outcome.get("unsteered") is None, outcome)
+        wait_for("the turn to end", idle, 120, screen)
+        later = records()[start:]
+        taken = [r for r in later if r.get("type") == "attachment" and steer in str(r.get("attachment", {}).get("prompt", ""))]
+        check("the running turn took it in, not a turn of its own", taken and steer not in user_texts(), [r.get("type") for r in later[-12:]])
+        def replies() -> list[str]:
+            return [
+                block.get("text", "")
+                for record in records()[start:]
+                if record.get("type") == "assistant"
+                for block in record.get("message", {}).get("content", [])
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+
+        wait_for("the reply to the steering message", lambda: any("zeta" in text.lower() for text in replies()), 60, screen)
+        check("the turn finished its tool call and answered both in one reply", "done" in replies()[-1].lower(), replies()[-2:])
+        check("nothing was interrupted", not any("Request interrupted" in json.dumps(r) for r in records()[start:]), "")
         leftovers = sorted(p.name for p in (inbox / "new").iterdir()) + sorted(p.name for p in (inbox / "cur").iterdir() if not p.name.endswith(".result"))
         check("no message is left in the inbox", not leftovers, leftovers)
-        print("All five cases passed against a real Claude Code session.")
+        print("All six cases passed against a real Claude Code session.")
     finally:
         if starter and starter.poll() is None:
             starter.kill()

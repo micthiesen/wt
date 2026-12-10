@@ -758,6 +758,9 @@ require no reply or onward message. `wt manager send` cold-starts the session
 detached when absent; nothing comes back. It is the TUI's `m` session. Codex
 resumes its manager-owned primary conversation, separate from the `.` slot.
 `wt manager send --hold <id> [text...]` shares a checked hold reference; the text may be omitted when a hold is given.
+`wt manager send --steer <text...>` delivers into the manager's running turn
+instead of after it, as [`wt agent send --steer`](#wt-agent-sub) does: for a
+finding that should change what the manager is doing now.
 
 `wt manager report` is the reverse channel: it appends a short result line to a spool that wt's engine (the wt service, or a board with the service off) watches and surfaces on every board's **attention feed** (with a toast). It's how [`M` palette](manager.md#the-command-palette-m) commands hand their outcome back without the human attaching; the level flag (`--ok`, `--warn`, `--err`, or `--info`; default `info`) picks the line's color/loudness. Reports while no engine runs aren't replayed later — it's a live-delivery channel, not a log (the daily log records whatever surfaced).
 
@@ -1146,6 +1149,7 @@ quietly reading as "nothing is live".
 |---|---|
 | `send <target> [text...]` | ensure the target's selected harness session exists, then submit text; reads stdin when no text args |
 | `send <target> --hold <id> [text...]` | validate an existing resource-hold reference and send its immutable metadata plus recipient check; never renews it |
+| `send <target> --steer [text...]` | deliver into the agent's running turn rather than queueing behind it (below); for feedback that should shape work in progress, not a new task |
 | `start <slug>` | ensure that session exists and invoke the bundled `start` skill using that harness's native prefix (`/start` for Claude, `$start` for Codex/OpenCode, `/skill:start` for Pi) |
 | `start <slug> --model <name>` | as `start`, with the Claude Code session started on that model family (`fable`, `opus`; its latest version). Claude Code only, family names only (a version or full model id is refused), and refused when the worktree's Claude session is already running, because a running session keeps the model it started with. For when a specific model was asked for; otherwise leave it out |
 | `ls [--json]` | list the complete address book with target kind, cwd, live harnesses, selected harness, and why it was selected: `pinned`, `live`, `last-used` (the harness last attached to or started there, with none live), or the `primary` fallback |
@@ -1156,10 +1160,23 @@ durable harness queue. Codex output distinguishes started, queued, and the
 race-safe queued-or-started receipt. Use
 `wt claude` below only for Claude-specific session inspection and control.
 
+For Claude Code, a message sent while a turn runs waits for that turn to end
+and then runs as a turn of its own. `--steer` hands it to the running turn
+instead: wt's mod submits it with Claude Code's `wait: false`, so the model
+reads it once the tool calls under way finish, and nothing is interrupted
+(an idle session starts a turn with it, as without `--steer`). It reports
+`as a steering message`; a steered message waiting on a long tool call
+reads `submitted: the session has not recorded it yet` and is never sent
+again. Only wt's mod can steer: a session without it, one whose mod predates
+steering, or a slash command gets an ordinary queued send and one
+`note: not steered` line saying why. OpenCode and Pi have no steering, and
+`--steer` there sends as usual with a note. Automations and wakes always
+queue.
+
 For Claude Code, a session waiting on a person (an approval, a question or
 a plan prompt) is never typed into: `send` waits for the prompt to be
 answered or dismissed, then delivers, for up to 24 hours, polling every
-quarter second. A second send to the same session waits behind it. Ctrl+C
+quarter second. That holds for `--steer` too. A second send to the same session waits behind it. Ctrl+C
 (or ending the calling process) cancels the wait with nothing sent, and
 the command says so. Sends from the board and from automations wait 5
 seconds instead and then report that the session is waiting on a human,
@@ -1173,7 +1190,7 @@ is waiting on the message itself. `--steer` instead delivers into the running
 turn (`turn/steer`, pinned to that turn's id) and reports `steered`; with no
 running turn, or when the turn ended first and Codex refused the steer, it
 queues as usual. A lost steer reply is reconciled against recent thread items
-and never re-sent. `--steer` is Codex-only. The direct Unix socket is
+and never re-sent. The direct Unix socket is
 local to the target host. `wt agent send` refuses a remote row rather than deliver locally; message a worker by running the command on it
 with `wt remote agent send ...`. If the
 user-managed daemon is offline, wt uses `codex queue` against the same local

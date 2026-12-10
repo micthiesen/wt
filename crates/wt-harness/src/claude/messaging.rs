@@ -43,10 +43,14 @@ const MOD_POLL: Duration = Duration::from_millis(50);
 /// no mod and type the message into the terminal.
 const MOD_CHECK_IN_MAX: Duration = Duration::from_secs(15);
 const MOD_CHECK_IN_POLL: Duration = Duration::from_millis(100);
+const MOD_CANNOT_STEER: &str =
+    "this session's wt mod predates steering; sessions wt starts from now on can steer";
 
 enum ModAttempt {
     Sent {
         delivered: Option<bool>,
+        /// Why a message asked to steer was queued instead.
+        unsteered: Option<String>,
     },
     /// Nothing reached the session by the mod; the next route may send it.
     Skipped(ClaudeModSkip),
@@ -113,6 +117,9 @@ pub enum ClaudeMessageOutcome {
         fallback_reason: Option<String>,
         /// Why wt's mod did not deliver it, when another route did.
         mod_skip: Option<ClaudeModSkip>,
+        /// Why a message sent to steer was queued behind the running turn
+        /// instead; `None` when it steered or was not asked to.
+        unsteered: Option<String>,
     },
     Failed {
         reason: String,
@@ -153,13 +160,17 @@ impl ClaudeMessenger {
     /// Serialize, cold-start if needed, prefer wt's mod, then Inspector
     /// submission, and use guarded literal terminal paste only when neither
     /// may have reached Claude. `text` is sent as rendered; nothing is added
-    /// to it here.
+    /// to it here. `steer` asks for the running turn rather than the queue
+    /// behind it; only wt's mod can do that, and every other route queues.
     pub async fn send(
         &self,
         target: &ClaudeSessionTarget,
         text: &str,
+        steer: bool,
         cancel: &CancellationToken,
     ) -> Result<ClaudeMessageOutcome, ClaudeSessionManagerError> {
+        let unsteered =
+            || steer.then(|| "only wt's mod can deliver into a running Claude turn".to_owned());
         if text.trim().is_empty() {
             return Ok(ClaudeMessageOutcome::Failed {
                 reason: "message is empty".into(),
@@ -237,6 +248,7 @@ impl ClaudeMessenger {
                             kind: ClaudeModSkipKind::Disabled,
                             reason: "WT_INSPECT=off forces the terminal route".into(),
                         }),
+                        unsteered: unsteered(),
                     },
                     TerminalOutcome::Failed {
                         reason,
@@ -281,6 +293,7 @@ impl ClaudeMessenger {
                         target,
                         &tmux_name,
                         text,
+                        steer,
                         snapshot.as_ref(),
                         idle_at_submit,
                         &mut check_in,
@@ -307,7 +320,10 @@ impl ClaudeMessenger {
                     "Claude send tried wt's mod"
                 );
                 match attempt {
-                    ModAttempt::Sent { delivered } => {
+                    ModAttempt::Sent {
+                        delivered,
+                        unsteered,
+                    } => {
                         return Ok(ClaudeMessageOutcome::Sent {
                             transport: ClaudeMessageTransport::Mod,
                             cold_started,
@@ -316,6 +332,7 @@ impl ClaudeMessenger {
                             fallback: None,
                             fallback_reason: None,
                             mod_skip: None,
+                            unsteered,
                         });
                     }
                     ModAttempt::Ambiguous(reason) => {
@@ -387,6 +404,7 @@ impl ClaudeMessenger {
                         fallback: None,
                         fallback_reason: None,
                         mod_skip,
+                        unsteered: unsteered(),
                     });
                 }
                 ClaudeInjectOutcome::Failed {
@@ -402,6 +420,7 @@ impl ClaudeMessenger {
                             fallback: None,
                             fallback_reason: None,
                             mod_skip,
+                            unsteered: unsteered(),
                         });
                     }
                     return Ok(ClaudeMessageOutcome::Failed {
@@ -424,6 +443,7 @@ impl ClaudeMessenger {
                             fallback: Some(kind),
                             fallback_reason: Some(reason),
                             mod_skip,
+                            unsteered: unsteered(),
                         },
                         TerminalOutcome::Failed {
                             reason: terminal_reason,
@@ -459,6 +479,7 @@ impl ClaudeMessenger {
         target: &ClaudeSessionTarget,
         name: &str,
         text: &str,
+        steer: bool,
         session: Option<&super::ClaudeSessionInfo>,
         idle: bool,
         check_in: &mut Option<ModCheckIn>,
@@ -511,6 +532,21 @@ impl ClaudeMessenger {
             InboxLiveness::Disabled(reason) => return skip(ClaudeModSkipKind::LeftOut, reason),
             InboxLiveness::NotLoaded(reason) => return skip(ClaudeModSkipKind::NotLoaded, reason),
         }
+        let (message, unsteered) = match message {
+            _ if !steer => (message, None),
+            InboxMessage::Prompt(text) if super::plugin::inbox_steers(&dir) => {
+                (InboxMessage::Steer(text), None)
+            }
+            InboxMessage::Prompt(text) => (
+                InboxMessage::Prompt(text),
+                Some(MOD_CANNOT_STEER.to_owned()),
+            ),
+            command => (
+                command,
+                Some("a slash command runs as its own turn".to_owned()),
+            ),
+        };
+        let steered = matches!(message, InboxMessage::Steer(_));
         let since_ms = now_ms();
         let posted = match super::plugin::post(&dir, &message) {
             Ok(posted) => posted,
@@ -554,16 +590,26 @@ impl ClaudeMessenger {
             }
         }
         let attempt = self
-            .mod_outcome(target, &posted, text, since_ms, idle, cancel)
+            .mod_outcome(target, &posted, text, since_ms, idle, steered, cancel)
             .await;
         posted.finish();
-        attempt
+        match attempt {
+            ModAttempt::Sent { delivered, .. } => ModAttempt::Sent {
+                delivered,
+                unsteered,
+            },
+            other => other,
+        }
     }
 
     /// Wait for the mod's result on a claimed message, or for the
     /// transcript to show it arrived. A busy session records the prompt as
     /// queued at once, but the mod's submit resolves only when its turn
-    /// starts, so the transcript usually answers first.
+    /// starts, so the transcript usually answers first. A steered prompt's
+    /// submit resolves when the running turn takes it in, once the tool
+    /// calls under way end, which can be minutes: claimed and not yet
+    /// answered is then the expected state, reported as submitted.
+    #[allow(clippy::too_many_arguments)]
     async fn mod_outcome(
         &self,
         target: &ClaudeSessionTarget,
@@ -571,15 +617,18 @@ impl ClaudeMessenger {
         text: &str,
         since_ms: i64,
         idle: bool,
+        steered: bool,
         cancel: &CancellationToken,
     ) -> ModAttempt {
+        let sent = |delivered| ModAttempt::Sent {
+            delivered,
+            unsteered: None,
+        };
         let deadline = tokio::time::Instant::now() + CONFIRM_MAX;
         loop {
             match posted.result() {
                 Some(InboxResult::Submitted) => {
-                    return ModAttempt::Sent {
-                        delivered: self.confirm(target, text, since_ms, idle, cancel).await,
-                    };
+                    return sent(self.confirm(target, text, since_ms, idle, cancel).await);
                 }
                 Some(InboxResult::Dropped(reason)) => {
                     return ModAttempt::Skipped(ClaudeModSkip {
@@ -596,9 +645,7 @@ impl ClaudeMessenger {
                 Some(InboxResult::Error(reason)) => {
                     return if self.confirm(target, text, since_ms, true, cancel).await == Some(true)
                     {
-                        ModAttempt::Sent {
-                            delivered: Some(true),
-                        }
+                        sent(Some(true))
                     } else {
                         ModAttempt::Ambiguous(format!("wt's mod reported an error ({reason})"))
                     };
@@ -606,11 +653,12 @@ impl ClaudeMessenger {
                 None => {}
             }
             if self.recorded(target, text, since_ms).await {
-                return ModAttempt::Sent {
-                    delivered: Some(true),
-                };
+                return sent(Some(true));
             }
             if tokio::time::Instant::now() >= deadline {
+                if steered {
+                    return sent(None);
+                }
                 return ModAttempt::Ambiguous(
                     "wt's mod took the message but reported no result".into(),
                 );
@@ -1044,13 +1092,24 @@ fn transcript_has_prompt(
         })
 }
 
-/// The prompt text a record proves Claude received: a user turn, or a
-/// message queued while the session was busy. Claude records the queue entry
-/// at once but writes the user turn only when the turn takes it, which can
-/// be long after confirmation gives up.
+/// The prompt text a record proves Claude received: a user turn, a message
+/// queued while the session was busy, or one a running turn took in.
+/// Claude records the queue entry at once but writes the user turn only
+/// when the turn takes it, which can be long after confirmation gives up;
+/// a prompt that enters a running turn is recorded as a `queued_command`
+/// attachment rather than a user turn.
 fn received_prompt(entry: &Value) -> Option<String> {
     match entry.get("type").and_then(Value::as_str)? {
         "user" => user_body(entry),
+        "attachment"
+            if entry.pointer("/attachment/type").and_then(Value::as_str)
+                == Some("queued_command") =>
+        {
+            entry
+                .pointer("/attachment/prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
         "queue-operation" if entry.get("operation").and_then(Value::as_str) == Some("enqueue") => {
             entry
                 .get("content")
@@ -1212,6 +1271,46 @@ mod tests {
             &target,
             None,
             "[a] removed note",
+            since
+        ));
+    }
+
+    /// Claude Code records a prompt a running turn took in (a steered
+    /// message, a peer's, a notification) as an attachment, not as a user
+    /// turn.
+    #[test]
+    fn a_message_taken_into_a_running_turn_counts_as_received() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = super::super::ClaudePaths::new(home.path(), home.path().join("cache"));
+        let target = ClaudeSessionTarget {
+            full_permissions: false,
+            generation: 0,
+            slug: "task".into(),
+            cwd: home.path().join("repo"),
+            managed_name: Some("task".into()),
+        };
+        let since = parse_timestamp_ms("2026-12-10T16:00:00.000Z").unwrap();
+        transcript(
+            home.path(),
+            &target,
+            &[
+                serde_json::json!({"type": "attachment", "timestamp": "2026-12-10T16:00:03.000Z",
+                "attachment": {"type": "queued_command", "commandMode": "prompt",
+                    "prompt": "[manager] B4 already moved the schema; rebase before the migration"}}),
+            ],
+        );
+        assert!(transcript_has_prompt(
+            &paths,
+            &target,
+            None,
+            "[manager] B4 already moved the schema; rebase before the migration",
+            since
+        ));
+        assert!(!transcript_has_prompt(
+            &paths,
+            &target,
+            None,
+            "[manager] something else",
             since
         ));
     }
@@ -1407,7 +1506,7 @@ mod tests {
         };
         let entry = register(&home, &target, "waiting");
         let cancel = CancellationToken::new();
-        let send = messenger.send(&target, "hello", &cancel);
+        let send = messenger.send(&target, "hello", false, &cancel);
         let exit = async {
             tokio::time::sleep(Duration::from_millis(600)).await;
             std::fs::remove_file(&entry).unwrap();
@@ -1480,7 +1579,7 @@ mod tests {
             cwd,
             managed_name: Some("review".into()),
         };
-        let outcome = messenger.send(&target, "hello", &cancel).await;
+        let outcome = messenger.send(&target, "hello", false, &cancel).await;
         let _ = tmux.kill_server(&cancel).await;
         let outcome = outcome.expect("a start failure surfaced as an error");
         assert!(
@@ -1544,7 +1643,7 @@ exec /bin/sleep 30
             managed_name: Some("review".into()),
         };
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await;
+        let outcome = messenger.send(&target, "hello", false, &cancel).await;
         let registered = std::fs::read_dir(home.join(".claude/sessions"))
             .unwrap()
             .flatten()
@@ -1588,7 +1687,7 @@ exec /bin/sleep 30
         let cancel = CancellationToken::new();
         let waiting = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send(&target, "hello", &cancel),
+            messenger.send(&target, "hello", false, &cancel),
         )
         .await
         .expect("a limited send outlived its turn")
@@ -1610,7 +1709,7 @@ exec /bin/sleep 30
         .unwrap();
         let queued = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send(&target, "hello", &cancel),
+            messenger.send(&target, "hello", false, &cancel),
         )
         .await
         .expect("a limited send outlived its turn")
@@ -1627,7 +1726,7 @@ exec /bin/sleep 30
         let started = tokio::time::Instant::now();
         let delivering = tokio::time::timeout(
             Duration::from_secs(10),
-            messenger.send(&target, "hello", &cancel),
+            messenger.send(&target, "hello", false, &cancel),
         )
         .await
         .expect("a limited send outlived its queue")
@@ -1676,7 +1775,7 @@ exec /bin/sleep 30
 
     /// Plays wt's mod: claims each message, then answers with `result` and,
     /// when `record`, writes the prompt into the transcript as Claude Code
-    /// would.
+    /// would. Yields the text of each message it took.
     fn fake_mod(
         inbox: std::path::PathBuf,
         home: std::path::PathBuf,
@@ -1684,6 +1783,25 @@ exec /bin/sleep 30
         result: Option<&'static str>,
         record: bool,
     ) -> std::thread::JoinHandle<Vec<String>> {
+        let taken = fake_mod_taking(inbox, home, target, result, record);
+        std::thread::spawn(move || {
+            taken
+                .join()
+                .unwrap()
+                .iter()
+                .map(|body| body["text"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+    }
+
+    /// [`fake_mod`], yielding each message whole.
+    fn fake_mod_taking(
+        inbox: std::path::PathBuf,
+        home: std::path::PathBuf,
+        target: ClaudeSessionTarget,
+        result: Option<&'static str>,
+        record: bool,
+    ) -> std::thread::JoinHandle<Vec<Value>> {
         std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while std::time::Instant::now() < deadline {
@@ -1717,7 +1835,7 @@ exec /bin/sleep 30
                         std::fs::write(inbox.join("cur").join(format!("{id}.result")), result)
                             .unwrap();
                     }
-                    taken.push(text);
+                    taken.push(body);
                 }
                 if !taken.is_empty() {
                     return taken;
@@ -1740,7 +1858,10 @@ exec /bin/sleep 30
             true,
         );
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
+        let outcome = messenger
+            .send(&target, "hello", false, &cancel)
+            .await
+            .unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(
@@ -1759,6 +1880,108 @@ exec /bin/sleep 30
         assert_eq!(std::fs::read_dir(inbox.join("cur")).unwrap().count(), 0);
     }
 
+    /// A steer message is marked for the running turn, and only a mod that
+    /// says it can steer is given one.
+    #[tokio::test]
+    async fn a_steer_message_goes_to_the_running_turn_through_a_mod_that_steers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        std::fs::write(inbox.join("ready"), r#"{"protocol":1,"steer":true}"#).unwrap();
+        let mod_side = fake_mod_taking(
+            inbox,
+            home,
+            target.clone(),
+            Some(r#"{"submitted":true}"#),
+            true,
+        );
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send(&target, "hello", true, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            mod_side.join().unwrap(),
+            vec![serde_json::json!({"text": "hello", "steer": true})]
+        );
+        assert!(
+            matches!(
+                &outcome,
+                ClaudeMessageOutcome::Sent {
+                    transport: ClaudeMessageTransport::Mod,
+                    delivered: Some(true),
+                    unsteered: None,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    /// A session whose mod predates steering gets the message queued, and
+    /// the outcome says why; it is never refused for that.
+    #[tokio::test]
+    async fn a_mod_that_cannot_steer_queues_the_message_and_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let mod_side = fake_mod_taking(
+            inbox,
+            home,
+            target.clone(),
+            Some(r#"{"submitted":true}"#),
+            true,
+        );
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send(&target, "hello", true, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            mod_side.join().unwrap(),
+            vec![serde_json::json!({"text": "hello"})]
+        );
+        assert!(
+            matches!(
+                &outcome,
+                ClaudeMessageOutcome::Sent {
+                    transport: ClaudeMessageTransport::Mod,
+                    delivered: Some(true),
+                    unsteered: Some(reason),
+                    ..
+                } if reason.contains("predates steering")
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    /// A steered prompt waits for the tool calls under way before the turn
+    /// takes it, so a claim with no answer yet is a submitted send, never a
+    /// failure that invites a duplicate.
+    #[tokio::test]
+    async fn a_steer_message_still_waiting_for_its_turn_is_submitted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        std::fs::write(inbox.join("ready"), r#"{"protocol":1,"steer":true}"#).unwrap();
+        let mod_side = fake_mod(inbox, home, target.clone(), None, false);
+        let cancel = CancellationToken::new();
+        let outcome = messenger
+            .send(&target, "hello", true, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
+        assert!(
+            matches!(
+                &outcome,
+                ClaudeMessageOutcome::Sent {
+                    transport: ClaudeMessageTransport::Mod,
+                    delivered: None,
+                    unsteered: None,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
     /// A message the mod never takes is taken back, so whatever route sends
     /// it next is the only one that can.
     #[tokio::test]
@@ -1766,7 +1989,10 @@ exec /bin/sleep 30
         let tmp = tempfile::tempdir().unwrap();
         let (messenger, target, _home, inbox) = mod_fixture(tmp.path());
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
+        let outcome = messenger
+            .send(&target, "hello", false, &cancel)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_dir(inbox.join("new")).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(inbox.join("cur")).unwrap().count(), 0);
         // No terminal exists here, so the fallback fails, and says the mod
@@ -1787,7 +2013,10 @@ exec /bin/sleep 30
         let (messenger, target, home, inbox) = mod_fixture(tmp.path());
         let mod_side = fake_mod(inbox, home, target.clone(), None, false);
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
+        let outcome = messenger
+            .send(&target, "hello", false, &cancel)
+            .await
+            .unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: true }
@@ -1810,7 +2039,10 @@ exec /bin/sleep 30
             false,
         );
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
+        let outcome = messenger
+            .send(&target, "hello", false, &cancel)
+            .await
+            .unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(&outcome, ClaudeMessageOutcome::Failed { reason, maybe_submitted: false }
@@ -1850,7 +2082,10 @@ exec /bin/sleep 30
             }
         });
         let cancel = CancellationToken::new();
-        let outcome = messenger.send(&target, "hello", &cancel).await.unwrap();
+        let outcome = messenger
+            .send(&target, "hello", false, &cancel)
+            .await
+            .unwrap();
         assert_eq!(mod_side.join().unwrap(), vec!["hello".to_owned()]);
         assert!(
             matches!(

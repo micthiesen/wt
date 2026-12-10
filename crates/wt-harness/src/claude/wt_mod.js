@@ -2,14 +2,19 @@
 // as a --plugin-dir and WT_CLAUDE_INBOX naming the session's inbox. The mod
 // submits each message wt leaves there as the person's own words, so it
 // arrives as an ordinary prompt: no paste tag, no framing, the draft in the
-// input box untouched, queued behind a running turn. Protocol, all under
-// the inbox: wt writes new/<id>.json; the mod claims it by renaming it to
-// cur/<id>.json, then writes cur/<id>.result. A rename is atomic, so wt can
-// withdraw an unclaimed message by renaming it away, and exactly one side
-// gets it. ready is rewritten every few seconds so wt can tell the mod is
-// running in the live process. See docs/manager.md.
+// input box untouched, queued behind a running turn (or, for a message wt
+// marks steer, taken into the running turn after its tool calls, which
+// interrupts nothing). Protocol, all under the inbox: wt writes
+// new/<id>.json; the mod claims it by renaming it to cur/<id>.json, then
+// writes cur/<id>.result. A rename is atomic, so wt can withdraw an
+// unclaimed message by renaming it away, and exactly one side gets it.
+// ready is rewritten every few seconds so wt can tell the mod is running in
+// the live process. See docs/manager.md.
 
 const PROTOCOL = 1
+// Tells wt this mod honours a message's steer flag; an older mod's ready
+// lacks it, and wt queues instead of asking it to steer.
+const STEERS = true
 const POLL_MS = 250
 const HEARTBEAT_MS = 5000
 // Refusals that mean nothing was queued: after a Stop (Esc) Claude Code
@@ -42,7 +47,7 @@ export function register(on) {
 
 async function beat($) {
   lastBeat = await $.clock.now()
-  await $.fs.write(inbox + '/ready', JSON.stringify({ protocol: PROTOCOL, at: lastBeat }))
+  await $.fs.write(inbox + '/ready', JSON.stringify({ protocol: PROTOCOL, at: lastBeat, steer: STEERS }))
 }
 
 async function tick($) {
@@ -94,7 +99,11 @@ async function deliver($, id, message) {
         result = { submitted: true }
       }
     } else {
-      const sent = await $.prompt.submit({ text: message.text, asUser: true })
+      // wait: false enters the running turn once its tool calls finish;
+      // with no turn running it starts one, as a queued prompt would.
+      const args = { text: message.text, asUser: true }
+      if (message.steer === true) args.wait = false
+      const sent = await $.prompt.submit(args)
       result = sent && typeof sent.drop === 'string' ? { dropped: sent.drop } : { submitted: true }
     }
   } catch (err) {

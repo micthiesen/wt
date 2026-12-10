@@ -317,6 +317,7 @@ impl HarnessService {
                             full_permissions: target.full_permissions,
                         },
                         &text,
+                        target.steer,
                         cancel,
                     )
                     .await?,

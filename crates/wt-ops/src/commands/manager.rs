@@ -35,6 +35,11 @@ Example:
         /// with `wt hold check`.
         #[arg(long)]
         hold: Option<String>,
+        /// Deliver into the manager's running turn, once the tool calls
+        /// under way finish, instead of queueing behind it. Interrupts
+        /// nothing.
+        #[arg(long)]
+        steer: bool,
         /// The message, joined with spaces; may be omitted with `--hold`.
         #[arg(trailing_var_arg = true)]
         text: Vec<String>,
@@ -95,12 +100,12 @@ pub struct ManagerReportsBatch {
 
 pub async fn run(context: &AppContext, args: &ManagerArgs) -> Result<i32> {
     match &args.command {
-        Some(ManagerCommand::Send { hold, text }) => {
+        Some(ManagerCommand::Send { hold, steer, text }) => {
             let text = text.join(" ").trim().to_owned();
             if text.is_empty() && hold.is_none() {
                 bail!("wt manager send requires a message");
             }
-            send_to(context, "manager", &text, hold.as_deref()).await
+            send_to(context, "manager", &text, hold.as_deref(), *steer).await
         }
         Some(ManagerCommand::Report {
             ok,
