@@ -2538,6 +2538,31 @@ async fn a_menu_the_user_opened_confirms_without_a_settle_wait() {
 }
 
 #[test]
+fn a_removal_review_answering_the_confirmed_removal_says_no_done() {
+    let mut model = Model::default();
+    model.apply(snapshot(&["one"]));
+    let action = UiAction::Remove {
+        key: "one".into(),
+        force: false,
+        revision: None,
+        seen: None,
+    };
+    model.begin_action(1, &action);
+    model.reply(UiReply {
+        operation_id: Some(1),
+        ..removal_review("one")
+    });
+    assert!(
+        matches!(&model.interaction, Interaction::Confirm(prompt) if prompt.title == "Review one")
+    );
+    assert!(
+        model.toast.as_ref().is_none_or(|(text, _)| text != "done"),
+        "{:?}",
+        model.toast
+    );
+}
+
+#[test]
 fn a_modal_from_a_request_in_flight_does_not_discard_an_open_removal_review() {
     let mut model = Model::default();
     model.apply(snapshot(&["one"]));

@@ -55,6 +55,16 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
     }
     if let Some(count) = row.git.ahead.filter(|count| *count > 0) {
         lines.push(format!("Commits ahead of upstream: {count}"));
+    } else if row.git.upstream.is_none()
+        && row.git.landed_on.is_none()
+        && let Some(count) = row.git.base_ahead.filter(|count| *count > 0)
+    {
+        // Without an upstream the host counts what is not on the base, which
+        // removal would lose.
+        let base = row.base_branch.as_deref().unwrap_or("its base branch");
+        lines.push(format!(
+            "Unpushed commits: {count} (no upstream; ahead of {base})"
+        ));
     }
     if row.environment_live {
         lines.push("Its dev server is running; removal stops it.".into());
@@ -339,6 +349,32 @@ mod tests {
         assert!(
             matches!(action, ConfirmAction::Remove { key: selected, force: false, revision: None, seen: Some(seen) }
             if selected == key && seen.0.head == "head" && seen.0.path == "/worktrees/one")
+        );
+    }
+
+    #[test]
+    fn commits_ahead_of_the_base_show_when_the_branch_has_no_upstream() {
+        let mut row = clean("one");
+        row.git.landed_on = None;
+        row.git.tracked_changes = Some(1);
+        row.git.base_ahead = Some(1);
+        row.base_branch = Some("main".into());
+        let mut board = Board {
+            rows: vec![row],
+            ..Default::default()
+        };
+        let (_, lines, _) = confirm(menu(&board, "one"));
+        assert!(
+            lines.contains(&"Unpushed commits: 1 (no upstream; ahead of main)".into()),
+            "{lines:?}"
+        );
+        // With an upstream the count is against it, as before.
+        board.rows[0].git.upstream = Some("origin/feature/one".into());
+        board.rows[0].git.ahead = Some(0);
+        let (_, lines, _) = confirm(menu(&board, "one"));
+        assert!(
+            !lines.iter().any(|line| line.contains("Unpushed")),
+            "{lines:?}"
         );
     }
 

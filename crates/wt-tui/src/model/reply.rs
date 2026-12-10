@@ -196,6 +196,7 @@ impl Model {
             (reply.stale, reply.operation_id, reply.message.clone());
         // Removal reviews belong to accepted requests, not the current cursor.
         // Keep each review until it can be shown without replacing another menu.
+        let mut review_queued = false;
         if matches!(
             &reply.modal,
             Some(UiModal::Confirm {
@@ -222,6 +223,7 @@ impl Model {
                 },
                 reply.modal_host.take(),
             ));
+            review_queued = true;
         }
         // The reply to an overlay that was replaced answers a view that is
         // gone, whatever generation it carries: the request that replaced
@@ -345,8 +347,10 @@ impl Model {
             && !preserves_failure
             && !empty_unrelated_completion
         {
+            // A queued removal review answers the request as a dialog does.
             let message = if reply.message.is_empty()
                 && reply.modal.is_none()
+                && !review_queued
                 && reply.handoff.is_none()
                 && completed_request.is_some()
             {
