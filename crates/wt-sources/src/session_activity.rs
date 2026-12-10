@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
 use wt_core::HarnessId;
 use wt_harness::{
-    ClaudeEventParser, ClaudePaths, CodexActivityTracker, CodexEventLevel, CodexHarness,
+    ClaudeActivityClock, ClaudePaths, CodexActivityTracker, CodexEventLevel, CodexHarness,
     CodexOutputTracker, HarnessOutputTarget, OpenCodeActivityTracker, OpenCodeEventLevel,
     OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, PiHarness, PiOutputTracker, PiStatus,
     session_jsonl_path,
@@ -780,17 +780,13 @@ fn apply_output_update(
                 .sort_by(|left, right| left.key.cmp(&right.key));
         }
     }
-    if update.append.is_empty() && !update.reset {
+    if update.latest_ms.is_none() && !update.reset {
         return false;
     }
     let Some(tail) = snapshot.tails.iter_mut().find(|tail| tail.key == key) else {
         return false;
     };
-    tail.latest_ms = tail
-        .latest_ms
-        .into_iter()
-        .chain(update.append.iter().map(|line| line.timestamp_ms))
-        .max();
+    tail.latest_ms = tail.latest_ms.max(update.latest_ms);
     true
 }
 
@@ -838,19 +834,13 @@ fn poll_claude(
                     }
                     changed.insert(key.clone());
                 }
-                let delta = read.delta;
-                if !delta.append.is_empty() || !delta.patch.is_empty() {
-                    let times = delta
-                        .append
-                        .iter()
-                        .chain(delta.patch.iter().map(|patch| &patch.line))
-                        .map(|line| line.timestamp_ms);
+                if let Some(latest_ms) = read.latest_ms {
                     if let Some(tail) = tails.iter_mut().find(|tail| tail.key == *key) {
-                        tail.latest_ms = tail.latest_ms.into_iter().chain(times).max();
+                        tail.latest_ms = tail.latest_ms.max(Some(latest_ms));
                     } else {
                         tails.push(SessionTailSnapshot {
                             key: key.clone(),
-                            latest_ms: times.max(),
+                            latest_ms: Some(latest_ms),
                         });
                         tails.sort_by(|a, b| a.key.cmp(&b.key));
                     }
@@ -1027,7 +1017,7 @@ struct ClaudeTailCursor {
     pending: Vec<u8>,
     drop_first_fragment: bool,
     initialized: bool,
-    parser: ClaudeEventParser,
+    clock: ClaudeActivityClock,
 }
 
 impl ClaudeTailCursor {
@@ -1048,7 +1038,7 @@ impl ClaudeTailCursor {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ClaudeTailRead {
-                    delta: Default::default(),
+                    latest_ms: None,
                     reset,
                     grew: false,
                 });
@@ -1068,7 +1058,7 @@ impl ClaudeTailCursor {
             self.offset = metadata.len().saturating_sub(MAX_SEED_BYTES);
             self.pending.clear();
             self.drop_first_fragment = self.offset > 0;
-            self.parser = ClaudeEventParser::default();
+            self.clock = ClaudeActivityClock::default();
             reset = true;
         }
         let mut file = File::open(path)?;
@@ -1078,15 +1068,13 @@ impl ClaudeTailCursor {
         let count = file.read(&mut bytes)?;
         bytes.truncate(count);
         self.offset = self.offset.saturating_add(count as u64);
-        let mut delta = wt_harness::ActivityDelta::default();
+        let mut latest_ms = None;
         for byte in bytes {
             if byte == b'\n' {
                 if !self.drop_first_fragment
                     && let Ok(line) = std::str::from_utf8(&self.pending)
                 {
-                    let parsed = self.parser.parse_line(line);
-                    delta.append.extend(parsed.append);
-                    delta.patch.extend(parsed.patch);
+                    latest_ms = latest_ms.max(self.clock.observe_line(line));
                 }
                 self.pending.clear();
                 self.drop_first_fragment = false;
@@ -1098,7 +1086,7 @@ impl ClaudeTailCursor {
             }
         }
         Ok(ClaudeTailRead {
-            delta,
+            latest_ms,
             reset,
             grew: count > 0,
         })
@@ -1106,11 +1094,11 @@ impl ClaudeTailCursor {
 }
 
 struct ClaudeTailRead {
-    delta: wt_harness::ActivityDelta,
+    /// The newest time among the entries read that count as activity.
+    latest_ms: Option<i64>,
     reset: bool,
-    /// Bytes were read, whether or not they produced a displayed line. A
-    /// title or last-prompt row shows nowhere in the tail but changes what
-    /// discovery reports.
+    /// Bytes were read, whether or not they count as activity. A title or
+    /// last-prompt row is not activity but changes what discovery reports.
     grew: bool,
 }
 

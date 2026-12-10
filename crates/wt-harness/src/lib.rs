@@ -22,22 +22,21 @@ mod types;
 mod worktree_ids;
 
 pub use claude::{
-    ActivityDelta, ActivityKind, ActivityLine, ActivityPatch, CLAUDE_OAUTH_TOKEN_ENV,
-    ClaudeAuthError, ClaudeEventParser, ClaudeHarness, ClaudeHarnessError, ClaudeInjectFailureKind,
-    ClaudeInjectOutcome, ClaudeInjector, ClaudeLaunchArgs, ClaudeLaunchAuth, ClaudeMessageOutcome,
-    ClaudeMessageTransport, ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind, ClaudePaths,
-    ClaudeSelftestOutcome, ClaudeSessionInfo, ClaudeSessionManager, ClaudeSessionManagerError,
-    ClaudeSessionPickerEntry, ClaudeSessionTarget, ClaudeStatus, ClaudeUsage,
-    FULL_PERMISSIONS_ARGS, GH_GUARD_REFUSED, InboxLiveness, InspectorClient, InspectorError,
-    LAUNCH_AUTH_OPTION, LastEntryKind, OVERRIDING_AUTH_ENV, RegistrySession, RegistryStatus,
-    SessionContextUsage, SessionTail, TOKEN_HELPER_TIMEOUT, TranscriptFollower, TrustError,
-    UsagePeriod, add_claude_name, build_claude_session_entries, claude_conversation_id,
-    claude_inbox_dir, claude_names_by_slug, claude_session_id, claude_tmux_name,
-    ensure_trusted_paths, ensure_trusted_paths_retry, forget_claude_slugs, inbox_liveness_now,
-    inspector_socket_path, list_claude_names, next_auto_name, parse_claude_tmux_name,
-    parse_claude_usage, project_dir, read_claude_usage, read_session_summaries, remove_claude_name,
-    session_jsonl_path, sibling_paths_to_repair, sideload_blocked, stale_harness_shims,
-    usage_window_key, validate_session_name,
+    CLAUDE_OAUTH_TOKEN_ENV, ClaudeActivityClock, ClaudeAuthError, ClaudeHarness,
+    ClaudeHarnessError, ClaudeInjectFailureKind, ClaudeInjectOutcome, ClaudeInjector,
+    ClaudeLaunchArgs, ClaudeLaunchAuth, ClaudeMessageOutcome, ClaudeMessageTransport,
+    ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind, ClaudePaths, ClaudeSelftestOutcome,
+    ClaudeSessionInfo, ClaudeSessionManager, ClaudeSessionManagerError, ClaudeSessionPickerEntry,
+    ClaudeSessionTarget, ClaudeStatus, ClaudeUsage, FULL_PERMISSIONS_ARGS, GH_GUARD_REFUSED,
+    InboxLiveness, InspectorClient, InspectorError, LAUNCH_AUTH_OPTION, LastEntryKind,
+    OVERRIDING_AUTH_ENV, RegistrySession, RegistryStatus, SessionContextUsage, SessionTail,
+    TOKEN_HELPER_TIMEOUT, TranscriptFollower, TrustError, UsagePeriod, add_claude_name,
+    build_claude_session_entries, claude_conversation_id, claude_inbox_dir, claude_names_by_slug,
+    claude_session_id, claude_tmux_name, ensure_trusted_paths, ensure_trusted_paths_retry,
+    forget_claude_slugs, inbox_liveness_now, inspector_socket_path, list_claude_names,
+    next_auto_name, parse_claude_tmux_name, parse_claude_usage, project_dir, read_claude_usage,
+    read_session_summaries, remove_claude_name, session_jsonl_path, sibling_paths_to_repair,
+    sideload_blocked, stale_harness_shims, usage_window_key, validate_session_name,
 };
 pub use codex::{
     CodexActivityBatch, CodexActivityTracker, CodexAppServerError, CodexAppServerFailureKind,
@@ -53,7 +52,7 @@ pub use opencode::{
     OpenCodeEventLevel, OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, OpenCodeSendOutcome,
     opencode_display_title,
 };
-pub use output::{HarnessOutputKind, HarnessOutputLine, HarnessOutputTarget, HarnessOutputUpdate};
+pub use output::{HarnessOutputTarget, HarnessOutputUpdate};
 pub use pi::{PI_VERSION, PiError, PiHarness, PiOutputTracker, PiPaths, PiSendOutcome, PiStatus};
 pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, HarnessTarget};
 pub use status::{DerivedState, derive_session_state, registry_status_to_state, session_state_of};

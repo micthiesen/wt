@@ -1,4 +1,5 @@
-//! Bounded detailed output tails for exact OpenCode session identities.
+//! Bounded reads of exact OpenCode sessions, for the time of their latest
+//! activity.
 
 use std::{
     collections::HashMap,
@@ -10,8 +11,8 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::output::{one_line, text_lines};
-use crate::{HarnessOutputKind, HarnessOutputTarget, HarnessOutputUpdate};
+use crate::output::has_text;
+use crate::{HarnessOutputTarget, HarnessOutputUpdate};
 
 use super::{OpenCodeError, OpenCodeHarness};
 
@@ -25,7 +26,6 @@ const MAX_PART_DATA_BYTES: usize = 64 * 1024;
 struct Cursor {
     session_id: String,
     data_version: i64,
-    next_line_id: u64,
     seeded: bool,
 }
 
@@ -107,27 +107,19 @@ impl OpenCodeHarness {
                 return Err(cancelled());
             }
             cursor.data_version = data_version;
-            let reset = true;
             cursor.session_id.clone_from(&target.session_id);
             cursor.seeded = true;
-            let mut lines = Vec::new();
-            let mut id = cursor.next_line_id;
-            let mut next_id = || {
-                id = id.saturating_add(1);
-                id
-            };
-            for row in rows {
-                parse_part(&row, &mut next_id, &mut lines);
-            }
-            cursor.next_line_id = id;
-            if reset || !lines.is_empty() {
-                updates.push(HarnessOutputUpdate {
-                    slug: target.slug.clone(),
-                    session_id: target.session_id.clone(),
-                    reset,
-                    append: lines,
-                });
-            }
+            // Every read re-seeds, so it always replaces the previous time.
+            updates.push(HarnessOutputUpdate {
+                slug: target.slug.clone(),
+                session_id: target.session_id.clone(),
+                reset: true,
+                latest_ms: rows
+                    .iter()
+                    .filter(|row| part_counts(row))
+                    .map(|row| row.created)
+                    .max(),
+            });
         }
         Ok(updates)
     }
@@ -193,109 +185,33 @@ fn seed_parts(connection: &Connection, session_id: &str) -> Result<Vec<PartRow>,
     Ok(rows)
 }
 
-fn parse_part(
-    row: &PartRow,
-    next_id: &mut impl FnMut() -> u64,
-    lines: &mut Vec<crate::HarnessOutputLine>,
-) {
+/// Whether the part is one the session shows as activity: a prompt, reply
+/// text, reasoning, a tool call, an error, a compaction, or a payload too large
+/// to read.
+fn part_counts(row: &PartRow) -> bool {
     let Some(raw) = row.data.as_deref() else {
-        lines.push(one_line(
-            "[output part truncated]",
-            HarnessOutputKind::Info,
-            row.created,
-            next_id,
-        ));
-        return;
+        return true;
     };
     if raw.len() > MAX_PART_DATA_BYTES {
-        lines.push(one_line(
-            "[output part truncated]",
-            HarnessOutputKind::Info,
-            row.created,
-            next_id,
-        ));
-        return;
+        return true;
     }
     let Ok(data) = serde_json::from_str::<Value>(raw) else {
-        return;
+        return false;
     };
+    let has = |value: &Value| value.as_str().is_some_and(has_text);
     match row.kind.as_deref() {
-        Some("user" | "synthetic" | "system") => {
-            if let Some(text) = data["text"].as_str() {
-                lines.extend(text_lines(
-                    text,
-                    HarnessOutputKind::User,
-                    row.created,
-                    next_id,
-                    "› ",
-                ));
-            }
-        }
+        Some("user" | "synthetic" | "system") => has(&data["text"]),
         Some("assistant") => {
-            if let Some(content) = data["content"].as_array() {
-                for part in content {
-                    match part["type"].as_str() {
-                        Some("text") => {
-                            if let Some(text) = part["text"].as_str() {
-                                lines.extend(text_lines(
-                                    text,
-                                    HarnessOutputKind::Assistant,
-                                    row.created,
-                                    next_id,
-                                    "",
-                                ));
-                            }
-                        }
-                        Some("reasoning") => {
-                            if let Some(text) = part["text"].as_str() {
-                                lines.extend(
-                                    text_lines(
-                                        text,
-                                        HarnessOutputKind::Thinking,
-                                        row.created,
-                                        next_id,
-                                        "… ",
-                                    )
-                                    .into_iter()
-                                    .take(1),
-                                );
-                            }
-                        }
-                        Some("tool") => {
-                            let name = part["name"]
-                                .as_str()
-                                .or_else(|| part["tool"].as_str())
-                                .unwrap_or("tool");
-                            let status = part["status"]
-                                .as_str()
-                                .or_else(|| part["state"]["status"].as_str());
-                            let kind = match status {
-                                Some("completed" | "succeeded") => HarnessOutputKind::ToolOk,
-                                Some("error" | "failed") => HarnessOutputKind::ToolError,
-                                _ => HarnessOutputKind::Tool,
-                            };
-                            lines.push(one_line(&format!("⚒ {name}"), kind, row.created, next_id));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if let Some(error) = data.get("error").filter(|e| !e.is_null()) {
-                lines.push(one_line(
-                    &error.to_string(),
-                    HarnessOutputKind::ToolError,
-                    row.created,
-                    next_id,
-                ));
-            }
+            data["content"].as_array().is_some_and(|content| {
+                content.iter().any(|part| match part["type"].as_str() {
+                    Some("text" | "reasoning") => has(&part["text"]),
+                    Some("tool") => true,
+                    _ => false,
+                })
+            }) || data.get("error").is_some_and(|error| !error.is_null())
         }
-        Some("compaction") => lines.push(one_line(
-            "Context compacted",
-            HarnessOutputKind::Info,
-            row.created,
-            next_id,
-        )),
-        _ => {}
+        Some("compaction") => true,
+        _ => false,
     }
 }
 
@@ -323,7 +239,7 @@ mod tests {
         let first = harness
             .poll_output(&mut tracker, std::slice::from_ref(&target), &cancel)
             .unwrap();
-        assert!(first[0].append.iter().any(|l| l.text == "first"));
+        assert_eq!(first[0].latest_ms, Some(10));
         assert!(
             harness
                 .poll_output(&mut tracker, std::slice::from_ref(&target), &cancel)
@@ -335,7 +251,7 @@ mod tests {
             .poll_output(&mut tracker, std::slice::from_ref(&target), &cancel)
             .unwrap();
         assert!(changed[0].reset);
-        assert!(changed[0].append.iter().any(|l| l.text == "other"));
+        assert_eq!(changed[0].latest_ms, Some(10));
         let wrong = HarnessOutputTarget {
             cwd: "/wrong".into(),
             ..target
@@ -366,8 +282,6 @@ mod tests {
                 .sum::<usize>()
                 <= (MAX_PART_DATA_BYTES + 1) * SEED_PARTS as usize
         );
-        let mut lines = Vec::new();
-        parse_part(&rows[0], &mut || 1, &mut lines);
-        assert_eq!(lines[0].text, "[output part truncated]");
+        assert!(part_counts(&rows[0]));
     }
 }

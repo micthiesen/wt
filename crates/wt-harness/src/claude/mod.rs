@@ -18,7 +18,7 @@ mod update;
 mod usage;
 
 pub use crate::shims::{GH_GUARD_REFUSED, stale_harness_shims};
-pub use activity::{ActivityDelta, ActivityKind, ActivityLine, ActivityPatch, ClaudeEventParser};
+pub use activity::ClaudeActivityClock;
 pub use auth::{
     CLAUDE_OAUTH_TOKEN_ENV, ClaudeAuthError, ClaudeLaunchAuth, LAUNCH_AUTH_OPTION,
     OVERRIDING_AUTH_ENV, TOKEN_HELPER_TIMEOUT,

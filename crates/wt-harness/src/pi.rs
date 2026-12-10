@@ -20,9 +20,8 @@ use wt_platform::process::{CommandSpec, ProcessRunner};
 use wt_tmux::{CreateSession, OptionScope, TmuxClient, TmuxError};
 
 use crate::{
-    DerivedState, DiscoveryRequest, HarnessExtras, HarnessOutputKind, HarnessOutputLine,
-    HarnessOutputTarget, HarnessOutputUpdate, HarnessSession, HarnessSpawnRequest, SpawnCommand,
-    persist::FileLock,
+    DerivedState, DiscoveryRequest, HarnessExtras, HarnessOutputTarget, HarnessOutputUpdate,
+    HarnessSession, HarnessSpawnRequest, SpawnCommand, output::has_text, persist::FileLock,
 };
 
 const EXTENSION: &str = include_str!("pi/extension.ts");
@@ -1075,7 +1074,6 @@ fn message_text(content: &Value) -> String {
 pub struct PiOutputTracker {
     seen: HashMap<String, (String, Vec<String>)>,
     files: HashMap<String, CachedOutputFile>,
-    next_id: u64,
 }
 #[derive(Clone)]
 struct CachedOutputFile {
@@ -1148,7 +1146,7 @@ impl PiOutputTracker {
             let previous = self.seen.get(&target.slug);
             let reset = previous.is_none_or(|(id, _)| id != &target.session_id);
             let mut keys = Vec::new();
-            let mut append = Vec::new();
+            let mut latest_ms = None;
             for entry in snapshot.entries.iter().filter(|e| e["type"] == "message") {
                 let key = entry["id"].as_str().unwrap_or_default().to_owned();
                 keys.push(key.clone());
@@ -1156,40 +1154,23 @@ impl PiOutputTracker {
                     continue;
                 }
                 let message = &entry["message"];
-                let kind = match message["role"].as_str() {
-                    Some("user") => HarnessOutputKind::User,
-                    Some("assistant") => HarnessOutputKind::Assistant,
-                    Some("toolResult") => {
-                        if message["isError"] == true {
-                            HarnessOutputKind::ToolError
-                        } else {
-                            HarnessOutputKind::ToolOk
-                        }
-                    }
-                    _ => continue,
-                };
-                let text = message_text(&message["content"]);
-                for line in text.lines().filter(|l| !l.trim().is_empty()).take(8) {
-                    self.next_id += 1;
-                    append.push(HarnessOutputLine {
-                        id: self.next_id,
-                        timestamp_ms: message["timestamp"].as_i64().unwrap_or_default(),
-                        kind,
-                        text: line.chars().take(240).collect(),
-                    });
+                if matches!(
+                    message["role"].as_str(),
+                    Some("user" | "assistant" | "toolResult")
+                ) && has_text(&message_text(&message["content"]))
+                {
+                    latest_ms =
+                        latest_ms.max(Some(message["timestamp"].as_i64().unwrap_or_default()));
                 }
-            }
-            if append.len() > 80 {
-                append.drain(..append.len() - 80);
             }
             self.seen
                 .insert(target.slug.clone(), (target.session_id.clone(), keys));
-            if reset || !append.is_empty() {
+            if reset || latest_ms.is_some() {
                 updates.push(HarnessOutputUpdate {
                     slug: target.slug.clone(),
                     session_id: target.session_id.clone(),
                     reset,
-                    append,
+                    latest_ms,
                 });
             }
         }
@@ -1793,7 +1774,7 @@ mod tests {
         let first = tracker.poll(&paths, std::slice::from_ref(&target)).unwrap();
         assert_eq!(first.len(), 1);
         assert!(first[0].reset);
-        assert_eq!(first[0].append[0].text, "hello");
+        assert_eq!(first[0].latest_ms, Some(42));
         assert!(
             tracker
                 .poll(&paths, std::slice::from_ref(&target))
@@ -1804,8 +1785,7 @@ mod tests {
         writeln!(file, "{}", json!({"type":"message","id":"message-2","message":{"role":"assistant","content":"fresh reply","timestamp":43}})).unwrap();
         let updates = tracker.poll(&paths, &[target]).unwrap();
         assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].append.len(), 1);
-        assert_eq!(updates[0].append[0].text, "fresh reply");
+        assert_eq!(updates[0].latest_ms, Some(43));
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
-//! Bounded detailed output tails for exact Codex rollout identities.
+//! Bounded incremental reads of exact Codex rollouts, for the time of their
+//! latest activity.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,8 +12,8 @@ use std::{
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::output::{one_line, text_lines};
-use crate::{HarnessOutputKind, HarnessOutputLine, HarnessOutputTarget, HarnessOutputUpdate};
+use crate::output::has_text;
+use crate::{HarnessOutputTarget, HarnessOutputUpdate};
 
 use super::{CodexHarness, CodexHarnessError, find_rollout_cancellable};
 
@@ -20,7 +21,6 @@ const SEED_BYTES: u64 = 48 * 1024;
 const MAX_READ_PER_TICK: usize = 32 * 1024;
 const MAX_BACKLOG_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PENDING_LINE: usize = 256 * 1024;
-const MAX_LINES_PER_POLL: usize = 256;
 
 #[derive(Clone, Debug, Default)]
 struct Cursor {
@@ -28,7 +28,6 @@ struct Cursor {
     offset: u64,
     pending: Vec<u8>,
     drop_first_fragment: bool,
-    next_line_id: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,7 +161,7 @@ fn read_target(
         .len()
         .saturating_sub(cursor.offset)
         .min(MAX_READ_PER_TICK as u64) as usize;
-    let mut lines = Vec::new();
+    let mut latest_ms = None;
     if read_len > 0 {
         if cancellation.is_cancelled() {
             return Err(cancelled());
@@ -177,7 +176,6 @@ fn read_target(
                 detail: format!("{}: {error}", path.display()),
             }
         })?;
-        let read_start = cursor.offset;
         let mut bytes = vec![0; read_len];
         let count = file
             .read(&mut bytes)
@@ -187,25 +185,16 @@ fn read_target(
             })?;
         bytes.truncate(count);
         cursor.offset = cursor.offset.saturating_add(count as u64);
-        let mut id = cursor.next_line_id;
-        let mut next_id = || {
-            id = id.saturating_add(1);
-            id
-        };
-        for (index, byte) in bytes.into_iter().enumerate() {
+        for byte in bytes {
             if byte == b'\n' {
                 if !cursor.drop_first_fragment
                     && !cursor.pending.iter().all(u8::is_ascii_whitespace)
                     && let Ok(value) = serde_json::from_slice::<Value>(&cursor.pending)
                 {
-                    parse_event(&value, &mut next_id, &mut lines);
+                    latest_ms = latest_ms.max(activity_time(&value));
                 }
                 cursor.pending.clear();
                 cursor.drop_first_fragment = false;
-                if lines.len() >= MAX_LINES_PER_POLL {
-                    cursor.offset = read_start.saturating_add(index as u64 + 1);
-                    break;
-                }
             } else if cursor.pending.len() < MAX_PENDING_LINE {
                 cursor.pending.push(byte);
             } else {
@@ -213,132 +202,46 @@ fn read_target(
                 cursor.drop_first_fragment = true;
             }
         }
-        cursor.next_line_id = id;
     }
-    if !reset && lines.is_empty() {
+    if !reset && latest_ms.is_none() {
         return Ok(None);
     }
     Ok(Some(HarnessOutputUpdate {
         slug: target.slug.clone(),
         session_id: target.session_id.clone(),
         reset,
-        append: lines,
+        latest_ms,
     }))
 }
 
-fn parse_event(
-    event: &Value,
-    next_id: &mut impl FnMut() -> u64,
-    output: &mut Vec<HarnessOutputLine>,
-) {
-    let timestamp_ms = event["timestamp"]
-        .as_str()
-        .and_then(parse_timestamp_ms)
-        .unwrap_or_else(now_ms);
+/// The entry's time when it is one the rollout shows as activity: a prompt,
+/// a reply, a tool call, a web search, an interruption or a reasoning summary.
+fn activity_time(event: &Value) -> Option<i64> {
     let payload = &event["payload"];
-    match event["type"].as_str() {
+    let has = |value: &Value| value.as_str().is_some_and(has_text);
+    let counts = match event["type"].as_str() {
         Some("event_msg") => match payload["type"].as_str() {
-            Some("user_message") => {
-                if let Some(message) = payload["message"].as_str() {
-                    output.extend(text_lines(
-                        message,
-                        HarnessOutputKind::User,
-                        timestamp_ms,
-                        next_id,
-                        "› ",
-                    ));
-                }
-            }
-            Some("agent_message") => {
-                if let Some(message) = payload["message"].as_str() {
-                    output.extend(text_lines(
-                        message,
-                        HarnessOutputKind::Assistant,
-                        timestamp_ms,
-                        next_id,
-                        "",
-                    ));
-                }
-            }
-            Some("web_search_end") => {
-                if let Some(query) = payload["query"].as_str() {
-                    output.push(one_line(
-                        &format!("⚒ web: {query}"),
-                        HarnessOutputKind::Tool,
-                        timestamp_ms,
-                        next_id,
-                    ));
-                }
-            }
-            Some("turn_aborted") => output.push(one_line(
-                "⊘ turn interrupted",
-                HarnessOutputKind::Info,
-                timestamp_ms,
-                next_id,
-            )),
-            _ => {}
+            Some("user_message" | "agent_message") => has(&payload["message"]),
+            Some("web_search_end") => payload["query"].is_string(),
+            Some("turn_aborted") => true,
+            _ => false,
         },
         Some("response_item") => match payload["type"].as_str() {
-            Some("function_call") => {
-                let name = payload["name"].as_str().unwrap_or("tool");
-                let label = match name {
-                    "exec_command" | "shell" => extract_command(&payload["arguments"]),
-                    "apply_patch" => "apply_patch".to_owned(),
-                    _ => name.to_owned(),
-                };
-                output.push(one_line(
-                    &format!("⚒ {label}"),
-                    HarnessOutputKind::Tool,
-                    timestamp_ms,
-                    next_id,
-                ));
-            }
-            Some("reasoning") => {
-                if let Some(text) = payload["summary"]
-                    .as_array()
-                    .and_then(|items| items.first().and_then(|item| item["text"].as_str()))
-                {
-                    output.extend(
-                        text_lines(
-                            text,
-                            HarnessOutputKind::Thinking,
-                            timestamp_ms,
-                            next_id,
-                            "… ",
-                        )
-                        .into_iter()
-                        .take(1),
-                    );
-                }
-            }
-            _ => {}
+            Some("function_call") => true,
+            Some("reasoning") => payload["summary"]
+                .as_array()
+                .and_then(|items| items.first())
+                .is_some_and(|item| has(&item["text"])),
+            _ => false,
         },
-        _ => {}
-    }
-}
-
-fn extract_command(arguments: &Value) -> String {
-    let parsed = match arguments {
-        Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
-        value => value.clone(),
+        _ => false,
     };
-    let command = parsed.get("cmd").or_else(|| parsed.get("command"));
-    match command {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| item.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(" "),
-        Some(Value::String(text)) => text.clone(),
-        _ => match arguments {
-            Value::String(text) if !text.is_empty() => text.clone(),
-            _ => "<command>".into(),
-        },
-    }
+    counts.then(|| {
+        event["timestamp"]
+            .as_str()
+            .and_then(parse_timestamp_ms)
+            .unwrap_or_else(now_ms)
+    })
 }
 
 fn parse_timestamp_ms(value: &str) -> Option<i64> {
@@ -405,12 +308,7 @@ mod tests {
             .unwrap();
         assert!(initial.reset);
         assert_eq!(initial.session_id, id);
-        assert!(
-            initial
-                .append
-                .iter()
-                .any(|line| line.text.contains("first prompt"))
-        );
+        assert_eq!(initial.latest_ms, Some(1_609_545_601_000));
 
         let partial = br#"{"type":"event_msg","timestamp":"2021-01-02T00:00:02Z","payload":{"type":"agent_message","message":"second answer"}}"#;
         file.write_all(partial).unwrap();
@@ -425,8 +323,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!next.reset);
-        assert_eq!(next.append.len(), 1);
-        assert!(next.append[0].text.contains("second answer"));
+        assert_eq!(next.latest_ms, Some(1_609_545_602_000));
     }
 
     #[test]
