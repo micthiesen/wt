@@ -258,11 +258,11 @@ mod tests {
         assert!(refused(Some(77), ""));
         assert!(refused(
             Some(1),
-            "cozee-tracker: Cozee rejected the tracker login refresh (invalid_grant); run `make fix` in a terminal to sign in again"
+            "acme-tracker: Acme rejected the tracker login refresh (invalid_grant); run `make fix` in a terminal to sign in again"
         ));
         assert!(!refused(
             Some(1),
-            "cozee-tracker: Cannot reach api.getcozee.ai: <urlopen error [Errno 8] nodename nor servname provided, or not known>"
+            "acme-tracker: Cannot reach api.acme.example: <urlopen error [Errno 8] nodename nor servname provided, or not known>"
         ));
         assert!(!refused(Some(1), "not_invalid_grant_here"));
         assert!(!refused(None, "killed"));

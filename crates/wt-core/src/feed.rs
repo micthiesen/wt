@@ -788,7 +788,10 @@ mod tests {
                 "INFO",
                 "→ verified - Staging at merge 3a705e6 (Cloudflare release success)",
             ),
-            ("INFO", "needs you - ASK: Move 4 senders to api.getcozee.ai"),
+            (
+                "INFO",
+                "needs you - ASK: Move 4 senders to api.acme.example",
+            ),
             (
                 "INFO",
                 "needs testing - verified locally by E2E; change guide pending",
@@ -806,7 +809,7 @@ mod tests {
                 "INFO",
                 "Action stopped on a conflict: coz-4453 / Restack stack: michael/coz-4453-3: a conflict; handed to its agent",
             ),
-            ("ERROR", "Action failed: one / Cozee: record merged PR"),
+            ("ERROR", "Action failed: one / Acme: record merged PR"),
             ("INFO", "dev server crashed, see `wt dev logs`"),
             ("INFO", "manager session is waiting on input (m to attach)"),
             ("INFO", "alice commented: looks good"),
@@ -864,7 +867,7 @@ mod tests {
             FeedEvent::Action { outcome: ActionOutcome::Conflict, name, detail: Some(_), .. }
                 if name == "Restack stack"
         ));
-        // "Cozee: record merged PR" is an action name with a colon in it.
+        // "Acme: record merged PR" is an action name with a colon in it.
         assert!(matches!(
             &events[14],
             FeedEvent::Action {
@@ -947,10 +950,10 @@ mod tests {
             (
                 FeedEvent::Mcp {
                     health: McpHealth::Polling,
-                    detail: Some("delivery = \"stream\", but cozee does not offer chat.message over events/stream; polling instead".into()),
+                    detail: Some("delivery = \"stream\", but acme does not offer chat.message over events/stream; polling instead".into()),
                 },
                 "WARN",
-                "MCP event delivery: delivery = \"stream\", but cozee does not offer chat.message over events/stream; polling instead",
+                "MCP event delivery: delivery = \"stream\", but acme does not offer chat.message over events/stream; polling instead",
             ),
             (
                 FeedEvent::McpDropped {

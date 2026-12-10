@@ -1061,7 +1061,7 @@ fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
     fs::create_dir_all(&home).unwrap();
     let mut text = minimal_config(root.path());
     text.push_str(
-        "\n[mcp_servers.boo]\nurl='https://cozee.artifacts.boo/mcp'\ntoken_command=['security','find-generic-password','-w']\n\
+        "\n[mcp_servers.boo]\nurl='https://acme.example.com/mcp'\ntoken_command=['security','find-generic-password','-w']\n\
          [[actions]]\nid='answer'\nname='Answer'\nprompt='Answer the comment'\ntarget='session'\n\
          [[automations]]\nid='comments'\non='mcp.event'\nrun='answer'\nserver='boo'\nevent='comment.created'\n\
          [automations.arguments]\nartifact='a9ib'\n",
@@ -1074,7 +1074,7 @@ fn mcp_event_rules_name_a_server_an_event_and_a_prompt_action() {
     assert_eq!(rule.settle_seconds, 0.0);
     assert_eq!(
         config.mcp_servers["boo"].url,
-        "https://cozee.artifacts.boo/mcp"
+        "https://acme.example.com/mcp"
     );
     assert_eq!(
         config.mcp_servers["boo"].delivery,

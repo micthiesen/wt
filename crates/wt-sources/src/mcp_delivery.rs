@@ -205,8 +205,8 @@ mod tests {
 
     fn config() -> Vec<wt_config::AutomationDef> {
         [
-            ("qa-chat", "cozee"),
-            ("feedback", "cozee"),
+            ("qa-chat", "orbit"),
+            ("feedback", "orbit"),
             ("guides", "boo"),
         ]
         .into_iter()
@@ -239,7 +239,7 @@ mod tests {
                     RuleDelivery {
                         mode: "poll".into(),
                         reason: Some(
-                            "cozee does not offer feedback.submitted over events/stream".into(),
+                            "orbit does not offer feedback.submitted over events/stream".into(),
                         ),
                         ..RuleDelivery::default()
                     },
@@ -262,7 +262,7 @@ mod tests {
             lines,
             vec![
                 "mcp boo        poll (delivery = \"poll\"); last error 1m ago: events/poll to https://boo failed".to_owned(),
-                "mcp cozee      stream for rule qa-chat, last heard from 12s ago, last event 1m ago; 1 other rule(s) poll".to_owned(),
+                "mcp orbit      stream for rule qa-chat, last heard from 12s ago, last event 1m ago; 1 other rule(s) poll".to_owned(),
             ]
         );
         assert!(

@@ -137,7 +137,7 @@ mod tests {
             "/start now",
             "$start now",
             "@start now",
-            "@cz-test",
+            "@acme-test",
             "/skill:start now",
             "/skill:wt_fixture",
         ] {

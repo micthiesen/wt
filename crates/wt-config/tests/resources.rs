@@ -41,7 +41,7 @@ fn repository_overrides_merge_budgets_and_can_disable_inherited_limits() {
     std::fs::create_dir_all(&repo).unwrap();
     let user = home.join(".config/wt/config.toml");
     std::fs::write(&user, format!(
-        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n[branch]\nprefix = 'test'\n[resources.linux]\ngroup = 'cozee'\n[resources.linux.shared]\ncpu_quota_percent = 600\nmemory_max = '12G'\n[resources.linux.job]\ncpu_quota_percent = 200\n",
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n[branch]\nprefix = 'test'\n[resources.linux]\ngroup = 'acme'\n[resources.linux.shared]\ncpu_quota_percent = 600\nmemory_max = '12G'\n[resources.linux.job]\ncpu_quota_percent = 200\n",
         repo, directory.path().join("trees")
     )).unwrap();
     let selected = repo.join(".wt.toml");

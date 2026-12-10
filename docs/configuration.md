@@ -693,7 +693,7 @@ Semantics:
 
 ### `stop_command` — because stopping a process releases only a process
 
-`pnpm dev` is not one process any more. cozee's runs `supabase start`, which hands twelve containers to the docker daemon and returns; killing the tmux session takes vite down and leaves the stack up. Historical machine snapshot: four Supabase stacks running, one live dev session. Three of the four were survivors of dev servers already stopped, two of them nineteen hours old.
+`pnpm dev` is not one process any more. A typical one runs `supabase start`, which hands twelve containers to the docker daemon and returns; killing the tmux session takes vite down and leaves the stack up. Historical machine snapshot: four Supabase stacks running, one live dev session. Three of the four were survivors of dev servers already stopped, two of them nineteen hours old.
 
 That matters beyond tidiness, because it is what `max_concurrent` would otherwise be counting. Capping dev *sessions* while the *stacks* leak governs a number with no relationship to the load — the cap would have seen 2 where the machine was carrying 4.
 
@@ -1252,7 +1252,7 @@ Named remote MCP servers (Streamable HTTP) that [`mcp.event` automations](automa
 
 ```toml
 [mcp_servers.artifacts]
-url           = "https://cozee.artifacts.boo/mcp"
+url           = "https://acme.example.com/mcp"
 token_command = ["security", "find-generic-password", "-s", "wt-artifacts-token", "-w"]
 ```
 

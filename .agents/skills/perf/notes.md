@@ -57,7 +57,7 @@ It does not. `frame_cost` (release build, 200x60 terminal, 60 and 150 busy
 rows): a whole frame costs 0.9 to 1.1 ms of CPU, of which the list is 0.22 to
 0.35 ms, the activity pane 0.19 ms and the details pane 0.07 to 0.09 ms; key
 handling is under 1 µs. The live log disagreed only in the tail: `input-latency`
-windows on cozee-dev (v0.1.76 and v0.1.77) had p50 1 to 3 ms but p90 20 to 80 ms
+windows on acme-app (v0.1.76 and v0.1.77) had p50 1 to 3 ms but p90 20 to 80 ms
 and max 100 to 270 ms, with the daily median p90 rising from 1.7 ms to 21.7 ms
 over five days. Load average was 46 to 57 on 12 cores (agent fleets and
 builds); under it the same 1 ms benchmark frame spiked to 100 to 220 ms.
@@ -84,7 +84,7 @@ write to a starved terminal) was not separated; both are outside the process.
 
 Report: a new F12 Claude session draws, then ignores typing for seconds at a
 time before settling. Reproduced outside wt in a private tmux server with wt's
-launch environment (Claude Code 2.1.329, cozee-dev checkout): UI at 0.8 s, then
+launch environment (Claude Code 2.1.329, acme-app checkout): UI at 0.8 s, then
 the first keystroke echoed 4.0 s late and another 3.1 s late; Claude's own
 `--debug` log recorded `[event-loop-stall] blocked for 3953ms` and `3165ms`
 with 6 ms of CPU, and `[fs.watch probe] verdict: silent`. A second run never
@@ -135,7 +135,7 @@ start`) and the fsmonitor removal assertion (`daemon IPC must be gone after
 stop`). The same individual tests failed in the original checkout without
 this feature. These are unresolved baseline failures, not passing checks.
 The Linux harness fixtures also failed to start their stand-in Codex slots.
-No change to the live Cozee VM, installed wt build, or user resource settings
+No change to the live Acme VM, installed wt build, or user resource settings
 was made during implementation.
 
 ### Remote memory limits proposal (2026-10-16)
@@ -183,7 +183,7 @@ says it needs confirmation; only a revision mismatch claims a change.
 
 ### New row placement and session readiness (2026-10-15 UTC)
 
-The installed launcher reports v0.1.21 (`4c10db1`); Cozee selects
+The installed launcher reports v0.1.21 (`4c10db1`); Acme selects
 `git-worktree`. Today's application log records `chat-bulk-chats-error`
 creation at 6.126 s (origin maintenance 1.712 s, checkout 4.169 s,
 configured copies 0.174 s). `attachment-failing` took 9.940 s and
@@ -223,7 +223,7 @@ unchanged. No loop has been reproduced, and verification was not cleared.
 
 Installed v0.1.20 (`7992577`) logged Rift creation at 43.34, 43.60 and
 42.95 seconds; copied-index refresh added about 3.7 seconds. An isolated raw
-`clonefile` of the same Cozee tree took 43.174 seconds, with all 2,600 native
+`clonefile` of the same Acme tree took 43.174 seconds, with all 2,600 native
 samples in `clonefileat`. The tree contained roughly 965,000 entries, including
 943,980 in `node_modules`. This reproduces the dominant delay without Rift,
 Git switching or postcreate hooks. CoW avoids copying file data, not the cost
@@ -243,7 +243,7 @@ by an optimistic header change.
 
 The selected remedy is Git worktrees with background dependency installation,
 pruned configured-file traversal, and native safe removal of retained Rift
-clones after retiring the external tool. A real Cozee Git checkout, in an
+clones after retiring the external tool. A real Acme Git checkout, in an
 isolated wt namespace, completed in 3.669 seconds: origin maintenance 1.350 s,
 Git checkout 2.245 s, configured file copies 2.330 ms. Its separate offline
 frozen pnpm install took 26.6 s. Dependency setup is still work, but the TUI
@@ -308,7 +308,7 @@ generated descendants stay unwatched after root changes. Move to stable
 notify 9 when published; the Git revision is no longer a dependency.
 
 Action logs are no longer watched recursively (2026-12-08, wt 0.2.1). The
-macOS poller walked every saved run each second: on Cozee's month of history
+macOS poller walked every saved run each second: on Acme's month of history
 (1,414 runs, 8,521 entries) that was 8% of one core in the wt service, the
 largest single item in a `sample`. notify's shallow watch does not help for
 the runs directory itself, because walkdir opens every child directory before
@@ -321,7 +321,7 @@ end still reaches the feed 0.7 to 0.8 s after it is written.
 
 Kqueue uses one descriptor per watched entry. Checkout roots are nonrecursive;
 recursive watches cover Git refs/worktree metadata, action logs and dev state.
-Current Cozee counts: 83 refs entries, 44 worktree metadata entries, 97 total
+Current Acme counts: 83 refs entries, 44 worktree metadata entries, 97 total
 log entries and 26 dev entries, plus roots, against the host limit of 8192.
 No checkout contents or Git objects are recursively watched. On the published
 kqueue backend, nine freshness tests passed in 2.23 s, including the unchanged
@@ -382,7 +382,7 @@ and `crates/core/src/lib.rs`. No production clone, process stop, or priority
 change was performed for this investigation.
 
 The final optimized `b9d8d2f` candidate used 12.78% of one core over 60 seconds
-after 15 seconds warmup, with the real Cozee configuration, local and managed
+after 15 seconds warmup, with the real Acme configuration, local and managed
 MaxBook sources, and no features disabled. Quit after an explicit refresh took
 0.0068 seconds. This measures the UI process only, excluding subprocess CPU;
 other live work was uncontrolled. Evidence:
@@ -490,13 +490,13 @@ footprint: wt measured about 209 MB footprint despite roughly 900 MB RSS.
   machine idle CPU. The previous two-core Codex scan was not present in this
   sample. Evidence: `/tmp/wt-session-open-sample-20261014.txt` and
   `/tmp/wt-session-open-perf-20261014.json`. No session was switched or stopped.
-- **Cozee creation delay with OpenCode selected (2026-10-14 UTC).** Installed
+- **Acme creation delay with OpenCode selected (2026-10-14 UTC).** Installed
   build `ece782f` uses Rift with `--copy-all`. Recent `secrets-script` and
   `secrets-script-manager` checkouts completed at 00:11:00Z and 00:10:19Z.
   Their copied directory metadata began changing about 30 seconds earlier;
   this is filesystem evidence, not a measured request-to-completion interval.
   No Rift child, pending init lock, or new OpenCode session remained at inspection.
-  Cozee's persisted primary harness is OpenCode. No `.rift.toml` hook exists.
+  Acme's persisted primary harness is OpenCode. No `.rift.toml` hook exists.
   The configured copy globs make the lifecycle walker visit every directory
   except `.git`: 427,813 files in 29,479 directories, including 411,132 files
   in `node_modules`. A read-only Python walk took 2.347 seconds; scanning only
@@ -568,7 +568,7 @@ footprint: wt measured about 209 MB footprint despite roughly 900 MB RSS.
   but using the fixed cursors consumed 14.01% over 60 seconds and quit in
   0.004 seconds (`/tmp/wt-live-feedback-proof/result.json`). This validates the
   loop fix independently of the new strict identity filtering. These are
-  UI-process CPU measurements, excluding subprocesses, on the real Cozee
+  UI-process CPU measurements, excluding subprocesses, on the real Acme
   configuration with no sources disabled; other live work was uncontrolled.
   Seven existing daemon-backed Codex panes expose no provable current UUID.
   They now remain busy/unknown rather than claiming historical threads live.
@@ -683,7 +683,7 @@ footprint: wt measured about 209 MB footprint despite roughly 900 MB RSS.
   processes were gone. Retained stack metadata is not evidence of an orphan.
   Future/restored stacks still need a functional startup fix (upstream Supabase
   CLI issue #6977), including database-test startup. Background-worker cron
-  requires a controlled restart and functional verification. No Cozee source
+  requires a controlled restart and functional verification. No Acme source
   change was made.
 - **Brave background CPU and severe desktop freezes remain unexplained.** PID
   57049 consumed about one core with its AppKit thread idle in a native sample.
@@ -777,7 +777,7 @@ footprint: wt measured about 209 MB footprint despite roughly 900 MB RSS.
   process reported 0%. This is a decaying CPU sample, not an interval average.
   The command later completed successfully without forced termination.
 - The same release's owned MaxBook TUI test quit in 262ms after durable
-  removal acceptance. The worker subsequently failed safely in the Cozee stop
+  removal acceptance. The worker subsequently failed safely in the Acme stop
   hook because a `--no-install` checkout lacked its pinned Supabase CLI.
   A quick terminal exit proves ownership transfer, not completed removal;
   inspect the durable job's terminal result separately.
@@ -835,7 +835,7 @@ fixture timings, not live-fleet bounds. Evidence:
 
 ### Remote rows missing after an update (2026-10-15)
 
-At 15:03:04Z, the Cozee startup log discarded `host-145e5d392704b042`
+At 15:03:04Z, the Acme startup log discarded `host-145e5d392704b042`
 as `Mismatched`, along with local query caches. The cache scope included the
 binary build and all merged settings. No remote query file remained during
 inspection. Thus an update erased remembered rows and exposed SSH/worker
@@ -855,7 +855,7 @@ connection seeds the new cache.
 
 ### Git removal interrupted after 60 seconds (2026-10-15)
 
-The Cozee journal for `secrets-github-bootstrap` records failure at
+The Acme journal for `secrets-github-bootstrap` records failure at
 04:49:41Z: `git worktree remove` timed out after 60 seconds. Three other local
 removals failed at the same deadline. The checkout directory remained, and the
 board showed large tracked deletions. The separate remote handshake failure

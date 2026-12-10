@@ -46,9 +46,9 @@ const MAX_LIST_PAGES: usize = 10;
 /// The spec: a client that hears nothing for three granted heartbeats
 /// treats the stream as dead.
 const SILENCE_HEARTBEATS: u32 = 3;
-/// The user is at their cap of open streams (Cozee: `data.limit: "streams"`).
+/// The user is at their cap of open streams (Acme: `data.limit: "streams"`).
 const STREAM_LIMITED: i64 = -32025;
-/// The stream's arguments are wrong (Cozee: it names nothing to watch).
+/// The stream's arguments are wrong (Acme: it names nothing to watch).
 const INVALID_PARAMS: i64 = -32602;
 /// The event type is not offered over push.
 const UNSUPPORTED: i64 = -32026;
@@ -205,7 +205,7 @@ fn decide(
         return (Plan::Poll(reason), notice);
     }
     // One subscription is one stream, and servers cap the streams a user
-    // holds (Cozee: 5), so a server gets one.
+    // holds (Acme: 5), so a server gets one.
     match server.rules.iter().find(|(_, event)| pushes(event)) {
         Some((holder, _)) if *holder != rule.id => (
             Plan::Poll(format!("rule {holder} holds this server's one stream")),
@@ -457,7 +457,7 @@ impl Poller {
         let now = Instant::now();
         match end {
             StreamEnd::Cancelled => None,
-            // The server's own close is routine (Cozee ends every stream
+            // The server's own close is routine (Acme ends every stream
             // after 15 minutes): no notice, and back at once.
             StreamEnd::Closed { healthy: true } => {
                 self.stream.retry = self.timing.stream_retry;
@@ -2018,12 +2018,12 @@ mod tests {
             delivery,
             ..McpServerConfig::default()
         };
-        config.mcp_servers.insert("cozee".into(), server.clone());
+        config.mcp_servers.insert("acme".into(), server.clone());
         let rule = AutomationDef {
             id: "qa".into(),
             on: AutomationTrigger::McpEvent,
             run: "builtin:notify".into(),
-            server: Some("cozee".into()),
+            server: Some("acme".into()),
             event: Some("chat.activity".into()),
             arguments: BTreeMap::from([("channel_ids".into(), json!(["c-qa"]))]),
             ..AutomationDef::default()
@@ -2217,7 +2217,7 @@ mod tests {
             match (request["method"].as_str().unwrap(), nth) {
                 ("events/stream", 1) => Reply::Error(
                     STREAM_LIMITED,
-                    "This account already has 5 Cozee event streams open",
+                    "This account already has 5 Acme event streams open",
                     json!({"limit": "streams", "max": 5}),
                 ),
                 ("events/stream", _) => Reply::Stream(vec![
@@ -2323,7 +2323,7 @@ mod tests {
                 (entry.mode.as_str(), entry.reason.as_deref()),
                 (
                     "poll",
-                    Some("cozee does not offer chat.activity over events/stream")
+                    Some("acme does not offer chat.activity over events/stream")
                 )
             );
             token.cancel();
@@ -2373,7 +2373,7 @@ mod tests {
         let rule = |id: &str, event: &str| AutomationDef {
             id: id.into(),
             on: AutomationTrigger::McpEvent,
-            server: Some("cozee".into()),
+            server: Some("acme".into()),
             event: Some(event.into()),
             ..AutomationDef::default()
         };
@@ -2382,7 +2382,7 @@ mod tests {
             rule("qa", "chat.activity"),
             rule("dms", "chat.activity"),
         ];
-        let shared = ServerShared::new("cozee", &rules.iter().collect::<Vec<_>>());
+        let shared = ServerShared::new("acme", &rules.iter().collect::<Vec<_>>());
         let offers = BTreeMap::from([
             (
                 "chat.activity".to_owned(),
@@ -2401,7 +2401,7 @@ mod tests {
         assert_eq!(
             decide(&rules[0], McpDelivery::Auto, &shared, &offers),
             (
-                Plan::Poll("cozee does not offer feedback.submitted over events/stream".into()),
+                Plan::Poll("acme does not offer feedback.submitted over events/stream".into()),
                 None
             )
         );
@@ -2410,7 +2410,7 @@ mod tests {
                 .1
                 .as_deref(),
             Some(
-                "delivery = \"stream\", but cozee does not offer feedback.submitted over events/stream; polling instead"
+                "delivery = \"stream\", but acme does not offer feedback.submitted over events/stream; polling instead"
             )
         );
         assert_eq!(

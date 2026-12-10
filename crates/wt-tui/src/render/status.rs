@@ -351,11 +351,11 @@ mod tests {
         let cached = SourceSnapshot::<()>::test_restored((), Domain::Reviews, 1);
         let mut board = crate::Board::default();
         board.host_domains.insert(
-            "michael@10.10.1.90 [config:/private/config.toml]".into(),
+            "dev@192.0.2.10 [config:/private/config.toml]".into(),
             cached.domains().clone(),
         );
         board.hosts.push(crate::HostChoice {
-            id: Some("michael@10.10.1.90 [config:/private/config.toml]".into()),
+            id: Some("dev@192.0.2.10 [config:/private/config.toml]".into()),
             label: "MaxBook".into(),
             sign_in_needed: Vec::new(),
         });
@@ -374,7 +374,7 @@ mod tests {
             .map(|span| span.content.to_string())
             .collect();
         assert!(text.contains("MaxBook reviews cached"), "{text}");
-        assert!(!text.contains("10.10.1.90"));
+        assert!(!text.contains("192.0.2.10"));
         assert!(!text.contains("config:"));
         assert!(!text.contains("GitHub cached"));
         assert!(host_status(&model, None, DETAILS).cached.is_empty());

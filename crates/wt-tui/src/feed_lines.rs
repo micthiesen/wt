@@ -1460,7 +1460,7 @@ mod tests {
     fn a_question_and_a_failure_wrap_under_the_message_and_progress_does_not() {
         let ask = FeedEvent::classify(
             "INFO",
-            "needs you - ASK: Move 4 senders to api.getcozee.ai: Pronexis job, the data monitor, the feedback relay and RenBot",
+            "needs you - ASK: Move 4 senders to api.acme.example: Northwind job, the data monitor, the feedback relay and HelpBot",
         );
         let failed = FeedEvent::notice(
             "ERROR",

@@ -1478,7 +1478,7 @@ mod tests {
     #[test]
     fn native_skill_invocations_attach_only_explicit_leading_skill_names() {
         assert_eq!(leading_skill("@start do the task"), Some("start"));
-        assert_eq!(leading_skill(" @cz-test"), Some("cz-test"));
+        assert_eq!(leading_skill(" @acme-test"), Some("acme-test"));
         assert_eq!(leading_skill("Ask @someone"), None);
         assert_eq!(leading_skill("@someone@example.org"), None);
         assert_eq!(leading_skill("[wt] @start"), None);

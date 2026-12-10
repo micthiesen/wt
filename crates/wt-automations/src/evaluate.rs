@@ -2507,15 +2507,15 @@ mod tests {
         let state = serde_json::json!({"mcpEvents": {"guide-comments": {
             "subscription": crate::mcp_subscription(&rule),
             "pending": [
-                {"eventId": "evt_1", "name": "comment.created", "data": {"artifactId": "a9ib", "url": "https://Cozee.artifacts.boo/a/a9ib", "title": "Guide", "by": "p@x.com"}},
-                {"eventId": "evt_2", "name": "comment.created", "data": {"artifactId": "other", "url": "https://cozee.artifacts.boo/a/other"}},
+                {"eventId": "evt_1", "name": "comment.created", "data": {"artifactId": "a9ib", "url": "https://Acme.example.com/a/a9ib", "title": "Guide", "by": "p@x.com"}},
+                {"eventId": "evt_2", "name": "comment.created", "data": {"artifactId": "other", "url": "https://acme.example.com/a/other"}},
                 {"eventId": "evt_3", "name": "comment.created", "data": {"artifactId": "a9ib"}}
             ]
         }}});
         let servers = BTreeMap::from([(
             "boo".to_owned(),
             wt_config::McpServerConfig {
-                url: "https://cozee.artifacts.boo/mcp".into(),
+                url: "https://acme.example.com/mcp".into(),
                 ..Default::default()
             },
         )]);
@@ -2523,7 +2523,7 @@ mod tests {
             mcp_events: crate::pending_mcp_events(std::slice::from_ref(&rule), &servers, &state),
             guides: vec![GuideOwner {
                 slug: "feature-1".into(),
-                url: "https://cozee.artifacts.boo/a/a9ib/".into(),
+                url: "https://acme.example.com/a/a9ib/".into(),
             }],
             ..AutomationEvalContext::default()
         };
@@ -2554,7 +2554,7 @@ mod tests {
         context.pauses.slugs.clear();
         context.guides.push(GuideOwner {
             slug: "feature-2".into(),
-            url: "https://cozee.artifacts.boo/a/a9ib".into(),
+            url: "https://acme.example.com/a/a9ib".into(),
         });
         let fires = evaluate(std::slice::from_ref(&rule), &[row()], &context);
         assert!(fires.iter().all(|fire| fire.slug == FLEET_SLUG));
@@ -2562,7 +2562,7 @@ mod tests {
         assert_eq!(
             guide_owner(
                 &serde_json::json!({"artifactId": "12"}),
-                "https://cozee.artifacts.boo/mcp",
+                "https://acme.example.com/mcp",
                 &[GuideOwner {
                     slug: "x".into(),
                     url: "https://github.com/o/r/pull/12".into()

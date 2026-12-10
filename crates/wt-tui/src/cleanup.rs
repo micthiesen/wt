@@ -1446,8 +1446,7 @@ mod tests {
 
     #[test]
     fn managed_host_labels_never_replace_cleanup_target_identity() {
-        let host =
-            "michael@10.10.1.90 [config: ~/.local/share/wt/managed/code-cozee-dev/config.toml]";
+        let host = "dev@192.0.2.10 [config: ~/.local/share/wt/managed/code-acme-app/config.toml]";
         let mut row = landed("done");
         row.host = Some(host.into());
         row.key = wt_core::remote_worktree_ledger_key(host, "done");
