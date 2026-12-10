@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Margin, Rect},
     style::{Color, Modifier},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 use unicode_width::UnicodeWidthStr;
 use wt_core::WorkState;
@@ -174,13 +174,14 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     {
         model.history.offset = model.history.offset.saturating_add(1);
     }
-    let (mut lines, _) = history_lines(
+    let (mut lines, shown) = history_lines(
         rows,
         model.history.offset,
         model.history.selected,
         height,
         width,
     );
+    let (total, offset) = (rows.len(), model.history.offset);
     if rows.is_empty() {
         lines = vec![
             Line::default(),
@@ -195,6 +196,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
         )),
         list,
     );
+    if shown < total {
+        scrollbar(frame, list, total - shown, offset);
+    }
     let block = crate::render::status::pane(
         "removal record".into(),
         crate::render::status::HISTORY,
@@ -223,9 +227,42 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
                 ]),
             ]
         });
+    let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
+    model.history.scroll = model
+        .history
+        .scroll
+        .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
     frame.render_widget(
         Paragraph::new(lines).scroll((model.history.scroll, 0)),
         inner,
+    );
+    if max_scroll > 0 {
+        scrollbar(
+            frame,
+            details,
+            max_scroll,
+            usize::from(model.history.scroll),
+        );
+    }
+}
+
+/// The track and thumb the list and details panes draw on a pane's right
+/// border when its content overflows.
+fn scrollbar(frame: &mut Frame<'_>, pane: Rect, max_scroll: usize, position: usize) {
+    let mut state = ScrollbarState::new(max_scroll).position(position);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(theme::fg(theme::BORDER))
+            .thumb_symbol("┃")
+            .thumb_style(theme::fg(theme::FG_DIM)),
+        pane.inner(Margin {
+            vertical: 1,
+            horizontal: 0,
+        }),
+        &mut state,
     );
 }
 
@@ -260,9 +297,6 @@ pub(crate) fn work_state(value: &str) -> Option<WorkState> {
     .find(|state| state.as_str().eq_ignore_ascii_case(value.trim()))
 }
 
-/// The row marker, mirroring the live list: proven landings take the
-/// release shape in the work-status hue; otherwise the outcome the record
-/// captured (merged, closed, dropped, gone, still open), else a dim trash.
 /// Where a removed row stands with what its record still owes: due,
 /// waiting, or nothing.
 fn owed_standing(owes: &[crate::OwedView]) -> (&'static str, &'static str, Color) {
@@ -280,6 +314,9 @@ fn owed_standing(owes: &[crate::OwedView]) -> (&'static str, &'static str, Color
     }
 }
 
+/// The row marker, mirroring the live list: proven landings take the
+/// release shape in the work-status hue; otherwise the outcome the record
+/// captured (merged, closed, dropped, gone, still open), else a dim trash.
 pub(crate) fn status_badge(row: &crate::RemovedHistoryRow) -> Badge {
     let outcome = outcome(row);
     // Finished work (verified, dropped) is gray in the list, but a landed
@@ -333,17 +370,12 @@ fn visible_row_count(
     history_lines(rows, offset, usize::MAX, height, width).1
 }
 
-/// `── today ──────`: the list's quiet section rule.
+/// `── today ──────`: the list's quiet section rule, inside the rows'
+/// one cell of padding.
 fn day_rule(label: &str, width: usize) -> Line<'static> {
-    let inner = width.saturating_sub(2);
-    let label = truncate_end(&format!(" {label} "), inner.saturating_sub(4));
-    let trail = inner.saturating_sub(2 + label.width());
-    Line::from(vec![
-        Span::raw(" "),
-        Span::styled("──", theme::fg(theme::BORDER_DIM)),
-        Span::styled(label, theme::dim()),
-        Span::styled("─".repeat(trail), theme::fg(theme::BORDER_DIM)),
-    ])
+    let mut line = crate::render::timeline::day_rule(label, width.saturating_sub(2));
+    line.spans.insert(0, Span::raw(" "));
+    line
 }
 
 fn history_row(
@@ -454,6 +486,37 @@ fn history_lines(
     (lines, row_count)
 }
 
+/// A branch or slug in rows of `width`, broken after a `-` or `/` where
+/// one falls inside the row, so a row ends on a whole word of the name.
+fn wrap_name(name: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut rest = name;
+    while rest.width() > width {
+        let mut cut = 0;
+        let mut used = 0;
+        let mut word_end = None;
+        for (at, ch) in rest.char_indices() {
+            let cells = ch.to_string().width();
+            if used + cells > width {
+                break;
+            }
+            used += cells;
+            cut = at + ch.len_utf8();
+            if matches!(ch, '-' | '/') {
+                word_end = Some(cut);
+            }
+        }
+        let cut = word_end
+            .unwrap_or(cut)
+            .max(rest.chars().next().map_or(1, char::len_utf8));
+        rows.push(rest[..cut].to_owned());
+        rest = &rest[cut..];
+    }
+    rows.push(rest.to_owned());
+    rows
+}
+
 /// The removal record: title, branch, when and where, then the captured
 /// `Label: value` facts as an aligned key column with the work state in
 /// its own color, free-form notes in mid gray, the row's recorded
@@ -512,7 +575,7 @@ fn record_lines(
         spans.push(Span::styled(text, theme::bold(theme::FG_BRIGHT)));
         lines.push(Line::from(spans));
     }
-    for text in wrap(&row.branch, width.saturating_sub(MARKER)) {
+    for text in wrap_name(&row.branch, width.saturating_sub(MARKER)) {
         lines.push(Line::from(vec![
             Span::raw(" ".repeat(MARKER)),
             Span::styled(text, theme::fg(theme::ACCENT_ALT)),
@@ -539,7 +602,12 @@ fn record_lines(
         );
     }
     if row.slug != row.title {
-        field(&mut lines, "slug", &row.slug, theme::FG);
+        for (index, text) in wrap_name(&row.slug, value_width).into_iter().enumerate() {
+            lines.push(Line::from(vec![
+                keyed("slug", index),
+                Span::styled(text, theme::fg(theme::FG)),
+            ]));
+        }
     }
     if row.automations_paused {
         field(
@@ -597,29 +665,54 @@ fn record_lines(
             _ => field(&mut lines, name, &what, color),
         }
     }
+    // The words the details pane and the timeline use for a landing.
     if let Some(landed) = row.landed_on {
         field(
             &mut lines,
             "landed",
             match landed {
-                crate::LandingKind::Production => "production",
-                crate::LandingKind::Base => "base",
+                crate::LandingKind::Production => "in production",
+                crate::LandingKind::Base => "merged",
             },
             theme::OK,
         );
     }
-    for (name, value) in [
-        ("issue", &row.issue_status),
-        ("git", &row.git_state),
-        ("pr", &row.pr_state),
-    ] {
-        if let Some(value) = value {
-            field(&mut lines, name, value, theme::FG);
-        }
+    if let Some(issue) = &row.issue_status {
+        field(&mut lines, "issue", issue, theme::FG);
     }
-    // Notes and anything else the host prepared read as prose.
-    for detail in &row.details {
-        field(&mut lines, "", detail, theme::FG_MID);
+    let pr_state = row.pr_state.as_deref().map(str::to_lowercase);
+    // Git saying "merged" beside a landing or a merged PR says it twice.
+    let said = row.landed_on.is_some() || pr_state.as_deref() == Some("merged");
+    if let Some(git) = &row.git_state
+        && !(said && git.eq_ignore_ascii_case("merged"))
+    {
+        field(&mut lines, "git", git, theme::FG);
+    }
+    let number = row
+        .pr_url
+        .as_deref()
+        .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
+        .filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()));
+    let pr = match (number, &pr_state) {
+        (Some(number), Some(state)) => Some(format!("#{number} {state}")),
+        (Some(number), None) => Some(format!("#{number}")),
+        (None, state) => state.clone(),
+    };
+    if let Some(pr) = pr {
+        field(&mut lines, "pr", &pr, theme::FG);
+    }
+    // The last status note and anything else the host prepared read as
+    // prose, apart from the facts above.
+    for (index, detail) in row.details.iter().enumerate() {
+        if index == 0 {
+            lines.push(Line::default());
+        }
+        field(
+            &mut lines,
+            if index == 0 { "note" } else { "" },
+            detail,
+            theme::FG_MID,
+        );
     }
     if !history.is_empty() {
         lines.push(Line::default());
@@ -853,5 +946,93 @@ mod tests {
             InputResult::Action(UiAction::SetHistoryActive { active: false })
         );
         assert!(!model.history.active);
+    }
+
+    #[test]
+    fn a_record_names_its_pr_once_labels_its_note_and_breaks_names_between_words() {
+        let row = RemovedHistoryRow {
+            title: "Landed work".into(),
+            slug: "keep-the-transcript-when-transcription-is-turned-off".into(),
+            branch: "michael/keep-the-transcript-when-transcription-is-turned-off".into(),
+            landed_on: Some(LandingKind::Base),
+            git_state: Some("merged".into()),
+            pr_state: Some("MERGED".into()),
+            pr_url: Some("https://github.com/o/r/pull/4362".into()),
+            details: vec!["verified on staging".into()],
+            ..Default::default()
+        };
+        let text = |line: &Line<'_>| -> String {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        let texts: Vec<String> = record_lines(&row, Vec::new(), 40)
+            .iter()
+            .map(text)
+            .collect();
+        let has = |line: &str| texts.iter().any(|text| text.trim_end() == line);
+        assert!(has("landed    merged"), "{texts:?}");
+        assert!(has("pr        #4362 merged"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.starts_with("git")),
+            "{texts:?}"
+        );
+        assert!(has("note      verified on staging"), "{texts:?}");
+        // A name too long for its row breaks after a hyphen, every
+        // character kept.
+        for (key, name) in [("slug", &row.slug), ("   ", &row.branch)] {
+            let at = texts
+                .iter()
+                .position(|text| text.starts_with(key) && text.contains("keep"))
+                .unwrap();
+            let first = texts[at].trim_start_matches(key).trim_start();
+            assert!(first.ends_with('-'), "{first:?}");
+            let joined: String = texts[at..at + 2]
+                .iter()
+                .map(|text| text.trim_start_matches(key).trim())
+                .collect();
+            assert_eq!(&joined, name);
+        }
+    }
+
+    #[test]
+    fn the_record_pane_scrolls_no_further_than_its_last_line() {
+        let mut model = Model {
+            board: Arc::new(Board {
+                removed_history: crate::RemovedHistorySnapshot {
+                    rows: vec![RemovedHistoryRow {
+                        key: "one".into(),
+                        slug: "one".into(),
+                        title: "One".into(),
+                        details: vec!["word ".repeat(200)],
+                        ..Default::default()
+                    }],
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        model.history.active = true;
+        model.history.scroll = u16::MAX;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    &mut model,
+                    Rect::new(0, 0, 40, 20),
+                    Rect::new(40, 0, 60, 20),
+                )
+            })
+            .unwrap();
+        let scroll = model.history.scroll;
+        assert!(scroll > 0 && scroll < 100, "{scroll}");
+        let buffer = terminal.backend().buffer();
+        assert!(
+            (1..19).any(|y| buffer[(99, y)].symbol() == "┃"),
+            "a thumb on the record pane's border"
+        );
     }
 }

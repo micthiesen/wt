@@ -558,7 +558,7 @@ against a bounded local GitHub-merge and production-history scan while history
 is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
 never shows it back at the base. The `removal record` pane shows removal time, host, where a landed row stands as `work` (`due`, `waiting` or `owes nothing`, in place of the state it asserted before merging; a row that never landed keeps its saved status),
-what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing, notes, and the row's recorded history when it has one. `Enter` restores (a restore of a branch that still exists keeps its stack base and owed verification), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
+what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing (`merged` or `in production`), the PR as `#<number> <state>` (Git's own `merged` is left out when a landing or a merged PR already says it), the last status `note` set apart by a blank row, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base and owed verification), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
 the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The activity pane's own keys also work: `x` marks attention seen, `"` toggles the attention and firehose feeds, and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
 
@@ -726,25 +726,32 @@ configured. Pausing holds deliveries; conditions keep being evaluated.
 
 `H` opens the selected row's history as a modal, for a live row and, in the
 `h` view, a removed one too. Its header is the row's
-marker, title and slug, then one summary line built from the events, such as
+marker, ID and title, the slug beside it (on the next row, whole, when it
+does not fit), then one summary line built from the events, such as
 `created 3d ago · ready for 2h · 4 review rounds · 2 automations` (a landed
 row leads with its phase instead of its asserted state: `due · merged 3m
 ago`), showing
-only the parts the events support. Below a rule the timeline reads newest
-first under day headings. Each event is one line: a time, the glyph and
-color the board uses for the same fact (a status wears its work-status dot, a
-gated status the warn circle-slash, failing checks the red check glyph), a
-headline in that color, dim metadata (who, PR number, rule, check names,
-delivery state), then a status note or a quoted message in body gray. Long
-lines are cut with an ellipsis, never wrapped.
+only the parts the events support. After a blank row the timeline reads
+newest first under day rules drawn as the `h` list draws them (`── today
+───`). Each event starts with a time and the glyph and color the board uses
+for the same fact (a status wears its work-status dot, a gated status the
+warn circle-slash, failing checks the red check glyph), then a headline in
+that color, the facts the activity feed draws as tokens (a risk as its
+shield and word in the risk color, `blocked on <gate>` in warn, an owed
+check as the hollow dot and `check owed in <stage>`), dim metadata (who, PR
+number, rule, check names, delivery state), and a status note or a quoted
+message in body gray. An event too long for its row wraps, every word kept,
+its further rows indented four cells as the feed's are; a message, a copy
+of what the session already holds, stays one row cut with an ellipsis.
 
 A status line says only what is new. `by <who>` names whoever asserted it
 unless that was the row's own agent, and is left out when no one was
 recorded. A gate and an owed post-merge check are carried by every later
 status, so `blocked on <gate>` and `check owed in <stage>` appear only on the
 status where they first appear or change, compared with the status before
-it; a status that drops the gate says `gate cleared` once. A gated status
-keeps its warn circle-slash on every line.
+it; a status that drops the gate says `gate cleared` once, and a note the
+status before it already carried is not repeated. A gated status keeps its
+warn circle-slash on every line.
 
 Runs of noise fold into one line carrying the latest time: three or more
 status changes back and forth between the same two states (`ready ↔ review
@@ -804,11 +811,12 @@ The modal is drawn from the board on every frame. While it is open, new
 events appear at the top; a reader who has scrolled down stays on the line
 they were reading. In a terminal too short to keep the header pinned, the
 header scrolls with the timeline. A row with no events says that recording
-starts from now. Times are local clock times under `Today`, `Yesterday`
-and dated headings when the board carries prepared local labels for every
-event shown; otherwise each line shows its age under elapsed-day headings
-(`Past 24 hours`, `2 days ago`). The `removal record` pane of `h` shows the
-same summary and timeline for a removed row that has recorded events.
+starts from now. Times are local clock times under `today`, `yesterday`
+and dated rules when the board carries prepared local labels for every
+event shown; otherwise each line shows its age under elapsed-day rules
+(`past 24 hours`, `2 days ago`). The `removal record` pane of `h` shows the
+same summary (less the removal it already states) and timeline, wrapped to
+the pane, for a removed row that has recorded events.
 
 ## Keymap
 

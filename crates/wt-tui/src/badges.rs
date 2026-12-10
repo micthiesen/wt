@@ -60,6 +60,15 @@ pub(crate) fn work_state_glyph(state: WorkState) -> &'static str {
     }
 }
 
+/// The shield a risk wears: checked, plain or crossed.
+pub(crate) fn risk_glyph(risk: WorkRisk) -> &'static str {
+    match risk {
+        WorkRisk::Low => glyphs::RISK_LOW,
+        WorkRisk::Medium => glyphs::RISK_MEDIUM,
+        WorkRisk::High => glyphs::RISK_HIGH,
+    }
+}
+
 pub(crate) fn risk_color(risk: WorkRisk) -> Color {
     match risk {
         WorkRisk::Low => theme::OK,

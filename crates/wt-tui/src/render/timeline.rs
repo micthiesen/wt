@@ -2,9 +2,10 @@
 //! of a removal record. Everything here is presentation of
 //! `Board::row_history`; nothing reads the event log.
 //!
-//! A line is a time, a glyph, a headline in the glyph's color, dim metadata
-//! and, for a note or a message, its text. Glyphs come from `badges`, so an
-//! event wears what the board drew for the same fact.
+//! A line is a time, a glyph, a headline in the glyph's color, the facts the
+//! feed draws as glyph tokens (risk, gate, owed check), dim metadata and, for
+//! a note or a message, its text. Glyphs come from `badges`, so an event
+//! wears what the board and the feed drew for the same fact.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +21,8 @@ use wt_core::{
     WorktreeEvent, WorktreeEventKind as Kind,
 };
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 use super::{
     overlays::{Modal, fit_spans, hint, scrollbar},
     text::{age, now_ms, truncate_end},
@@ -27,6 +30,7 @@ use super::{
 use crate::{
     Board, DisplayPolicy, LocalStamp,
     badges::{self, Badge},
+    glyphs,
     model::TimelinePrompt,
     theme,
 };
@@ -44,6 +48,11 @@ const MIN_CONTENT_CELLS: usize = 64;
 /// Timeline rows a pinned header must leave; a shorter frame scrolls the
 /// header away with the rest.
 const PINNED_MIN_ROWS: usize = 4;
+/// Between a headline and each fact, as in the feed.
+const GAP: &str = "  ";
+/// Where a wrapped entry's further rows start, as in the feed: a plain
+/// indent from the edge, so they read as the entry going on.
+const CONTINUATION: usize = 4;
 
 const EMPTY: &str = "No history yet. Recording starts from now; older worktrees predate the log.";
 
@@ -256,10 +265,37 @@ fn run_at<'a>(events: &[Known<'a>]) -> (What<'a>, usize) {
 struct Shown {
     badge: Badge,
     headline: String,
+    /// Risk, gate and owed check, each its glyph and words as the feed
+    /// draws them.
+    facts: Vec<Vec<Span<'static>>>,
     /// Who, which PR, which rule: joined with dots, dim.
     meta: Vec<String>,
     /// A note or a quoted message.
     body: Option<String>,
+    /// Cut to one row rather than wrapped: a message is a copy of what was
+    /// sent, which the session keeps whole.
+    cut: bool,
+}
+
+impl Shown {
+    fn new(badge: Badge, headline: String, meta: Vec<String>) -> Self {
+        Self {
+            badge,
+            headline,
+            facts: Vec::new(),
+            meta,
+            body: None,
+            cut: false,
+        }
+    }
+}
+
+/// A fact: its glyph, then its words in the same colour.
+fn token(glyph: &str, color: Color, words: impl Into<String>) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(format!("{glyph}{GAP}"), theme::fg(color)),
+        Span::styled(words.into(), theme::fg(color)),
+    ]
 }
 
 fn findings(count: u32) -> String {
@@ -283,13 +319,12 @@ fn show(entry: &Entry<'_>, policy: &DisplayPolicy, own: &str) -> Option<Shown> {
             now,
             other,
             changes,
-        } => Some(Shown {
+        } => Some(Shown::new(
             // A flap changes no gate, so the one standing before it holds.
-            badge: badges::asserted_status_badge(*now, carried(entry.prev).0.is_some()),
-            headline: format!("{} ↔ {}", now.as_str(), other.as_str()),
-            meta: vec![format!("×{changes}")],
-            body: None,
-        }),
+            badges::asserted_status_badge(*now, carried(entry.prev).0.is_some()),
+            format!("{} ↔ {}", now.as_str(), other.as_str()),
+            vec![format!("×{changes}")],
+        )),
         What::Rounds {
             reviewer,
             count,
@@ -322,12 +357,11 @@ fn show_fired(fired: &wt_core::WatchFired<'_>) -> Shown {
     if fired.just_set {
         meta.push("as soon as it was set".to_owned());
     }
-    Shown {
-        badge: badges::watch_fired_badge(fired.unconfirmed),
-        headline: words.headline,
+    Shown::new(
+        badges::watch_fired_badge(fired.unconfirmed),
+        words.headline,
         meta,
-        body: None,
-    }
+    )
 }
 
 fn show_event(
@@ -344,6 +378,7 @@ fn show_event(
             .map(|by| format!("by {by}"))
     };
     let badge = badges::event_badge(event, policy)?;
+    let mut facts = Vec::new();
     let mut meta: Vec<String> = Vec::new();
     let mut body = None;
     let headline = match event {
@@ -361,19 +396,43 @@ fn show_event(
             ..
         } => {
             let (gate_was, verify_was) = carried(prev);
+            // In the feed's order and shapes: risk, gate, owed check.
+            if let Some(risk) = risk {
+                facts.push(token(
+                    badges::risk_glyph(*risk),
+                    badges::risk_color(*risk),
+                    risk.as_str(),
+                ));
+            }
             match (blocked_on.as_deref(), gate_was) {
-                (Some(gate), was) if was != Some(gate) => meta.push(format!("blocked on {gate}")),
-                (None, Some(_)) => meta.push("gate cleared".to_owned()),
+                // The line's own glyph is already the gate's circle-slash.
+                (Some(gate), was) if was != Some(gate) => {
+                    facts.push(vec![Span::styled(
+                        format!("blocked on {gate}"),
+                        theme::fg(theme::WARN),
+                    )]);
+                }
+                (None, Some(_)) => {
+                    facts.push(vec![Span::styled("gate cleared", theme::dim())]);
+                }
                 _ => {}
             }
-            meta.extend(risk.map(|risk| format!("{} risk", risk.as_str())));
             if let Some(stage) = verify_in.as_deref()
                 && verify_was != Some(stage)
             {
-                meta.push(format!("check owed in {stage}"));
+                facts.push(token(
+                    glyphs::DOT_OUTLINE,
+                    theme::FG_DIM,
+                    format!("check owed in {stage}"),
+                ));
             }
             meta.extend(named(by));
-            body = note.clone();
+            // An assertion repeating the note before it says nothing new.
+            let note_was = match prev {
+                Some(Kind::Status { note, .. }) => note.as_deref(),
+                _ => None,
+            };
+            body = note.clone().filter(|note| Some(note.as_str()) != note_was);
             to.as_str().to_owned()
         }
         Kind::StatusCleared { from, by } => {
@@ -587,31 +646,127 @@ fn show_event(
     Some(Shown {
         badge,
         headline,
+        facts,
         meta,
         body: body.filter(|body| !body.trim().is_empty()),
+        cut: matches!(event, Kind::Message { .. }),
     })
 }
 
-fn entry_line(time: &str, cells: usize, shown: Shown) -> Line<'static> {
+/// An entry's rows: one when it fits `width` (or no width is given) or is
+/// cut, otherwise every word, continued on rows indented as the feed's.
+fn entry_lines(time: &str, cells: usize, shown: Shown, width: Option<usize>) -> Vec<Line<'static>> {
     let color = shown.badge.color;
+    // The time column, then the glyph, as the feed lays them out.
     let mut spans = vec![
         Span::styled(
-            format!("{:>cells$}  ", truncate_end(time, cells)),
+            format!("{:>cells$} ", truncate_end(time, cells)),
             theme::dim(),
         ),
-        Span::styled(format!("{}  ", shown.badge.glyph), theme::fg(color)),
+        Span::styled(format!("{}{GAP}", shown.badge.glyph), theme::fg(color)),
         Span::styled(shown.headline, theme::bold(color)),
     ];
+    for fact in shown.facts {
+        spans.push(Span::raw(GAP));
+        spans.extend(fact);
+    }
     if !shown.meta.is_empty() {
-        spans.push(Span::styled(
-            format!("  {}", shown.meta.join(" · ")),
-            theme::dim(),
-        ));
+        spans.push(Span::raw(GAP));
+        spans.push(Span::styled(shown.meta.join(" · "), theme::dim()));
     }
     if let Some(body) = shown.body {
-        spans.push(Span::styled(format!("  {body}"), theme::fg(theme::FG_MID)));
+        // A note's own line breaks (`REVERT:`, `IF WRONG:`) read as one
+        // paragraph on a timeline row.
+        let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        spans.push(Span::raw(GAP));
+        spans.push(Span::styled(body, theme::fg(theme::FG_MID)));
     }
-    Line::from(spans)
+    match width {
+        Some(width) if !shown.cut => wrap_hanging(spans, width),
+        _ => vec![Line::from(spans)],
+    }
+}
+
+/// Word-wrap spans to `width`, further rows indented [`CONTINUATION`]
+/// cells. Runs of spaces between words are kept on a row and dropped at a
+/// break; a word wider than a row is split.
+fn wrap_hanging(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let total: usize = spans.iter().map(|span| span.content.width()).sum();
+    if total <= width {
+        return vec![Line::from(spans)];
+    }
+    // Each word with the spaces before it; touching spans are one word.
+    let mut words: Vec<(usize, Vec<Span<'static>>)> = Vec::new();
+    let mut gap = 0;
+    for span in spans {
+        let mut rest = span.content.as_ref();
+        while !rest.is_empty() {
+            let trimmed = rest.trim_start_matches(' ');
+            gap += rest.len() - trimmed.len();
+            rest = trimmed;
+            let end = rest.find(' ').unwrap_or(rest.len());
+            if end == 0 {
+                continue;
+            }
+            let piece = Span::styled(rest[..end].to_owned(), span.style);
+            match words.last_mut() {
+                Some((_, word)) if gap == 0 => word.push(piece),
+                _ => words.push((gap, vec![piece])),
+            }
+            gap = 0;
+            rest = &rest[end..];
+        }
+    }
+    let indent = CONTINUATION.min(width.saturating_sub(1));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut row: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    let mut fresh = false;
+    for (gap, word) in words {
+        let cells: usize = word.iter().map(|span| span.content.width()).sum();
+        if !fresh && used > 0 && used + gap + cells > width {
+            lines.push(Line::from(std::mem::take(&mut row)));
+            row.push(Span::raw(" ".repeat(indent)));
+            used = indent;
+            fresh = true;
+        }
+        if !fresh && gap > 0 {
+            row.push(Span::raw(" ".repeat(gap)));
+            used += gap;
+        }
+        fresh = false;
+        for piece in word {
+            let style = piece.style;
+            let mut chunk = String::new();
+            for ch in piece.content.chars() {
+                let cell = ch.width().unwrap_or(0);
+                if used + cell > width && used > indent {
+                    row.push(Span::styled(std::mem::take(&mut chunk), style));
+                    lines.push(Line::from(std::mem::take(&mut row)));
+                    row.push(Span::raw(" ".repeat(indent)));
+                    used = indent;
+                }
+                chunk.push(ch);
+                used += cell;
+            }
+            row.push(Span::styled(chunk, style));
+        }
+    }
+    if !row.is_empty() {
+        lines.push(Line::from(row));
+    }
+    lines
+}
+
+/// `── today ─────`: a day as the history list rules it, `width` cells.
+pub(crate) fn day_rule(label: &str, width: usize) -> Line<'static> {
+    let label = truncate_end(&format!(" {label} "), width.saturating_sub(4));
+    let trail = width.saturating_sub(2 + label.width());
+    Line::from(vec![
+        Span::styled("──", theme::fg(theme::BORDER_DIM)),
+        Span::styled(label, theme::dim()),
+        Span::styled("─".repeat(trail), theme::fg(theme::BORDER_DIM)),
+    ])
 }
 
 /// The heading for an event with no prepared local day. Whole days elapsed,
@@ -626,14 +781,6 @@ fn relative_day(at_ms: u64, now_ms: u64) -> String {
     }
 }
 
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 pub(crate) struct TimelineLine {
     pub line: Line<'static>,
     /// The entry this line draws ([`Entry::first_ms`]); headings and gaps
@@ -641,14 +788,16 @@ pub(crate) struct TimelineLine {
     pub entry: Option<u64>,
 }
 
-/// The timeline, newest first under day headings. Lines are as long as
-/// their text; the caller cuts them to its width.
+/// The timeline, newest first under day rules. With a `width`, entries wrap
+/// to it and rules span it; without one, lines are as long as their text
+/// and the caller cuts them.
 pub(crate) fn timeline(
     events: &[WorktreeEvent],
     times: &BTreeMap<u64, LocalStamp>,
     policy: &DisplayPolicy,
     own: &str,
     now_ms: u64,
+    width: Option<usize>,
 ) -> Vec<TimelineLine> {
     let entries = collapse(events);
     let shown: Vec<(&Entry<'_>, Shown)> = entries
@@ -675,16 +824,25 @@ pub(crate) fn timeline(
                     entry: None,
                 });
             }
+            let rule = width.unwrap_or(heading.width() + 6);
             lines.push(TimelineLine {
-                line: Span::styled(capitalized(&heading), theme::bold(theme::FG)).into(),
+                line: day_rule(&heading, rule),
                 entry: None,
             });
             day = Some(heading);
         }
-        lines.push(TimelineLine {
-            line: entry_line(&time, if clock { CLOCK_CELLS } else { TIME_CELLS }, shown),
-            entry: Some(entry.first_ms),
-        });
+        let cells = if clock { CLOCK_CELLS } else { TIME_CELLS };
+        // Only an entry's first row identifies it, so a reader scrolled
+        // into a wrapped entry is kept on the next whole one.
+        for (index, line) in entry_lines(&time, cells, shown, width)
+            .into_iter()
+            .enumerate()
+        {
+            lines.push(TimelineLine {
+                line,
+                entry: (index == 0).then_some(entry.first_ms),
+            });
+        }
     }
     lines
 }
@@ -694,11 +852,13 @@ pub(crate) fn timeline(
 /// Only the parts the events support. `phase` is where a live row whose
 /// work has landed stands with what it owes, and whether anything of it is
 /// overdue: from then on that, not the state it asserted before merging,
-/// is where it stands.
+/// is where it stands. `removal` says when the row was removed; a removal
+/// record, which says so itself, leaves it out.
 pub(crate) fn summary(
     events: &[WorktreeEvent],
     now_ms: u64,
     phase: Option<(wt_core::OwedPhase, bool)>,
+    removal: bool,
 ) -> Line<'static> {
     let ago = |at_ms: u64| age(at_ms, now_ms);
     let mut parts: Vec<(String, Color)> = Vec::new();
@@ -723,7 +883,9 @@ pub(crate) fn summary(
         })
         .collect();
     if let Some(removed) = removed {
-        parts.push((format!("removed {} ago", ago(removed.at_ms)), theme::FG_MID));
+        if removal {
+            parts.push((format!("removed {} ago", ago(removed.at_ms)), theme::FG_MID));
+        }
     } else if let Some((phase, overdue)) = phase {
         let color = match phase {
             _ if overdue => theme::ERR,
@@ -803,8 +965,15 @@ pub(crate) fn summary(
 }
 
 /// The row's prefix (its marker and ID) and title, its slug when that says
-/// more, and the summary.
-fn header(board: &Board, key: &str, events: &[WorktreeEvent], now_ms: u64) -> Vec<Line<'static>> {
+/// more, and the summary. Within a `width` the title wraps under itself and
+/// a slug that does not fit beside it takes the next row, whole.
+fn header(
+    board: &Board,
+    key: &str,
+    events: &[WorktreeEvent],
+    now_ms: u64,
+    width: Option<usize>,
+) -> Vec<Line<'static>> {
     let prefix = |marker: badges::Badge, id: Option<wt_core::WorktreeId>| {
         badges::prefix(
             marker.glyph,
@@ -814,34 +983,53 @@ fn header(board: &Board, key: &str, events: &[WorktreeEvent], now_ms: u64) -> Ve
             theme::fg(theme::FG_DIM),
         )
     };
-    let title = |title: &str, slug: &str| {
-        let mut spans = vec![Span::styled(
-            if title.is_empty() { slug } else { title }.to_owned(),
-            theme::bold(theme::FG_BRIGHT),
-        )];
-        if !title.is_empty() && slug != title {
-            spans.push(Span::styled(format!("  {slug}"), theme::dim()));
-        }
-        spans
-    };
-    let mut spans = Vec::new();
+    let mut lead = Vec::new();
     let mut phase = None;
-    if let Some(row) = board.rows.iter().find(|row| row.key == key) {
+    let (title, slug) = if let Some(row) = board.rows.iter().find(|row| row.key == key) {
         phase = row
             .owed_phase
             .map(|phase| (phase, row.owes.iter().any(|item| item.overdue)));
         let marker = badges::marker(row, &board.display);
-        spans.extend(prefix(marker, row.number));
-        spans.extend(title(&row.title, &row.slug));
+        lead.extend(prefix(marker, row.number));
+        (row.title.as_str(), row.slug.as_str())
     } else if let Some(row) = board.removed_history.rows.iter().find(|row| row.key == key) {
-        spans.extend(prefix(crate::history::status_badge(row), row.number));
-        spans.extend(title(&row.title, &row.slug));
+        lead.extend(prefix(crate::history::status_badge(row), row.number));
+        (row.title.as_str(), row.slug.as_str())
     } else {
         // The row left the board while its history was open.
-        spans.extend(title("", key));
+        ("", key)
+    };
+    let lead_cells: usize = lead.iter().map(|span| span.content.width()).sum();
+    let named = if title.is_empty() { slug } else { title };
+    let slug = (!title.is_empty() && slug != title).then_some(slug);
+    let mut lines = Vec::new();
+    let room = width.map(|width| width.saturating_sub(lead_cells).max(1));
+    let rows = match room {
+        Some(room) => super::text::wrap(named, room),
+        None => vec![named.to_owned()],
+    };
+    let last = rows.last().map_or(0, |row| row.width());
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut spans = if index == 0 {
+            std::mem::take(&mut lead)
+        } else {
+            vec![Span::raw(" ".repeat(lead_cells))]
+        };
+        spans.push(Span::styled(row, theme::bold(theme::FG_BRIGHT)));
+        lines.push(Line::from(spans));
     }
-    let mut lines = vec![Line::from(spans)];
-    let summary = summary(events, now_ms, phase);
+    if let Some(slug) = slug {
+        let beside = room.is_none_or(|room| last + GAP.len() + slug.width() <= room);
+        let span = Span::styled(slug.to_owned(), theme::dim());
+        match lines.last_mut() {
+            Some(line) if beside => {
+                line.spans.push(Span::raw(GAP));
+                line.spans.push(span);
+            }
+            _ => lines.push(Line::from(vec![Span::raw(" ".repeat(lead_cells)), span])),
+        }
+    }
+    let summary = summary(events, now_ms, phase, true);
     if !summary.spans.is_empty() {
         lines.push(summary);
     }
@@ -887,15 +1075,27 @@ pub(super) fn modal(frame: &mut Frame<'_>, area: Rect, board: &Board, view: &mut
         .get(&view.key)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let head = header(board, &view.key, events, now);
     let own = own_slug(board, &view.key);
-    let mut lines = timeline(events, &board.history_times, &board.display, own, now);
-    if lines.is_empty() {
-        lines.push(TimelineLine {
-            line: Span::styled(EMPTY, theme::dim()).into(),
-            entry: None,
-        });
-    }
+    let draw_lines = |width: Option<usize>| {
+        let head = header(board, &view.key, events, now, width);
+        let mut lines = timeline(
+            events,
+            &board.history_times,
+            &board.display,
+            own,
+            now,
+            width,
+        );
+        if lines.is_empty() {
+            lines.push(TimelineLine {
+                line: Span::styled(EMPTY, theme::dim()).into(),
+                entry: None,
+            });
+        }
+        (head, lines)
+    };
+    // Sized by the unwrapped text, then laid out in the width it got.
+    let (head, lines) = draw_lines(None);
     let modal = Modal::new(
         "History",
         vec![
@@ -911,15 +1111,17 @@ pub(super) fn modal(frame: &mut Frame<'_>, area: Rect, board: &Board, view: &mut
         .max()
         .unwrap_or(0)
         .max(MIN_CONTENT_CELLS);
-    // The header's rule is the extra row.
-    let outer = modal.place(area, content, head.len() + 1 + lines.len(), false);
+    let place = |rows: usize| modal.place(area, content, rows, false);
+    // The blank row under the header is the extra row.
+    let width = place(head.len() + 1 + lines.len()).width.saturating_sub(4) as usize;
+    let (mut head, mut lines) = draw_lines(Some(width.max(1)));
+    let outer = place(head.len() + 1 + lines.len());
     let body = modal.draw(frame, area, outer);
     let width = body.width as usize;
     if body.height == 0 || width == 0 {
         return;
     }
-    let mut head = head;
-    head.push(Span::styled("─".repeat(width), theme::fg(theme::BORDER_DIM)).into());
+    head.push(Line::default());
     let pinned = body.height as usize >= head.len() + PINNED_MIN_ROWS.min(lines.len());
     let list = if pinned {
         let rows = head.len() as u16;
@@ -969,12 +1171,24 @@ pub(crate) fn record_block(board: &Board, key: &str, width: usize) -> Vec<Line<'
         return Vec::new();
     };
     let own = own_slug(board, key);
-    let lines = timeline(events, &board.history_times, &board.display, own, now);
+    let lines = timeline(
+        events,
+        &board.history_times,
+        &board.display,
+        own,
+        now,
+        Some(width),
+    );
     if lines.is_empty() {
         return Vec::new();
     }
-    std::iter::once(summary(events, now, None))
-        .chain(std::iter::once(Line::default()))
+    let summary = summary(events, now, None, false);
+    let lead = if summary.spans.is_empty() {
+        Vec::new()
+    } else {
+        vec![summary, Line::default()]
+    };
+    lead.into_iter()
         .chain(lines.into_iter().map(|line| line.line))
         .map(|line| Line::from(fit_spans(line.spans, width, Style::default())))
         .collect()
@@ -1130,10 +1344,17 @@ mod tests {
     }
 
     fn texts(events: &[WorktreeEvent], times: &BTreeMap<u64, LocalStamp>) -> Vec<String> {
-        timeline(events, times, &DisplayPolicy::default(), "fix-login", NOW)
-            .iter()
-            .map(|line| text(&line.line))
-            .collect()
+        timeline(
+            events,
+            times,
+            &DisplayPolicy::default(),
+            "fix-login",
+            NOW,
+            None,
+        )
+        .iter()
+        .map(|line| text(&line.line))
+        .collect()
     }
 
     fn board(events: Vec<WorktreeEvent>) -> Board {
@@ -1204,11 +1425,15 @@ mod tests {
             .collect()
     }
 
-    /// The timeline row drawn directly under the pinned header's rule.
+    /// The timeline row drawn directly under the pinned header and its
+    /// blank row.
     fn top_entry(buffer: &Buffer) -> String {
         let body = body_rows(buffer);
-        let rule = body.iter().position(|row| row.starts_with("───")).unwrap();
-        body[rule + 1].clone()
+        let summary = body
+            .iter()
+            .position(|row| row.starts_with("created"))
+            .unwrap();
+        body[summary + 2].clone()
     }
 
     #[test]
@@ -1362,7 +1587,7 @@ mod tests {
             .skip(1)
             .rev()
             .map(|line| {
-                let (_time, rest) = line.trim_start().split_once("  ").unwrap();
+                let (_time, rest) = line.trim_start().split_once(' ').unwrap();
                 rest.split_once("  ").unwrap().1.to_owned()
             })
             .collect()
@@ -1488,11 +1713,13 @@ mod tests {
                 None
             )
         );
-        let drawn = entry_line(
+        let drawn = entry_lines(
             "now",
             TIME_CELLS,
             show_event(&done, None, &DisplayPolicy::default(), "fix-login").unwrap(),
-        );
+            None,
+        )
+        .remove(0);
         let evidence = drawn
             .spans
             .iter()
@@ -1637,46 +1864,47 @@ mod tests {
     fn a_history_reads_newest_first_one_aligned_line_per_event() {
         let lines = texts(&story(NOW), &BTreeMap::new());
         let expected = [
-            "Past 24 hours".to_owned(),
-            format!("  10m  {}  removed  after landing", glyphs::TRASH),
-            format!("   1h  {}  in production", glyphs::PRODUCTION),
-            format!("   2h  {}  merged", glyphs::MERGE),
+            "── past 24 hours ──".to_owned(),
+            format!("  10m {}  removed  after landing", glyphs::TRASH),
+            format!("   1h {}  in production", glyphs::PRODUCTION),
+            format!("   2h {}  merged", glyphs::MERGE),
             format!(
-                "   3h  {}  ready  blocked on api deploy · low risk  tests pass",
-                glyphs::SLASH
+                "   3h {}  ready  {}  low  blocked on api deploy  tests pass",
+                glyphs::SLASH,
+                glyphs::RISK_LOW
             ),
-            format!("   4h  {}  ready ↔ review  ×4", glyphs::DOT),
+            format!("   4h {}  ready ↔ review  ×4", glyphs::DOT),
             String::new(),
-            "1 day ago".to_owned(),
+            "── 1 day ago ──".to_owned(),
             format!(
-                "   1d  {}  message  unconfirmed  \"Any update?\"",
+                "   1d {}  message  unconfirmed  \"Any update?\"",
                 glyphs::SEND
             ),
             format!(
-                "   1d  {}  message  from manager · delivered  \"Rebase onto main before merging\"",
+                "   1d {}  message  from manager · delivered  \"Rebase onto main before merging\"",
                 glyphs::SEND
             ),
             format!(
-                "   1d  {}  automation delivered  ping-ready",
+                "   1d {}  automation delivered  ping-ready",
                 glyphs::AUTOMATION
             ),
             format!(
-                "   1d  {}  review clean  coderabbit",
+                "   1d {}  review clean  coderabbit",
                 glyphs::REVIEW_CHECKLIST
             ),
             String::new(),
-            "2 days ago".to_owned(),
+            "── 2 days ago ──".to_owned(),
             format!(
-                "   2d  {}  review: 2 findings  2 rounds · coderabbit",
+                "   2d {}  review: 2 findings  2 rounds · coderabbit",
                 glyphs::REVIEW_CHECKLIST
             ),
-            format!("   2d  {}  checks passing", glyphs::CHECK_PASS),
-            format!("   2d  {}  checks failing  lint, unit", glyphs::CHECK_FAIL),
-            format!("   2d  {}  PR opened as draft  #12", glyphs::PR_DRAFT),
+            format!("   2d {}  checks passing", glyphs::CHECK_PASS),
+            format!("   2d {}  checks failing  lint, unit", glyphs::CHECK_FAIL),
+            format!("   2d {}  PR opened as draft  #12", glyphs::PR_DRAFT),
             String::new(),
-            "3 days ago".to_owned(),
-            format!("   3d  {}  working", glyphs::DOT),
-            format!("   3d  {}  created  from main", glyphs::BRANCH),
+            "── 3 days ago ──".to_owned(),
+            format!("   3d {}  working", glyphs::DOT),
+            format!("   3d {}  created  from main", glyphs::BRANCH),
         ];
         assert_eq!(lines, expected);
     }
@@ -1689,6 +1917,7 @@ mod tests {
             &DisplayPolicy::default(),
             "fix-login",
             NOW,
+            None,
         );
         let line = |needle: &str| {
             &lines
@@ -1697,24 +1926,37 @@ mod tests {
                 .unwrap()
                 .line
         };
+        let color = |line: &Line<'_>, content: &str| {
+            line.spans
+                .iter()
+                .find(|span| span.content.starts_with(content))
+                .unwrap_or_else(|| panic!("no {content:?} in {line:?}"))
+                .style
+                .fg
+        };
         let gated = line("blocked on api deploy");
         assert_eq!(gated.spans[0].style.fg, Some(theme::FG_DIM), "time");
         assert_eq!(gated.spans[1].style.fg, Some(theme::WARN), "glyph");
         assert_eq!(gated.spans[2].style.fg, Some(theme::WARN), "headline");
-        assert_eq!(gated.spans[3].style.fg, Some(theme::FG_DIM), "metadata");
-        assert_eq!(gated.spans[4].style.fg, Some(theme::FG_MID), "note");
+        // The facts the feed draws as tokens: the risk's shield in its
+        // colour, the gate in the warn colour.
+        let risk = Some(badges::risk_color(WorkRisk::Low));
+        assert_eq!(color(gated, glyphs::RISK_LOW), risk, "risk glyph");
+        assert_eq!(color(gated, "low"), risk, "risk");
+        assert_eq!(color(gated, "blocked on"), Some(theme::WARN), "gate");
+        assert_eq!(color(gated, "tests pass"), Some(theme::FG_MID), "note");
         let failing = line("checks failing");
         assert_eq!(failing.spans[1].style.fg, Some(theme::ERR));
         assert_eq!(failing.spans[2].style.fg, Some(theme::ERR));
+        assert_eq!(color(failing, "lint"), Some(theme::FG_DIM), "metadata");
         let unconfirmed = line("Any update?");
         assert_eq!(unconfirmed.spans[1].style.fg, Some(theme::WARN));
-        assert_eq!(unconfirmed.spans[4].content, "  \"Any update?\"");
-        assert_eq!(unconfirmed.spans[4].style.fg, Some(theme::FG_MID));
+        assert_eq!(color(unconfirmed, "\"Any update?\""), Some(theme::FG_MID));
         assert_eq!(line("Rebase onto").spans[1].style.fg, Some(theme::ACCENT));
         assert_eq!(line("ping-ready").spans[1].style.fg, Some(theme::OK));
         // Every entry starts its text in the same column.
         for entry in lines.iter().filter(|line| line.entry.is_some()) {
-            assert_eq!(entry.line.spans[0].content.width(), TIME_CELLS + 2);
+            assert_eq!(entry.line.spans[0].content.width(), TIME_CELLS + 1);
             assert_eq!(entry.line.spans[1].content.width(), 3);
         }
     }
@@ -1755,8 +1997,8 @@ mod tests {
         assert_eq!(
             lines[1..3],
             [
-                format!("   1m  {}  note  handed to QA", glyphs::NOTE),
-                format!("   2m  {}  /check  by manager", glyphs::SKILL),
+                format!("   1m {}  note  handed to QA", glyphs::NOTE),
+                format!("   2m {}  /check  by manager", glyphs::SKILL),
             ]
         );
         let drawn = timeline(
@@ -1765,16 +2007,17 @@ mod tests {
             &DisplayPolicy::default(),
             "fix-login",
             NOW,
+            None,
         );
         let ran = &drawn[3].line;
         assert_eq!(ran.spans[2].content, "/check");
         assert_eq!(ran.spans[2].style, theme::bold(theme::FG_BRIGHT));
-        assert_eq!(ran.spans[3].style.fg, Some(theme::FG_DIM), "arguments");
+        assert_eq!(ran.spans[4].style.fg, Some(theme::FG_DIM), "arguments");
         let note = &drawn[1].line;
         assert_eq!(note.spans[1].style.fg, Some(theme::FG_MID), "glyph");
-        assert_eq!(note.spans[3].content, "  handed to QA");
+        assert_eq!(note.spans[4].content, "handed to QA");
         assert_eq!(
-            text(&summary(&events, NOW, None)),
+            text(&summary(&events, NOW, None, true)),
             "created 5m ago · 3 skill runs"
         );
     }
@@ -1797,6 +2040,7 @@ mod tests {
                 &DisplayPolicy::default(),
                 "fix-login",
                 NOW,
+                None,
             );
             let line = &lines[1].line;
             assert_eq!(
@@ -1873,6 +2117,7 @@ mod tests {
             &DisplayPolicy::default(),
             "other-row",
             NOW,
+            None,
         );
         let elsewhere: Vec<String> = elsewhere.iter().map(|line| text(&line.line)).collect();
         assert!(
@@ -1931,7 +2176,7 @@ mod tests {
             .skip(1)
             .rev()
             .map(|line| {
-                let (_time, rest) = line.trim_start().split_once("  ").unwrap();
+                let (_time, rest) = line.trim_start().split_once(' ').unwrap();
                 rest.split_once("  ").unwrap().1.to_owned()
             })
             .collect();
@@ -1939,16 +2184,16 @@ mod tests {
             lines,
             [
                 "working",
-                "ready  blocked on API deploy 4.2 · check owed in staging",
+                "ready  blocked on API deploy 4.2  \u{f10c}  check owed in staging",
                 "conflicts with its base",
                 // Compared with the status before it, not the line above.
                 "needs-human",
                 "ready  blocked on QA sign-off",
-                "ready  gate cleared · check owed in production",
+                "ready  gate cleared  \u{f10c}  check owed in production",
                 "review",
                 "status cleared",
                 // A cleared status carried nothing forward.
-                "ready  check owed in production",
+                "ready  \u{f10c}  check owed in production",
             ]
         );
     }
@@ -2000,21 +2245,21 @@ mod tests {
         assert_eq!(
             texts(&events, &times),
             [
-                "Today".to_owned(),
-                format!("02:32PM  {}  ready", glyphs::DOT),
+                "── today ──".to_owned(),
+                format!("02:32PM {}  ready", glyphs::DOT),
                 String::new(),
-                "Yesterday".to_owned(),
-                format!("11:40PM  {}  review", glyphs::DOT),
+                "── yesterday ──".to_owned(),
+                format!("11:40PM {}  review", glyphs::DOT),
                 String::new(),
-                "Sat 21 Nov".to_owned(),
-                format!("09:05AM  {}  working", glyphs::DOT),
+                "── Sat 21 Nov ──".to_owned(),
+                format!("09:05AM {}  working", glyphs::DOT),
             ]
         );
         // One event without a label: ages throughout, never a mix.
         times.remove(&(NOW - DAY));
         let relative = texts(&events, &times);
-        assert_eq!(relative[0], "Past 24 hours");
-        assert_eq!(relative[1], format!("   1h  {}  ready", glyphs::DOT));
+        assert_eq!(relative[0], "── past 24 hours ──");
+        assert_eq!(relative[1], format!("   1h {}  ready", glyphs::DOT));
         assert!(
             relative.iter().all(|line| !line.contains(':')),
             "{relative:?}"
@@ -2023,7 +2268,7 @@ mod tests {
 
     #[test]
     fn the_summary_says_where_the_row_stands_and_only_what_exists() {
-        assert!(summary(&[], NOW, None).spans.is_empty());
+        assert!(summary(&[], NOW, None, true).spans.is_empty());
         let mut ready = status(WorkState::Ready);
         let mut events = vec![
             at(NOW - 9 * DAY, Kind::Removed { landed: false }),
@@ -2038,7 +2283,7 @@ mod tests {
         }
         // The same state asserted again keeps its clock.
         events.push(at(NOW - HOUR, ready));
-        let line = summary(&events, NOW, None);
+        let line = summary(&events, NOW, None, true);
         assert_eq!(
             text(&line),
             "created 3d ago · ready for 2h · 2 review rounds"
@@ -2058,12 +2303,13 @@ mod tests {
             text(&summary(
                 &events,
                 NOW,
-                Some((wt_core::OwedPhase::Due, false))
+                Some((wt_core::OwedPhase::Due, false)),
+                true
             )),
             "created 3d ago · due · 2 review rounds"
         );
         assert_eq!(
-            text(&summary(&story(NOW), NOW, None)),
+            text(&summary(&story(NOW), NOW, None, true)),
             "created 3d ago · removed 10m ago · in production 1h ago · 2 review rounds · 1 automation"
         );
     }
@@ -2079,7 +2325,7 @@ mod tests {
             " History ",
             "Fix the login redirect  fix-login",
             "created 3d ago · removed 10m ago · in production 1h ago",
-            "Past 24 hours",
+            "── past 24 hours ──",
             "ready ↔ review  ×4",
             "review: 2 findings  2 rounds · coderabbit",
             "created  from main",
@@ -2093,12 +2339,18 @@ mod tests {
             .position(|row| row.contains("Fix the login redirect"))
             .unwrap();
         assert!(body[title + 1].starts_with("created 3d ago"));
-        assert!(body[title + 2].chars().all(|ch| ch == '─'), "{body:?}");
-        assert_eq!(body[title + 3], "Past 24 hours");
+        assert!(body[title + 2].is_empty(), "{body:?}");
+        assert!(
+            body[title + 3].starts_with("── past 24 hours ──"),
+            "{body:?}"
+        );
         let (x, y) = find(&buffer, "checks failing").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::ERR);
         assert_eq!(buffer[(x - 3, y)].symbol(), glyphs::CHECK_FAIL);
         assert_eq!(buffer[(x - 3, y)].fg, theme::ERR);
+        let (x, y) = find(&buffer, "low").unwrap();
+        assert_eq!(buffer[(x - 3, y)].symbol(), glyphs::RISK_LOW);
+        assert_eq!(buffer[(x, y)].fg, badges::risk_color(WorkRisk::Low));
         let (x, y) = find(&buffer, "lint, unit").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::FG_DIM);
         let (x, y) = find(&buffer, "fix-login").unwrap();
@@ -2127,8 +2379,12 @@ mod tests {
         let buffer = draw(&mut model, 100, 44);
         println!("{}", rows(&buffer).join("\n"));
         let body = body_rows(&buffer);
-        for heading in ["Today", "Yesterday", "2 Nov", "3 Nov"] {
-            assert!(body.iter().any(|row| row == heading), "{heading}: {body:?}");
+        for heading in ["today", "yesterday", "2 Nov", "3 Nov"] {
+            let rule = format!("── {heading} ─");
+            assert!(
+                body.iter().any(|row| row.starts_with(&rule)),
+                "{heading}: {body:?}"
+            );
         }
         assert!(body.iter().all(|row| !row.contains("days ago")));
     }
@@ -2269,7 +2525,7 @@ mod tests {
         following.board = board(newer).into();
         let buffer = draw(&mut following, 100, 20);
         assert_eq!(view(&mut following).scroll, 0);
-        assert!(top_entry(&buffer).starts_with("Past 24 hours"));
+        assert!(top_entry(&buffer).starts_with("── past 24 hours ──"));
         assert!(find(&buffer, "conflict resolved").is_some());
     }
 
@@ -2306,11 +2562,101 @@ mod tests {
         assert!(record_block(&board, "absent", 60).is_empty());
         let block = record_block(&board, "one", 60);
         let lines: Vec<String> = block.iter().map(text).collect();
-        assert!(lines[0].starts_with("created 3d ago · removed 10m ago"));
+        // The record says when it was removed; the summary does not repeat it.
+        assert!(lines[0].starts_with("created 3d ago · in production 1h ago"));
         assert!(lines.iter().any(|line| line.contains("ready ↔ review")));
         assert!(lines.iter().all(|line| line.width() <= 60), "{lines:?}");
         assert!(lines.iter().any(|line| line.trim_end().ends_with('…')));
         board.row_history = [("one".to_owned(), vec![at(1, Kind::Unknown)])].into();
         assert!(record_block(&board, "one", 60).is_empty());
+    }
+
+    #[test]
+    fn a_long_note_wraps_whole_under_a_four_cell_indent_and_a_message_is_cut() {
+        let note =
+            "the staging deploy passed and every check in the list came back green after the retry";
+        let mut ready = status(WorkState::Ready);
+        if let Kind::Status { note: field, .. } = &mut ready {
+            *field = Some(note.into());
+        }
+        let events = [
+            at(NOW - 3 * HOUR, ready.clone()),
+            // The same note asserted again is not news.
+            at(NOW - 2 * HOUR, ready),
+            at(
+                NOW - HOUR,
+                Kind::Message {
+                    from: None,
+                    text: "word ".repeat(30),
+                    delivered: Some(true),
+                },
+            ),
+        ];
+        let lines = timeline(
+            &events,
+            &BTreeMap::new(),
+            &DisplayPolicy::default(),
+            "fix-login",
+            NOW,
+            Some(40),
+        );
+        let rows: Vec<String> = lines.iter().map(|line| text(&line.line)).collect();
+        let message = rows.iter().find(|row| row.contains("\"word")).unwrap();
+        assert!(message.width() > 40, "a message stays one row: {rows:?}");
+        let first = rows
+            .iter()
+            .position(|row| row.contains("the staging"))
+            .unwrap();
+        let wrapped: Vec<&String> = rows[first..]
+            .iter()
+            .take_while(|row| !row.is_empty())
+            .collect();
+        assert!(wrapped.len() > 2, "{rows:?}");
+        for row in &wrapped[1..] {
+            assert!(row.width() <= 40, "{row:?}");
+            assert!(
+                row.starts_with("    ") && !row.starts_with("     "),
+                "{row:?}"
+            );
+        }
+        let words: Vec<&str> = wrapped
+            .iter()
+            .flat_map(|row| row.split_whitespace())
+            .collect();
+        assert!(words.join(" ").ends_with(note), "{words:?}");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("the staging"))
+                .count(),
+            1
+        );
+        // Only an entry's first row names it, for the scroll anchor.
+        assert_eq!(
+            lines[first..first + wrapped.len()]
+                .iter()
+                .filter(|line| line.entry.is_some())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_slug_that_does_not_fit_beside_the_title_takes_its_own_row_whole() {
+        let mut board = board(story(NOW));
+        board.rows[0].slug = "fix-the-login-redirect-after-the-session-expires".into();
+        let head = header(&board, "one", &story(NOW), NOW, Some(50));
+        let rows: Vec<String> = head.iter().map(text).collect();
+        assert!(rows[0].ends_with(" Fix the login redirect"), "{rows:?}");
+        assert_eq!(
+            rows[1].trim(),
+            "fix-the-login-redirect-after-the-session-expires"
+        );
+        // Under the title, not under the marker.
+        assert_eq!(
+            rows[1].find('f'),
+            rows[0].find('F').map(|at| rows[0][..at].width())
+        );
+        let wide = header(&board, "one", &story(NOW), NOW, Some(100));
+        assert!(text(&wide[0]).ends_with("fix-the-login-redirect-after-the-session-expires"));
     }
 }
