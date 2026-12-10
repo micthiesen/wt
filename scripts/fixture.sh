@@ -63,14 +63,27 @@ PREFIX=fx
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+# Every WT_* variable of the caller's shell is dropped before the pinned
+# ones are set. An agent's shell carries its session's identity (WT_AGENT,
+# WT_ID), its build pin (WT_BUILD_ID, WT_LAUNCHED_BUILD_ID) and the live
+# install (WT_INSTALL_ROOT): inherited, the fixture answers for that agent's
+# worktree and reports the live install as its own.
+UNSET_WT=(-u BUN_INSPECT)
+while IFS= read -r variable; do
+  case "$variable" in
+    WT_LOG) ;;
+    WT_*) UNSET_WT+=(-u "$variable") ;;
+  esac
+done < <(compgen -e)
+
 # Run wt against the fixture. Every knob is pinned here rather than
 # inherited so an ambient WT_CONFIG in the caller's shell can never
 # aim these writes at the live instance.
 wtfx() {
   [ -x "$BINARY" ] || die 'Build wt first: cargo build -p wt-app (or set WT_NATIVE_BIN)'
-  HOME="$FX/home" WT_CONFIG="$CONFIG" WT_REPO_CONFIG="$CONFIG" WT_TMUX_SOCKET="$SOCKET" \
-    WT_GITHUB=off WT_AUTOMATIONS=off WT_UPDATE=off WT_SKILLS=off \
-    env -u BUN_INSPECT "$BINARY" "$@"
+  env "${UNSET_WT[@]}" HOME="$FX/home" WT_CONFIG="$CONFIG" WT_REPO_CONFIG="$CONFIG" \
+    WT_TMUX_SOCKET="$SOCKET" WT_GITHUB=off WT_AUTOMATIONS=off WT_UPDATE=off WT_SKILLS=off \
+    "$BINARY" "$@"
 }
 
 new_wt() { # slug [base-ref]
@@ -244,6 +257,7 @@ export WT_REPO_CONFIG="$CONFIG"
 export HOME="$FX/home"
 export WT_TMUX_SOCKET="$SOCKET"
 export WT_GITHUB=off WT_AUTOMATIONS=off WT_UPDATE=off WT_SKILLS=off
+unset WT_AGENT WT_ID WT_BUILD_ID WT_LAUNCHED_BUILD_ID WT_INSTALL_ROOT WT_INSTALL_VERSION WT_CLAUDE_INBOX
 ENV
 
   printf 'building fleet '
@@ -388,8 +402,9 @@ case "$cmd" in
   probe)
     name="${1:-$PROBE}" w="${2:-200}" h="${3:-50}"
     [ -f "$CONFIG" ] || build
-    HOME="$FX/home" WT_CONFIG="$CONFIG" WT_REPO_CONFIG="$CONFIG" WT_TMUX_SOCKET="$SOCKET" WT_NATIVE_BIN="$BINARY" \
-      WT_SERVICE="${WT_SERVICE:-on}" bash "$ROOT/scripts/tui-test.sh" start "$name" "$w" "$h"
+    env "${UNSET_WT[@]}" HOME="$FX/home" WT_CONFIG="$CONFIG" WT_REPO_CONFIG="$CONFIG" \
+      WT_TMUX_SOCKET="$SOCKET" WT_NATIVE_BIN="$BINARY" WT_SERVICE="${WT_SERVICE:-on}" \
+      bash "$ROOT/scripts/tui-test.sh" start "$name" "$w" "$h"
     echo "snap:  scripts/tui-test.sh snap $name"
     echo "keys:  scripts/tui-test.sh keys $name j j Tab   (anything goes — it's sealed)"
     ;;
