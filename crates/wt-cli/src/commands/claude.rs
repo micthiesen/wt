@@ -5,7 +5,9 @@ use wt_harness::ClaudeSelftestOutcome;
 
 use wt_app_core::{
     context::AppContext,
-    harness::{AgentRoute, AppHarness, SelectionSource, unavailable_source_message},
+    harness::{
+        AgentRoute, AppHarness, SelectionSource, retired_slot_message, unavailable_source_message,
+    },
 };
 use wt_ops::commands::agent::send_to;
 
@@ -138,7 +140,8 @@ fn resolve_target<'a>(
         {
             unavailable_source_message().to_owned()
         } else {
-            format!("no live worktree or special session named {target}")
+            retired_slot_message(target)
+                .unwrap_or_else(|| format!("no live worktree or special session named {target}"))
         }
     })
 }

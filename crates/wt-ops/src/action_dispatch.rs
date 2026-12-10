@@ -922,9 +922,7 @@ fn delivery_identity(
                     bail!("worktree action slots require a captured worktree row");
                 }
                 let path = match target {
-                    SessionTarget::Manager | SessionTarget::Main => context.cwd.clone(),
-                    SessionTarget::WtSource => context.cwd.clone(),
-                    SessionTarget::Dotfiles => context.cwd.clone(),
+                    SessionTarget::Manager | SessionTarget::WtSource => context.cwd.clone(),
                     _ => unreachable!("slot_slug rejects worktree targets"),
                 };
                 let managed = (*target == SessionTarget::Manager).then(|| "manager".into());
@@ -1144,8 +1142,6 @@ fn resolve_slot(
 )> {
     let (slug, path) = match target {
         SessionTarget::Manager => ("manager", context.config.paths.main_clone.clone()),
-        SessionTarget::Main => ("main", context.config.paths.main_clone.clone()),
-        SessionTarget::Dotfiles => ("dotfiles", context.config.paths.dotfiles.clone()),
         SessionTarget::WtSource => {
             let path = context
                 .config
@@ -1169,9 +1165,7 @@ fn resolve_slot(
 fn slot_slug(target: SessionTarget) -> &'static str {
     match target {
         SessionTarget::Manager => "manager",
-        SessionTarget::Main => "main",
         SessionTarget::WtSource => "wt",
-        SessionTarget::Dotfiles => "dotfiles",
         _ => "",
     }
 }
@@ -1629,7 +1623,7 @@ mod tests {
         let main = prepare(
             &fixture.ctx,
             &ActionSurface::Slot {
-                target: SessionTarget::Main,
+                target: SessionTarget::Manager,
             },
             None,
             None,
@@ -1649,7 +1643,7 @@ mod tests {
         let main = delivery_route(
             &fixture.ctx,
             &app,
-            "main".into(),
+            "manager".into(),
             fixture.ctx.config.paths.main_clone.clone(),
             None,
             None,

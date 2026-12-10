@@ -317,7 +317,7 @@ A worktree's record in the repository state outlives the worktree on purpose:
 restoring its branch reads the recorded fork base, and a pause is remembered
 on it. A record is dropped only when all of these hold: the slug has no
 worktree in a list read immediately before the write, is not reserved
-(`main`, `manager`, `wt`, `dotfiles`) and is not a remote row's; no removal
+(`manager`, `wt`, and `main` and `dotfiles` from the removed slots) and is not a remote row's; no removal
 record names it (so not while the Landed block, cleanup or a restore can
 still read it); its status carries no check, gate or verification, no due
 step names it, and no watch is on it or was set by it; its automations are

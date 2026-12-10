@@ -78,7 +78,7 @@ pub(super) fn unknown_key_warnings(raw: &toml::Value) -> Vec<String> {
         if names.contains(name.as_str())
             || RETIRED_KEYS
                 .iter()
-                .any(|(section, field)| section == name && retired_key_set(raw, section, field))
+                .any(|(section, field, _)| section == name && retired_key_set(raw, section, field))
         {
             continue;
         }
@@ -127,7 +127,11 @@ pub(super) fn unknown_key_warnings(raw: &toml::Value) -> Vec<String> {
         };
         for (label, table) in tables {
             unknown_in(table, "", keys, &mut |key, near| {
-                if matches!(shape, Shape::Table) && RETIRED_KEYS.contains(&(*name, key)) {
+                if matches!(shape, Shape::Table)
+                    && RETIRED_KEYS
+                        .iter()
+                        .any(|(section, field, _)| section == name && *field == key)
+                {
                     return;
                 }
                 warnings.push(match near {

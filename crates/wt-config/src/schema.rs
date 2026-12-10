@@ -441,7 +441,6 @@ pub struct PathsConfig {
     pub cache_db: PathBuf,
     pub state_db: PathBuf,
     pub cache_root: PathBuf,
-    pub dotfiles: PathBuf,
     /// Optional source checkout behind the developer's `wt` session slot.
     pub wt_source: Option<PathBuf>,
 }

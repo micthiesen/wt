@@ -5,8 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{InputResult, Model, ToastTone};
 use crate::{
-    ConfirmAction, LineEditor, PickerAction, PickerOption, Seen, SessionTarget, TextAction,
-    UiAction,
+    ConfirmAction, LineEditor, PickerAction, PickerOption, Seen, TextAction, UiAction,
     cleanup::{self, CleanupPreview},
     editor::EditResult,
     menus::NEW_SECTION,
@@ -657,13 +656,9 @@ impl Model {
                         ..
                     } => KeyCode::Char('M'),
                     PickerAction::Actions {
-                        surface: crate::ActionSurface::Slot { target },
+                        surface: crate::ActionSurface::Slot { .. },
                         ..
-                    } => KeyCode::Char(match target {
-                        SessionTarget::WtSource => '<',
-                        SessionTarget::Main => '>',
-                        _ => '\\',
-                    }),
+                    } => KeyCode::Char('<'),
                     PickerAction::Harness { .. } => KeyCode::F(12),
                     PickerAction::ActionArg { .. } => KeyCode::Enter,
                     PickerAction::Status { .. } => KeyCode::Char('u'),

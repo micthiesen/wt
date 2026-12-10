@@ -1848,7 +1848,7 @@ mod request_channel_tests {
             .background
             .try_send(request(UiAction::DiscoverSessions {
                 key: None,
-                target: crate::SessionTarget::Main,
+                target: crate::SessionTarget::Manager,
             }))
             .is_ok()
         {}
@@ -1885,7 +1885,7 @@ mod request_channel_tests {
         let mut model = Model::default();
         let refresh_action = UiAction::DiscoverSessions {
             key: None,
-            target: crate::SessionTarget::Main,
+            target: crate::SessionTarget::Manager,
         };
         let open = |model: &mut Model| {
             model.interaction = crate::Interaction::Log {

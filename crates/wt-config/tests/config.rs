@@ -38,8 +38,7 @@ fn snapshot(config: &Config) -> serde_json::Value {
             "mainClone": path(&config.paths.main_clone), "worktreeRoot": path(&config.paths.worktree_root),
             "logDir": path(&config.paths.log_dir), "appLogDir": path(&config.paths.app_log_dir),
             "lockDir": path(&config.paths.lock_dir), "cacheDb": path(&config.paths.cache_db),
-            "stateDb": path(&config.paths.state_db), "cacheRoot": path(&config.paths.cache_root),
-            "dotfiles": path(&config.paths.dotfiles)
+            "stateDb": path(&config.paths.state_db), "cacheRoot": path(&config.paths.cache_root)
         },
         "tmux": { "socket": config.tmux.socket, "terminalConfig": config.tmux.terminal_config },
         "branch": { "prefix": config.branch.prefix, "base": config.branch.base, "idPattern": config.branch.id_pattern,
@@ -771,7 +770,10 @@ fn retired_settings_load_as_unknown_keys() {
          [issue_tracker]\n[issue_tracker.linear]\nworkspace = 'acme'\n\
          [[automations]]\nid='old'\non='rabbit.unresolved'\nrun='builtin:notify'\n",
     );
-    text = text.replace("[paths]\n", "[paths]\nwezterm_cli = '/bin/wezterm'\n");
+    text = text.replace(
+        "[paths]\n",
+        "[paths]\nwezterm_cli = '/bin/wezterm'\ndotfiles = '~/.dotfiles'\n",
+    );
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
 
     assert!(config.remotes.is_empty());
@@ -793,6 +795,7 @@ fn retired_settings_load_as_unknown_keys() {
         "issue_tracker.linear",
         "github.default_reviewer",
         "github.pr_target",
+        "paths.dotfiles",
     ] {
         assert!(
             config
@@ -821,6 +824,7 @@ fn retired_settings_load_as_unknown_keys() {
             .any(
                 |warning| warning.contains("remote]") && warning.contains("not a section")
                     || warning.contains("default_reviewer is not")
+                    || warning.contains("dotfiles is not")
                     || warning.contains("linear is not")
             ),
         "a retired key is said once: {:?}",

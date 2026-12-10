@@ -2,8 +2,7 @@
 //! which conversation each of its harness slots holds.
 //!
 //! Kept under the state's top-level `sessions` map, keyed by the target's
-//! slug (a worktree's, or a slot's: `wt`, `main`, `dotfiles`,
-//! `manager`). A target with no entry uses the primary harness and its
+//! slug (a worktree's, or a slot's: `wt`, `manager`). A target with no entry uses the primary harness and its
 //! slots' first conversations, which is what every target had before.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +16,7 @@ const SESSIONS: &str = "sessions";
 
 /// The slot targets that are not worktrees, whose entries outlive any
 /// worktree inventory (the names `wt_app_core::harness` gives them).
-pub const SLOT_SLUGS: [&str; 4] = ["wt", "main", "dotfiles", "manager"];
+pub const SLOT_SLUGS: [&str; 2] = ["wt", "manager"];
 
 /// One target's recorded choices.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,8 +193,8 @@ impl Store {
 }
 
 /// The generation of a slot's next fresh start and the count it is
-/// numbered from. The `wt` and `dotfiles` slots are one checkout for every
-/// repository whose configuration names it, each repository with its own
+/// numbered from. The `wt` slot is one checkout for every repository whose
+/// configuration names it, each repository with its own
 /// state, and a generation names a conversation id. Folding the repository
 /// into the number keeps one repository's fresh start off another's
 /// conversation. 0 is never returned: it is the id wt always used.

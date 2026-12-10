@@ -20,11 +20,7 @@ use crate::{
 fn ensure_picker_target(target: SessionTarget) -> Result<()> {
     if !matches!(
         target,
-        SessionTarget::Harness
-            | SessionTarget::Manager
-            | SessionTarget::Main
-            | SessionTarget::WtSource
-            | SessionTarget::Dotfiles
+        SessionTarget::Harness | SessionTarget::Manager | SessionTarget::WtSource
     ) {
         bail!("session picker is only available for harness targets");
     }
@@ -187,11 +183,7 @@ pub(super) async fn prepare_live_session(
 pub(super) fn ensure_harness_selection(target: SessionTarget) -> Result<()> {
     if !matches!(
         target,
-        SessionTarget::Harness
-            | SessionTarget::Manager
-            | SessionTarget::Main
-            | SessionTarget::WtSource
-            | SessionTarget::Dotfiles
+        SessionTarget::Harness | SessionTarget::Manager | SessionTarget::WtSource
     ) {
         bail!("selected target does not accept a harness session");
     }
@@ -1453,22 +1445,14 @@ pub(super) async fn resolve_target(
             let inventory = context.repository.inventory(&context.cancellation).await?;
             worktree_target(&inventory, key)
         }
-        SessionTarget::Manager
-        | SessionTarget::Main
-        | SessionTarget::WtSource
-        | SessionTarget::Dotfiles => {
+        SessionTarget::Manager | SessionTarget::WtSource => {
             let paths = &context.config.paths;
-            super::slot_agent_at(
-                &paths.main_clone,
-                &paths.dotfiles,
-                paths.wt_source.as_deref(),
-                target,
+            super::slot_agent_at(&paths.main_clone, paths.wt_source.as_deref(), target).context(
+                match target {
+                    SessionTarget::WtSource => "wt source checkout is unavailable",
+                    _ => "session slot is unavailable",
+                },
             )
-            .context(match target {
-                SessionTarget::WtSource => "wt source checkout is unavailable",
-                SessionTarget::Dotfiles => "dotfiles checkout is unavailable",
-                _ => "session slot is unavailable",
-            })
         }
     }?;
     super::load_target_sessions(context, std::slice::from_mut(&mut agent)).await?;
@@ -1485,7 +1469,7 @@ pub(super) fn worktree_target(
         .find(|record| wt_core::worktree_target_key(&record.target) == key)
         .context("selected worktree no longer exists")?;
     if record.is_main {
-        bail!("main clone uses the dedicated Main session target");
+        bail!("the main clone has no worktree session; m opens the manager there");
     }
     if matches!(
         record.target.location(),
@@ -1955,7 +1939,7 @@ mod tests {
                 .is_err()
         );
         let mut slot = shown.clone();
-        slot.target = SessionTarget::Main;
+        slot.target = SessionTarget::WtSource;
         assert!(
             close_idle_session_with(&fixture.ctx, &app, &slot, Finished)
                 .await

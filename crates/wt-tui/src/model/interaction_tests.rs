@@ -596,14 +596,14 @@ fn esc_returns_output_focus_and_o_opens_the_main_clone() {
     assert_eq!(
         ch(&mut model, 'O'),
         InputResult::Action(UiAction::OpenSlotEditor {
-            target: SessionTarget::Main
+            target: SessionTarget::Manager
         })
     );
     model.history.active = true;
     assert_eq!(
         ch(&mut model, 'O'),
         InputResult::Action(UiAction::OpenSlotEditor {
-            target: SessionTarget::Main
+            target: SessionTarget::Manager
         })
     );
 }

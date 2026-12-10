@@ -99,7 +99,6 @@ version warning so development snapshots can be synchronized deliberately.
 | `cache_db` | no | repository with a `.wt.toml`: `~/.cache/wt/<repo-id>/cache.sqlite`; otherwise `~/.cache/wt/cache.sqlite` | Cache-root path setting. The native app uses its parent as the **cache root** for rebuildable/runtime files: session registries, automation delivery files, manager reports, logs, locks, generated `tmux.conf`, message sockets, shims, and the per-source query cache under `query/` (last known board data shown at launch; deleted and rebuilt whenever the repository, the configuration or the cache schema changes, and for a development build whenever the build changes). Durable section and status state lives in the SQLite state database, not this cache root. |
 | `state_db` | no | repository with a `.wt.toml`: `~/.local/state/wt/wt.sqlite`; user-config-only compatibility mode: `<cache root>/wt.sqlite` | Authoritative SQLite state shared by local repositories and partitioned by `repo_id`. Normally leave this unset. The canonical repository path stored with each id is a collision guard. |
 | `wt_source` | no | absent | Optional wt source checkout for the `,` developer session and `<` palette. Supports `~`. Native installs do not require a checkout. When it is unset or the directory is missing, the footer still shows `[,]`, `,` answers that the wt source session is unavailable and names this key, and the `<` palette opens with every entry greyed and the reason beside it (`paths.wt_source not set`, `wt source checkout missing`). |
-| `dotfiles` | no | `~/.dotfiles` | Repo behind the general-purpose config session (`/` and its `\` palette). When the directory does not exist the footer shows no `[/]` button, `/` answers `dotfiles session is unavailable: configured path <path> does not exist` and starts nothing, and the `\` palette opens with every entry greyed (`dotfiles checkout missing`). |
 
 ### Repository identity is a property of the repository, not of your shell
 
@@ -921,7 +920,7 @@ Each time wt creates a Claude process for the `wt` slot (`paths.wt_source`,
 slug `wt`), whether from slot entry, `wt agent send wt`, a slot prompt action
 or automation, or recreation of the slot, it runs the helper once. It then
 exports the printed token as `CLAUDE_CODE_OAUTH_TOKEN` for that one process.
-Worktree sessions, the manager, `main`, `dotfiles`, a worktree that happens to
+Worktree sessions, the manager, a worktree that happens to
 be named `wt`, and every non-Claude harness are unaffected. Adopting or
 attaching to a slot that is already running never runs the helper.
 

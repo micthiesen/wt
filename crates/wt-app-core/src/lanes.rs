@@ -704,7 +704,7 @@ mod tests {
         for action in [
             UiAction::OpenLink { url: "u".into() },
             UiAction::OpenSlotEditor {
-                target: SessionTarget::Main,
+                target: SessionTarget::Manager,
             },
             UiAction::Copy {
                 value: "v".into(),

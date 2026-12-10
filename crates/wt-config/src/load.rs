@@ -235,11 +235,6 @@ impl Config {
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| expand_home(value, &options.home)),
-            dotfiles: path_value(
-                &paths_raw.dotfiles,
-                options.home.join(".dotfiles"),
-                &options.home,
-            ),
         };
 
         let instance_raw: InstanceRaw = section(&raw, "instance", &mut errors);
@@ -1457,19 +1452,27 @@ pub fn reserved_action_key(
 /// letter for a row of its own, or an earlier action already has it. The
 /// palette then lists the action under another letter, which the person
 /// who wrote the key must be told rather than find out.
-/// Keys that used to change behaviour and are now ignored. A configuration
-/// that relied on one changes meaning, so its warning says the feature was
-/// removed rather than that the key is unknown.
-const RETIRED_KEYS: [(&str, &str); 8] = [
-    ("remote", ""),
-    ("issue_tracker", "linear"),
-    ("deploy", "sst"),
-    ("stage", ""),
-    ("github", "default_reviewer"),
-    ("github", "pr_target"),
-    ("ui", "owed_sections"),
-    ("ui", "sort"),
+/// Keys that used to change behaviour and are now ignored, with what the
+/// warning says after `is ignored`. A configuration that relied on one
+/// changes meaning, so its warning says the feature was removed rather than
+/// that the key is unknown.
+const RETIRED_KEYS: [(&str, &str, &str); 9] = [
+    ("remote", "", REMOVED_IN_0_1_89),
+    ("issue_tracker", "linear", REMOVED_IN_0_1_89),
+    ("deploy", "sst", REMOVED_IN_0_1_89),
+    ("stage", "", REMOVED_IN_0_1_89),
+    ("github", "default_reviewer", REMOVED_IN_0_1_89),
+    ("github", "pr_target", REMOVED_IN_0_1_89),
+    ("ui", "owed_sections", REMOVED_IN_0_1_89),
+    ("ui", "sort", REMOVED_IN_0_1_89),
+    (
+        "paths",
+        "dotfiles",
+        ": the dotfiles session it pointed at was removed",
+    ),
 ];
+
+const REMOVED_IN_0_1_89: &str = " since wt v0.1.89: the feature it configured was removed";
 
 fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
     raw.get(section)
@@ -1479,14 +1482,14 @@ fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
 fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
     RETIRED_KEYS
         .iter()
-        .filter(|(section, field)| retired_key_set(raw, section, field))
-        .map(|(section, field)| {
+        .filter(|(section, field, _)| retired_key_set(raw, section, field))
+        .map(|(section, field, why)| {
             let key = if field.is_empty() {
                 format!("[{section}]")
             } else {
                 format!("{section}.{field}")
             };
-            format!("{key} is ignored since wt v0.1.89: the feature it configured was removed; delete it from the configuration")
+            format!("{key} is ignored{why}; delete it from the configuration")
         })
         .collect()
 }
@@ -1928,7 +1931,6 @@ struct RawPaths {
     lock_dir: Option<String>,
     cache_db: Option<String>,
     state_db: Option<String>,
-    dotfiles: Option<String>,
     wt_source: Option<String>,
 }
 #[derive(Default, Deserialize)]

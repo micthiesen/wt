@@ -241,9 +241,8 @@ fn action_catalog(config: &Config) -> wt_board::ActionCatalog {
     wt_board::ActionCatalog {
         row: entries(wt_board::ActionSurface::Row { key: String::new() }),
         manager: entries(wt_board::ActionSurface::Manager { key: None }),
-        // Every slot lists the same actions.
         slot: entries(wt_board::ActionSurface::Slot {
-            target: wt_board::SessionTarget::Main,
+            target: wt_board::SessionTarget::WtSource,
         }),
         groups_last: config.ui.action_groups_last.clone(),
         dev_server: config.dev_server.is_some(),

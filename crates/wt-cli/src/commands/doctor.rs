@@ -690,6 +690,38 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// The tmux sessions of the removed `main` and `dotfiles` slots that still
+/// run on wt's server. wt neither lists nor opens them, and closing one is
+/// the person's call: it may hold work.
+async fn retired_slot_sessions(ctx: &AppContext) -> Option<String> {
+    let socket = &ctx.config.tmux.socket;
+    let tmux = wt_tmux::TmuxClient::new(
+        ctx.processes.clone(),
+        wt_tmux::TmuxServer::named(socket.clone()).with_cwd(ctx.home.clone()),
+    );
+    let sessions = tmux.list_sessions(&ctx.cancellation).await.ok()?;
+    let names: Vec<String> = sessions
+        .into_iter()
+        .map(|session| session.name)
+        .filter(|name| is_retired_slot_session(name))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "info leftover sessions: {} ran the removed main and dotfiles slots, which wt no longer opens; close each with `tmux -L {socket} kill-session -t <name>` when done with it",
+            names.join(", ")
+        )
+    })
+}
+
+fn is_retired_slot_session(name: &str) -> bool {
+    ["main", "dotfiles"].into_iter().any(|slug| {
+        wt_harness::parse_claude_tmux_name(name, slug).is_some()
+            || name
+                .strip_prefix(slug)
+                .is_some_and(|rest| ["-codex", "-opencode", "-pi"].contains(&rest))
+    })
+}
+
 /// What the maintenance pass would remove today, and the files from before
 /// the native rewrite that it never touches.
 async fn leftover_lines(
@@ -716,6 +748,9 @@ async fn leftover_lines(
     .await
     .unwrap_or_default();
     let mut lines = Vec::new();
+    if let Some(line) = retired_slot_sessions(ctx).await {
+        lines.push(line);
+    }
     if !found.is_empty() {
         let mut counts = found.counts();
         if version_bytes > 0 {
@@ -936,6 +971,29 @@ mod tests {
         let none = no_pr_check(None, false);
         assert!(matches!(none.status, CheckStatus::Info));
         assert_eq!(none.message, "no pull request found");
+    }
+
+    #[test]
+    fn only_the_removed_slots_sessions_are_leftovers() {
+        for name in [
+            "main",
+            "main~review",
+            "main-codex",
+            "dotfiles",
+            "dotfiles-pi",
+        ] {
+            assert!(is_retired_slot_session(name), "{name}");
+        }
+        for name in [
+            "manager",
+            "wt-codex",
+            "main-fix",
+            "maintenance",
+            "one",
+            "dotfiles-shell",
+        ] {
+            assert!(!is_retired_slot_session(name), "{name}");
+        }
     }
 
     #[tokio::test]

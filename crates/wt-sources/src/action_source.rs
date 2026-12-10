@@ -124,10 +124,7 @@ pub fn slot_unavailable(
             None => return Some("paths.wt_source not set".into()),
             Some(path) => (path, "wt source checkout missing"),
         },
-        wt_board::SessionTarget::Dotfiles => (&paths.dotfiles, "dotfiles checkout missing"),
-        wt_board::SessionTarget::Main | wt_board::SessionTarget::Manager => {
-            (&paths.main_clone, "main clone missing")
-        }
+        wt_board::SessionTarget::Manager => (&paths.main_clone, "main clone missing"),
         _ => return None,
     };
     (!path.is_dir()).then(|| missing.into())
@@ -168,9 +165,7 @@ async fn checkout_facts(
     let slots_blocked = tokio::task::spawn_blocking(move || {
         [
             wt_board::SessionTarget::WtSource,
-            wt_board::SessionTarget::Main,
             wt_board::SessionTarget::Manager,
-            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| {
@@ -365,7 +360,7 @@ pub fn overlay(
         wt_board::ActionSurface::Row { key: String::new() },
         wt_board::ActionSurface::Manager { key: None },
         wt_board::ActionSurface::Slot {
-            target: wt_board::SessionTarget::Main,
+            target: wt_board::SessionTarget::WtSource,
         },
     ]
     .iter()
@@ -1802,7 +1797,6 @@ mod tests {
     fn a_missing_slot_checkout_is_named_for_its_palette() {
         let (root, mut config) = config();
         config.paths.main_clone = root.path().join("main");
-        config.paths.dotfiles = root.path().join("dotfiles");
         config.paths.wt_source = None;
         std::fs::create_dir_all(&config.paths.main_clone).unwrap();
         let reason = |target| slot_unavailable(&config, target);
@@ -1810,11 +1804,6 @@ mod tests {
             reason(wt_board::SessionTarget::WtSource).as_deref(),
             Some("paths.wt_source not set")
         );
-        assert_eq!(
-            reason(wt_board::SessionTarget::Dotfiles).as_deref(),
-            Some("dotfiles checkout missing")
-        );
-        assert_eq!(reason(wt_board::SessionTarget::Main), None);
         assert_eq!(reason(wt_board::SessionTarget::Manager), None);
         assert_eq!(reason(wt_board::SessionTarget::Harness), None);
         config.paths.wt_source = Some(root.path().join("gone"));

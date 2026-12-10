@@ -15,7 +15,8 @@ use wt_harness::{
 use wt_app_core::{
     context::AppContext,
     harness::{
-        AgentRoute, AgentTargetKind, AppHarness, SelectionSource, unavailable_source_message,
+        AgentRoute, AgentTargetKind, AppHarness, SelectionSource, retired_slot_message,
+        unavailable_source_message,
     },
 };
 
@@ -37,16 +38,16 @@ pub enum AgentCommand {
     },
     /// Send text to the active harness, or the configured primary if none is live.
     ///
-    /// TARGET is a worktree (by slug, branch or ID), or a special session: `manager`,
-    /// `main`, `wt` (with `paths.wt_source`) or `dotfiles`; `wt agent ls`
-    /// lists the ones available. With no TEXT the message is read from stdin
+    /// TARGET is a worktree (by slug, branch or ID), or a special session:
+    /// `manager` or `wt` (with `paths.wt_source`); `wt agent ls` lists the
+    /// ones available. With no TEXT the message is read from stdin
     /// (up to 1 MiB), or prompted for on a terminal.
     #[command(after_help = "Examples:
   wt agent send B4 \"rebase on main: the API moved\"
   wt agent send manager \"B4 and NH both rewrite the schema; which merges first?\"
   wt agent send feature/auth-ui < review.md")]
     Send {
-        /// A worktree (by slug, branch or ID), or `manager`, `main`, `wt`, `dotfiles`.
+        /// A worktree (by slug, branch or ID), or `manager` or `wt`.
         target: String,
         /// Attach this maintenance hold's ID, so the receiver can check it
         /// with `wt hold check`.
@@ -102,6 +103,9 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
                 {
                     bail!("{}", unavailable_source_message());
                 }
+                if let Some(message) = retired_slot_message(target) {
+                    bail!("{message}");
+                }
                 bail!("unknown agent target: {target}; run `wt agent ls` to see available targets");
             };
             send_route(
@@ -120,6 +124,9 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt" && context.config.paths.wt_source.is_none() {
                     bail!("{}", unavailable_source_message());
+                }
+                if let Some(message) = retired_slot_message(target) {
+                    bail!("{message}");
                 }
                 bail!("unknown agent target: {target}");
             };
@@ -202,6 +209,9 @@ pub async fn send_to(
                 .is_none_or(|path| !path.is_dir())
         {
             bail!("{}", unavailable_source_message());
+        }
+        if let Some(message) = retired_slot_message(requested) {
+            bail!("{message}");
         }
         bail!("unknown agent target: {requested}; run `wt agent ls` to see available targets");
     };

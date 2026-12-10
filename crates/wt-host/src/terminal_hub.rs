@@ -609,10 +609,10 @@ mod tests {
         }
     }
 
-    fn enter_main() -> UiAction {
+    fn enter_manager() -> UiAction {
         UiAction::Session {
             key: None,
-            target: SessionTarget::Main,
+            target: SessionTarget::Manager,
         }
     }
 
@@ -702,7 +702,7 @@ mod tests {
         let mut b = running.attach();
         a.actions
             .requests
-            .send(request(5, 1, enter_main()))
+            .send(request(5, 1, enter_manager()))
             .await
             .unwrap();
         assert!(matches!(
@@ -719,7 +719,7 @@ mod tests {
             .unwrap();
         b.actions
             .requests
-            .send(request(5, 2, enter_main()))
+            .send(request(5, 2, enter_manager()))
             .await
             .unwrap();
         assert!(matches!(
@@ -746,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             answer(&mut b.actions, 5).await.message,
-            "Returned from main"
+            "Returned from manager"
         );
         // A is still in its session: B's decline did not end it.
         while let Ok(reply) = a.actions.replies.try_recv() {
@@ -765,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             answer(&mut a.actions, 5).await.message,
-            "Returned from main"
+            "Returned from manager"
         );
         running.finish().await;
     }
@@ -784,7 +784,7 @@ mod tests {
             .requests
             .send(UiRequest {
                 cancellation: Some(session.clone()),
-                ..request(1, 1, enter_main())
+                ..request(1, 1, enter_manager())
             })
             .await
             .unwrap();
@@ -798,7 +798,7 @@ mod tests {
             .requests
             .send(UiRequest {
                 cancellation: Some(queued.clone()),
-                ..request(2, 1, enter_main())
+                ..request(2, 1, enter_manager())
             })
             .await
             .unwrap();
@@ -895,7 +895,7 @@ mod tests {
         let terminal = a.id.get();
         a.actions
             .requests
-            .send(request(1, 1, enter_main()))
+            .send(request(1, 1, enter_manager()))
             .await
             .unwrap();
         assert!(matches!(
@@ -932,7 +932,7 @@ mod tests {
         let terminal = a.id.get();
         a.actions
             .requests
-            .send(request(1, 1, enter_main()))
+            .send(request(1, 1, enter_manager()))
             .await
             .unwrap();
         assert!(matches!(
@@ -966,7 +966,7 @@ mod tests {
         let mut a = running.attach();
         a.actions
             .requests
-            .send(request(1, 1, enter_main()))
+            .send(request(1, 1, enter_manager()))
             .await
             .unwrap();
         assert!(matches!(
@@ -975,7 +975,7 @@ mod tests {
         ));
         a.actions
             .requests
-            .send(request(2, 1, enter_main()))
+            .send(request(2, 1, enter_manager()))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;

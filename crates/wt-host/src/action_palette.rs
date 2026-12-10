@@ -711,7 +711,7 @@ mod tests {
             catalog
                 .entry(
                     &ActionSurface::Slot {
-                        target: wt_tui::SessionTarget::Main
+                        target: wt_tui::SessionTarget::WtSource
                     },
                     "slot-compact"
                 )

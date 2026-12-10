@@ -268,9 +268,7 @@ pub fn blocker(
 pub fn slot_name(target: SessionTarget) -> &'static str {
     match target {
         SessionTarget::WtSource => "wt",
-        SessionTarget::Main => "main",
         SessionTarget::Manager => "manager",
-        SessionTarget::Dotfiles => "dotfiles",
         _ => "slot",
     }
 }
@@ -926,7 +924,7 @@ mod tests {
                 key: Some("one".into()),
             },
             ActionSurface::Slot {
-                target: SessionTarget::Main,
+                target: SessionTarget::WtSource,
             },
         ];
         // Nothing is read yet: a notice, never a host request or a panic.
@@ -1113,13 +1111,15 @@ mod tests {
                 .all(|option| option.detail.as_deref() == Some("(paths.wt_source not set)"))
         );
         assert_eq!(options.last().unwrap().label, "Custom message…");
+        board.actions.slots_blocked.clear();
+        board.actions.runs.clear();
         let (title, options) = picker(
             &board,
             &ActionSurface::Slot {
-                target: SessionTarget::Main,
+                target: SessionTarget::WtSource,
             },
         );
-        assert_eq!(title, "main commands");
+        assert_eq!(title, "wt commands");
         assert_eq!(detail(&options, OPEN_EDITOR_ACTION_ID), "local");
         assert_eq!(
             options
@@ -1140,10 +1140,7 @@ mod tests {
         };
         let mut board = board();
         board.rows[0].action_facts.active_run = Some(run("one", "run-9"));
-        board
-            .actions
-            .runs
-            .insert("main".into(), run("main", "run-3"));
+        board.actions.runs.insert("wt".into(), run("wt", "run-3"));
         // The manager's palette opened on that row is the manager's: its
         // actions, not a stop of the row's run.
         let Menu::Local(LocalMenu::Modal { modal, .. }) = menu(
@@ -1173,7 +1170,7 @@ mod tests {
         let Menu::Local(LocalMenu::Modal { modal, .. }) = menu(
             &board,
             &ActionSurface::Slot {
-                target: SessionTarget::Main,
+                target: SessionTarget::WtSource,
             },
         ) else {
             panic!("expected the stop confirmation")
@@ -1183,7 +1180,7 @@ mod tests {
             UiModal::Confirm {
                 action: ConfirmAction::KillAction { ref action_key, ref run_id },
                 ..
-            } if action_key == "main" && run_id == "run-3"
+            } if action_key == "wt" && run_id == "run-3"
         ));
         // The manager's own slot has no run: its list opens.
         picker(&board, &ActionSurface::Manager { key: None });
@@ -1288,7 +1285,7 @@ mod tests {
         // An action that needs no pull request does not pin one.
         assert_eq!(seen("agent-continue").pr, None);
         let slot = ActionSurface::Slot {
-            target: SessionTarget::Main,
+            target: SessionTarget::WtSource,
         };
         let scope = Scope::of(&board, &slot).unwrap();
         assert_eq!(
@@ -1333,7 +1330,7 @@ mod tests {
         // `t` was the retired AI rename; actions may claim it again.
         assert_eq!(keys.get("test"), Some(&'t'));
         let slot = reserved_keys(&ActionSurface::Slot {
-            target: SessionTarget::Main,
+            target: SessionTarget::WtSource,
         });
         assert!(slot.contains(&'z'));
     }

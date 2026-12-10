@@ -560,10 +560,10 @@ The footer shows
 the active prompt, a toast (failures in red with a glyph), a source error,
 board-wide action progress, or a
 static key hint (`? help · t title`, or `? help · n new` on a board with no
-worktrees, whose details pane then says what a row will show), and on the right the manager, main, wt, and dotfiles slot
-sessions colored by session state: as named key chips (`m manager · . main
-· , wt · / dotfiles`, the dialogs' style) whenever the footer has room for
-them beside the key hint and a 40-cell toast, otherwise as `[m] [.] [,] [/]`. The manager Claude
+worktrees, whose details pane then says what a row will show), and on the right the manager and wt slot
+sessions colored by session state: as named key chips (`m manager · , wt`,
+the dialogs' style) whenever the footer has room for
+them beside the key hint and a 40-cell toast, otherwise as `[m]  [,]`. The manager Claude
 session also shows context occupancy after a transcript turn provides usage.
 These are status labels, not clickable buttons.
 Physical terminal presence is separate from conversation identity. A live Codex
@@ -1085,8 +1085,8 @@ armed or the unconfirmed attempt expires.
 | `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
 | `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server (`s` and `l` read unavailable while none runs), `l` dev logs, `c` custom prompt, and configured actions; `! <letter>` runs one by its letter |
 | `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `K` kill, `P` full or normal permissions), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
-| `,` / `.` / `/` | Enter the wt repo / main clone / dotfiles session when configured |
-| `<` / `>` / `\` | Open the corresponding special-session palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `k` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d k p` |
+| `,` | Enter the wt repo session when `paths.wt_source` is configured |
+| `<` | Open the wt session's palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `k` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d k p` |
 | `O` | Open the main clone in the editor |
 
 #### Full permissions
@@ -1101,8 +1101,8 @@ permissions` while it is on. Pi asks no permission questions and OpenCode
 takes its permissions from its own configuration, so their palettes do not
 offer it.
 
-The choice belongs to the session target (a worktree, or the manager, main,
-wt or dotfiles slot), not to one process: wt records it with the target's
+The choice belongs to the session target (a worktree, or the manager or
+wt slot), not to one process: wt records it with the target's
 harness choice and applies it every time it starts or respawns that target's
 Claude Code or Codex session (`F12`, the palette, a message or automation
 that starts one, a dead pane started again, a fresh or back step). It
@@ -1247,7 +1247,7 @@ over and a background command still runs; a foreground command such as `wt
 wait` reads as working), one with a scheduled wake, one with a message queued,
 one a terminal is attached to, one still starting, and one whose state is
 unknown (no live status, or any ambiguity). Only worktree rows' agent sessions are listed;
-the manager, the main, wt and dotfiles slot sessions, shells, diff viewers
+the manager and wt slot sessions, shells, diff viewers
 and dev servers are never closed.
 
 `C` also asks for a fresh read of every session's state; the picker's
@@ -1308,7 +1308,7 @@ Each worktree (and each special slot) has one session per harness. F12
 enters the session of the row's harness: a configured pin, else the harness
 last used there, else a live one, else the primary. Shift+Tab changes the
 primary, which only rows with no harness used yet follow. `; Tab` switches
-a row's harness, and the palettes of `<` `>` `\` and `M` switch their
+a row's harness, and the palettes of `<` and `M` switch their
 slot's. A configured `harness.wt_session` still selects the `wt` special slot.
 `n` in a session palette ends the slot's process as `; d` does and starts the
 slot on a new conversation; `r` returns it to the conversation it held before
@@ -1351,7 +1351,7 @@ remote rows: status `u`, notify `W`, fork base `b`, section move, sessions
 after its process exited), close idle sessions `C`, reviewers `v`, GitHub `e`/`E`, review checkout
 `w`, history restore, hard refresh, create (on this machine, a chosen host or
 a remote row's host), removal `d`, cleanup `c`, and the action palettes (`!`,
-`M`, `<` `>` `\`). An open menu updates as newer data
+`M`, `<`). An open menu updates as newer data
 arrives and keeps the highlighted choice. If the highlighted choice
 disappears, the cursor stays in place, a notice names it, and the next key is
 ignored unless it moves the cursor or cancels. If what the menu showed changed

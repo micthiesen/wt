@@ -430,10 +430,8 @@ fn interactive_entry_never_waits_for_a_board_mutation_stamp() {
         SessionTarget::Shell,
         SessionTarget::Diff,
         SessionTarget::Harness,
-        SessionTarget::Main,
         SessionTarget::Manager,
         SessionTarget::WtSource,
-        SessionTarget::Dotfiles,
     ]
     .into_iter()
     .map(|target| UiAction::Session {

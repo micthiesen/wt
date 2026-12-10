@@ -641,7 +641,7 @@ pub async fn execute_with_shutdown(
 pub fn slot_path(ctx: &AppContext, target: wt_tui::SessionTarget) -> Result<std::path::PathBuf> {
     use wt_tui::SessionTarget;
     match target {
-        SessionTarget::Main | SessionTarget::Manager => Ok(ctx.config.paths.main_clone.clone()),
+        SessionTarget::Manager => Ok(ctx.config.paths.main_clone.clone()),
         SessionTarget::WtSource => ctx
             .config
             .paths
@@ -649,9 +649,6 @@ pub fn slot_path(ctx: &AppContext, target: wt_tui::SessionTarget) -> Result<std:
             .clone()
             .filter(|path| path.is_dir())
             .context("wt source checkout is unavailable"),
-        SessionTarget::Dotfiles => Some(ctx.config.paths.dotfiles.clone())
-            .filter(|path| path.is_dir())
-            .context("dotfiles checkout is unavailable"),
         SessionTarget::Harness | SessionTarget::Shell | SessionTarget::Diff => {
             bail!("worktree targets are not slots")
         }

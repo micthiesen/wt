@@ -147,7 +147,7 @@ fn compose(
                 (slug, "Pi")
             } else if let Some(slug) = name.strip_suffix("-opencode") {
                 (slug, "OpenCode")
-            } else if ["main", "manager", "wt", "dotfiles"].contains(&name.as_str()) {
+            } else if ["manager", "wt"].contains(&name.as_str()) {
                 (name.as_str(), "Claude")
             } else {
                 continue;
@@ -300,7 +300,7 @@ fn compose(
                 row.needs_attention |= shown == wt_core::session_state::ListState::AwaitingUser;
             }
             row.sessions.push(view);
-        } else if ["main", "manager", "wt", "dotfiles"].contains(&entry.key.slug.as_str()) {
+        } else if ["manager", "wt"].contains(&entry.key.slug.as_str()) {
             board
                 .slot_sessions
                 .entry(entry.key.slug.clone())

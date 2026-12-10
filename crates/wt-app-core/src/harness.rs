@@ -394,9 +394,7 @@ impl<'a> SessionNavigation<'a> {
             SessionTarget::Shell => "shell",
             SessionTarget::Diff => "diff",
             SessionTarget::Manager => "manager",
-            SessionTarget::Main => "main",
             SessionTarget::WtSource => "wt source",
-            SessionTarget::Dotfiles => "dotfiles",
         };
         let slug = match (&self.worktree, &self.key) {
             (Some(worktree), _) => Some(worktree.slug.clone()),
@@ -766,7 +764,6 @@ pub struct AppHarness {
     harness_config: wt_config::HarnessConfig,
     codex_config: PathBuf,
     main_clone: PathBuf,
-    dotfiles: PathBuf,
     wt_source: Option<PathBuf>,
 }
 
@@ -857,7 +854,6 @@ impl AppHarness {
             harness_config: context.config.harness.clone(),
             codex_config,
             main_clone: context.config.paths.main_clone.clone(),
-            dotfiles: context.config.paths.dotfiles.clone(),
             wt_source: context.config.paths.wt_source.clone(),
         }
     }
@@ -1064,9 +1060,7 @@ impl AppHarness {
     pub fn slot_agents(&self) -> Vec<(wt_board::SessionTarget, AgentTarget)> {
         [
             wt_board::SessionTarget::Manager,
-            wt_board::SessionTarget::Main,
             wt_board::SessionTarget::WtSource,
-            wt_board::SessionTarget::Dotfiles,
         ]
         .into_iter()
         .filter_map(|target| Some((target, self.slot_agent(target)?)))
@@ -1075,12 +1069,7 @@ impl AppHarness {
 
     /// The agent for one slot target, or `None` when its checkout is absent.
     pub fn slot_agent(&self, target: wt_board::SessionTarget) -> Option<AgentTarget> {
-        slot_agent_at(
-            &self.main_clone,
-            &self.dotfiles,
-            self.wt_source.as_deref(),
-            target,
-        )
+        slot_agent_at(&self.main_clone, self.wt_source.as_deref(), target)
     }
 
     pub fn targets(&self, snapshots: &[wt_vcs::WorktreeSnapshot]) -> Vec<AgentTarget> {
@@ -1094,10 +1083,6 @@ impl AppHarness {
         let mut targets = Vec::new();
         if let Some(path) = self.wt_source.as_ref().filter(|path| path.is_dir()) {
             targets.push(special_target("wt", path.clone(), None));
-        }
-        targets.push(special_target("main", self.main_clone.clone(), None));
-        if self.dotfiles.is_dir() {
-            targets.push(special_target("dotfiles", self.dotfiles.clone(), None));
         }
         targets.push(special_target(
             "manager",
@@ -1326,9 +1311,8 @@ impl AppHarness {
             return Ok(());
         }
         let authorized = match slug {
-            "main" | "manager" => Some(self.main_clone.clone()),
+            "manager" => Some(self.main_clone.clone()),
             "wt" => self.wt_source.clone(),
-            "dotfiles" => Some(self.dotfiles.clone()),
             _ => context
                 .repository
                 .inventory(&context.cancellation)
@@ -1454,7 +1438,6 @@ fn special_target(slug: &str, cwd: PathBuf, managed_name: Option<String>) -> Age
 }
 fn slot_agent_at(
     main_clone: &Path,
-    dotfiles: &Path,
     wt_source: Option<&Path>,
     target: SessionTarget,
 ) -> Option<AgentTarget> {
@@ -1465,13 +1448,9 @@ fn slot_agent_at(
             main_clone.to_owned(),
             Some("manager".into()),
         )),
-        Slot::Main => Some(special_target("main", main_clone.to_owned(), None)),
         Slot::WtSource => wt_source
             .filter(|path| path.is_dir())
             .map(|path| special_target("wt", path.to_owned(), None)),
-        Slot::Dotfiles => dotfiles
-            .is_dir()
-            .then(|| special_target("dotfiles", dotfiles.to_owned(), None)),
         Slot::Harness | Slot::Shell | Slot::Diff => None,
     }
 }
@@ -1614,10 +1593,6 @@ async fn enter(
             ),
             None,
         ),
-        SessionTarget::Main => (
-            special_target("main", context.config.paths.main_clone.clone(), None),
-            None,
-        ),
         SessionTarget::WtSource => {
             let path = context
                 .config
@@ -1627,16 +1602,6 @@ async fn enter(
                 .filter(|path| path.is_dir())
                 .context(unavailable_source_message())?;
             (special_target("wt", path.clone(), None), None)
-        }
-        SessionTarget::Dotfiles => {
-            let path = &context.config.paths.dotfiles;
-            if !path.is_dir() {
-                bail!(
-                    "dotfiles session is unavailable: configured path {} does not exist",
-                    path.display()
-                );
-            }
-            (special_target("dotfiles", path.clone(), None), None)
         }
     };
     let mut agent = agent;
@@ -2016,6 +1981,14 @@ pub fn unavailable_source_message() -> &'static str {
     "the wt source session is unavailable in a native install; configure paths.wt_source to an existing checkout to enable it"
 }
 
+/// What a command naming a removed special session is told: scripts and
+/// skills written before the removal still send to them.
+pub fn retired_slot_message(target: &str) -> Option<String> {
+    matches!(target, "main" | "dotfiles").then(|| {
+        format!("the {target} session was removed; the special sessions are `manager` and `wt`")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2149,7 +2122,7 @@ mod tests {
             pinned_slot_harness(&config, SessionTarget::WtSource),
             Some(HarnessId::Claude)
         );
-        assert_eq!(pinned_slot_harness(&config, SessionTarget::Main), None);
+        assert_eq!(pinned_slot_harness(&config, SessionTarget::Manager), None);
         // A live session of another harness is reported, never selected.
         let choice = select_harness(
             Some(HarnessId::Claude),
@@ -2201,9 +2174,10 @@ mod tests {
             assert_eq!(wt.choice.source, SelectionSource::Pinned);
             assert_eq!(wt.choice.live, Some(vec![HarnessId::Codex]));
             // Every other slot keeps the saved Tab selection.
-            let main = AppHarness::target_for("main", &routes).context("main route")?;
-            assert_eq!(main.choice.selected, Some(HarnessId::Codex));
-            assert_eq!(main.choice.source, SelectionSource::Primary);
+            let manager = AppHarness::target_for("manager", &routes).context("manager route")?;
+            assert_eq!(manager.choice.selected, Some(HarnessId::Codex));
+            assert_eq!(manager.choice.source, SelectionSource::Primary);
+            assert!(AppHarness::target_for("main", &routes).is_none());
             // Selection never stops the other harness's session.
             assert!(
                 app.tmux

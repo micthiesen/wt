@@ -32,14 +32,14 @@ pub const OP_UNAVAILABLE: &str = "op:unavailable";
 pub const OTHER_SESSION: &str = "session:";
 
 /// `;`: a worktree row's session palette. A slot's sessions are its own
-/// palette's (`<` `>` `\\` and `M`), so a slot target opens that.
+/// palette's (`<` and `M`), so a slot target opens that.
 pub fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
     let key = match (target, key) {
         (SessionTarget::Harness, Some(key)) => key,
         (SessionTarget::Manager, _) => {
             return super::palette::local(board, &ActionSurface::Manager { key: None });
         }
-        (SessionTarget::Main | SessionTarget::WtSource | SessionTarget::Dotfiles, _) => {
+        (SessionTarget::WtSource, _) => {
             return super::palette::local(board, &ActionSurface::Slot { target });
         }
         _ => return LocalMenu::Notice("no session palette for this target".into()),
@@ -1002,15 +1002,15 @@ mod tests {
     fn slot_palettes_and_m_carry_the_same_ops_beside_their_actions() {
         let mut board = crate::menus::palette::fixtures::board();
         board.display.harnesses = vec![HarnessId::Claude, HarnessId::Codex];
-        let main = ActionSurface::Slot {
-            target: SessionTarget::Main,
+        let wt = ActionSurface::Slot {
+            target: SessionTarget::WtSource,
         };
         let manager = ActionSurface::Manager {
             key: Some("one".into()),
         };
         // Before the slot's sessions are read: the actions, and one row
         // that says why there are no ops yet.
-        for surface in [&main, &manager] {
+        for surface in [&wt, &manager] {
             let LocalMenu::Modal { modal, warm, .. } =
                 super::super::palette::local(&board, surface)
             else {
@@ -1032,7 +1032,7 @@ mod tests {
             );
             assert!(warm.is_some());
         }
-        for target in [SessionTarget::Main, SessionTarget::Manager] {
+        for target in [SessionTarget::WtSource, SessionTarget::Manager] {
             board.session_menus.insert(
                 session_menu_key(None, target),
                 vec![SessionMenuEntry {
@@ -1063,10 +1063,10 @@ mod tests {
                 ops,
             )
         };
-        let (title, keys, ops) = chords(&main);
-        assert_eq!(title, "main commands · Claude Code · working");
+        let (title, keys, ops) = chords(&wt);
+        assert_eq!(title, "wt commands · Claude Code · working");
         assert_eq!(ops.key, None);
-        assert_eq!(ops.target, SessionTarget::Main);
+        assert_eq!(ops.target, SessionTarget::WtSource);
         assert!(ops.own.is_some());
         let letters: String = keys.iter().map(|(chord, _)| *chord).collect();
         assert_eq!(letters, "nrdkpgmzc");
@@ -1091,8 +1091,8 @@ mod tests {
         );
         // `PrepareSessions` for a slot opens that slot's palette.
         assert_eq!(
-            sessions_menu(&board, None, SessionTarget::Main),
-            super::super::palette::local(&board, &main)
+            sessions_menu(&board, None, SessionTarget::WtSource),
+            super::super::palette::local(&board, &wt)
         );
     }
 

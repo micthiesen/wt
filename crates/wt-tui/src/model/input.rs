@@ -589,17 +589,11 @@ impl Model {
                         .map(|row| row.key.clone()),
                 },
             }),
-            KeyCode::Char('<' | '>' | '\\') if !control => {
-                InputResult::Action(UiAction::PrepareActions {
-                    surface: crate::ActionSurface::Slot {
-                        target: match key.code {
-                            KeyCode::Char('<') => SessionTarget::WtSource,
-                            KeyCode::Char('>') => SessionTarget::Main,
-                            _ => SessionTarget::Dotfiles,
-                        },
-                    },
-                })
-            }
+            KeyCode::Char('<') if !control => InputResult::Action(UiAction::PrepareActions {
+                surface: crate::ActionSurface::Slot {
+                    target: SessionTarget::WtSource,
+                },
+            }),
             KeyCode::Char('d') if control => self.jump_section(true),
             KeyCode::Char('J' | 'K') if !control => {
                 if self.selected_row().is_some_and(|row| row.pending_creation) {
@@ -758,7 +752,7 @@ impl Model {
                 })
             }
             KeyCode::Char('O') if !control => InputResult::Action(UiAction::OpenSlotEditor {
-                target: SessionTarget::Main,
+                target: SessionTarget::Manager,
             }),
             KeyCode::Esc => {
                 // Clear the explicit output focus; the bottom pane returns to
@@ -889,17 +883,9 @@ impl Model {
                 key: None,
                 target: SessionTarget::Manager,
             }),
-            KeyCode::Char('.') => InputResult::Action(UiAction::Session {
-                key: None,
-                target: SessionTarget::Main,
-            }),
             KeyCode::Char(',') => InputResult::Action(UiAction::Session {
                 key: None,
                 target: SessionTarget::WtSource,
-            }),
-            KeyCode::Char('/') => InputResult::Action(UiAction::Session {
-                key: None,
-                target: SessionTarget::Dotfiles,
             }),
             KeyCode::Char('y') if !control => {
                 if !self.yank_choices().is_empty() {

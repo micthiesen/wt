@@ -393,17 +393,21 @@ fn special_palettes_open_without_a_selected_worktree() {
             sessions: None,
         }
     );
-    for (key, target) in [
-        ('<', SessionTarget::WtSource),
-        ('>', SessionTarget::Main),
-        ('\\', SessionTarget::Dotfiles),
-    ] {
+    assert_eq!(
+        opened('<'),
+        PickerAction::Actions {
+            surface: crate::ActionSurface::Slot {
+                target: SessionTarget::WtSource
+            },
+            sessions: None,
+        }
+    );
+    // The removed main and dotfiles slots' keys are free.
+    for key in ['.', '/', '>', '\\'] {
         assert_eq!(
-            opened(key),
-            PickerAction::Actions {
-                surface: crate::ActionSurface::Slot { target },
-                sessions: None,
-            }
+            model.input(KeyEvent::from(KeyCode::Char(key)), 20),
+            InputResult::Unchanged,
+            "{key}"
         );
     }
 }

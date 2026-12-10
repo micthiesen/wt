@@ -292,7 +292,7 @@ async fn a_cancel_frame_stops_its_request() {
                 1,
                 UiAction::Session {
                     key: None,
-                    target: SessionTarget::Main,
+                    target: SessionTarget::Manager,
                 },
             )
         })

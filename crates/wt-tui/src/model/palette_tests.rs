@@ -120,18 +120,6 @@ fn every_palette_key_opens_its_menu_in_the_same_input_without_a_request() {
                 target: SessionTarget::WtSource,
             },
         ),
-        (
-            '>',
-            ActionSurface::Slot {
-                target: SessionTarget::Main,
-            },
-        ),
-        (
-            '\\',
-            ActionSurface::Slot {
-                target: SessionTarget::Dotfiles,
-            },
-        ),
     ] {
         let mut model = start(board());
         assert_eq!(
@@ -583,11 +571,11 @@ fn the_fixed_rows_send_their_own_requests() {
         InputResult::Action(UiAction::PrepareDevLogs { key: "one".into() })
     );
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('>')), 20);
+    model.input(key(KeyCode::Char('<')), 20);
     assert_eq!(
         model.input(key(KeyCode::Char('z')), 20),
         InputResult::Action(UiAction::OpenSlotEditor {
-            target: SessionTarget::Main
+            target: SessionTarget::WtSource
         })
     );
     // A slot whose checkout is missing runs nothing, its editor included.
@@ -595,16 +583,16 @@ fn the_fixed_rows_send_their_own_requests() {
     board
         .actions
         .slots_blocked
-        .insert("dotfiles".into(), "dotfiles checkout missing".into());
+        .insert("wt".into(), "wt source checkout missing".into());
     let mut model = super::Model::default();
     model.apply(live(board));
-    model.input(key(KeyCode::Char('\\')), 20);
+    model.input(key(KeyCode::Char('<')), 20);
     for id in [OPEN_EDITOR_ACTION_ID, "slot-continue", CUSTOM_ACTION_ID] {
         assert_eq!(pick(&mut model, id), InputResult::Draw);
         assert_eq!(
             model.toast,
             Some((
-                "dotfiles slot unavailable: dotfiles checkout missing".into(),
+                "wt slot unavailable: wt source checkout missing".into(),
                 ToastTone::Notice
             ))
         );

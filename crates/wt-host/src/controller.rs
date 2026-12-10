@@ -926,9 +926,7 @@ fn slot_label(target: &wt_tui::SessionTarget) -> &'static str {
         wt_tui::SessionTarget::Shell => "shell",
         wt_tui::SessionTarget::Diff => "diff",
         wt_tui::SessionTarget::Manager => "manager",
-        wt_tui::SessionTarget::Main => "main",
         wt_tui::SessionTarget::WtSource => "wt source",
-        wt_tui::SessionTarget::Dotfiles => "dotfiles",
     }
 }
 

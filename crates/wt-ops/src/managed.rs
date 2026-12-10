@@ -72,7 +72,7 @@ pub fn required_provider(
             ..
         } => needs(SignIn::Codex),
         UiAction::Session {
-            target: SessionTarget::Harness | SessionTarget::Manager | SessionTarget::Main,
+            target: SessionTarget::Harness | SessionTarget::Manager,
             ..
         } if primary == HarnessId::Codex => needs(SignIn::Codex),
         UiAction::SelectSession { selection } if selection.harness == HarnessId::Codex => {

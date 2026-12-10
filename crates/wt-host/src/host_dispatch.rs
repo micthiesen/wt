@@ -317,9 +317,7 @@ pub async fn execute(
                     SessionTarget::Shell => "shell",
                     SessionTarget::Diff => "diff",
                     SessionTarget::Manager => "manager",
-                    SessionTarget::Main => "main",
                     SessionTarget::WtSource => "wt",
-                    SessionTarget::Dotfiles => "dotfiles",
                 };
                 let prepared =
                     client.interactive_session(key.as_deref().unwrap_or(""), target_name, None);

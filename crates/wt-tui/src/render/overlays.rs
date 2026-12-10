@@ -487,11 +487,7 @@ fn picker(
             crate::ActionSurface::Row { .. } if sessions.is_some() => ";",
             crate::ActionSurface::Row { .. } => "!",
             crate::ActionSurface::Manager { .. } => "M",
-            crate::ActionSurface::Slot { target } => match target {
-                crate::SessionTarget::WtSource => "<",
-                crate::SessionTarget::Main => ">",
-                _ => "\\",
-            },
+            crate::ActionSurface::Slot { .. } => "<",
         }),
         PickerAction::Harness { .. } => Some("F12"),
         PickerAction::Status { .. } => Some("u"),
@@ -3488,12 +3484,6 @@ mod tests {
                     target: crate::SessionTarget::WtSource,
                 },
                 "<",
-            ),
-            (
-                crate::ActionSurface::Slot {
-                    target: crate::SessionTarget::Main,
-                },
-                ">",
             ),
         ] {
             let mut model = action_model(surface);

@@ -539,12 +539,7 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     draw_split(frame, area, left, slot_buttons(model, base, area.width));
 }
 
-const SLOTS: [(&str, char); 4] = [
-    ("manager", 'm'),
-    ("main", '.'),
-    ("wt", ','),
-    ("dotfiles", '/'),
-];
+const SLOTS: [(&str, char); 2] = [("manager", 'm'), ("wt", ',')];
 
 fn slot_buttons_width(model: &Model, width: u16) -> usize {
     spans_width(&slot_buttons(model, Style::new(), width))
@@ -590,9 +585,6 @@ fn slot_spans(model: &Model, base: Style, named: bool) -> Vec<Span<'static>> {
     for (index, (slot, key)) in SLOTS.into_iter().enumerate() {
         let sessions = board.slot_sessions.get(slot);
         let physical = board.live_slots.get(slot);
-        if slot == "dotfiles" && sessions.is_none() && physical.is_none() {
-            continue;
-        }
         let state = badges::session_activity(
             physical.map(Vec::as_slice).unwrap_or_default(),
             sessions.map(Vec::as_slice).unwrap_or_default(),
@@ -984,16 +976,16 @@ mod tests {
             ..Default::default()
         };
         // Too narrow for names beside the hint and a toast.
-        let spans = slot_buttons(&model, Style::new(), 80);
+        let spans = slot_buttons(&model, Style::new(), 70);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
-        assert_eq!(text, "87% [m]  [.]  [,] ");
+        assert_eq!(text, "87% [m]  [,] ");
         assert_eq!(spans[0].style.fg, Some(theme::ERR));
         assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
         // With room for them beside the hint and a toast, each key is
         // named, in the dialogs' chip style.
         let spans = slot_buttons(&model, Style::new(), 100);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
-        assert_eq!(text, "87% m manager · . main · , wt ");
+        assert_eq!(text, "87% m manager · , wt ");
         assert_eq!(spans[1].style.fg, Some(theme::SESSION_NEEDS));
         assert!(spans[1].style.add_modifier.contains(Modifier::BOLD));
     }
