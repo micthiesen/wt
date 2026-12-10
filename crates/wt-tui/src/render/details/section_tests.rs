@@ -84,7 +84,7 @@ fn folded_section_lists_needs_human_notes_and_ranks_states() {
     let lines = section_screen(vec![gated, asking, working], "manual");
     // Collapsed, the facts count what blocks; the notes wait for `V`.
     let text = lines.join("\n").replace('\u{a0}', " ");
-    assert!(text.contains("1 blocked on you"), "{text}");
+    assert!(text.contains("1 needs you"), "{text}");
     assert!(text.contains("1 gated"), "{text}");
     assert!(!text.contains("Need the staging API key"), "{text}");
     assert!(lines[0].contains("To Merge · 3"), "{}", lines[0]);

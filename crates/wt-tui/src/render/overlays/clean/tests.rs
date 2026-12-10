@@ -244,9 +244,9 @@ fn rows_with_ids_keep_their_reasons_whole_in_their_groups_colour() {
     let (y, row) = rows
         .iter()
         .enumerate()
-        .find(|(_, row)| row.contains("needs a person  waiting on you"))
+        .find(|(_, row)| row.contains("needs a person  needs you"))
         .unwrap();
-    let x = row.find("waiting on you").unwrap();
+    let x = row.find("  needs you").map(|at| at + 2).unwrap();
     let x = row[..x].chars().count() as u16;
     assert_eq!(
         buffer[(x, y as u16)].fg,

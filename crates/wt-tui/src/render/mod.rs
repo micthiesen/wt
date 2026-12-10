@@ -547,18 +547,30 @@ const SLOTS: [(&str, char); 4] = [
 ];
 
 fn slot_buttons_width(model: &Model, width: u16) -> usize {
-    slot_buttons(model, Style::new(), width)
-        .iter()
-        .map(|span| span.content.width())
-        .sum()
+    spans_width(&slot_buttons(model, Style::new(), width))
 }
 
-/// Footer width from which each slot's key is followed by its name, as
-/// the dialogs' key chips are; narrower, the bare key sits in brackets.
-const SLOT_NAMES_MIN_WIDTH: u16 = 120;
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| span.content.width()).sum()
+}
 
+/// The footer hint the slot buttons sit beside: ` ? help · t title`.
+const FOOTER_HINT: &str = " ? help · t title";
+
+/// Cells a toast keeps beside the slot buttons, enough for a short result
+/// such as `Returned from B4 Fix the login redirect`.
+const TOAST_CELLS: usize = 40;
+
+/// Each slot's key is followed by its name, as the dialogs' key chips are,
+/// whenever the footer has room for that beside its hint and a toast;
+/// narrower, the bare key sits in brackets.
 fn slot_buttons(model: &Model, base: Style, width: u16) -> Vec<Span<'static>> {
-    let named = width >= SLOT_NAMES_MIN_WIDTH;
+    let named = spans_width(&slot_spans(model, base, true)) + FOOTER_HINT.width() + TOAST_CELLS
+        <= usize::from(width);
+    slot_spans(model, base, named)
+}
+
+fn slot_spans(model: &Model, base: Style, named: bool) -> Vec<Span<'static>> {
     let board = &model.board;
     let primary = model.primary_harness();
     let mut spans = Vec::new();
@@ -971,13 +983,15 @@ mod tests {
             }),
             ..Default::default()
         };
-        let spans = slot_buttons(&model, Style::new(), 100);
+        // Too narrow for names beside the hint and a toast.
+        let spans = slot_buttons(&model, Style::new(), 80);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
         assert_eq!(text, "87% [m]  [.]  [,] ");
         assert_eq!(spans[0].style.fg, Some(theme::ERR));
         assert_eq!(spans[2].style.fg, Some(theme::SESSION_NEEDS));
-        // Wide enough, each key is named, in the dialogs' chip style.
-        let spans = slot_buttons(&model, Style::new(), SLOT_NAMES_MIN_WIDTH);
+        // With room for them beside the hint and a toast, each key is
+        // named, in the dialogs' chip style.
+        let spans = slot_buttons(&model, Style::new(), 100);
         let text: String = spans.iter().map(|span| span.content.to_string()).collect();
         assert_eq!(text, "87% m manager · . main · , wt ");
         assert_eq!(spans[1].style.fg, Some(theme::SESSION_NEEDS));

@@ -79,11 +79,17 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     assert_eq!(
         lines[..2],
         [
-            "⊘ blocked · ready · risk low · 2h ago · owes 6",
-            "│ Lead sentence."
+            format!(
+                "⊘ blocked · ready · {}  low · 2h ago · owes 6",
+                glyphs::RISK_LOW
+            ),
+            "│ Lead sentence.".to_owned()
         ]
     );
-    assert_eq!(block(&row(), 200)[0], "● ready · risk low · 2h ago");
+    assert_eq!(
+        block(&row(), 200)[0],
+        format!("● ready · {}  low · 2h ago", glyphs::RISK_LOW)
+    );
     let mut live = row();
     live.work.as_mut().unwrap().derived = true;
     assert!(block(&live, 200)[0].starts_with("● ready · live"));

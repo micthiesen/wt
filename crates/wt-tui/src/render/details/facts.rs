@@ -11,12 +11,10 @@ pub(super) fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line
     let mut lines = title_lines(&row.title, source, width);
     let times = &model.board.history_times;
     let work = work_status_block(row, width);
-    // The facts follow the title directly, as in TS; a status block gets a
-    // blank line after it.
-    if !work.is_empty() {
-        lines.extend(work);
-        lines.push(Line::default());
-    }
+    // A blank row sets the facts apart from what heads the pane, whether
+    // or not a status block sits under the title.
+    lines.extend(work);
+    lines.push(Line::default());
 
     // The path says nothing the slug in the border does not. A host on an
     // older build still sends the group.

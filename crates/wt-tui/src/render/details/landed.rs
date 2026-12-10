@@ -256,7 +256,7 @@ fn landed_kind(row: &BoardRow) -> Option<usize> {
 
 /// The word each [`landed_kind`] is counted by.
 const LANDED_WORDS: [&str; 6] = [
-    "needs-human",
+    "needs you",
     "due",
     "waiting",
     "done",
@@ -306,7 +306,11 @@ fn landed_summary(
                 mark.glyph,
                 mark.color,
                 counts[kind],
-                words[kind].to_owned(),
+                if kind == 0 {
+                    badges::needs_you(counts[kind]).to_owned()
+                } else {
+                    words[kind].to_owned()
+                },
                 text,
             ))
         })

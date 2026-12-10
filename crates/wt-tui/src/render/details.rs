@@ -34,6 +34,7 @@ mod cells;
 mod facts;
 mod landed;
 mod note;
+pub(crate) use note::split_note_sections;
 mod owed;
 mod review;
 mod section;

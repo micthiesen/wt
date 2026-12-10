@@ -131,10 +131,7 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
         return Some((header, color));
     }
     if let Some(risk) = record.and_then(|record| record.risk) {
-        header.push(vec![
-            Span::styled("risk ", theme::dim()),
-            Span::styled(risk.as_str(), theme::fg(badges::risk_color(risk))),
-        ]);
+        header.push(badges::risk_token(risk));
     }
     if let Some(age) = work
         .and_then(|work| work.age.as_ref())

@@ -26,10 +26,39 @@ fn title_carries_its_source_and_the_border_names_the_slug() {
     );
 }
 
+/// With or without a status line under the title, one blank row sets
+/// the facts apart.
+#[test]
+fn a_blank_row_comes_before_the_facts_with_or_without_a_status_line() {
+    let mut bare = row();
+    bare.work = None;
+    for row in [row(), bare] {
+        let lines = screen(row, 70, 40);
+        let branch = lines
+            .iter()
+            .position(|line| line.contains("branch"))
+            .unwrap_or_else(|| panic!("{}", lines.join("\n")));
+        assert!(
+            lines[branch - 1]
+                .trim_matches(|ch| ch == '│' || ch == ' ')
+                .is_empty(),
+            "{}",
+            lines.join("\n")
+        );
+        assert!(
+            !lines[branch - 2]
+                .trim_matches(|ch| ch == '│' || ch == ' ')
+                .is_empty(),
+            "{}",
+            lines.join("\n")
+        );
+    }
+}
+
 #[test]
 fn work_status_conflicts_and_comments_render_as_blocks() {
     let lines = screen(row(), 70, 40);
-    assert!(find(&lines, "● ready").contains("risk low · 2h ago"));
+    assert!(find(&lines, "● ready").contains(&format!("{}  low · 2h ago", glyphs::RISK_LOW)));
     assert!(find(&lines, "│ Lead sentence.").starts_with("│ │ Lead"));
     assert!(find(&lines, "OPS").contains("OPS     none"));
     assert!(find(&lines, "Won't rebase cleanly onto main").contains("1 conflicting file"));
@@ -76,7 +105,10 @@ fn the_pane_reads_the_same_at_every_width_and_scrolls_to_its_end() {
         // of what is owed and what the person is told.
         let order = [
             at("Fix the flaky login test"),
-            at("⊘ blocked · ready · risk low · 2h ago · owes 6"),
+            at(&format!(
+                "⊘ blocked · ready · {}  low · 2h ago · owes 6",
+                glyphs::RISK_LOW
+            )),
             at("REVERT"),
             at(&format!("branch {}  feature/eng-12", glyphs::BRANCH)),
             at("   git "),
@@ -188,7 +220,10 @@ fn the_pane_orders_header_note_facts_then_what_is_owed() {
             .unwrap_or_else(|| panic!("{needle:?} missing from:\n{}", lines.join("\n")))
     };
     let order = [
-        at("● ready · risk low · 2h ago · owes 1"),
+        at(&format!(
+            "● ready · {}  low · 2h ago · owes 1",
+            glyphs::RISK_LOW
+        )),
         at("REVERT"),
         at("feature/eng-12"),
         at("○ staging"),

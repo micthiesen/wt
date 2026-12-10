@@ -620,7 +620,7 @@ fn the_landed_pane_leads_with_the_rows_that_ask_for_a_person() {
     assert_eq!(
         lines[1].replace('\u{a0}', " "),
         format!(
-            "{merge} 2 needs-human · {merge} 3 due · {merge} 7 waiting · {merge} 3 done · {conflict} 1 removal failed · {trash} 2 removing",
+            "{merge} 2 need you · {merge} 3 due · {merge} 7 waiting · {merge} 3 done · {conflict} 1 removal failed · {trash} 2 removing",
             merge = glyphs::MERGE,
             conflict = glyphs::CONFLICT,
             trash = glyphs::TRASH,
@@ -718,7 +718,7 @@ fn collapsed_the_pane_is_one_line_per_row_and_counts_what_blocks() {
     assert!(!text.contains("Which column"), "{text}");
     // The facts count what blocks, and the key line offers the notes.
     assert!(
-        text.contains("1 blocked on you") && text.contains("1 gated"),
+        text.contains("1 needs you") && text.contains("1 gated"),
         "{text}"
     );
     assert!(lines.last().unwrap().contains("V notes"), "{text}");
@@ -786,7 +786,8 @@ fn expanded_pane(
 
 #[test]
 fn v_shows_each_rows_note_beneath_it_at_full_width() {
-    let lines = inner(&expanded_pane("Gated", "Gated", gated_rows(), 64, 40));
+    // Wide enough that every title and its risk shield fit whole.
+    let lines = inner(&expanded_pane("Gated", "Gated", gated_rows(), 68, 40));
     let text = lines.join("\n").replace('\u{a0}', " ");
     // Beneath each title, under it, the whole gate wrapped, no slug.
     let at = lines
@@ -810,7 +811,7 @@ fn v_shows_each_rows_note_beneath_it_at_full_width() {
     assert!(!text.contains("coz-4702-r2-retained"), "{text}");
     assert!(!text.contains(crate::render::text::ELLIPSIS), "{text}");
     for line in &lines {
-        assert!(line.width() <= 60, "{line}");
+        assert!(line.width() <= 64, "{line}");
     }
     assert!(lines.last().unwrap().contains("V hide notes"), "{text}");
     // A row with nothing to add adds nothing: one line each for the
@@ -1323,7 +1324,7 @@ fn print_notification_renders() {
 #[test]
 fn a_short_pane_still_says_what_is_blocked() {
     for (rows, wanted) in [
-        (section_rows as fn() -> Vec<BoardRow>, "1 blocked on you"),
+        (section_rows as fn() -> Vec<BoardRow>, "1 needs you"),
         (gated_rows, "4 gated"),
     ] {
         for height in 5..=16u16 {
@@ -1334,7 +1335,7 @@ fn a_short_pane_still_says_what_is_blocked() {
     }
     let short = inner(&header_pane("To Merge", "To Merge", section_rows(), 44, 16));
     let more = find_line(&short, "+").replace('\u{a0}', " ");
-    let you = format!("{} 1 blocked on you", glyphs::DOT);
+    let you = format!("{} 1 needs you", glyphs::DOT);
     assert!(more.contains(&you) && more.contains("1 gated"), "{more}");
 }
 
@@ -1477,7 +1478,7 @@ fn v_in_a_short_pane_keeps_the_blocked_count() {
             "{height}: {keys}"
         );
         assert!(
-            keys.contains("1 blocked on you") && keys.contains("1 gated"),
+            keys.contains("1 needs you") && keys.contains("1 gated"),
             "{height}: {keys}"
         );
     }

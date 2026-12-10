@@ -19,7 +19,7 @@ const OPERATION_IN_PROGRESS: &str = "operation in progress";
 const GIT_UNAVAILABLE: &str = "Git state is unavailable";
 const CHANGES_LOADING: &str = "checkout changes are still loading";
 const WORK_IN_PROGRESS: &str = "work is still in progress";
-const WAITING_ON_YOU: &str = "work is waiting on you";
+const NEEDS_YOU: &str = "its work needs you";
 const AGENT_UNKNOWN: &str = "its agent state is unknown";
 const REBASING: &str = "rebase or merge is in progress";
 const UNCOMMITTED: &str = "uncommitted changes";
@@ -107,7 +107,7 @@ impl<'a> CleanupPreview<'a> {
 pub(crate) enum KeptGroup {
     /// Its work asks for a person (needs-human), as the Landed block's
     /// `human` count says.
-    WaitingOnYou,
+    NeedsYou,
     /// It still owes a check or a step.
     Owed,
     /// Its checkout has work Git would lose.
@@ -132,7 +132,7 @@ impl KeptGroup {
     /// advice after the count where there is one.
     pub(crate) fn heading(self, count: usize) -> String {
         let title = match self {
-            Self::WaitingOnYou => "Waiting on you",
+            Self::NeedsYou => "Needs you",
             Self::Owed => "Still owed",
             Self::Changes => "Local changes",
             Self::OtherPr => "Another branch has a PR",
@@ -150,7 +150,7 @@ impl KeptGroup {
     /// How the summary line counts the group.
     fn counted(self, count: usize) -> String {
         match self {
-            Self::WaitingOnYou => format!("{count} waiting on you"),
+            Self::NeedsYou => format!("{count} {}", crate::badges::needs_you(count)),
             Self::Owed => format!("{count} still owed"),
             Self::Changes => format!("{count} with changes"),
             Self::OtherPr => format!("{count} with another PR"),
@@ -517,7 +517,7 @@ impl Hold<'_> {
             Self::OtherPr(_) => KeptGroup::OtherPr,
             Self::Unlanded { never: true, .. } => KeptGroup::NeverLands,
             Self::Unlanded { never: false, .. } => KeptGroup::Unproven,
-            Self::WorkInProgress { needs_human: true } => KeptGroup::WaitingOnYou,
+            Self::WorkInProgress { needs_human: true } => KeptGroup::NeedsYou,
             Self::Busy(_)
             | Self::WorkInProgress { needs_human: false }
             | Self::AgentActive(_)
@@ -537,7 +537,7 @@ impl Hold<'_> {
             Self::Busy(busy) => busy.label.clone(),
             Self::GitUnavailable => "Git state unknown".into(),
             Self::Unlanded { phrase, .. } => phrase.clone(),
-            Self::WorkInProgress { needs_human: true } => "waiting on you".into(),
+            Self::WorkInProgress { needs_human: true } => "needs you".into(),
             Self::WorkInProgress { needs_human: false } => "agent working".into(),
             Self::AgentActive(KeptReason::Attached) => "terminal attached".into(),
             Self::AgentActive(KeptReason::Unknown | KeptReason::PendingUnknown(_)) => {
@@ -566,7 +566,7 @@ impl Hold<'_> {
             Self::Busy(_) => OPERATION_IN_PROGRESS.into(),
             Self::GitUnavailable => GIT_UNAVAILABLE.into(),
             Self::Unlanded { reason, .. } => reason.clone(),
-            Self::WorkInProgress { needs_human: true } => WAITING_ON_YOU.into(),
+            Self::WorkInProgress { needs_human: true } => NEEDS_YOU.into(),
             Self::WorkInProgress { needs_human: false } => WORK_IN_PROGRESS.into(),
             Self::AgentActive(KeptReason::Attached) => {
                 "a terminal is attached to its agent session".into()
@@ -1293,7 +1293,7 @@ mod tests {
     fn work_in_progress_is_never_offered_for_cleanup() {
         for (state, reason) in [
             (WorkState::Working, WORK_IN_PROGRESS),
-            (WorkState::NeedsHuman, WAITING_ON_YOU),
+            (WorkState::NeedsHuman, NEEDS_YOU),
         ] {
             let mut row = landed("busy");
             row.work = Some(WorkPresentation {
@@ -1346,13 +1346,13 @@ mod tests {
         assert_eq!(
             review.lines(),
             [
-                "1 to remove · 1 kept: 1 waiting on you",
+                "1 to remove · 1 kept: 1 needs you",
                 "",
                 "Remove · 1",
                 "  done: landed on its base",
                 "",
-                "Waiting on you · 1",
-                "  asking: waiting on you",
+                "Needs you · 1",
+                "  asking: needs you",
                 "",
                 RECHECKED,
             ]

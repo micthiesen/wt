@@ -398,11 +398,7 @@ fn show_event(
             let (gate_was, verify_was) = carried(prev);
             // In the feed's order and shapes: risk, gate, owed check.
             if let Some(risk) = risk {
-                facts.push(token(
-                    badges::risk_glyph(*risk),
-                    badges::risk_color(*risk),
-                    risk.as_str(),
-                ));
+                facts.push(badges::risk_token(*risk));
             }
             match (blocked_on.as_deref(), gate_was) {
                 // The line's own glyph is already the gate's circle-slash.
@@ -675,9 +671,26 @@ fn entry_lines(time: &str, cells: usize, shown: Shown, width: Option<usize>) -> 
         spans.push(Span::styled(shown.meta.join(" · "), theme::dim()));
     }
     if let Some(body) = shown.body {
-        // A note's own line breaks (`REVERT:`, `IF WRONG:`) read as one
-        // paragraph on a timeline row.
-        let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A note's own lines and labelled parts (`REVERT:`, `IF WRONG:`)
+        // read as one paragraph on a timeline row, each set apart by ` · `.
+        // History stores a status note already flattened, so the labels,
+        // not the line breaks, are where its parts begin.
+        let body = super::details::split_note_sections(&body)
+            .into_iter()
+            .filter_map(|(label, text)| {
+                let text = text
+                    .lines()
+                    .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                match label {
+                    Some(label) => Some(format!("{label}: {text}")),
+                    None => (!text.is_empty()).then_some(text),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
         spans.push(Span::raw(GAP));
         spans.push(Span::styled(body, theme::fg(theme::FG_MID)));
     }
@@ -1341,6 +1354,55 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    /// A note's own lines run on as one paragraph, each set apart by ` · `
+    /// so `fabricated` and `IF WRONG:` never read as one sentence.
+    #[test]
+    fn a_notes_lines_are_set_apart_on_its_row() {
+        let event = Kind::Status {
+            from: Some(WorkState::Review),
+            to: WorkState::Ready,
+            by: None,
+            risk: None,
+            note: Some("Fixture rows are\n  fabricated\n\nIF WRONG: nothing".into()),
+            blocked_on: None,
+            verify_in: None,
+        };
+        let drawn = entry_lines(
+            "now",
+            TIME_CELLS,
+            show_event(&event, None, &DisplayPolicy::default(), "fix-login").unwrap(),
+            None,
+        )
+        .remove(0);
+        assert!(
+            text(&drawn).ends_with("Fixture rows are · fabricated · IF WRONG: nothing"),
+            "{}",
+            text(&drawn)
+        );
+        // As history stores it: one line, its parts found by their labels.
+        let event = Kind::Status {
+            from: Some(WorkState::Review),
+            to: WorkState::Ready,
+            by: None,
+            risk: None,
+            note: Some("Sample. REVERT: no: fabricated IF WRONG: nothing".into()),
+            blocked_on: None,
+            verify_in: None,
+        };
+        let drawn = entry_lines(
+            "now",
+            TIME_CELLS,
+            show_event(&event, None, &DisplayPolicy::default(), "fix-login").unwrap(),
+            None,
+        )
+        .remove(0);
+        assert!(
+            text(&drawn).ends_with("Sample. · REVERT: no: fabricated · IF WRONG: nothing"),
+            "{}",
+            text(&drawn)
+        );
     }
 
     fn texts(events: &[WorktreeEvent], times: &BTreeMap<u64, LocalStamp>) -> Vec<String> {

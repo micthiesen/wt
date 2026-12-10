@@ -712,10 +712,16 @@ fn cut_label(label: &LandedLabel, room: usize) -> LandedLabel {
     cut
 }
 
-/// The counts as coloured pieces. Only `N needs-human` and `N due` are
+/// The counts as coloured pieces. Only `N needs you` and `N due` are
 /// loud, in the colour their rows' own labels take; the rest stay as quiet
 /// as theirs.
 fn landed_count_label(rows: &[&BoardRow], short: bool) -> LandedLabel {
+    landed_count_pieces(rows, short, 4)
+}
+
+/// [`landed_count_label`] with only its first `kinds` counts (needs you,
+/// due, waiting, done), so a narrow header drops the quietest whole.
+fn landed_count_pieces(rows: &[&BoardRow], short: bool, kinds: usize) -> LandedLabel {
     let due = if rows
         .iter()
         .any(|row| row.owes.iter().any(|item| item.overdue))
@@ -725,32 +731,40 @@ fn landed_count_label(rows: &[&BoardRow], short: bool) -> LandedLabel {
         theme::WARN
     };
     let waiting = if short { "wait" } else { "waiting" };
-    let human = if short { "human" } else { "needs-human" };
     let mut label = LandedLabel::new();
-    for (count, (word, color)) in landed_counts(rows).into_iter().zip([
-        (human, badges::LandedNeed::Human.color()),
-        ("due", due),
-        (waiting, theme::FG_DIM),
-        ("done", theme::FG_DIM),
-    ]) {
+    for (count, (word, color)) in landed_counts(rows)
+        .into_iter()
+        .zip([
+            ("", badges::LandedNeed::Human.color()),
+            ("due", due),
+            (waiting, theme::FG_DIM),
+            ("done", theme::FG_DIM),
+        ])
+        .take(kinds)
+    {
         if count == 0 {
             continue;
         }
         if !label.is_empty() {
             label.push((" · ".to_owned(), theme::FG_DIM));
         }
+        let word = match (word, short) {
+            ("", true) => "human",
+            ("", false) => badges::needs_you(count),
+            (word, _) => word,
+        };
         label.push((format!("{count} {word}"), color));
     }
     label
 }
 
 /// The open Landed header from the fullest form to the shortest:
-/// `Landed · 3 due · 24 waiting · 2 done`, the same with `wait`, and the
-/// counts alone. It gives up its rule and then its words before it cuts a
-/// count.
+/// `Landed · 1 needs you · 3 due · 24 waiting · 2 done`, the same with
+/// `human` and `wait`, then without `done`, then without the waiting
+/// count. It drops a whole count before it gives up its rule or its name,
+/// and those before it cuts a word.
 fn landed_labels(title: &str, rows: &[&BoardRow]) -> Vec<LandedLabel> {
-    let named = |short| {
-        let counts = landed_count_label(rows, short);
+    let named = |counts: LandedLabel| {
         let mut label = vec![(title.to_owned(), theme::FG_DIM)];
         if !counts.is_empty() {
             label.push((" · ".to_owned(), theme::FG_DIM));
@@ -758,11 +772,14 @@ fn landed_labels(title: &str, rows: &[&BoardRow]) -> Vec<LandedLabel> {
         }
         label
     };
-    let short = landed_count_label(rows, true);
-    if short.is_empty() {
-        return vec![named(false)];
+    let mut labels = vec![named(landed_count_pieces(rows, false, 4))];
+    for kinds in [4, 3, 2] {
+        let label = named(landed_count_pieces(rows, true, kinds));
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
     }
-    vec![named(false), named(true), short]
+    labels
 }
 
 /// The rail in the shared gutter: its trailing (deepest) columns when it
@@ -845,14 +862,15 @@ fn counted_rule(labels: &[LandedLabel], width: usize) -> Line<'static> {
         if cells + 4 <= body {
             return line(2, (" ", " "), label, body - cells - 4);
         }
-        if cells + 2 <= body {
-            return line(1, (" ", ""), label, 0);
-        }
-        if cells <= body {
-            return line(0, ("", ""), label, 0);
-        }
     }
     let shortest = labels.last().cloned().unwrap_or_default();
+    let cells = label_width(&shortest);
+    if cells + 2 <= body {
+        return line(1, (" ", ""), &shortest, 0);
+    }
+    if cells <= body {
+        return line(0, ("", ""), &shortest, 0);
+    }
     line(0, ("", ""), &cut_label(&shortest, body), 0)
 }
 
@@ -1760,8 +1778,9 @@ mod tests {
         }
     }
 
-    /// The Landed header gives up its rule, then says `wait`, and folded
-    /// then drops its name, before any count is cut. Folded, the counts sit
+    /// The open Landed header says `wait`, then drops its quietest counts
+    /// whole, before it gives up its rule or name; folded it says `wait`
+    /// and then drops its name. No count is cut. Folded, the counts sit
     /// at the right edge and there is no marker tally.
     #[test]
     fn the_landed_header_never_cuts_a_count() {
@@ -1773,22 +1792,23 @@ mod tests {
             header(&board, 43).trim_end(),
             " ── Landed · 3 due · 4 waiting · 1 done ──"
         );
+        // Open, it keeps its rule and name and drops whole counts: the
+        // words shorten, then `done` goes, then the waiting count.
         assert_eq!(
             header(&board, 39).trim_end(),
-            " ─ Landed · 3 due · 4 waiting · 1 done"
+            " ── Landed · 3 due · 4 wait · 1 done ─"
         );
         assert_eq!(
-            header(&board, 37).trim_end(),
-            " Landed · 3 due · 4 waiting · 1 done"
+            header(&board, 30).trim_end(),
+            " ── Landed · 3 due · 4 wait ─"
         );
-        assert_eq!(
-            header(&board, 36).trim_end(),
-            " ─ Landed · 3 due · 4 wait · 1 done"
-        );
-        assert_eq!(
-            header(&board, 34).trim_end(),
-            " Landed · 3 due · 4 wait · 1 done"
-        );
+        assert_eq!(header(&board, 24).trim_end(), " ── Landed · 3 due ────");
+        for width in 22..=120 {
+            let text = header(&board, width);
+            assert!(text.starts_with(" ── Landed · 3 due"), "{width}: {text}");
+            assert!(!text.contains('…'), "{width}: {text}");
+            assert!(text.width() <= width, "{width}: {text}");
+        }
         assert_eq!(
             header(&folded, 50).trim_end(),
             " [×08] Landed          3 due · 4 waiting · 1 done"
@@ -1816,8 +1836,8 @@ mod tests {
             );
         }
         for width in 32..=120 {
-            for board in [&board, &folded] {
-                let text = header(board, width);
+            {
+                let text = header(&folded, width);
                 assert!(!text.contains('…'), "{width}: {text}");
                 assert!(text.contains("3 due · 4 wait"), "{width}: {text}");
                 assert!(text.contains("1 done"), "{width}: {text}");
@@ -1975,7 +1995,7 @@ mod tests {
         let red = badges::LandedNeed::Human.color();
         let lines = drawn(&board, 70);
         assert!(
-            plain(&lines[0]).starts_with(" ── Landed · 2 needs-human · 3 due · 3 waiting ─"),
+            plain(&lines[0]).starts_with(" ── Landed · 2 need you · 3 due · 3 waiting ─"),
             "{}",
             plain(&lines[0])
         );
@@ -1983,7 +2003,7 @@ mod tests {
             .line
             .spans
             .iter()
-            .find(|span| span.content == "2 needs-human")
+            .find(|span| span.content == "2 need you")
             .unwrap();
         assert_eq!(count.style.fg, Some(red));
         for row in [5, 8] {
@@ -2012,7 +2032,7 @@ mod tests {
         assert!(
             plain(&drawn(&board, 70)[0])
                 .trim_end()
-                .ends_with("  2 needs-human · 3 due · 3 waiting"),
+                .ends_with("  2 need you · 3 due · 3 waiting"),
             "{}",
             plain(&drawn(&board, 70)[0])
         );

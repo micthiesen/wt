@@ -371,11 +371,7 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                 other => wt_core::feed::status_words(*other),
             };
             if let Some(risk) = risk {
-                facts.push(token(
-                    badges::risk_glyph(*risk),
-                    badges::risk_color(*risk),
-                    risk.as_str(),
-                ));
+                facts.push(badges::risk_token(*risk));
             }
             if let Some(gate) = blocked_on {
                 facts.push(token(glyphs::SLASH, theme::WARN, gate.clone()));

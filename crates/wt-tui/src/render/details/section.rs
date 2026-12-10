@@ -125,7 +125,7 @@ fn key_line_with(keys: &[&str], counts: Vec<Spans>, width: usize) -> Line<'stati
     Line::from(spans)
 }
 
-/// `N blocked on you` with the needs-human marker and `⊘ N gated` with the
+/// `N needs you` with the needs-human marker and `⊘ N gated` with the
 /// gated slash, for the rows that wait on the person or on a merge gate.
 fn blocked_items(members: &[&BoardRow]) -> Vec<Spans> {
     let asking = members
@@ -157,7 +157,7 @@ fn blocked_items(members: &[&BoardRow]) -> Vec<Spans> {
             asking,
             badges::work_state_glyph(WorkState::NeedsHuman),
             badges::work_state_color(WorkState::NeedsHuman),
-            "blocked on you",
+            badges::needs_you(asking),
         ),
         (gated, glyphs::SLASH, theme::WARN, "gated"),
     ] {
@@ -439,7 +439,7 @@ fn member_lines(rows: &[&BoardRow], policy: &DisplayPolicy, width: usize) -> Vec
     let risk_cells = rows
         .iter()
         .filter_map(|row| member_risk(row))
-        .map(|risk| risk.as_str().len())
+        .map(|risk| risk.as_str().len() + 3)
         .max()
         .unwrap_or(0);
     let labels = labels(rows);
@@ -476,7 +476,9 @@ fn member_lines(rows: &[&BoardRow], policy: &DisplayPolicy, width: usize) -> Vec
             let mut right = Vec::new();
             if risk_cells > 0 {
                 let risk = member_risk(row);
-                let text = risk.map_or("", |risk| risk.as_str());
+                let text = risk.map_or(String::new(), |risk| {
+                    format!("{}  {}", badges::risk_glyph(risk), risk.as_str())
+                });
                 right.push(Span::styled(
                     format!("{text:<risk_cells$}"),
                     risk.map_or(theme::dim(), |risk| theme::fg(badges::risk_color(risk))),
@@ -617,12 +619,12 @@ fn section_summary(
     // What holds rows up leads the facts: `V` shows each one beneath its
     // row, and the markers (the needs-human dot, the gated slash) say which.
     facts.extend(blocked_items(members));
-    for (index, entry) in rollup.risks.iter().enumerate() {
-        let lead = if index == 0 { "risk " } else { "" };
-        facts.push(vec![Span::styled(
-            format!("{lead}{} {}", entry.count, entry.risk.as_str()),
-            theme::fg(badges::risk_color(entry.risk)),
-        )]);
+    for entry in &rollup.risks {
+        let style = theme::fg(badges::risk_color(entry.risk));
+        facts.push(vec![
+            Span::styled(format!("{}  ", badges::risk_glyph(entry.risk)), style),
+            Span::styled(format!("{} {}", entry.count, entry.risk.as_str()), style),
+        ]);
     }
     let mut fact = |glyph: Option<&'static str>, count: usize, text: &str, color| {
         if count == 0 {

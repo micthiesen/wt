@@ -261,7 +261,7 @@ pub(super) fn rows(
 
 fn heading_color(group: KeptGroup) -> Color {
     match group {
-        KeptGroup::WaitingOnYou => crate::badges::LandedNeed::Human.color(),
+        KeptGroup::NeedsYou => crate::badges::LandedNeed::Human.color(),
         KeptGroup::Owed | KeptGroup::Changes | KeptGroup::OtherPr | KeptGroup::NeverLands => {
             theme::WARN
         }

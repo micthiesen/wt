@@ -69,6 +69,22 @@ pub(crate) fn risk_glyph(risk: WorkRisk) -> &'static str {
     }
 }
 
+/// A risk as every pane draws it: its shield, then its word, both in the
+/// risk colour (`⛉ high`).
+pub(crate) fn risk_token(risk: WorkRisk) -> Vec<Span<'static>> {
+    let style = theme::fg(risk_color(risk));
+    vec![
+        Span::styled(format!("{}  ", risk_glyph(risk)), style),
+        Span::styled(risk.as_str(), style),
+    ]
+}
+
+/// The one phrase for work that asks for a person, outside the status
+/// name itself: `1 needs you`, `2 need you`.
+pub(crate) fn needs_you(count: usize) -> &'static str {
+    if count == 1 { "needs you" } else { "need you" }
+}
+
 pub(crate) fn risk_color(risk: WorkRisk) -> Color {
     match risk {
         WorkRisk::Low => theme::OK,

@@ -98,17 +98,20 @@ Every landed local row, and every row whose work ended with nothing to land
 [owed.md](owed.md#the-landed-block)), is drawn in one derived block,
 **Landed**, instead of its section. The block sits after the manual sections and the Inbox, is
 hidden while empty, and folds like a section. Its header counts its rows by where they stand, leaving out a count
-of zero, open or folded. `N needs-human` comes first, in red: the rows that
+of zero, open or folded. `N needs you` (`N need you`) comes first, in red: the rows that
 ask for a person, each counted there alone whatever it owes. Of the rest
 only `N due` is coloured, as its rows' own `due`
 labels are (red once anything is overdue). Folded, the name is on the left
 and the counts are at the right edge (`[×29] Landed      3 due · 24 waiting ·
 2 done`); it shows no marker tally, since a landed row's marker says only
 what the counts already do. The counts outrank the rule: a pane too narrow
-for the whole header first shortens and then drops the rule's dashes, then
-says `wait` for `waiting` and `human` for `needs-human` (`Landed · 3 due · 24 wait · 2 done`), and the
-folded header last drops the name (`[×29] 3 due · 24 wait · 2 done`). A
-count is cut only in a pane narrower than that shortest form.
+for the whole header says `wait` for `waiting` and `human` for `needs you`
+(`Landed · 3 due · 24 wait · 2 done`). Open, it then drops its quietest
+counts whole, `done` first and then the waiting count, keeping its rule
+and name (`── Landed · 1 human · 3 due ──`), and gives up the rule only
+when even that does not fit; the folded header instead drops the name
+(`[×29] 3 due · 24 wait · 2 done`). A word is cut only in a pane
+narrower than the shortest form.
 
     ── Landed · 3 due · 24 waiting · 2 done ──────────────
        Renew the add-on expiry             due staging  …
@@ -161,17 +164,17 @@ When they do not fit on one line they wrap over two lines (three in a pane
 24 rows or taller), and only a pane short of both width and height drops the
 words for glyphs and counts alone (`● 3  ● 1`). An ordinary section and the
 Landed block follow the same rule. An ordinary section adds its risk counts
-and the mechanical facts (`risk 1 high`, PR-open, failing-check, dirty,
+and the mechanical facts (the shield and `1 high` in the risk colour, PR-open, failing-check, dirty,
 restack and conflict glyphs with their counts, stale statuses, what landed
 rows owe). The conflict and restack counts, here and in the folded header,
 count the rows whose badges show those glyphs: a branch that will not rebase
 cleanly onto its base wears the conflict glyph, a rebase in progress the
 restack glyph, and so does a conflicting branch whose agent is working now
 (one whose turn is over, even with a background `wt wait` running, is not
-resolving it). The facts lead with what holds rows up: `N blocked on you`
+resolving it). The facts lead with what holds rows up: `N needs you`
 with the needs-human marker and `⊘ N gated` (rows waiting on a merge gate).
 Then each row takes exactly one line and nothing more: its marker, its title,
-and against the pane's right edge, as in the list, its risk once ready and the
+and against the pane's right edge its risk once ready (shield and word) and the
 badges the list gives it, each badge kind in a column of its own so one glyph
 reads down one column. The title takes everything those columns leave and is
 cut with an ellipsis only when it does not fit. A narrow pane keeps at least
@@ -202,7 +205,7 @@ whole keys rather than cut one.
 #### The Landed block's pane
 
 The Landed block's pane counts what its header counts plus the rows on
-their way out (`1 needs-human · 3 due · 8 waiting · 4 done · 1 removal
+their way out (`1 needs you · 3 due · 8 waiting · 4 done · 1 removal
 failed · 2 removing`). Each count wears the marker its rows wear in the
 list: the merge glyph (or the production glyph, with a production branch) in
 the colour of what the rows need. Below the counts its rows are drawn by the
@@ -259,13 +262,15 @@ B4 eng-12-fix to Fan`, `Set B4 eng-12-fix to ready`, `Removed 2 worktrees`);
 progress names the local host `this machine`, and a success the board
 already shows, such as a swap within a section, clears the toast instead of
 saying `done`. One blank row always separates the
-border from the title, which wraps in full; only a title a person set is
+border from the title, which wraps in full, and one separates the facts
+from what heads them, with or without a status banner; only a title a person set is
 tagged, with a dim `(user)` (see [Worktree titles](#worktree-titles)).
 The work-status banner follows: a header line, then the note behind a rail in
 the state's color. Until the row's own work
 lands the header is the asserted state (`blocked · ready`, or `blocked ·
 working` and the like for a gate carried onto another state, with the gate's
-slash while a gate is set), risk, age, `commits since` when the status
+slash while a gate is set), risk as its shield and word in the risk colour
+(`⛉ high`, as the feed and timeline draw it), age, `commits since` when the status
 predates HEAD, and `owes N` when the row owes anything: the list itself
 follows the labeled rows (see [What a row owes](#what-a-row-owes)). The
 fields of a ready note (`REVERT`, `IF WRONG`, `UNTESTED`, `OPS: none`)
@@ -549,9 +554,9 @@ the active prompt, a toast (failures in red with a glyph), a source error,
 board-wide action progress, or a
 static key hint (`? help · t title`, or `? help · n new` on a board with no
 worktrees, whose details pane then says what a row will show), and on the right the manager, main, wt, and dotfiles slot
-sessions colored by session state: from 120 columns as named key chips
-(`m manager · . main · , wt · / dotfiles`, the dialogs' style), narrower as
-`[m] [.] [,] [/]`. The manager Claude
+sessions colored by session state: as named key chips (`m manager · . main
+· , wt · / dotfiles`, the dialogs' style) whenever the footer has room for
+them beside the key hint and a 40-cell toast, otherwise as `[m] [.] [,] [/]`. The manager Claude
 session also shows context occupancy after a transcript turn provides usage.
 These are status labels, not clickable buttons.
 Physical terminal presence is separate from conversation identity. A live Codex
@@ -762,7 +767,8 @@ that color, the facts the activity feed draws as tokens (a risk as its
 shield and word in the risk color, `blocked on <gate>` in warn, an owed
 check as the hollow dot and `check owed in <stage>`), dim metadata (who, PR
 number, rule, check names, delivery state), and a status note or a quoted
-message in body gray. An event too long for its row wraps, every word kept,
+message in body gray; a note's own lines and labelled parts (`REVERT:`, `IF WRONG:`) run on
+with ` · ` between them (`fabricated · IF WRONG: nothing`). An event too long for its row wraps, every word kept,
 its further rows indented four cells as the feed's are; a message, a copy
 of what the session already holds, stays one row cut with an ellipsis.
 
@@ -957,8 +963,8 @@ green trash glyphs, each with why removing it is safe (`PR #123 merged`,
 `landed on main`, `in production`, `nothing to land`, `finishes a failed removal`); they are
 never collapsed, because the confirmation shows everything it removes. Kept
 worktrees follow, grouped by the reason that holds them first, each group
-with its count: `Waiting on you` (its work is `needs-human`, the Landed
-block's `human` count), `Still owed` (what is due first), `Local changes`, `Another
+with its count: `Needs you` (its work is `needs-human`, the Landed
+block's `needs you` count), `Still owed` (what is due first), `Local changes`, `Another
 branch has a PR`, `Never landed · N · remove with d`, `Landing not proven`,
 `In progress` (an operation, an agent or a read under way, which clears on
 its own) and `Cannot be read` (the host, checkout or Git state, which needs
@@ -1510,8 +1516,8 @@ Several behaviors are intentional rather than incidental:
 - `Esc` output focus is global rather than per worktree. Errors appear on
   the attention feed rather than in a dedicated error overlay, and `F12` on
   a remote row does not queue an attach.
-- The work-status header colors `risk low` / `risk high` by the risk, as the
-  list's risk column does, rather than by the state, so a high-risk `ready`
+- The work-status header draws the risk as its shield and word in the risk
+  colour (`⛉ low`), as the feed does, rather than by the state, so a high-risk `ready`
   never reads green.
 - A landed row's git line names the base as the branch line does
   (`merged into main`) rather than always saying `origin/main`.

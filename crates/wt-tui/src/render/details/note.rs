@@ -176,7 +176,7 @@ pub(super) fn link_style() -> Style {
 /// by whitespace. Text before
 /// the first label is the unlabeled lead. What a worktree owes is tracked
 /// in its owed list, so any other `OPS` text is prose like the rest.
-pub(super) fn split_note_sections(note: &str) -> Vec<(Option<&'static str>, String)> {
+pub(crate) fn split_note_sections(note: &str) -> Vec<(Option<&'static str>, String)> {
     let note = note.trim();
     let mut cuts = Vec::new();
     for (index, _) in note.char_indices() {
