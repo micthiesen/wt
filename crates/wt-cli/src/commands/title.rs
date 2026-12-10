@@ -22,12 +22,19 @@ pub async fn run(ctx: &AppContext, args: &TitleArgs) -> Result<i32> {
             eprintln!("not inside a worktree; pass --worktree <slug>");
             return Ok(1);
         }
+        // The shared refusal names a positional slug, but here the words
+        // are the title.
+        Err(_) if args.worktree.is_none() => {
+            eprintln!("not inside a worktree; pass --worktree <slug>");
+            return Ok(1);
+        }
         Err(error) => {
             eprintln!("{error}");
             return Ok(1);
         }
     };
     let slug = record.target.slug().to_owned();
+    let label = wt_ops::commands::resolve::worktree_label(ctx, &slug).await;
     let title = args.words.join(" ").trim().to_owned();
     if title.is_empty() {
         let state = ctx
@@ -35,9 +42,9 @@ pub async fn run(ctx: &AppContext, args: &TitleArgs) -> Result<i32> {
             .call(|store| Ok(store.read_wt_state()?))
             .await?;
         match wt_store::stored_title(&state, &slug) {
-            Some((title, source)) => println!("{slug}: {title} ({})", source.as_str()),
+            Some((title, source)) => println!("{label}: {title} ({})", source.as_str()),
             None => {
-                println!("{slug} has no title set; it shows its PR title, first commit, or slug")
+                println!("{label} has no title set; it shows its PR title, first commit, or slug")
             }
         }
         return Ok(0);
@@ -56,12 +63,12 @@ pub async fn run(ctx: &AppContext, args: &TitleArgs) -> Result<i32> {
         .await?;
     match outcome {
         TitleWrite::Saved => {
-            println!("✓ {slug}: {title} ({})", source.as_str());
+            println!("✓ {label}: {title} ({})", source.as_str());
             Ok(0)
         }
         TitleWrite::Outranked(kept) => {
             eprintln!(
-                "{slug} keeps its {} title; a person's rename is final",
+                "{label} keeps its {} title; a person's rename is final",
                 kept.as_str()
             );
             Ok(1)

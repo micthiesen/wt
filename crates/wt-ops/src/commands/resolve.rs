@@ -230,18 +230,20 @@ pub fn resolve_exact_from_inventory(
         let near = records
             .iter()
             .filter(|record| !record.is_main && record.target.slug().starts_with(input))
-            .map(|record| record.target.slug())
             .collect::<Vec<_>>();
         return Err(match near.as_slice() {
-            [] => anyhow!("no such worktree: {input}"),
-            [slug] => anyhow!("no worktree named {input}; did you mean {slug}?"),
+            [] => unknown(input),
+            [_] => anyhow!(
+                "no worktree named {input}; did you mean {}?",
+                labels(numbers, &near)
+            ),
             many => anyhow!(
                 "no worktree named {input}; did you mean one of {}?",
-                many.join(", ")
+                labels(numbers, many)
             ),
         });
     }
-    let record = choose(input, exact)?;
+    let record = choose(numbers, input, exact)?;
     ensure_local(&record.target)?;
     Ok(record.clone())
 }
@@ -273,7 +275,7 @@ pub fn resolve_from_inventory(
     } else {
         exact
     };
-    let record = choose(input, matches)?;
+    let record = choose(numbers, input, matches)?;
     ensure_local(&record.target)?;
     Ok(record.clone())
 }
@@ -295,7 +297,23 @@ fn by_number<'a>(
                     && matches!(record.target.location(), WorktreeLocation::Local)
                     && numbers.get(record.target.slug()) == Some(&number)
             })
-            .ok_or_else(|| anyhow!("no live worktree is {number}; `wt ls` lists the IDs")),
+            .ok_or_else(|| {
+                // `st` reads as an ID even with `st-*` slugs about, which
+                // looks like a lookup that failed for no reason: name them.
+                let prefixed = records
+                    .iter()
+                    .filter(|record| !record.is_main && record.target.slug().starts_with(input))
+                    .collect::<Vec<_>>();
+                if prefixed.is_empty() {
+                    anyhow!("no live worktree is {number}; `wt ls` lists the IDs")
+                } else {
+                    anyhow!(
+                        "no live worktree is {number}, and two characters are read as an ID; \
+                         to name a slug, type more of it: {}",
+                        labels(numbers, &prefixed)
+                    )
+                }
+            }),
     )
 }
 
@@ -303,18 +321,35 @@ fn matches_exact(target: &WorktreeTarget, input: &str) -> bool {
     target.slug() == input || target.branch == input
 }
 
-fn choose<'a>(input: &str, matches: Vec<&'a WorktreeRecord>) -> Result<&'a WorktreeRecord> {
+fn choose<'a>(
+    numbers: &WorktreeIds,
+    input: &str,
+    matches: Vec<&'a WorktreeRecord>,
+) -> Result<&'a WorktreeRecord> {
     match matches.as_slice() {
-        [] => Err(anyhow!("no such worktree: {input}")),
+        [] => Err(unknown(input)),
         [record] => Ok(record),
         many => Err(anyhow!(
-            "ambiguous worktree `{input}`; matches {}",
-            many.iter()
-                .map(|record| record.target.slug())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "ambiguous worktree `{input}`: {}; type more of the slug, or its ID",
+            labels(numbers, many)
         )),
     }
+}
+
+fn unknown(input: &str) -> anyhow::Error {
+    anyhow!("no such worktree: {input}; `wt ls` lists them")
+}
+
+/// The worktrees as a person reads them: `B4 <slug>`, comma-separated.
+fn labels(numbers: &WorktreeIds, records: &[&WorktreeRecord]) -> String {
+    records
+        .iter()
+        .map(|record| {
+            let slug = record.target.slug();
+            id_label(numbers.get(slug).copied(), slug)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn ensure_local(target: &WorktreeTarget) -> Result<()> {
@@ -419,7 +454,7 @@ mod tests {
             resolve_exact_from_inventory(&records, &none, "zzz")
                 .unwrap_err()
                 .to_string(),
-            "no such worktree: zzz"
+            "no such worktree: zzz; `wt ls` lists them"
         );
         for exact in ["eng-2-search", "michael/eng-2-search"] {
             assert_eq!(
@@ -491,13 +526,13 @@ mod tests {
                 resolve_from_inventory(&records, &numbers, input, true)
                     .unwrap_err()
                     .to_string(),
-                format!("no such worktree: {input}")
+                format!("no such worktree: {input}; `wt ls` lists them")
             );
             assert_eq!(
                 resolve_exact_from_inventory(&records, &numbers, input)
                     .unwrap_err()
                     .to_string(),
-                format!("no such worktree: {input}")
+                format!("no such worktree: {input}; `wt ls` lists them")
             );
         }
         // A slug or branch spelled exactly still names its own worktree.
@@ -512,5 +547,39 @@ mod tests {
         }
         // Destructive commands still refuse a slug prefix.
         assert!(resolve_exact_from_inventory(&records, &numbers, "b4-").is_err());
+    }
+
+    /// A refusal names the worktrees it could have meant as `B4 <slug>`
+    /// and says what to type instead.
+    #[test]
+    fn a_refused_name_says_which_worktrees_and_what_to_type() {
+        let id = |text| WorktreeId::parse(text).unwrap();
+        let records = [
+            record("st-review", "michael/st-review"),
+            record("st-todo", "michael/st-todo"),
+        ];
+        let numbers: WorktreeIds = [("st-review", id("9S")), ("st-todo", id("JB"))]
+            .into_iter()
+            .map(|(slug, id)| (slug.to_owned(), id))
+            .collect();
+        assert_eq!(
+            resolve_from_inventory(&records, &numbers, "st-", true)
+                .unwrap_err()
+                .to_string(),
+            "ambiguous worktree `st-`: 9S st-review, JB st-todo; type more of the slug, or its ID"
+        );
+        assert_eq!(
+            resolve_from_inventory(&records, &numbers, "st", true)
+                .unwrap_err()
+                .to_string(),
+            "no live worktree is ST, and two characters are read as an ID; \
+             to name a slug, type more of it: 9S st-review, JB st-todo"
+        );
+        assert_eq!(
+            resolve_exact_from_inventory(&records, &numbers, "st-t")
+                .unwrap_err()
+                .to_string(),
+            "no worktree named st-t; did you mean JB st-todo?"
+        );
     }
 }

@@ -217,11 +217,14 @@ async fn move_members(
     for arg in &positionals[..positionals.len() - 1] {
         match resolve_from_inventory(&records, &numbers, arg, true) {
             Ok(w) => named.push(w.target.slug().to_owned()),
-            Err(error) => unresolved.push(format!("{arg} ({error})")),
+            // Each refusal names the input it refused.
+            Err(error) => unresolved.push(error.to_string()),
         }
     }
     if named.is_empty() {
-        eprintln!("no worktrees could be resolved: {}", unresolved.join(", "));
+        for refused in &unresolved {
+            eprintln!("{refused}");
+        }
         return Ok(1);
     }
     let mut moving = BTreeSet::new();
@@ -291,8 +294,8 @@ async fn move_members(
             );
         }
     }
-    if !unresolved.is_empty() {
-        eprintln!("no such worktree: {}", unresolved.join(", "));
+    for refused in &unresolved {
+        eprintln!("{refused}");
     }
     Ok(if unresolved.is_empty() { 0 } else { 1 })
 }

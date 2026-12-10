@@ -45,7 +45,10 @@ slug stays the worktree's identity everywhere, and `--json` output keeps
 name the live worktree with that ID, destructive commands included (a slug
 prefix stays refused there, but an ID is exact). An ID no live worktree
 holds is refused (`no live worktree is B5`) and never read as a slug
-prefix; a slug or branch spelled exactly as given still wins over an ID.
+prefix; when slugs start with it, the refusal names them so the next try
+can type more of one. A slug or branch spelled exactly as given still wins
+over an ID. A prefix that several slugs share is refused naming each as
+`B4 <slug>`.
 Anything else, such as `wt-b4` or v0.2.8's numbers (`204`), is refused like
 any unknown name. An ID is not an issue tracker id: those stay in
 `issue_id`.
@@ -88,7 +91,8 @@ Every agent session wt launches carries its worktree's ID as `WT_ID`
 ### `wt ls`
 
 The table's first column, `ID`, is the row's ID (`B4`); `--json` rows
-carry it as `id` (`"B4"`, or `null` for a row with none).
+carry it as `id` (`"B4"`, or `null` for a row with none). Each column is
+as wide as its widest cell, so the table fits the fleet it lists.
 
 The table's PR column is display-only. It comes from the events listener's snapshot while that is fresh (under 90 seconds old, in this build's snapshot schema, for this repository, and covering every live branch) or while GitHub's budget is holding the daemon's next read back, in which case a line on stderr says `GitHub reads are paced, using data N min old` or `GitHub budget low, using data N min old` ([github-events.md](github-events.md#graphql-budget)); next from a GitHub read some wt process saved within the last 90 seconds that covers every live branch (the board's last read, or the read that waits and display commands share); otherwise from one batched GitHub query. The command saves that read for the next one only when it is at least as wide as the stored read and as what waits asked about in the last five minutes, and only when the `wait-github` lock is free. The board's saved read is used only when it records when it was observed. After the worktrees are listed, the status scan and the PR read run side by side. `wt ls`, `wt fleet` and `wt doctor` read the checkouts' Git status eight at a time. `--json` reads no PR data.
 

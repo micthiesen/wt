@@ -47,12 +47,17 @@ pub enum HoldCommand {
         #[arg(trailing_var_arg = true, required = true)]
         reason: Vec<String>,
     },
+    /// Release the hold on a resource before it expires; prints JSON.
     Release {
+        /// The resource `wt hold set` named.
         resource: String,
+        /// When the release happened, RFC 3339 UTC; not in the future.
         #[arg(long = "at")]
         event_at: String,
+        /// Holder name (default: `WT_AGENT`; required outside an agent).
         #[arg(long)]
         owner: Option<String>,
+        /// Why it is released.
         #[arg(trailing_var_arg = true, required = true)]
         reason: Vec<String>,
     },
@@ -61,7 +66,9 @@ pub enum HoldCommand {
         /// The hold ID printed by `wt hold set`.
         id: String,
     },
+    /// Report the hold on a resource, active or not; prints JSON.
     Status {
+        /// The resource, e.g. `browser:19989`.
         resource: String,
     },
 }
