@@ -607,9 +607,12 @@ fn outcome(error: &ProcessError) -> &'static str {
     }
 }
 
-/// What a slow-subprocess record may say about a command: the program's
-/// name and, for Git, its subcommand. Paths, refs, URLs and every other
-/// argument can hold private content and stay out of the log.
+/// What a slow-subprocess record may say about a command: the program that
+/// did the work, seen through `nice`, `taskpolicy` and `sh -c`, and one word
+/// for what it did. That word is a subcommand or the file name of the script
+/// an interpreter ran, and only when it looks like one: paths, refs, URLs,
+/// message bodies and every other argument can hold private content and stay
+/// out of the log.
 struct CommandLabel {
     program: String,
     subcommand: Option<String>,
@@ -618,14 +621,11 @@ struct CommandLabel {
 
 impl CommandLabel {
     fn new(spec: &CommandSpec, class: ProcessClass) -> Self {
-        let program = std::path::Path::new(&spec.program)
-            .file_name()
-            .unwrap_or(&spec.program)
-            .to_string_lossy()
-            .into_owned();
-        let subcommand = (program == "git")
-            .then(|| git_subcommand(&spec.args))
-            .flatten();
+        let args: Vec<&str> = spec.args.iter().map_while(|arg| arg.to_str()).collect();
+        let (program, subcommand) = match spec.program.to_str() {
+            Some(program) => describe(program, &args),
+            None => (base_name(&spec.program.to_string_lossy()).to_owned(), None),
+        };
         Self {
             program,
             subcommand,
@@ -652,12 +652,94 @@ impl CommandLabel {
     }
 }
 
+/// The program a command line runs and the one word a log may name for it.
+/// `args` stops at the first argument that is not UTF-8.
+fn describe(program: &str, args: &[&str]) -> (String, Option<String>) {
+    let name = base_name(program);
+    let mut rest = args.iter().copied();
+    // Options of a wrapper that take a separate value.
+    let valued: &[&str] = match name {
+        "git" => return (name.to_owned(), git_subcommand(args)),
+        "nice" => &["-n"],
+        "taskpolicy" => &["-d", "-g", "-c", "-t", "-l", "-m", "-j", "-P", "-S", "-p"],
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+            while let Some(arg) = rest.next() {
+                if arg.starts_with('-') && arg.ends_with('c') && !arg.starts_with("--") {
+                    let words: Vec<&str> = rest
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(|word| word.trim_matches(['"', '\'']))
+                        .skip_while(|word| *word == "exec" || word.contains('='))
+                        .collect();
+                    return match words.split_first() {
+                        Some((first, after)) if script_name(first).is_some() => {
+                            describe(first, after)
+                        }
+                        _ => (name.to_owned(), None),
+                    };
+                }
+                if !arg.starts_with('-') {
+                    return (name.to_owned(), script_name(arg));
+                }
+            }
+            return (name.to_owned(), None);
+        }
+        _ if is_interpreter(name) => {
+            let script = rest.find(|arg| !arg.starts_with('-'));
+            return (name.to_owned(), script.and_then(script_name));
+        }
+        _ => {
+            let first = args.first().filter(|arg| command_word(arg));
+            return (name.to_owned(), first.map(|&arg| arg.to_owned()));
+        }
+    };
+    while let Some(arg) = rest.next() {
+        if valued.contains(&arg) {
+            rest.next();
+        } else if !arg.starts_with('-') {
+            let after: Vec<&str> = rest.collect();
+            return describe(arg, &after);
+        }
+    }
+    (name.to_owned(), None)
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn is_interpreter(name: &str) -> bool {
+    let family = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    matches!(family, "python" | "node" | "ruby" | "perl" | "bun" | "deno")
+}
+
+/// The file name of a script path, when it reads as one.
+fn script_name(path: &str) -> Option<String> {
+    let name = base_name(path);
+    let plain = (1..=64).contains(&name.len())
+        && !name.starts_with(['-', '.'])
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    plain.then(|| name.to_owned())
+}
+
+/// A subcommand name: short, lowercase, and hyphenated at most.
+fn command_word(arg: &str) -> bool {
+    arg.len() <= 32
+        && !arg.starts_with('-')
+        && !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+}
+
 /// The first word after Git's global options, when it looks like a command
 /// name. A global option's separate value (`-C <path>`) is skipped unread.
-fn git_subcommand(args: &[OsString]) -> Option<String> {
-    let mut args = args.iter();
+fn git_subcommand(args: &[&str]) -> Option<String> {
+    let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
-        let arg = arg.to_str()?;
         if matches!(
             arg,
             "-C" | "-c"
@@ -670,11 +752,7 @@ fn git_subcommand(args: &[OsString]) -> Option<String> {
         ) {
             args.next();
         } else if !arg.starts_with('-') {
-            let named = arg.len() <= 32
-                && arg
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-');
-            return named.then(|| arg.to_owned());
+            return command_word(arg).then(|| arg.to_owned());
         }
     }
     None
@@ -781,7 +859,15 @@ mod tests {
     use super::*;
 
     fn subcommand(args: &[&str]) -> Option<String> {
-        git_subcommand(&args.iter().map(OsString::from).collect::<Vec<_>>())
+        git_subcommand(args)
+    }
+
+    fn label(program: &str, args: &[&str]) -> (String, Option<String>) {
+        let label = CommandLabel::new(
+            &CommandSpec::new(program).args(args.iter().copied()),
+            ProcessClass::Background,
+        );
+        (label.program, label.subcommand)
     }
 
     #[test]
@@ -833,10 +919,80 @@ mod tests {
             (label.program.as_str(), label.subcommand.as_deref()),
             ("git", Some("fetch"))
         );
-        let other = CommandLabel::new(
-            &CommandSpec::new("gh").args(["api", "secret"]),
-            ProcessClass::Background,
+    }
+
+    #[test]
+    fn a_slow_subprocess_record_says_what_ran_through_wrappers_and_shells() {
+        let named =
+            |program: &str, word: Option<&str>| (program.to_owned(), word.map(str::to_owned));
+        assert_eq!(
+            label("/usr/bin/gh", &["api", "repos/o/r/actions/secrets"]),
+            named("gh", Some("api"))
         );
-        assert_eq!((other.program.as_str(), other.subcommand), ("gh", None));
+        assert_eq!(
+            label("wt", &["status", "-m", "Private note"]),
+            named("wt", Some("status"))
+        );
+        assert_eq!(
+            label(
+                "python3",
+                &["/Users/someone/scripts/tracker.py", "read", "COZ-1"]
+            ),
+            named("python3", Some("tracker.py"))
+        );
+        assert_eq!(
+            label(
+                "/bin/zsh",
+                &[
+                    "-lc",
+                    r#"TOKEN=abc python3 "${HOME}/scripts/wt-stack.py" destroy"#
+                ]
+            ),
+            named("python3", Some("wt-stack.py"))
+        );
+        assert_eq!(
+            label("zsh", &["-c", "exec pnpm run dev --port 3000"]),
+            named("pnpm", Some("run"))
+        );
+        assert_eq!(
+            label(
+                "/usr/sbin/taskpolicy",
+                &[
+                    "-c",
+                    "utility",
+                    "/usr/bin/nice",
+                    "-n",
+                    "10",
+                    "/bin/rm",
+                    "-rf",
+                    "/private/x"
+                ]
+            ),
+            named("rm", None)
+        );
+        assert_eq!(
+            label(
+                "taskpolicy",
+                &["-b", "/usr/bin/nice", "-n", "10", "rift", "gc"]
+            ),
+            named("rift", Some("gc"))
+        );
+        // Arguments that are not plainly a word or a script name stay out.
+        assert_eq!(
+            label("curl", &["https://user:pw@example.invalid/"]),
+            named("curl", None)
+        );
+        assert_eq!(
+            label("python3", &["-c", "print('secret')"]),
+            named("python3", None)
+        );
+        assert_eq!(
+            label("sh", &["-c", "(cd /private/x && make)"]),
+            named("sh", None)
+        );
+        assert_eq!(
+            label("ssh", &["-o", "BatchMode=yes", "host"]),
+            named("ssh", None)
+        );
     }
 }

@@ -1439,7 +1439,11 @@ neither. Dependency installs
 (3 at a time) and deletions of removed checkouts (2) have their own pools in
 the lock directory, outside the heavy slots. A wait of a second or more, or a
 run of five seconds or more, logs `slow subprocess` under `wt::process`
-(`program`, `class`, `wait_ms`, `run_ms`, `outcome`); a fleet-scan wait of a
+(`program`, `subcommand`, `class`, `wait_ms`, `run_ms`, `outcome`). `program`
+is what did the work, seen through `nice`, `taskpolicy` and a shell's `-c`;
+`subcommand` is its subcommand, or the file name of the script an
+interpreter ran, when the argument plainly reads as one, and no other
+argument is logged. A fleet-scan wait of a
 second or more logs `waited for a fleet-scan turn`. A few helpers built
 outside the application context (`wt init`, `_managed`, the controller bridge,
 updates, the workload helper) run on a flat pool of 8 instead.
