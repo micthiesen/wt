@@ -12,7 +12,7 @@ const MAX_LABELLED_TIMESTAMPS: usize = 1_024;
 /// Row history timestamps labelled per board; the newest win past this.
 const MAX_HISTORY_TIMESTAMPS: usize = 16_384;
 /// "today" and "yesterday" are rechecked this often, so labels prepared
-/// before midnight do not outlive it.
+/// before the day turns do not outlive it.
 const DAY_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Adds local clock labels to the current board snapshot without doing timezone
@@ -179,12 +179,27 @@ fn history_timestamps(board: &Board) -> BTreeSet<u64> {
     timestamps
 }
 
-/// The local calendar day a timestamp falls on, as a day count.
+/// Hour of the local morning at which wt's days turn.
+const DAY_STARTS_AT_HOUR: u8 = 4;
+
+/// The local day a timestamp belongs to wherever wt groups by day (the
+/// history list, a worktree's history, the instants rows wait for). A day
+/// runs from 04:00AM to 04:00AM, so work past midnight stays with the
+/// evening it belongs to.
+pub fn local_display_day(timestamp_ms: u64) -> Option<time::Date> {
+    let (year, month, day, hour, ..) = local_time_components(timestamp_ms)?;
+    let date =
+        time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
+    if hour < DAY_STARTS_AT_HOUR {
+        date.previous_day()
+    } else {
+        Some(date)
+    }
+}
+
+/// [`local_display_day`] as a day count.
 fn local_day(timestamp_ms: u64) -> Option<i64> {
-    let (year, month, day, ..) = local_time_components(timestamp_ms)?;
-    time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day)
-        .ok()
-        .map(|date| i64::from(date.to_julian_day()))
+    local_display_day(timestamp_ms).map(|date| i64::from(date.to_julian_day()))
 }
 
 /// Day and clock labels for a worktree's history: `today`, `yesterday` or a
@@ -194,9 +209,9 @@ fn history_stamps(timestamps: Vec<u64>, today: i64) -> BTreeMap<u64, wt_tui::Loc
     timestamps
         .into_iter()
         .filter_map(|timestamp_ms| {
-            let (year, month, day, hour, minute, _) = local_time_components(timestamp_ms)?;
-            let month = time::Month::try_from(month).ok()?;
-            let date = time::Date::from_calendar_date(year, month, day).ok()?;
+            let (.., hour, minute, _) = local_time_components(timestamp_ms)?;
+            let date = local_display_day(timestamp_ms)?;
+            let (month, day) = (date.month(), date.day());
             let ago = today - i64::from(date.to_julian_day());
             let clock = wt_core::clock_time(hour, minute);
             let terse = match ago {
@@ -331,6 +346,17 @@ mod tests {
         assert_eq!(
             history_stamps(vec![noon], today + 1)[&noon].day,
             "yesterday"
+        );
+        // A day turns at 04:00AM, as the history list's do: 03:00AM the
+        // next morning is still today, 05:00AM is tomorrow.
+        let hour_ms = 3_600_000;
+        assert_eq!(
+            history_stamps(vec![noon + 15 * hour_ms], today)[&(noon + 15 * hour_ms)].day,
+            "today"
+        );
+        assert_eq!(
+            history_stamps(vec![noon + 17 * hour_ms], today)[&(noon + 17 * hour_ms)].day,
+            "tomorrow"
         );
         // A time a row waits for lies ahead.
         assert_eq!(

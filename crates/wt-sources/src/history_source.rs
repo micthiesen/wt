@@ -537,8 +537,8 @@ fn present(
 
 fn removal_day_label(timestamp: &str) -> Option<String> {
     let timestamp_ms = u64::try_from(parse_timestamp_ms(timestamp)?).ok()?;
-    let day = local_removal_day(timestamp_ms)?;
-    let today = local_removal_day(u64::try_from(now_ms()).ok()?)?;
+    let day = wt_app_core::display_time::local_display_day(timestamp_ms)?;
+    let today = wt_app_core::display_time::local_display_day(u64::try_from(now_ms()).ok()?)?;
     if day == today {
         return Some("today".into());
     }
@@ -569,17 +569,6 @@ fn removal_day_label(timestamp: &str) -> Option<String> {
         time::Month::December => "Dec",
     };
     Some(format!("{weekday} {} {month}", day.day()))
-}
-
-fn local_removal_day(timestamp_ms: u64) -> Option<time::Date> {
-    let (year, month, day, hour, _, _) =
-        wt_app_core::display_time::local_time_components(timestamp_ms)?;
-    let month = time::Month::try_from(month).ok()?;
-    let mut date = time::Date::from_calendar_date(year, month, day).ok()?;
-    if hour < 4 {
-        date = date.previous_day()?;
-    }
-    Some(date)
 }
 
 async fn read_legacy_pr_merges(
