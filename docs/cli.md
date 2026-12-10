@@ -19,14 +19,15 @@ Use `wt init --primary codex` (or `pi` / `opencode` / `claude`) to write
 `[harness] primary` into the repository config. Omit the flag to inherit
 the coding-agent default from your user config.
 
-### `wt remote [<command> ...]`
+### `wt remote [--host <host>] [<command> ...]`
 
 Before execution, wt checks the worker protocol and build identity. The worker
 runs its own native wt binary; source files and dependencies are not uploaded.
 See [worker setup](configuration.md#remotes--optional-ssh-worktree-hosts).
 
-With no arguments, allocate an SSH terminal and enter the first `[[remotes]]` host's
-interactive `wt`. With arguments, forward the exact argv through a shell-safe
+`--host` names the `[[remotes]]` entry by SSH host or label; it is required
+when more than one is configured. With no arguments, allocate an SSH terminal
+and enter that host's interactive `wt`. With arguments, forward the exact argv through a shell-safe
 encoded transport to that installation—for example `wt remote ls --json` or
 `wt remote new eng-123 --no-install`. Requires a `[[remotes]]` entry
 and an independently configured `wt` on that host. Controller inventory uses
@@ -556,7 +557,7 @@ A condition whose reading is the word it was given is printed once (`  merged: n
 
 Wake a worktree's session once conditions hold, instead of sleeping, polling or forgetting. The session receives one prompt saying what held (for a wake-up set for a time: `[wt] It is 05:00PM: the wake-up you set.`), then the note. `wt wake pr:3806:production -m "run the checkout smoke test against production"`, `wt wake 17:00 -m "check whether the nightly import finished"`, `wt wake release:production+24h -m "compare error rates with last week"`.
 
-**Delivery is not completion.** A wake delivered while the worktree's own work has not landed closes on delivery: it is coordination (rebase when a parent merges, test at 17:00). One delivered after the work landed, or when wt cannot tell (a PR exists, GitHub data is stale and nothing local proves the landing), becomes a **due step** in the [owed list](owed.md): the prompt ends with `To close it: wt done <id> -m "<what you did and what you saw>"`, and the worktree keeps owing it until [`wt done`](#wt-done-idstagingproduction--m-evidence---again-condition---slug-slug) closes it or sets it again. `--before-release` marks the step as one that must happen before the next production release: `wt owed` lists it by what it waits for, like any step, and its line ends `· before release`. It changes nothing about when the wake fires.
+**Delivery is not completion.** A wake delivered while the worktree's own work has not landed closes on delivery: it is coordination (rebase when a parent merges, test at 05:00PM). One delivered after the work landed, or when wt cannot tell (a PR exists, GitHub data is stale and nothing local proves the landing), becomes a **due step** in the [owed list](owed.md): the prompt ends with `To close it: wt done <id> -m "<what you did and what you saw>"`, and the worktree keeps owing it until [`wt done`](#wt-done-idstagingproduction--m-evidence---again-condition---slug-slug) closes it or sets it again. `--before-release` marks the step as one that must happen before the next production release: `wt owed` lists it by what it waits for, like any step, and its line ends `· before release`. It changes nothing about when the wake fires.
 
 A wake is not how a due check is put off: that is `wt done <stage> --again <time>`. When the wake waits for a stage the worktree already owes a check in, or its prompt reads like that check, the command still sets it and prints a `warning:` line naming that form and how to cancel the wake.
 

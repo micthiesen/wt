@@ -52,7 +52,10 @@ differs from the current observed HEAD, and overdue post-merge verification is
 red. A yellow hourglass replaces the marker while a
 worktree initializes: from the creation request until its checkout exists, and
 then while the dependency install that creation started is still running. The
-ordinary marker returns when the worktree is ready for a session. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, solid while HEAD is the stamped commit and hollow once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends with the star and `<skill>`. A landed row's marker says where the change is with its shape and what the row still needs with its colour, not its asserted state. The shape is the merge glyph, or with `[branch] production` set the production glyph once the change is released. The colour is red when the row asks for a person (one of its sessions waits on one, or its status is needs-human: landing answers neither) or something it owes is overdue, yellow while something is due, blue while everything it owes waits, and green when it owes nothing. A row that ended with nothing to land keeps its own shape (the dim merge glyph of `verified`, the slash of `dropped`) and takes those colours only while it asks or owes. Landed
+ordinary marker returns when the worktree is ready for a session. While the
+row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
+and its pull request is open or not opened yet, a baby carriage replaces the
+marker, in the colour the marker would have had. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, solid while HEAD is the stamped commit and hollow once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends with the star and `<skill>`. A landed row's marker says where the change is with its shape and what the row still needs with its colour, not its asserted state. The shape is the merge glyph, or with `[branch] production` set the production glyph once the change is released. The colour is red when the row asks for a person (one of its sessions waits on one, or its status is needs-human: landing answers neither) or something it owes is overdue, yellow while something is due, blue while everything it owes waits, and green when it owes nothing. A row that ended with nothing to land keeps its own shape (the dim merge glyph of `verified`, the slash of `dropped`) and takes those colours only while it asks or owes. Landed
 means the branch's own commits reached the base: its PR merged at this HEAD,
 or at a head this checkout holds only copies of (rebased onto a newer base,
 or with the base merged in, after the push), or its HEAD is in the base and
@@ -800,6 +803,7 @@ same summary and timeline for a removed row that has recorded events.
 ### Worktrees and organization
 
 The create prompt shows `New worktree name: ` before an empty editable field.
+The name takes `wt new`'s flags: `--base <ref>`, `--attach` and `--any`.
 With remotes configured it shows `New worktree on <host> (Tab: host): `
 instead. `Tab` cycles through this machine and each remote, and `n` starts on
 the host chosen last in this session. A stacked create (`N`) opens on its
@@ -1006,7 +1010,7 @@ armed or the unconfirmed attempt expires.
 | `Shift+F12` | Enter one harness's session on the row, starting it when it is not running, and make it the row's harness: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
 | `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `p` switches the row between [full and normal permissions](#full-permissions) (Claude Code and Codex only); `d` closes gracefully and `k` kills the highlighted other session, else the row's own; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
 | `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
-| `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server, `l` dev logs, `c` custom prompt, and configured actions |
+| `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server, `l` dev logs, `c` custom prompt, and configured actions; `! <letter>` runs one by its letter |
 | `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `K` kill, `P` full or normal permissions), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
 | `,` / `.` / `/` | Enter the wt repo / main clone / dotfiles session when configured |
 | `<` / `>` / `\` | Open the corresponding special-session palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `k` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d k p` |
@@ -1371,7 +1375,11 @@ that exit successfully close normally.
 
 ### Performance and errors
 
-Press `P` for the process and system performance view. `r` takes a sample,
+| Key | Action |
+|---|---|
+| `P` | Open the process and system performance view |
+
+In the performance view, `r` takes a sample,
 `c` toggles repeated sampling, `i` sends the snapshot to the wt repo session
 and enters it, `j`/`k`, page keys, and `Ctrl+D`/`U`/`E`/`Y` scroll, and `Esc`,
 `q`, `P`, or `Ctrl+C` closes it. The same snapshot is available with [`wt perf`](cli.md#wt-perf---json).

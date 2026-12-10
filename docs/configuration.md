@@ -310,6 +310,10 @@ somewhere else as well, for a banner nobody is at the desk to see.
 command = ["./scripts/push-to-phone", "{{title}}", "{{body}}"]
 ```
 
+| key | required | default | meaning |
+|---|---|---|---|
+| `command` | no | *(none)* | Argv run for each watch notification, beside the banner. |
+
 `command` is argv, run in the main clone with no shell, with `{{title}}`
 (`wt · <slug>`) and `{{body}}` replaced inside each argument. A non-zero exit
 is reported; the notification counts as delivered when either the banner or
@@ -419,6 +423,7 @@ config = "~/.config/wt/project.toml" # optional worker config selector
 | `wt_path` | no | `~/.wt/bin/wt` | Configured remote executable. The `~/` prefix expands in the remote account. Controller commands use the separately prepared build-matched native runtime. |
 | `config` | no | worker's default config | Worker config selected for this connection. Must be an absolute path or start with `~/`; tilde expansion happens on the worker. |
 | `managed` | no | `false` | The controller provisions this worker: config, clone, git and GitHub credentials, Codex settings, and `[managed.env]` secrets. Cannot be combined with `config` or `wt_path`. See [managed remotes](remote.md#managed-remotes). |
+| `resources` | no | the controller's `[resources]` | Managed remotes only: a `[remotes.resources.linux]` table overriding the controller's [resource limits](#resourceslinux--optional-cpu-and-memory-limits) for this worker, key by key. A load error on an unmanaged remote, whose own config sets its limits. |
 
 A managed remote needs no worker config, clone, or wt install. The controller
 derives its directory, `~/.local/share/wt/managed/<repo-id>/`, from this
@@ -840,6 +845,9 @@ url_template = "linear://acme/issue/{id}"
 
 | key | required | default | meaning |
 |---|---|---|---|
+| `read_command` | no | inherited, else *(none)* | Argv that prints one task in full for `wt issue --read` and the start skill, with `{id}` in an argument (described above). `[]` disables an inherited reader. |
+| `status_command` | no | inherited, else *(none)* | Argv with exactly one standalone `{ids}` argument that prints the JSON statuses described above. `[]` disables an inherited command. |
+| `status_styles` | no | `{}` | Exact status label to `{ icon, color }`, as above. |
 | `url_template` | no | *(unset)* | URL with an `{id}` placeholder, substituted with the uppercased issue id parsed from the slug (no API calls, no token). |
 | `prefix` | no | *(unset)* | Required id prefix (lowercase, e.g. `"coz"`) for **new** worktree branches. When set, `wt new GH-970 …` (or any other prefix) fails with guidance instead of minting the branch — a GitHub issue attaches as the *secondary* id (`wt new … --gh <n>` / `wt issue <slug> --gh <n>`), never as the worktree's identity. Attaching to existing branches is exempt. |
 
@@ -1008,6 +1016,10 @@ agent has; wt only records where it lives. With `enabled = true`:
 enabled = true
 ```
 
+| key | required | default | meaning |
+|---|---|---|---|
+| `enabled` | no | `false` | Record, show and open change guides as described above. |
+
 ## `[github]`
 
 | key | required | default | meaning |
@@ -1133,19 +1145,10 @@ Terminal hiding is opt-in on macOS. For example:
 hide_terminal_apps = ["ghostty"]
 ```
 
-`hide_terminal_apps` defaults to `[]` (disabled). Entries are macOS application
-process names, matched case-insensitively, such as `ghostty`, `alacritty`, or
-`wezterm-gui`. Only a matching frontmost app is hidden, before opening a browser
-link or editor. No background terminal is hidden. This uses System Events
-Automation permission and is best-effort if permission is unavailable.
-
-`action_groups_last` defaults to `[]`. Set it to `["dev server"]` to move that
-group below the other groups in the `!` action menu. Listed groups retain their
-item order and shortcut keys; unknown names are ignored. The custom-prompt
-entry remains last.
-
 | key | required | default | meaning |
 |---|---|---|---|
+| `hide_terminal_apps` | no | `[]` (disabled) | macOS application process names, matched case-insensitively, such as `ghostty`, `alacritty`, or `wezterm-gui`. Only a matching frontmost app is hidden, before opening a browser link or editor. No background terminal is hidden. This uses System Events Automation permission and is best-effort if permission is unavailable. |
+| `action_groups_last` | no | `[]` | Action groups moved below the other groups in the `!` action menu, such as `["dev server"]`. Listed groups retain their item order and shortcut keys; unknown names are ignored. The custom-prompt entry remains last. |
 | `rows` | no | `["branch", "issue", "dev", "pr", "claude", "git"]` | Detail-pane row order. Available ids: `branch` (renders `<branch> → <base>`; the branch gives up cells first when the line is tight, so the target is always readable), `issue`, `dev`, `pr`, `guide`, `claude`, `git`. `path` is retired and ignored, like `base` and `status` before it: the slug in the pane's border already names the checkout. `guide` shows only with `[guides] enabled`; unlisted, the guide rides the end of the `pr` line, or gets its own row when `pr` is not listed either. Unknown ids are ignored; omitted ones are hidden. The asserted work status is not a row: it renders as a fixed full-width banner at the top of the pane, so its note never truncates. A row also hides itself when its integration isn't configured (e.g. `issue` without `[issue_tracker]`, `dev` without `[dev_server]`). The rebase state (restacking / mid-rebase / conflict + files) isn't a row — it renders as a fixed block below the rows. |
 | `hidden_badges` | no | `[]` | Glyph slots to suppress from the **list-pane** badge cluster. Ids: `watch` (the mark for [what the row owes](owed.md), and the bell of a row with a notification pending; the id is kept from when the slot was only the bell), `action` (running action), `dirty` (uncommitted-changes pencil), `rebase` (restacking / conflict), `deploy` (dev-server bolt), `session` (harness glyph), `review_bot`, `review` (human review), `pr` (PR state, doubling as the merge-queue slot), `checks` (CI rollup). Unknown ids fail the load. That includes `watch` on a build older than v0.1.73, which does not know the id and refuses the whole configuration, so add `"watch"` only once no session still runs an older build (sessions stay pinned to the build that started them). The rest of that release is safe to configure early: older builds ignore the `[environments]`, `[[checks]]` and `[notify]` tables and skip a rule whose trigger they do not know (`stage.deployed`, `pr.merge_dropped`) with a warning. Opt-out rather than an ordered allow-list like `rows`, because the cluster's left-to-right order is designed (`[bot] [review] [pr] [checks]` reads as one "state of this PR" run) and an allow-list would hide slots added in later versions. Details-pane segments are unaffected — hiding a badge declutters the list without losing the signal. |
 | `activity_pane` | no | `"column"` | Where the activity pane (harness sessions, action runs, the attention and firehose feeds) sits. `"column"` puts it in the right-hand column under the details pane, so the list pane gets the full TUI height — the better default when the board is long enough to scroll. `"full_width"` spans it across the bottom under both panes with at most 12 lines of content (at least 5); extra terminal height goes to the list and details above it. The trade is the one you'd expect: `full_width` buys the feed the whole terminal width before its word-wrap kicks in (attention lines are mostly word-wrapped status notes, so width is what they spend), and pays for it in list rows. Neither changes what renders, only the box it renders in. |

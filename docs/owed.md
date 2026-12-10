@@ -81,7 +81,7 @@ A wake is a promise to come back. What delivering it means depends on whether
 the worktree's own work had landed when it fired:
 
 - **Not landed:** the wake closes on delivery, as coordination does (rebase
-  when a parent merges, test at 17:00). The wake an earlier pull request's
+  when a parent merges, test at 05:00PM). The wake an earlier pull request's
   check became is the exception: that work has landed, so it becomes a due
   step like the next case.
 - **Landed, or unknown to the engine** (a PR exists, GitHub data is stale and
