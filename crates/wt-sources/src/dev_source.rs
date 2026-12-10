@@ -324,6 +324,7 @@ mod tests {
                 waiting: None,
                 rebased_since: Some(true),
                 restarts: None,
+                args: Vec::new(),
             }),
             error: None,
         }]

@@ -80,17 +80,21 @@ impl From<&WorktreeRecord> for DevWorktree {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct DevStartOptions {
     /// Start normally when a slot is free, even if ordinary waiters exist.
     /// Promoted waiters still have priority.
     pub respect_priority: bool,
+    /// Extra arguments for the configured command. `None` keeps the ones
+    /// the server was last started with.
+    pub args: Option<Vec<String>>,
 }
 
 impl Default for DevStartOptions {
     fn default() -> Self {
         Self {
             respect_priority: true,
+            args: None,
         }
     }
 }
@@ -130,6 +134,9 @@ pub struct DevServerStatus {
     pub waiting: Option<WaitingStatus>,
     pub rebased_since: Option<bool>,
     pub restarts: Option<RestartStatus>,
+    /// Extra arguments the server was started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -234,6 +241,16 @@ pub enum DevServerError {
     StopCommandFailed { slug: String, output: String },
     #[error("reset_command failed for {slug}: {output}")]
     ResetCommandFailed { slug: String, output: String },
+    #[error(
+        "the dev server for {slug} is up with {}; stop it first to start it with {}",
+        describe_args(running),
+        describe_args(requested)
+    )]
+    ArgsDiffer {
+        slug: String,
+        running: Vec<String>,
+        requested: Vec<String>,
+    },
     #[error("no free dev-server port in the configured range")]
     NoPort,
     #[error("tmux session {0} did not become available")]
@@ -316,6 +333,19 @@ impl DevServerService {
         let before = self
             .status(&worktree.slug, &worktree.path, cancellation)
             .await?;
+        // Someone may be using the server that is up; a different variant
+        // replaces it only through an explicit stop or reset.
+        if let Some(requested) = &options.args
+            && *requested != before.args
+            && (before.running || before.starting)
+        {
+            return Err(DevServerError::ArgsDiffer {
+                slug: worktree.slug.clone(),
+                running: before.args,
+                requested: requested.clone(),
+            });
+        }
+        let args = options.args.clone().unwrap_or_else(|| before.args.clone());
         if before.starting
             && let Some(port) = before.port
         {
@@ -410,6 +440,7 @@ impl DevServerService {
             }
         }
         let port = self.allocate_port(&worktree.slug, cancellation).await?;
+        self.write_args(&worktree.slug, &args).await?;
         let sha = self
             .git_text(&worktree.path, ["rev-parse", "HEAD"], cancellation)
             .await?;
@@ -488,7 +519,9 @@ impl DevServerService {
             cancellation,
         )
         .await?;
-        let outcome = self.stop_locked(worktree, cancellation).await?;
+        let outcome = self.stop_locked(worktree, cancellation).await;
+        self.write_args(&worktree.slug, &[]).await?;
+        let outcome = outcome?;
         if !outcome.success {
             return Err(DevServerError::StopCommandFailed {
                 slug: worktree.slug.clone(),
@@ -565,6 +598,7 @@ impl DevServerService {
             .tmux
             .kill_session(&session_name(&worktree.slug), cancellation)
             .await?;
+        self.write_args(&worktree.slug, &[]).await?;
         // A removal of a worktree whose server never ran, or whose last stop
         // hook succeeded with nothing started since, has nothing for the hook
         // to release. Running it anyway let a hook that no longer works for an
@@ -610,6 +644,7 @@ impl DevServerService {
             .kill_session(&session_name(&worktree.slug), cancellation)
             .await?;
         let _ = self.write_marker(&worktree.slug, "stopped").await;
+        let _ = self.write_args(&worktree.slug, &[]).await;
         Ok(self.config.settings.stop_command.is_some())
     }
 
@@ -652,9 +687,12 @@ impl DevServerService {
         Ok(outcome)
     }
 
+    /// Stop, run `reset_command`, and start again, with `args` when given
+    /// and otherwise the ones the server last ran with.
     pub async fn reset(
         &self,
         worktree: &DevWorktree,
+        args: Option<Vec<String>>,
         cancellation: &CancellationToken,
     ) -> Result<DevStartOutcome, DevServerError> {
         let _lock = FileLock::acquire(
@@ -726,7 +764,11 @@ impl DevServerService {
                 output: reset.output,
             });
         }
-        self.start_locked(worktree, DevStartOptions::default(), cancellation, true)
+        let options = DevStartOptions {
+            args,
+            ..DevStartOptions::default()
+        };
+        self.start_locked(worktree, options, cancellation, true)
             .await
     }
 
@@ -879,6 +921,7 @@ impl DevServerService {
             since: waiters[rank].since as f64,
         });
         let since = self.marker_mtime(slug).await?;
+        let args = self.read_args(slug).await?;
         let started_sha = state.get("devStartedSha").and_then(Value::as_str);
         // A stopped server has no running environment that can be stale. Avoid
         // a Git subprocess per idle worktree on every fleet snapshot.
@@ -914,6 +957,7 @@ impl DevServerService {
             waiting,
             rebased_since,
             restarts: attempts,
+            args,
         };
         if session != DevSession::Supervised {
             return Ok(
@@ -1233,16 +1277,13 @@ impl DevServerService {
         port: u16,
         cancellation: CancellationToken,
     ) -> Result<crate::SupervisorExit, DevServerError> {
+        let args = self.read_args(&worktree.slug).await?;
         crate::run_supervisor(
             SupervisorConfig {
                 slug: worktree.slug.clone(),
                 path: worktree.path.clone(),
                 command_prefix: self.command_prefix.clone(),
-                command: self
-                    .config
-                    .settings
-                    .command
-                    .replace("{{port}}", &port.to_string()),
+                command: dev_command(&self.config.settings.command, port, &args),
                 stop_command: self.config.settings.stop_command.clone(),
                 port,
                 dev_dir: self.config.dev_dir.clone(),
@@ -1401,6 +1442,45 @@ impl DevServerService {
             .map_err(|source| DevServerError::Io { path, source })
     }
 
+    /// Records the extra arguments the supervisor reads at launch; none
+    /// removes the record.
+    async fn write_args(&self, slug: &str, args: &[String]) -> Result<(), DevServerError> {
+        let path = self.config.dev_dir.join(format!("{slug}.args"));
+        if args.is_empty() {
+            return match tokio::fs::remove_file(&path).await {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(DevServerError::Io {
+                    path,
+                    source: error,
+                }),
+                _ => Ok(()),
+            };
+        }
+        tokio::fs::create_dir_all(&self.config.dev_dir)
+            .await
+            .map_err(|source| DevServerError::Io {
+                path: self.config.dev_dir.clone(),
+                source,
+            })?;
+        let text = serde_json::to_string(args).map_err(|source| DevServerError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        tokio::fs::write(&path, text)
+            .await
+            .map_err(|source| DevServerError::Io { path, source })
+    }
+
+    async fn read_args(&self, slug: &str) -> Result<Vec<String>, DevServerError> {
+        let path = self.config.dev_dir.join(format!("{slug}.args"));
+        match tokio::fs::read_to_string(&path).await {
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|source| DevServerError::Json { path, source })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(source) => Err(DevServerError::Io { path, source }),
+        }
+    }
+
     async fn read_marker(&self, slug: &str) -> Result<Option<String>, DevServerError> {
         let path = self.config.dev_dir.join(format!("{slug}.state"));
         match tokio::fs::read_to_string(&path).await {
@@ -1541,6 +1621,49 @@ impl DevServerService {
             .url
             .replace("{{port}}", &port.to_string())
     }
+}
+
+/// The configured command for one launch: each extra argument is quoted as
+/// one shell word, so none is read as shell syntax. They go where the
+/// template says `{{args}}`, otherwise at the end.
+fn dev_command(template: &str, port: u16, args: &[String]) -> String {
+    let command = template.replace("{{port}}", &port.to_string());
+    let words = args
+        .iter()
+        .map(|arg| wt_tmux::shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if command.contains("{{args}}") {
+        command.replace("{{args}}", &words)
+    } else if words.is_empty() {
+        command
+    } else {
+        format!("{} {words}", command.trim_end())
+    }
+}
+
+/// Extra arguments as a person would type them after `--`.
+pub fn describe_args(args: &[String]) -> String {
+    if args.is_empty() {
+        return "no extra arguments".into();
+    }
+    let words = args
+        .iter()
+        .map(|arg| {
+            let plain = !arg.is_empty()
+                && arg.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '.' | '/' | '=' | ':' | '@' | ',' | '+' | '%')
+                });
+            if plain {
+                arg.clone()
+            } else {
+                wt_tmux::shell_quote(arg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("`-- {words}`")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2428,5 +2551,205 @@ mod tests {
         let decision = decide_slot("new", &[], Some(1), &[waiter("ordinary", 0, 1)], true);
         assert!(decision.ok);
         assert!(decision.yielding_to.is_empty());
+    }
+
+    #[test]
+    fn extra_args_reach_the_command_as_single_words_never_as_shell() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = [
+            "two words",
+            "$(touch pwned)",
+            "it's; touch pwned2",
+            "{{port}}",
+            "",
+        ]
+        .map(str::to_owned);
+        let run = |template: &str| {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &dev_command(template, 8123, &args)])
+                .current_dir(temp.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let expected = "<two words>\n<$(touch pwned)>\n<it's; touch pwned2>\n<{{port}}>\n<>\n";
+        assert_eq!(run("printf '<%s>\\n'"), expected);
+        assert_eq!(
+            run("printf '<%s>\\n' {{args}} && echo port={{port}}"),
+            format!("{expected}port=8123\n")
+        );
+        assert!(!temp.path().join("pwned").exists());
+        assert!(!temp.path().join("pwned2").exists());
+        assert_eq!(
+            dev_command("serve --port {{port}}", 1, &[]),
+            "serve --port 1"
+        );
+        assert_eq!(dev_command("serve {{args}} --x", 1, &[]), "serve  --x");
+        // A multi-line TOML string ends in a newline the words must not follow.
+        assert_eq!(dev_command("serve\n", 1, &args[..1]), "serve 'two words'");
+    }
+
+    #[test]
+    fn described_args_read_as_typed() {
+        assert_eq!(describe_args(&[]), "no extra arguments");
+        assert_eq!(
+            describe_args(&["--postgrest".into(), "a b".into()]),
+            "`-- --postgrest 'a b'`"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn extra_args_are_kept_until_stop_and_never_silently_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("main");
+        let root = temp.path().join("worktrees");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["config", "core.fsmonitor", "false"]);
+        git(
+            &main,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        );
+        let path = root.join("live");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "live",
+                path.to_str().unwrap(),
+            ],
+        );
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let state = StateConfig {
+            path: temp.path().join("state.sqlite"),
+            identity: RepositoryIdentity::new("port-test", "/isolated/port-test"),
+        };
+        drop(port_store(&state.path));
+        // A supervisor that never listens: the server stays `starting`,
+        // which is up for the purpose of not replacing it.
+        let supervisor = temp.path().join("supervisor");
+        std::fs::write(&supervisor, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&supervisor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let processes = ProcessRunner::default();
+        let tmux = TmuxClient::new(
+            processes.clone(),
+            wt_tmux::TmuxServer::at(temp.path().join("tmux.sock")).with_config_file("/dev/null"),
+        );
+        let service = DevServerService::new(
+            DevServerConfig {
+                main_clone: main.clone(),
+                dev_dir: temp.path().join("dev"),
+                lock_dir: temp.path().join("locks"),
+                state,
+                settings: Settings {
+                    command: "true".into(),
+                    port_base: port,
+                    port_range: 1,
+                    ..Settings::default()
+                },
+                tmux: tmux.clone(),
+                executable: supervisor,
+                config_selector: None,
+                home: temp.path().to_path_buf(),
+            },
+            GitRepository::new(
+                wt_vcs::RepositoryConfig {
+                    main_clone: main.clone(),
+                    worktree_root: root.clone(),
+                    trunk_branch: "main".into(),
+                },
+                processes.clone(),
+            ),
+            processes,
+        );
+        let worktree = DevWorktree {
+            slug: "live".into(),
+            path,
+            branch: "live".into(),
+        };
+        let cancellation = CancellationToken::new();
+        let with = |args: Option<&[&str]>| DevStartOptions {
+            args: args.map(|args| args.iter().map(|arg| (*arg).to_owned()).collect()),
+            ..DevStartOptions::default()
+        };
+        let postgrest = vec!["--postgrest".to_owned(), "two words".to_owned()];
+        let result = async {
+            let status = || service.status(&worktree.slug, &worktree.path, &cancellation);
+            let started = service
+                .start(
+                    &worktree,
+                    with(Some(&["--postgrest", "two words"])),
+                    &cancellation,
+                )
+                .await?;
+            assert!(matches!(started, DevStartOutcome::Started { .. }));
+            assert_eq!(status().await?.args, postgrest);
+            let json = serde_json::to_value(status().await?).unwrap();
+            assert_eq!(
+                json["args"],
+                serde_json::json!(["--postgrest", "two words"])
+            );
+
+            // Other args, or none asked for explicitly, leave it running.
+            for other in [Some(&["--other"][..]), Some(&[][..])] {
+                match service.start(&worktree, with(other), &cancellation).await {
+                    Err(DevServerError::ArgsDiffer {
+                        running, requested, ..
+                    }) => {
+                        assert_eq!(running, postgrest);
+                        assert_eq!(requested, other.unwrap());
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(status().await?.args, postgrest);
+            // The same args, or none given, join the launch as before.
+            for same in [None, Some(&["--postgrest", "two words"][..])] {
+                assert!(matches!(
+                    service.start(&worktree, with(same), &cancellation).await?,
+                    DevStartOutcome::Adopted { .. }
+                ));
+            }
+
+            service.reset(&worktree, None, &cancellation).await?;
+            assert_eq!(status().await?.args, postgrest);
+            service
+                .reset(&worktree, Some(vec!["--other".into()]), &cancellation)
+                .await?;
+            assert_eq!(status().await?.args, ["--other"]);
+
+            service.stop(&worktree, &cancellation).await?;
+            assert!(status().await?.args.is_empty());
+            let json = serde_json::to_value(status().await?).unwrap();
+            assert!(json.get("args").is_none());
+            service.start(&worktree, with(None), &cancellation).await?;
+            assert!(status().await?.args.is_empty());
+            Ok::<(), DevServerError>(())
+        }
+        .await;
+        tmux.kill_server(&cancellation).await.unwrap();
+        result.unwrap();
     }
 }

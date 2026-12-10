@@ -675,7 +675,7 @@ command = "npm run dev -- --port {{port}} --strictPort"
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `command` | **yes** | — | Run via `$SHELL -lc` inside the worktree. `{{port}}` substitutes the allocated port (also exported as `$PORT`). Pin the server to it (`--port {{port}} --strictPort` for Vite) — auto-picking servers drift from the recorded port and break hardcoded HMR sockets. |
+| `command` | **yes** | — | Run via `$SHELL -lc` inside the worktree. `{{port}}` substitutes the allocated port (also exported as `$PORT`). Extra arguments from `wt dev start -- <args>` are shell-quoted and go at `{{args}}` (empty when there are none), else at the end of the command. Pin the server to it (`--port {{port}} --strictPort` for Vite) — auto-picking servers drift from the recorded port and break hardcoded HMR sockets. |
 | `port_base` | no | `8100` | Start of the port range wt allocates from. |
 | `port_range` | no | `100` | Range size. Each slug gets a stable port, persisted in the durable state database and freed when the worktree is removed. A reservation held by a slug with no live worktree never blocks another slug's allocation. |
 | `url` | no | `"http://localhost:{{port}}/"` | URL template for the row, `s` open, and yank. |
@@ -688,7 +688,7 @@ Semantics:
 
 - **Survives wt restarts.** The server runs in a tmux session (`<slug>-dev`) on the wt-private server, independent of the board and the wt service.
 - **Crash restart without thrash.** A supervisor loop restarts the command after an exit, backing off 2s, 4s, 8s… to a 60s ceiling; three runs in a row that fail to last **5 minutes** park it as `crashed`. That window used to be 10 seconds, which made the give-up unreachable for exactly the projects where looping costs most: a command that brings up a container stack and then fails on a migration takes far longer than ten seconds to get there, so every attempt read as a long healthy run, the counter reset every pass, and a deterministically-broken twelve-container stack restarted forever — degrading every other worktree's test runs while its row said `starting`. A fast-failing `vite` parked in six seconds; the slow-failing stack never parked at all. While it is retrying, the row and `wt dev status` say **restarting** with the attempt count and last exit rather than `starting`, and `wt dev status` prints the tail of the failure output inline once it parks. The row turns red and the logs stay readable via `wt dev logs` or by attaching to the pane. When the TUI observes that transition, the attention feed and toast show the last useful application-error line plus the `wt dev logs` command, so a startup dependency failure cannot hide behind a red row. A SIGINT/SIGTERM exit counts as an intentional stop, not a crash.
-- **Start is restart.** Starting an already-running server kills and relaunches it (picking up config edits).
+- **Start is restart.** Starting an already-running server kills and relaunches it (picking up config edits), with the extra arguments it last ran with. Asking for different ones while it is up is refused rather than replacing a server someone may be using ([cli.md](cli.md#wt-dev-startresetstopstatusqueuelogs-slug)).
 - **Cleanup is automatic.** The session is killed with the worktree (`wt rm`, `wt clean`) and swept by the startup orphan reaper; the port reservation is freed with the slug's state.
 - Vite note: if `vite.config` hardcodes `server.hmr.port`, remove it — HMR then follows `--port` automatically, which is what makes per-worktree instances hot-reload correctly.
 
@@ -756,7 +756,7 @@ max_concurrent = 4
 - **Reap-on-acquire.** When a start finds the fleet full, dev sessions belonging to no live worktree are killed (running their `stop_command`) and the count retaken before refusing. Scope is deliberately narrow: a dev server whose worktree still exists is somebody's, even with no agent attached.
 - **It is a governor, not a mutex.** Two starts racing at the same instant can both see the last slot. That overshoot is one extra dev server; a real lock would have to be *released*, and a lock that must be released is the drifting counter this design exists to avoid.
 
-Refusal is exit `75` (sysexits `EX_TEMPFAIL`), distinct from `1` so a looping agent can tell "try later" from "the dev server is broken". `wt dev start --wait` queues instead of refusing, and `wt dev queue <slug> --first` moves one waiter ahead of the rest when somebody with fleet context says it goes first — see [cli.md](cli.md#wt-dev-startstopstatuslogs).
+Refusal is exit `75` (sysexits `EX_TEMPFAIL`), distinct from `1` so a looping agent can tell "try later" from "the dev server is broken". `wt dev start --wait` queues instead of refusing, and `wt dev queue <slug> --first` moves one waiter ahead of the rest when somebody with fleet context says it goes first — see [cli.md](cli.md#wt-dev-startresetstopstatusqueuelogs-slug).
 
 ## `[issue_tracker]` — optional integration
 

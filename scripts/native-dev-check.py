@@ -90,10 +90,12 @@ def main() -> None:
         )
         healthy = f"{python} -c {shlex.quote(probe)}"
         pid_file = scratch / "dev-child.pid"
+        argv_file = scratch / "dev-child.argv"
         server_file = scratch / "server.py"
         server_file.write_text(
-            "import http.server, os, pathlib, socketserver, sys\n"
+            "import http.server, json, os, pathlib, socketserver, sys\n"
             "port = int(sys.argv[1])\n"
+            f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[2:]))\n"
             # Published whole or not at all: a server stopped while it starts
             # must not leave an empty file for the reaped check to read.
             f"pid_file = pathlib.Path({str(pid_file)!r})\n"
@@ -245,9 +247,18 @@ def main() -> None:
             # default command makes that regression deterministic.
             run(["tmux", "-L", socket, "new-session", "-d", "-s", "fixture-bootstrap", "cat"], cwd=main_clone, env=env)
             run(["tmux", "-L", socket, "set-option", "-g", "default-command", "cat"], cwd=main_clone, env=env)
-            first = wt("dev", "start", "dev-one", "--wait", "--timeout", "20")
+            # Extra arguments reach the command one word each, never as shell.
+            extra = ["two words", "$(touch pwned)", "--postgrest"]
+            first = wt("dev", "start", "dev-one", "--wait", "--timeout", "20", "--", *extra)
+            assert json.loads(argv_file.read_text(encoding="utf-8")) == extra
+            assert not (worktree_root / "dev-one" / "pwned").exists()
             status = json.loads(wt("dev", "status", "dev-one", "--json").stdout)
             assert status["status"]["running"] is True, status
+            assert status["status"]["args"] == extra, status
+            assert "with `-- 'two words'" in wt("dev", "status", "dev-one").stdout
+            other = wt("dev", "start", "dev-one", "--", "--other", expected=1)
+            assert "stop it first" in other.stderr, other.stderr
+            assert json.loads(wt("dev", "status", "dev-one", "--json").stdout)["status"]["args"] == extra
             if not status["health"]["ok"]:
                 port = status["status"]["port"]
                 command = settings["health_command"].replace("{{port}}", str(port))
@@ -315,6 +326,7 @@ def main() -> None:
 
             wt("dev", "stop", "dev-one")
             assert_process_reaped(pid_file)
+            assert "args" not in json.loads(wt("dev", "status", "dev-one", "--json").stdout)["status"]
             assert not subprocess.run(["tmux", "-L", socket, "has-session", "-t", "=dev-one-dev"], env=env, capture_output=True).returncode == 0
 
             # The waiter can claim the released slot and become ready.

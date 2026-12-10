@@ -18,7 +18,11 @@ that the process launched, not that the project is ready. Add `--wait` to wait
 for a free slot, then for the port to accept connections, then until the
 configured `health_command` passes. One `--timeout` budget covers all of these
 waits. If the server crashes, or never becomes ready or healthy within the
-budget, the command exits 1 with the last health message when there is one. A full slot cap exits with status 75. `--rebuild` runs reset
+budget, the command exits 1 with the last health message when there is one. A full slot cap exits with status 75. Words after `--` (`wt dev start -- --postgrest`) are
+extra arguments for the command, recorded in `<slug>.args` beside the state
+marker; restarts, resets and the supervisor's crash restarts reuse them until
+`wt dev stop`, and a start asking for different ones while the server is up is
+refused. `--rebuild` runs reset
 semantics before startup. `wt dev reset [slug]` stops the server, runs
 `reset_command`, and starts again. If `stop_command` fails, reset stops before
 running `reset_command`, because external state may still be active.

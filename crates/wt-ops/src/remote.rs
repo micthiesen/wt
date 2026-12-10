@@ -940,6 +940,7 @@ mod tests {
                 count: 1,
                 last_exit: 75,
             }),
+            args: Vec::new(),
         };
         let projected = remote_dev_status(&status);
         assert_eq!(projected.port, Some(4312));

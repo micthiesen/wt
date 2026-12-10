@@ -9,6 +9,6 @@ pub use service::{
     DevHealth, DevServerConfig, DevServerError, DevServerService, DevServerStatus, DevSlotDecision,
     DevSlotHolder, DevSlotReport, DevStartOptions, DevStartOutcome, DevStatusRow,
     DevStatusSnapshot, DevWorktree, ReadyOutcome, RestartStatus, StateConfig, WaitOutcome,
-    WaitingStatus,
+    WaitingStatus, describe_args,
 };
 pub use supervisor::{SupervisorConfig, SupervisorError, SupervisorExit, run_supervisor};

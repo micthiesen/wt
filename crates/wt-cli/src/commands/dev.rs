@@ -4,7 +4,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::json;
 use wt_app_core::{context::AppContext, dev};
-use wt_dev::{DevServerStatus, DevStartOptions, DevWorktree, ReadyOutcome, WaitOutcome};
+use wt_dev::{
+    DevServerStatus, DevStartOptions, DevWorktree, ReadyOutcome, WaitOutcome, describe_args,
+};
 use wt_ops::commands::resolve::{WorktreeIds, resolve_worktree, worktree_ids, worktree_label};
 
 const SLOT_FULL: i32 = 75;
@@ -21,8 +23,11 @@ pub enum DevCommand {
     #[command(
         after_help = "Also restarts a running server; a launch still starting is joined, not restarted. Exit 75 means every slot (`[dev_server] max_concurrent`) is taken: queue with `--wait` instead of stopping another worktree's server.
 
+Words after `--` are passed to the configured command, each as one argument, and kept for later starts, resets and crash restarts until `stop`. A server already up with other arguments is not replaced: stop it first.
+
 Examples:
   wt dev start --wait
+  wt dev start --wait -- --postgrest
   wt dev status --all"
     )]
     Start {
@@ -38,10 +43,14 @@ Examples:
         /// Reset the project state first, as `reset` does.
         #[arg(long)]
         rebuild: bool,
+        /// Extra arguments for the dev command (default: the ones it last
+        /// started with).
+        #[arg(last = true, value_name = "ARGS")]
+        args: Vec<String>,
     },
     /// Stop, reset project state, then start the server.
     #[command(
-        after_help = "Exit 75 as for `start`. Exit 1, with nothing reset, when the stop hook fails."
+        after_help = "Keeps the server's extra arguments; words after `--` replace them. Exit 75 as for `start`. Exit 1, with nothing reset, when the stop hook fails."
     )]
     Reset {
         /// The worktree, by slug, branch or ID (default: the current one).
@@ -53,8 +62,13 @@ Examples:
         /// (default: 1800).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// Extra arguments for the dev command (default: the ones it last
+        /// started with).
+        #[arg(last = true, value_name = "ARGS")]
+        args: Vec<String>,
     },
-    /// Stop this worktree's dev server, keeping its port reserved.
+    /// Stop this worktree's dev server, keeping its port reserved and
+    /// forgetting its extra arguments.
     Stop {
         /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
@@ -135,12 +149,14 @@ pub async fn run(context: &AppContext, args: &DevArgs) -> Result<i32> {
             wait,
             timeout,
             rebuild,
-        } => run_start(context, slug.as_deref(), *wait, *timeout, *rebuild).await,
+            args,
+        } => run_start(context, slug.as_deref(), *wait, *timeout, *rebuild, args).await,
         DevCommand::Reset {
             slug,
             wait,
             timeout,
-        } => run_start(context, slug.as_deref(), *wait, *timeout, true).await,
+            args,
+        } => run_start(context, slug.as_deref(), *wait, *timeout, true, args).await,
         DevCommand::Stop { slug } => {
             let record = resolve_worktree(context, slug.as_deref()).await?;
             let service = dev::service(context)?;
@@ -198,7 +214,9 @@ async fn run_start(
     wait: bool,
     timeout_seconds: Option<u64>,
     rebuild: bool,
+    args: &[String],
 ) -> Result<i32> {
+    let args = (!args.is_empty()).then(|| args.to_vec());
     let record = resolve_worktree(context, slug).await?;
     let worktree = DevWorktree::from(&record);
     let service = dev::service(context)?;
@@ -231,10 +249,16 @@ async fn run_start(
             }
         }
         let result = if rebuild {
-            service.reset(&worktree, &context.cancellation).await
-        } else {
             service
-                .start(&worktree, DevStartOptions::default(), &context.cancellation)
+                .reset(&worktree, args.clone(), &context.cancellation)
+                .await
+        } else {
+            let options = DevStartOptions {
+                args: args.clone(),
+                ..DevStartOptions::default()
+            };
+            service
+                .start(&worktree, options, &context.cancellation)
                 .await
         };
         if rebuild && !matches!(&result, Err(wt_dev::DevServerError::SlotFull { .. })) {
@@ -261,6 +285,19 @@ async fn run_start(
             Err(error) => {
                 if wait {
                     service.clear_waiter(&worktree.slug).await?;
+                }
+                if let wt_dev::DevServerError::ArgsDiffer {
+                    running, requested, ..
+                } = &error
+                {
+                    eprintln!(
+                        "the dev server for {} is up with {}; to start it with {}, stop it first: wt dev stop {}",
+                        worktree_label(context, &worktree.slug).await,
+                        describe_args(running),
+                        describe_args(requested),
+                        worktree.slug
+                    );
+                    return Ok(1);
                 }
                 return Err(error.into());
             }
@@ -511,6 +548,9 @@ fn print_status(label: &str, slug: &str, status: &DevServerStatus) {
     );
     if let Some(url) = &status.url {
         println!("  {url}");
+    }
+    if !status.args.is_empty() {
+        println!("  with {}", describe_args(&status.args));
     }
     if status.rebased_since == Some(true) {
         println!("  warning: started before current history; consider `wt dev reset {slug}`");

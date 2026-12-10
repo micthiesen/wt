@@ -24,9 +24,9 @@ In a wt-managed worktree you own the task's status, testing, and dev server.
 
 - wt owns long-running dev servers: never start one with the repository's own
   dev command, even where its docs say to. Check `wt dev status`, start with
-  `wt dev start --wait`, read output with `wt dev logs`. Short-lived preview
-  or watch runners may run directly. If wt reports `[dev_server] is not
-  configured`, follow the project's own server instructions.
+  `wt dev start --wait [-- <args>]`, logs with `wt dev logs`. Short-lived
+  preview or watch runners may run directly. If wt reports `[dev_server] is
+  not configured`, follow the project's own server instructions.
 - Exit 75 means every server slot is taken (`wt dev status --all` shows
   holders): queue with `--wait`. Never stop or restart another worktree's
   server; in a production emergency, notify the manager once and stay queued.
