@@ -2135,3 +2135,7 @@ struct RawAutomation {
     event: Option<String>,
     arguments: Option<toml::Table>,
 }
+
+#[cfg(test)]
+#[path = "docs_mirror.rs"]
+mod docs_mirror;

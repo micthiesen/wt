@@ -5,6 +5,8 @@
 //! rebuilds only that shim (docs/ci.md).
 
 mod commands;
+#[cfg(test)]
+mod docs_mirror;
 mod stale_build;
 
 use std::sync::Arc;

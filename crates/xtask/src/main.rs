@@ -1,6 +1,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod deps;
+mod docs;
 mod hygiene;
 mod preflight;
 
@@ -84,6 +85,10 @@ fn gate(package: Option<&str>) -> Result<()> {
     ]));
     cargo(&clippy)?;
     deps::check(&repo_root())?;
+    // A one-package gate builds only that package; these tests need three.
+    if package.is_none() {
+        docs::check(&repo_root())?;
+    }
 
     let mut tests = if nextest_installed() {
         strings(["nextest", "run"])
@@ -144,7 +149,7 @@ fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
 
 fn usage() {
     eprintln!(
-        "usage: cargo xtask <gate [--package NAME] | preflight | install-hooks | deps-check | hygiene>"
+        "usage: cargo xtask <gate [--package NAME] | preflight | install-hooks | deps-check | docs-check | hygiene>"
     );
 }
 
@@ -169,6 +174,7 @@ fn run(args: &[String]) -> Result<()> {
         Some("preflight") if args.len() == 1 => preflight::run(&repo_root(), || gate(None)),
         Some("install-hooks") if args.len() == 1 => install_hooks(),
         Some("deps-check") => deps::check(&repo_root()),
+        Some("docs-check") if args.len() == 1 => docs::check(&repo_root()),
         Some("hygiene") if args.len() <= 1 => hygiene::report(&repo_root()),
         Some("hygiene") if args.len() == 2 && args[1] == "--clean-incremental" => {
             hygiene::clean_incremental(&repo_root())

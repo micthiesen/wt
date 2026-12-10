@@ -166,4 +166,123 @@ mod tests {
             );
         }
     }
+
+    /// docs/tui.md mirrors this table (AGENTS.md): every key here must be
+    /// in one of its tables, backticked, or be a prefix key whose row names
+    /// the keys that follow it (`M` naming `d t o n a s`). Entries that
+    /// name no key (`Wheel`, the sync notation, prompt flags) are skipped.
+    #[test]
+    fn docs_mirror_every_key_is_in_tui_md() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/tui.md");
+        let doc = std::fs::read_to_string(path).expect("read docs/tui.md");
+        let doc = DocKeys::parse(&doc);
+        let mut missing = Vec::new();
+        for line in LINES.iter().filter_map(|line| line.strip_prefix("  ")) {
+            let Some((keys, _)) = line.trim().split_once("  ") else {
+                continue;
+            };
+            for key in keys.split(" / ").flat_map(|key| key.split(", ")) {
+                if !doc.documents(key.trim()) {
+                    missing.push(format!("{key:?} (from {keys:?})"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "keys in the help table (crates/wt-tui/src/help.rs) that docs/tui.md does not mention:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    struct DocKeys {
+        spans: Vec<String>,
+        /// Each table row's key-column spans and every span in the row.
+        rows: Vec<(Vec<String>, Vec<String>)>,
+    }
+
+    impl DocKeys {
+        fn parse(doc: &str) -> Self {
+            let mut fenced = false;
+            let text: String = doc
+                .lines()
+                .filter(|line| {
+                    if line.starts_with("```") {
+                        fenced = !fenced;
+                        return false;
+                    }
+                    !fenced
+                })
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let spans_of = |text: &str| -> Vec<String> {
+                text.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let rows = text
+                .lines()
+                .filter(|line| line.starts_with('|'))
+                .filter_map(|line| {
+                    let key = line.split('|').nth(1)?;
+                    Some((spans_of(key), spans_of(line)))
+                })
+                .collect();
+            Self {
+                spans: spans_of(&text),
+                rows,
+            }
+        }
+
+        fn documents(&self, key: &str) -> bool {
+            // `y on folded` and `Tab (in n prompt)` qualify where a key acts.
+            let key = key.split(" (").next().unwrap_or(key);
+            let key = key.split(" on ").next().unwrap_or(key).trim();
+            if self
+                .rows
+                .iter()
+                .any(|(_, spans)| spans.iter().any(|span| span == key))
+            {
+                return true;
+            }
+            let tokens: Vec<&str> = key.split_whitespace().collect();
+            if let [prefix, rest @ ..] = tokens.as_slice()
+                && !rest.is_empty()
+                && self.rows.iter().any(|(keys, spans)| {
+                    keys.iter().any(|span| span == prefix)
+                        && rest.iter().all(|token| {
+                            spans
+                                .iter()
+                                .any(|span| span.split([' ', '/']).any(|piece| piece == *token))
+                        })
+                })
+            {
+                return true;
+            }
+            if let Some((first, last)) = key.split_once('-')
+                && first.chars().count() == 1
+                && last.chars().count() == 1
+            {
+                return [first, last]
+                    .iter()
+                    .all(|end| self.spans.iter().any(|span| span == end));
+            }
+            !names_a_key(key)
+        }
+    }
+
+    fn names_a_key(key: &str) -> bool {
+        key.split_whitespace().all(|token| {
+            token.chars().count() == 1
+                || (token.starts_with('<') && token.ends_with('>'))
+                || ["Ctrl+", "Shift+", "F1"]
+                    .iter()
+                    .any(|prefix| token.starts_with(prefix))
+                || [
+                    "Enter", "Esc", "Tab", "Space", "Home", "End", "PgUp", "PgDn",
+                ]
+                .contains(&token)
+        })
+    }
 }

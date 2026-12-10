@@ -29,7 +29,7 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
 | `wt-skills`, `wt-events`, `wt-dev` | Skills distribution, webhook daemon and dev supervision |
 | `wt-tmux` | Cancellable tmux transport for a caller-selected server and socket; never reads wt configuration or ambient `$TMUX` |
-| `xtask` | Repository tooling: `cargo xtask gate`, `deps-check`, `hygiene` (see [development.md](development.md)) |
+| `xtask` | Repository tooling: `cargo xtask gate`, `deps-check`, `docs-check`, `hygiene` (see [development.md](development.md)) |
 
 ### Application layering
 

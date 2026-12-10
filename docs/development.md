@@ -4,13 +4,14 @@
 
 `cargo xtask gate` is the complete local gate. It reports Cargo target size,
 checks formatting, runs workspace Clippy with warnings denied, enforces crate
-dependency direction and workspace dependency inheritance, runs tests, then
-runs doctests. It uses `cargo-nextest` when installed and falls back to Cargo's
+dependency direction and workspace dependency inheritance, checks that the
+reference docs mirror the code, runs tests, then runs doctests. It uses `cargo-nextest` when installed and falls back to Cargo's
 test runner otherwise. `cargo xtask gate --package wt-store` runs the same
 checks for one package; that result is explicitly package-scoped and does not
 claim that the workspace is green. Formatting and dependency-policy checks
-remain workspace-wide in both modes. Package-scoped gates skip doctests for a
-binary-only package and say so explicitly.
+remain workspace-wide in both modes; the docs check runs only in the workspace
+gate. Package-scoped gates skip doctests for a binary-only package and say so
+explicitly.
 
 `cargo xtask preflight` is what to run before pushing to `main` or a `v*`
 tag. It runs the workspace gate, the packaging helper tests the CI lint job
@@ -43,6 +44,17 @@ remain independent foundation crates; `wt-config` may use the pure domain
 types in `wt-core`. `wt-runtime` only depends on those foundations. `wt-tui`
 may depend on `wt-core` and `wt-runtime`, and cannot import service adapters
 that would move I/O into rendering or input handling.
+
+`cargo xtask docs-check` fails when `docs/cli.md`, `docs/configuration.md` or
+`docs/tui.md` no longer mirrors the code. It runs the `docs_mirror_*` tests,
+which live with the lists they compare: `wt-cli` walks the Clap tree (every
+visible command and option must be named under a heading for its command, and
+every command or flag a heading or table names must exist), `wt-config` reads
+the field names of the serde types each section the loader reads deserializes
+into (each key must have a table row under its section's heading and each row
+a key), and `wt-tui` reads the help key table (each key must appear in a
+keymap table). The failure names what to add or remove. CI runs the same tests
+in its test job.
 
 `cargo xtask hygiene` reports the combined size of the workspace `target/` and
 an external `CARGO_TARGET_DIR`. The 10 GiB threshold is a soft warning. The

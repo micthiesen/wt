@@ -25,7 +25,8 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   status, manager, or automation agency.
 - Keep the source of truth current: `docs/configuration.md` mirrors
   `wt-config`; `docs/tui.md` mirrors keybindings and panes; `docs/cli.md`
-  mirrors Clap commands and flags. Feature semantics live in
+  mirrors Clap commands and flags; `cargo xtask docs-check` (in the gate)
+  fails when they drift. Feature semantics live in
   `docs/automations.md`, `docs/github-events.md`, `docs/stacked-prs.md`,
   `docs/owed.md` (what a worktree still owes), and `docs/manager.md`.
 - Changes to update/recovery, skills distribution, backends, or Discord
