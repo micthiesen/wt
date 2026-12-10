@@ -1030,11 +1030,7 @@ mod tests {
             .status
     }
 
-    async fn out(ctx: &AppContext, args: &[&str]) -> String {
-        let output = run_git(ctx, &ctx.cwd, args.iter().copied()).await.unwrap();
-        assert!(output.status.success(), "git {args:?}");
-        output.stdout_text().trim().to_owned()
-    }
+    use wt_app_core::test_support::git as out;
 
     async fn commit(ctx: &AppContext, file: &str, text: &str) -> String {
         std::fs::write(ctx.cwd.join(file), text).unwrap();
@@ -1083,9 +1079,7 @@ mod tests {
         let ctx = &fixture.ctx;
         let anchor = out(ctx, &["rev-parse", "HEAD"]).await;
         let merged = commit(ctx, "work.txt", "merged work\n").await;
-        let origin = fixture._root.path().join("origin.git");
-        out(ctx, &["init", "-q", "--bare", origin.to_str().unwrap()]).await;
-        out(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let trunk = commit(
             ctx,
             if clash { "work.txt" } else { "trunk.txt" },

@@ -114,14 +114,8 @@ pub(crate) fn print(merged: Option<&Merged>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_app_core::test_support::CommandFixture;
+    use wt_app_core::test_support::{CommandFixture, git};
     use wt_core::LandedOn;
-
-    async fn git(ctx: &AppContext, args: &[&str]) -> String {
-        let output = run_git(ctx, &ctx.cwd, args.iter().copied()).await.unwrap();
-        assert!(output.status.success(), "git {args:?}");
-        output.stdout_text().trim().to_owned()
-    }
 
     async fn commit(ctx: &AppContext, text: &str) -> String {
         std::fs::write(ctx.cwd.join("work.txt"), text).unwrap();

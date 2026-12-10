@@ -1845,29 +1845,13 @@ mod tests {
         assert!(!selected.matches_revision(&revision));
     }
 
-    async fn git(ctx: &AppContext, path: &Path, args: &[&str]) -> String {
-        run_git(ctx, path, args.iter().copied())
-            .await
-            .unwrap()
-            .checked("fixture git")
-            .unwrap()
-            .stdout_text()
-            .trim()
-            .to_owned()
-    }
+    use wt_app_core::test_support::git_in as git;
 
     /// Worktree "one" with `origin` added and its HEAD pushed as the base.
     /// Returns the origin path and that base commit.
     async fn with_origin(fixture: &CommandFixture) -> (PathBuf, String) {
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &ctx.cwd, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(
-            ctx,
-            &ctx.cwd,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        )
-        .await;
+        let origin = fixture.add_empty_origin().await;
         git(ctx, &ctx.cwd, &["push", "origin", "HEAD:refs/heads/main"]).await;
         let base = git(ctx, &ctx.cwd, &["rev-parse", "HEAD"]).await;
         (origin, base)
@@ -2412,14 +2396,7 @@ mod tests {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
         let path = &ctx.cwd;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, path, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(
-            ctx,
-            path,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        )
-        .await;
+        let origin = fixture.add_empty_origin().await;
         let base = git(ctx, path, &["rev-parse", "HEAD"]).await;
         let anchor = base.clone();
         ctx.database
@@ -2720,14 +2697,7 @@ mod tests {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
         let path = &ctx.cwd;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, path, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(
-            ctx,
-            path,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        )
-        .await;
+        fixture.add_empty_origin().await;
         let base = git(ctx, path, &["rev-parse", "HEAD"]).await;
         ctx.database
             .call(move |store| {
@@ -2795,14 +2765,7 @@ mod tests {
         });
         let ctx = &fixture.ctx;
         let path = &ctx.cwd;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, path, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(
-            ctx,
-            path,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        )
-        .await;
+        fixture.add_empty_origin().await;
         let base = git(ctx, path, &["rev-parse", "HEAD"]).await;
         let anchor = base.clone();
         ctx.database

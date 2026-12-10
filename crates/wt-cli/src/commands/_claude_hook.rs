@@ -289,18 +289,12 @@ mod tests {
             .await
             .unwrap();
         let ctx = &fixture.ctx;
-        let git = |args: &'static [&'static str]| async move {
-            let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args.iter().copied())
-                .await
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}");
-            output.stdout_text().trim().to_owned()
-        };
-        let anchor = git(&["rev-parse", "HEAD"]).await;
+        use wt_app_core::test_support::git;
+        let anchor = git(ctx, &["rev-parse", "HEAD"]).await;
         std::fs::write(ctx.cwd.join("work.txt"), "work\n").unwrap();
-        git(&["add", "work.txt"]).await;
-        git(&["commit", "-qm", "work"]).await;
-        let head = git(&["rev-parse", "HEAD"]).await;
+        git(ctx, &["add", "work.txt"]).await;
+        git(ctx, &["commit", "-qm", "work"]).await;
+        let head = git(ctx, &["rev-parse", "HEAD"]).await;
         ctx.database
             .call(move |store| {
                 store.set_slug_base("one", Some(("main", Some(&anchor))))?;

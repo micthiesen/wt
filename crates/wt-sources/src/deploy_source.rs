@@ -288,19 +288,8 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> LeafHandle<DeploySnapsh
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{path::Path, sync::Arc};
-    use wt_app_core::test_support::CommandFixture;
-
-    async fn git(context: &AppContext, path: &Path, args: &[&str]) -> String {
-        wt_ops::commands::resolve::run_git(context, path, args.iter().copied())
-            .await
-            .unwrap()
-            .checked("fixture git")
-            .unwrap()
-            .stdout_text()
-            .trim()
-            .to_owned()
-    }
+    use std::sync::Arc;
+    use wt_app_core::test_support::{CommandFixture, git_in as git};
 
     /// A probe that prints whatever `deployed.txt` holds, the way a real one
     /// would ask a platform what it is running.

@@ -1151,6 +1151,7 @@ fn epoch_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::session_source::{DiscoveredSession, SessionKey, SessionKinds};
+    use wt_app_core::test_support::git;
     use wt_core::Domain;
     use wt_runtime::{
         Persistence, RefreshPolicy, SourceSnapshot, SourceSpec, TaskScope, leaf_channel,
@@ -1498,7 +1499,6 @@ mod tests {
     #[tokio::test]
     async fn one_broken_checkout_does_not_suppress_other_merged_automations() {
         use wt_app_core::test_support::CommandFixture;
-        use wt_platform::process::CommandSpec;
         let mut fixture = CommandFixture::new().await.unwrap();
         let rule = AutomationDef {
             id: "delete-landed-branch".into(),
@@ -1508,25 +1508,7 @@ mod tests {
         };
         std::sync::Arc::make_mut(&mut fixture.ctx.config).automations = vec![rule];
         let ctx = &fixture.ctx;
-        async fn git(ctx: &AppContext, args: &[&str]) -> String {
-            ctx.processes
-                .run(
-                    CommandSpec::new("git")
-                        .args(args.iter().copied())
-                        .cwd(&ctx.cwd),
-                    &ctx.cancellation,
-                )
-                .await
-                .unwrap()
-                .checked("fixture git")
-                .unwrap()
-                .stdout_text()
-                .trim()
-                .into()
-        }
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let base = git(ctx, &["rev-parse", "HEAD"]).await;
         ctx.database
             .call(move |store| {
@@ -1785,23 +1767,6 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    async fn fixture_git(ctx: &AppContext, cwd: &std::path::Path, args: &[&str]) -> String {
-        ctx.processes
-            .run(
-                wt_platform::process::CommandSpec::new("git")
-                    .args(args.iter().copied())
-                    .cwd(cwd),
-                &ctx.cancellation,
-            )
-            .await
-            .unwrap()
-            .checked("fixture git")
-            .unwrap()
-            .stdout_text()
-            .trim()
-            .into()
-    }
-
     /// `one` carries landed work pushed to origin; `two` has no own work.
     async fn landed_fixture() -> wt_app_core::test_support::CommandFixture {
         let mut fixture = wt_app_core::test_support::CommandFixture::new()
@@ -1814,15 +1779,8 @@ mod tests {
             ..Default::default()
         }];
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        fixture_git(ctx, &ctx.cwd, &["init", "--bare", origin.to_str().unwrap()]).await;
-        fixture_git(
-            ctx,
-            &ctx.cwd,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        )
-        .await;
-        let base = fixture_git(ctx, &ctx.cwd, &["rev-parse", "HEAD"]).await;
+        fixture.add_empty_origin().await;
+        let base = git(ctx, &["rev-parse", "HEAD"]).await;
         ctx.database
             .call(move |store| {
                 store.set_slug_base("one", Some(("main", Some(&base))))?;
@@ -1831,8 +1789,8 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(ctx.cwd.join("tracked.txt"), "landed work\n").unwrap();
-        fixture_git(ctx, &ctx.cwd, &["commit", "-am", "landed"]).await;
-        fixture_git(ctx, &ctx.cwd, &["push", "origin", "HEAD:refs/heads/main"]).await;
+        git(ctx, &["commit", "-am", "landed"]).await;
+        git(ctx, &["push", "origin", "HEAD:refs/heads/main"]).await;
         fixture
     }
 

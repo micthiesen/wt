@@ -1064,25 +1064,15 @@ async fn put_off(
 mod tests {
     use super::*;
     use crate::commands::status::{StatusArgs, run as status};
-    use wt_app_core::test_support::CommandFixture;
+    use wt_app_core::test_support::{CommandFixture, git};
     use wt_core::OwnerLanding;
     use wt_ops::commands::resolve::resolve_worktree;
-
-    async fn git(ctx: &AppContext, args: &[&str]) -> String {
-        let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args.iter().copied())
-            .await
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}");
-        output.stdout_text().trim().to_owned()
-    }
 
     /// Land worktree "one": its own commit is on the base branch the origin
     /// advertises.
     async fn land(fixture: &CommandFixture) {
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let anchor = git(ctx, &["rev-parse", "HEAD"]).await;
         ctx.database
             .call(move |store| {

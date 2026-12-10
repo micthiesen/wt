@@ -1320,33 +1320,19 @@ mod tests {
 
     #[tokio::test]
     async fn every_row_reports_what_it_owes_and_its_phase() {
+        use wt_app_core::test_support::git;
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
         let ctx = &fixture.ctx;
-        let git = |args: Vec<String>| async move {
-            let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args)
-                .await
-                .unwrap();
-            assert!(output.status.success());
-            output.stdout_text().trim().to_owned()
-        };
         // Land "one" where Git alone proves it: its commit is on the base
         // branch the origin advertises.
-        let origin = fixture._root.path().join("origin.git");
-        let origin = origin.to_str().unwrap().to_owned();
-        git(vec!["init".into(), "--bare".into(), origin.clone()]).await;
-        git(vec!["remote".into(), "add".into(), "origin".into(), origin]).await;
-        let anchor = git(vec!["rev-parse".into(), "HEAD".into()]).await;
+        fixture.add_empty_origin().await;
+        let anchor = git(ctx, &["rev-parse", "HEAD"]).await;
         std::fs::write(ctx.cwd.join("work.txt"), "landed work\n").unwrap();
-        git(vec!["add".into(), "work.txt".into()]).await;
-        git(vec!["commit".into(), "-m".into(), "feature work".into()]).await;
-        git(vec![
-            "push".into(),
-            "origin".into(),
-            "HEAD:refs/heads/main".into(),
-        ])
-        .await;
+        git(ctx, &["add", "work.txt"]).await;
+        git(ctx, &["commit", "-m", "feature work"]).await;
+        git(ctx, &["push", "origin", "HEAD:refs/heads/main"]).await;
         let clock = super::super::watch::clock();
         ctx.database
             .call(move |store| {

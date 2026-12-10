@@ -1935,15 +1935,7 @@ mod tests {
         let ctx = &fixture.ctx;
         let main = ctx.config.paths.main_clone.clone();
         let one = ctx.config.paths.worktree_root.join("one");
-        let git = |cwd: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(cwd)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
+        use wt_app_core::test_support::git_at as git;
         let fork = git(&main, &["rev-parse", "main"]);
         std::fs::write(one.join("own.txt"), "own\n").unwrap();
         git(&one, &["add", "own.txt"]);
@@ -2488,15 +2480,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         let anchor = git(&main, &["rev-parse", "HEAD"]);
         std::fs::write(main.join("tracked.txt"), "trunk moved\n").unwrap();
@@ -2560,15 +2544,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         let anchor = git(&main, &["rev-parse", "HEAD"]);
         let find = || async {
@@ -2668,15 +2644,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         let anchor = git(&main, &["rev-parse", "HEAD"]);
         std::fs::write(main.join("tracked.txt"), "trunk moved\n").unwrap();
@@ -2744,15 +2712,7 @@ mod tests {
                 deployed: vec!["unused".into()],
                 ..Default::default()
             });
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         let anchor = git(&main, &["rev-parse", "HEAD"]);
         let find = || async {
@@ -2857,14 +2817,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         git(
             &main,
@@ -2931,14 +2884,7 @@ mod tests {
         let fixture = wt_app_core::test_support::CommandFixture::new()
             .await
             .unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-        };
+        use wt_app_core::test_support::git_at as git;
         let main = fixture.ctx.config.paths.main_clone.clone();
         let rows = fixture
             .ctx

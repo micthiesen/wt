@@ -549,16 +549,8 @@ pub(crate) async fn read_one_live(
 mod tests {
     use super::*;
     use crate::commands::owed;
-    use wt_app_core::test_support::CommandFixture;
+    use wt_app_core::test_support::{CommandFixture, git};
     use wt_core::{OwedPhase, OwedState};
-
-    async fn git(ctx: &AppContext, args: &[&str]) -> String {
-        let output = wt_ops::commands::resolve::run_git(ctx, &ctx.cwd, args.iter().copied())
-            .await
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}");
-        output.stdout_text().trim().to_owned()
-    }
 
     /// Worktree "one" with a commit of its own that no base branch
     /// contains, as a squash merge leaves it, owing a staging check.
@@ -832,9 +824,7 @@ mod tests {
         let (row, _, _) = squashed(&fixture).await;
         let ctx = &fixture.ctx;
         // The work is on the base origin advertises: Git alone proves it.
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         git(ctx, &["push", "origin", "HEAD:refs/heads/main"]).await;
         let state = ctx
             .database

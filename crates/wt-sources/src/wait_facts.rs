@@ -1590,17 +1590,8 @@ mod tests {
             .await
             .unwrap();
         let ctx = &fixture.ctx;
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&ctx.cwd)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
-        let origin = fixture._root.path().join("origin.git");
-        git(&["init", "--bare", origin.to_str().unwrap()]);
-        git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(&ctx.cwd, args);
+        fixture.add_empty_origin().await;
         git(&["push", "origin", "main:refs/heads/main"]);
         git(&["fetch", "origin"]);
         let mut signals = Signals::new(ctx);
@@ -1722,14 +1713,8 @@ mod tests {
         // The worktree list changing is seen, and concerns a watch that
         // names a worktree and no other.
         signals.poll();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&ctx.config.paths.main_clone)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        let git =
+            |args: &[&str]| wt_app_core::test_support::git_at(&ctx.config.paths.main_clone, args);
         let two = ctx.config.paths.worktree_root.join("two");
         git(&["worktree", "remove", "--force", two.to_str().unwrap()]);
         let seen = signals.poll();

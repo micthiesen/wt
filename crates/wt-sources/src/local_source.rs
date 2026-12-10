@@ -893,12 +893,7 @@ mod tests {
         .unwrap();
         let first = row_stamp(&local.git, "one");
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&fixture.ctx.config.paths.main_clone)
-                .output()
-                .unwrap();
-            assert!(status.status.success(), "git {args:?}: {status:?}");
+            wt_app_core::test_support::git_at(&fixture.ctx.config.paths.main_clone, args)
         };
         let three = fixture.ctx.config.paths.worktree_root.join("three");
         git(&[
@@ -975,14 +970,7 @@ mod tests {
             .await
             .unwrap();
         let one = fixture.ctx.config.paths.worktree_root.join("one");
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&one)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(&one, args);
         std::fs::create_dir_all(one.join("src/deep")).unwrap();
         std::fs::write(one.join("src/deep/file.txt"), "one\n").unwrap();
         git(&["add", "src"]);
@@ -1113,14 +1101,7 @@ mod tests {
         // Every checkout records packed-refs. Packing moves each branch's ref
         // there, so every row is touched and read again.
         let main = &fixture.ctx.config.paths.main_clone;
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(main)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(main, args);
         git(&["pack-refs", "--all"]);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
@@ -1164,14 +1145,7 @@ mod tests {
             .unwrap();
         let root = fixture.ctx.config.paths.worktree_root.clone();
         let main = fixture.ctx.config.paths.main_clone.clone();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&main)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(&main, args);
         // Enough tracked files that one status costs what it does in a
         // working repository rather than a few milliseconds.
         for directory in 0..40 {
@@ -1630,14 +1604,7 @@ mod tests {
         let caches = tempfile::tempdir().unwrap();
         fixture.ctx.caches = wt_runtime::CacheStore::new(caches.path().to_path_buf(), "test");
         let main = fixture.ctx.config.paths.main_clone.clone();
-        let git = move |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&main)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        let git = move |args: &[&str]| wt_app_core::test_support::git_at(&main, args);
         // "one" tracks origin/feature/one, which a fetch is about to move.
         git(&[
             "remote",
@@ -1758,14 +1725,7 @@ mod tests {
             .unwrap();
         let root = fixture.ctx.config.paths.worktree_root.clone();
         let main = fixture.ctx.config.paths.main_clone.clone();
-        let git_in = |directory: &std::path::Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(directory)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-        };
+        use wt_app_core::test_support::git_at as git_in;
         for directory in 0..160 {
             let path = main.join(format!("src/d{directory:03}"));
             std::fs::create_dir_all(&path).unwrap();

@@ -602,13 +602,7 @@ fn note_failed_send(key: &(String, String)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_app_core::test_support::CommandFixture;
-
-    async fn git(ctx: &AppContext, args: &[&str]) -> String {
-        let output = run_git(ctx, &ctx.cwd, args.iter().copied()).await.unwrap();
-        assert!(output.status.success(), "git {args:?}");
-        output.stdout_text().trim().to_owned()
-    }
+    use wt_app_core::test_support::{CommandFixture, git};
 
     async fn state(ctx: &AppContext) -> Value {
         ctx.database
@@ -662,9 +656,7 @@ mod tests {
     async fn a_recorded_answer_is_asked_again_and_never_replaced_by_an_older_one() {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let own = row_one(ctx).await.target.branch;
         git(ctx, &["push", "-q", "origin", &own]).await;
         git(ctx, &["switch", "-q", "-c", "second-pr"]).await;
@@ -756,9 +748,7 @@ mod tests {
     async fn a_branch_adopted_by_another_worktree_is_forgotten() {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let own = row_one(ctx).await.target.branch;
         git(ctx, &["switch", "-q", "-c", "second-pr"]).await;
         git(ctx, &["push", "-q", "origin", "second-pr"]).await;
@@ -793,9 +783,7 @@ mod tests {
     async fn a_second_branch_in_a_worktree_is_recorded_and_holds_the_worktree() {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
-        let origin = fixture._root.path().join("origin.git");
-        git(ctx, &["init", "--bare", origin.to_str().unwrap()]).await;
-        git(ctx, &["remote", "add", "origin", origin.to_str().unwrap()]).await;
+        fixture.add_empty_origin().await;
         let own = row_one(ctx).await.target.branch;
         git(ctx, &["push", "-q", "origin", &own]).await;
 

@@ -286,6 +286,7 @@ async fn send_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_app_core::test_support::git_at;
     #[tokio::test]
     async fn worker_stream_uses_the_same_title_handler_and_publishes_the_result() {
         let fixture = wt_app_core::test_support::CommandFixture::new()
@@ -392,20 +393,6 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    fn fixture_git(cwd: &std::path::Path, args: &[&str]) -> String {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    }
-
     /// A fleet cleanup owns only the checkouts it removes. Work on another
     /// checkout must complete while the cleanup is still held, and work on
     /// the cleanup's own checkout must wait for it.
@@ -418,13 +405,8 @@ mod tests {
         let path = fixture.ctx.cwd.clone();
         // Make "one" a cleanup candidate whose landing proof reaches the
         // published base, so cleanup runs `git ls-remote origin`.
-        let origin = root.join("origin.git");
-        fixture_git(&path, &["init", "--bare", origin.to_str().unwrap()]);
-        fixture_git(
-            &path,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
-        let base = fixture_git(&path, &["rev-parse", "HEAD"]);
+        fixture.add_empty_origin().await;
+        let base = git_at(&path, &["rev-parse", "HEAD"]);
         fixture
             .ctx
             .database
@@ -435,10 +417,10 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(path.join("work.txt"), "landed work\n").unwrap();
-        fixture_git(&path, &["add", "work.txt"]);
-        fixture_git(&path, &["commit", "-m", "feature work"]);
-        let head = fixture_git(&path, &["rev-parse", "HEAD"]);
-        fixture_git(&path, &["push", "origin", "HEAD:refs/heads/main"]);
+        git_at(&path, &["add", "work.txt"]);
+        git_at(&path, &["commit", "-m", "feature work"]);
+        let head = git_at(&path, &["rev-parse", "HEAD"]);
+        git_at(&path, &["push", "origin", "HEAD:refs/heads/main"]);
         let row = fixture
             .ctx
             .repository
@@ -500,7 +482,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hold, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        fixture_git(
+        git_at(
             &path,
             &["config", "remote.origin.uploadpack", hold.to_str().unwrap()],
         );

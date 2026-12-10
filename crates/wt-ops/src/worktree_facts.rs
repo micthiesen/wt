@@ -319,14 +319,7 @@ mod tests {
         assert_eq!(origin_ref_exists(None), None);
     }
 
-    fn git(cwd: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-    }
+    use wt_app_core::test_support::git_at as git;
 
     /// The branch was pushed with one commit of its own, then rebased onto a
     /// base that moved three commits. Those three are the base's: what is
@@ -339,12 +332,7 @@ mod tests {
         let ctx = &fixture.ctx;
         let main = ctx.config.paths.main_clone.clone();
         let one = ctx.config.paths.worktree_root.join("one");
-        let origin = fixture._root.path().join("origin.git");
-        git(&main, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-        git(
-            &main,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
+        fixture.add_empty_origin().await;
         git(&main, &["push", "-q", "origin", "main"]);
         std::fs::write(one.join("own.txt"), "own\n").unwrap();
         git(&one, &["add", "own.txt"]);
@@ -387,12 +375,7 @@ mod tests {
         let main = ctx.config.paths.main_clone.clone();
         let parent = ctx.config.paths.worktree_root.join("one");
         let child = ctx.config.paths.worktree_root.join("two");
-        let origin = fixture._root.path().join("origin.git");
-        git(&main, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-        git(
-            &main,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
+        fixture.add_empty_origin().await;
         git(&main, &["push", "-q", "origin", "main"]);
         git(&parent, &["push", "-q", "origin", "feature/one"]);
         std::fs::write(child.join("child.txt"), "child\n").unwrap();
@@ -427,12 +410,7 @@ mod tests {
         let main = ctx.config.paths.main_clone.clone();
         let parent = ctx.config.paths.worktree_root.join("one");
         let child = ctx.config.paths.worktree_root.join("two");
-        let origin = fixture._root.path().join("origin.git");
-        git(&main, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-        git(
-            &main,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
+        fixture.add_empty_origin().await;
         git(&main, &["push", "-q", "origin", "main"]);
         // The trunk row first: one commit of its own, never pushed.
         std::fs::write(child.join("own.txt"), "own\n").unwrap();

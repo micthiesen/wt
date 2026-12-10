@@ -2467,18 +2467,8 @@ mod tests {
         }];
         // Only a landed row captures a removal revision (`git status`, which
         // runs the fsmonitor hook below), so land `one` on a local origin.
-        let git_in = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .current_dir(&fixture.ctx.cwd)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
-        let origin = fixture._root.path().join("origin.git");
-        git_in(&["init", "--bare", origin.to_str().unwrap()]);
-        git_in(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        let git_in = |args: &[&str]| wt_app_core::test_support::git_at(&fixture.ctx.cwd, args);
+        fixture.add_empty_origin().await;
         let base = git_in(&["rev-parse", "HEAD"]);
         fixture
             .ctx

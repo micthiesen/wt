@@ -984,14 +984,7 @@ mod tests {
         fresh.close().await.unwrap();
     }
 
-    fn git(main: &std::path::Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(main)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-    }
+    use wt_app_core::test_support::git_at as git;
 
     /// Creation fetches `origin`, which the bare command fixture lacks.
     fn add_origin(fixture: &wt_app_core::test_support::CommandFixture) {

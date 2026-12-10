@@ -1,10 +1,16 @@
-use std::{collections::BTreeMap, fs, process::Command, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wt_config::{Config, LoadOptions};
-use wt_platform::process::ProcessRunner;
+use wt_platform::process::{CommandSpec, ProcessRunner};
 use wt_vcs::{GitRepository, RepositoryConfig};
 
 use crate::{context::AppContext, database::Database};
@@ -96,6 +102,16 @@ impl CommandFixture {
         Ok(Self { _root: root, ctx })
     }
 
+    /// Adds an empty bare repository at `origin.git` in the fixture root as
+    /// the `origin` remote, and returns its path.
+    pub async fn add_empty_origin(&self) -> PathBuf {
+        let origin = self._root.path().join("origin.git");
+        let path = origin.to_str().unwrap();
+        git(&self.ctx, &["init", "-q", "--bare", path]).await;
+        git(&self.ctx, &["remote", "add", "origin", path]).await;
+        origin
+    }
+
     pub async fn close(&self) -> Result<()> {
         remove_tmux_server(&self.ctx, &self.ctx.config.tmux.socket).await;
         self.ctx.database.clone().shutdown().await
@@ -120,7 +136,38 @@ pub async fn remove_tmux_server(ctx: &AppContext, socket: &str) {
     }
 }
 
-fn run_git(cwd: &std::path::Path, args: &[&str]) -> Result<()> {
+/// Runs git in the context's directory and returns its trimmed stdout,
+/// panicking unless it succeeds.
+pub async fn git(ctx: &AppContext, args: &[&str]) -> String {
+    git_in(ctx, &ctx.cwd, args).await
+}
+
+/// [`git`] in another directory.
+pub async fn git_in(ctx: &AppContext, cwd: &Path, args: &[&str]) -> String {
+    let spec = CommandSpec::new("git").args(args.iter().copied()).cwd(cwd);
+    ctx.processes
+        .run(spec, &ctx.cancellation)
+        .await
+        .unwrap()
+        .checked(format!("git {}", args.join(" ")))
+        .unwrap()
+        .stdout_text()
+        .trim()
+        .to_owned()
+}
+
+/// [`git_in`] for a test with no context or no runtime.
+pub fn git_at(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> Result<()> {
     let output = Command::new("git")
         .args(args)
         .current_dir(cwd)

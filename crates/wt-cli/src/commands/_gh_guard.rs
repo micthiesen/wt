@@ -495,14 +495,7 @@ mod tests {
     #[tokio::test]
     async fn the_remotes_of_a_checkout_are_read_from_its_git_config() {
         let tmp = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(args)
-                .current_dir(tmp.path())
-                .output()
-                .unwrap();
-            assert!(status.status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(tmp.path(), args);
         git(&["init", "-q"]);
         let processes = ProcessRunner::default();
         let token = tokio_util::sync::CancellationToken::new();
@@ -583,14 +576,7 @@ mod tests {
     #[tokio::test]
     async fn origins_default_branch_is_read_from_the_checkout() {
         let tmp = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(args)
-                .current_dir(tmp.path())
-                .output()
-                .unwrap();
-            assert!(status.status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(tmp.path(), args);
         git(&["init", "-q"]);
         let processes = ProcessRunner::default();
         let token = tokio_util::sync::CancellationToken::new();
