@@ -131,7 +131,7 @@ impl ProcessOutput {
 
 #[derive(Debug, Error)]
 pub enum ProcessError {
-    #[error("{program}: {operation}: {source}")]
+    #[error("{}", io_words(program, operation, source))]
     Io {
         program: String,
         operation: &'static str,
@@ -161,6 +161,56 @@ pub enum ProcessError {
         stderr: String,
         stdout: String,
     },
+}
+
+fn io_words(program: &str, operation: &str, source: &io::Error) -> String {
+    // The OS reports a missing program as ENOENT from spawn; a missing
+    // working directory is reworded at the spawn site before it gets here.
+    if operation == "spawn"
+        && source.kind() == io::ErrorKind::NotFound
+        && source.raw_os_error().is_some()
+    {
+        return missing_program(program);
+    }
+    format!("{program}: {operation}: {source}")
+}
+
+/// A program that could not be found, named as a person fixes it.
+pub fn missing_program(program: &str) -> String {
+    if program.contains('/') {
+        return format!("{program} does not exist");
+    }
+    let hint = match program {
+        "tmux" => "install it with your package manager (for example brew install tmux)",
+        "gh" => "install the GitHub CLI (https://cli.github.com), then run gh auth login",
+        "git" => "install Git with your package manager",
+        _ => "install it or add its directory to PATH",
+    };
+    format!("{program} is not installed: {hint}")
+}
+
+/// Why a program could not start, for spawns outside [`ProcessRunner`].
+pub fn spawn_error_words(
+    program: &str,
+    cwd: Option<&std::path::Path>,
+    error: &io::Error,
+) -> String {
+    match missing_cwd(cwd, error) {
+        Some(error) => format!("{program}: {error}"),
+        None => io_words(program, "spawn", error),
+    }
+}
+
+/// Spawn reports a missing working directory with the same ENOENT as a
+/// missing program; say which it was.
+fn missing_cwd(cwd: Option<&std::path::Path>, error: &io::Error) -> Option<io::Error> {
+    let cwd = cwd?;
+    (error.kind() == io::ErrorKind::NotFound && !cwd.exists()).then(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("working directory {} does not exist", cwd.display()),
+        )
+    })
 }
 
 /// An exit as a person reads it. No code means a signal ended the process.
@@ -473,7 +523,7 @@ impl ProcessRunner {
                 return Err(ProcessError::Io {
                     program: program.clone(),
                     operation: "spawn",
-                    source,
+                    source: missing_cwd(spec.cwd.as_deref(), &source).unwrap_or(source),
                 });
             }
         };
@@ -868,6 +918,33 @@ mod tests {
             ProcessClass::Background,
         );
         (label.program, label.subcommand)
+    }
+
+    #[tokio::test]
+    async fn a_missing_program_reads_as_not_installed_and_a_missing_directory_as_itself() {
+        let runner = ProcessRunner::default();
+        let cancel = CancellationToken::new();
+        let missing = runner
+            .run(CommandSpec::new("tmux-not-installed-here"), &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "tmux-not-installed-here is not installed: install it or add its directory to PATH"
+        );
+        assert!(missing_program("tmux").starts_with("tmux is not installed: install it"));
+        let gone = std::env::temp_dir().join("wt-process-test-no-such-directory");
+        let error = runner
+            .run(CommandSpec::new("true").cwd(gone.clone()), &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "true: spawn: working directory {} does not exist",
+                gone.display()
+            )
+        );
     }
 
     #[test]

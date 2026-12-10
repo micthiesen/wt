@@ -914,7 +914,7 @@ mod tests {
         if let Err(error) = started {
             // Some build hosts intentionally do not install tmux. This is a
             // hermetic integration check, not a requirement for pure tests.
-            if error.to_string().contains("No such file") {
+            if error.to_string().contains("tmux is not installed") {
                 return;
             }
             panic!("isolated tmux server failed to start: {error}");

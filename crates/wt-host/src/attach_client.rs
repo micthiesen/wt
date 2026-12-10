@@ -18,6 +18,8 @@ impl wt_tui::SessionRunner for AttachClient {
 }
 
 async fn attach(command: wt_tui::HandoffCommand) -> Result<wt_tui::HandoffExit, String> {
+    let program = command.program.to_string_lossy().into_owned();
+    let cwd = command.cwd.clone();
     let mut process = tokio::process::Command::new(command.program);
     for (name, value) in command.env {
         match value {
@@ -34,7 +36,7 @@ async fn attach(command: wt_tui::HandoffCommand) -> Result<wt_tui::HandoffExit, 
         // The terminal drops a running client only when it quits.
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| wt_platform::process::spawn_error_words(&program, Some(&cwd), &error))?;
     let mut stderr_tail = Vec::new();
     let stderr = child.stderr.take().ok_or("attach stderr pipe")?;
     let status = {
