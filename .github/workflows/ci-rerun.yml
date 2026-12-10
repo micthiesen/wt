@@ -1,16 +1,19 @@
-# Rerun a main-branch Native release or Release cache run whose first attempt
-# failed only through cancelled jobs (a runner that never arrived). Nothing is
-# posted anywhere: CI failures are read in GitHub, not announced to Discord.
+# Rerun a Native release or Release cache run whose only failures are jobs
+# no hosted runner picked up (GitHub cancels those after about 15 minutes).
+# Tag runs too: a release stuck on a macOS runner is rerun the same way.
+# Decided by .github/scripts/ci-rerun.py; see docs/ci.md. Nothing is posted
+# anywhere: CI failures are read in GitHub, not announced to Discord.
 name: ci-rerun
 
 on:
   workflow_run:
     workflows: [Native release, Release cache]
     types: [completed]
-    branches: [main]
+    branches: [main, 'v[0-9]*']
 
 permissions:
   actions: write
+  contents: read
 
 jobs:
   rerun:
@@ -20,18 +23,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Rerun a run whose jobs were only cancelled
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+      - name: Rerun jobs no runner picked up
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: |
-          # Only an explicit zero means nothing really failed.
-          failed=$(gh api --paginate \
-            "repos/$REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
-            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' \
-            | awk '{ total += $1 } END { print total + 0 }')
-          if [ "$failed" = "0" ] && [ "$RUN_ATTEMPT" = "1" ]; then
-            gh api --method POST "repos/$REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
-          fi
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 .github/scripts/ci-rerun.py

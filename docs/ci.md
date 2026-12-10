@@ -26,7 +26,7 @@ label and a pin would restore artifacts built on the newer image.
 | `release.yml` (Native release) | push to `main`, push of a `v*` or `rust-test-*` tag, manual dispatch | Calls `rust-ci.yml` for lint, unit and native checks. Only for a tag or a dispatch does it also build the three release packages, write the release notes from every commit since the previous stable tag (its publish job checks out full history for that), and publish. |
 | `rust-ci.yml` (Rust CI) | called by `release.yml`, pull requests | `lint`, `test` and `native` on Linux and macOS. |
 | `release-cache.yml` (Release cache) | push to `main` | Compiles the release binaries only to keep `main`'s optimized cache warm for tags. |
-| `ci-rerun.yml` | completion of Native release or Release cache on `main` | Reruns a first attempt that failed only through cancelled jobs (a runner that never arrived). CI failures are not posted to Discord. |
+| `ci-rerun.yml` | completion of Native release or Release cache on `main` or a version tag | Reruns an attempt whose only failures are jobs no runner picked up (see [Runners that never arrive](#runners-that-never-arrive)). CI failures are not posted to Discord. |
 | `discord-release.yml` | completion of a tag's Native release run | Posts the stable release and its notes to #updates ([discord.md](discord.md)). |
 
 A `main` push therefore reports its checks in about the time of the slowest
@@ -156,6 +156,22 @@ plain `npm install` of the one pinned version resolved a dependency published
 seconds before the job and failed a release build on its missing tarball. To
 move the runtime, change the version in `package.json` there and run
 `npm install --package-lock-only --ignore-scripts` in that directory.
+
+## Runners that never arrive
+
+GitHub cancels a job its hosted runners do not pick up within about 15
+minutes ("The job was not acquired by Runner of type hosted even after
+multiple attempts"), with no runner and no steps. macOS arm64 capacity does
+this often: from 2026-11-09 to 2026-12-09, 45 attempts of Native release and
+Release cache failed only this way, and one `main` run took five attempts.
+`ci-rerun.yml` reruns such an attempt (`.github/scripts/ci-rerun.py`) when
+every job that did not pass or skip was cancelled without a runner, up to the
+fifth attempt, on `main` and on version tags. A job that ran and failed, or
+was cancelled while running (a timeout), stops it: that is for a person to
+read. A `main` run is not rerun once `main` has moved on, because the rerun
+would join the branch's concurrency group and cancel the newer commit's run.
+Before tags and later attempts were covered, 24 of those 45 waited for
+someone to notice.
 
 ## Concurrency
 
