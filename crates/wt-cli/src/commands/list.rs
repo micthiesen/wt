@@ -62,8 +62,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     // The PR column is the only network read of the table. It and the Git
     // statuses are the slow reads, and neither needs the other: they run
     // side by side once the worktrees are listed.
-    // With GitHub switched off nothing is read from it, and nothing is said
-    // of a read that was never made.
+    // With GitHub switched off nothing is read from it.
     let github_off = std::env::var("WT_GITHUB").as_deref() == Ok("off");
     let wants_prs = !branches.is_empty() && !github_off;
     let ((snapshots, sources), stored, prs) = tokio::join!(
@@ -245,13 +244,16 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
         }
         return Ok(0);
     }
-    let (prs, prs_held) = match prs {
-        Some((Ok(prs), held)) => (Some(prs), held),
-        Some((Err(error), _)) => {
-            eprintln!("PR data unavailable: {error}");
-            (None, None)
-        }
-        None => (None, None),
+    // Without PR data each row reads "—" and one line under the table
+    // says why, as `wt fleet` does.
+    let (prs, prs_held, pr_note) = match prs {
+        Some((Ok(prs), held)) => (Some(prs), held, None),
+        Some((Err(error), _)) => (None, None, Some(error.to_string())),
+        None => (
+            None,
+            None,
+            github_off.then(|| "GitHub is switched off (WT_GITHUB=off)".to_owned()),
+        ),
     };
     let mut table = vec![
         ["ID", "SLUG", "BRANCH", "PR", "STATUS", "PATH"]
@@ -281,7 +283,7 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
                     prs,
                 ))
             })
-            .unwrap_or_else(|| "unavailable".into());
+            .unwrap_or_else(|| "—".into());
         table.push(vec![
             wt_store::stored_worktree_id(&state, row.target.slug())
                 .map(|id| id.to_string())
@@ -310,6 +312,9 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
     }
     for line in super::table::lines(&table) {
         println!("{line}");
+    }
+    if let Some(note) = pr_note {
+        println!("PR data unavailable: {note}");
     }
     let merged = removed
         .iter()
