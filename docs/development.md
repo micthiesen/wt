@@ -50,10 +50,10 @@ that would move I/O into rendering or input handling.
 which live with the lists they compare: `wt-cli` walks the Clap tree (every
 visible command and option must be named under a heading for its command, and
 every command or flag a heading or table names must exist), `wt-config` reads
-the field names of the serde types each section the loader reads deserializes
-into (each key must have a table row under its section's heading and each row
-a key), and `wt-tui` reads the help key table (each key must appear in a
-keymap table). The failure names what to add or remove. CI runs the same tests
+the keys `known_keys.rs` takes from the serde types each section deserializes
+into, the same list behind the loader's unknown-key warnings (each key must
+have a table row under its section's heading and each row a key), and
+`wt-tui` reads the help key table (each key must appear in a keymap table). The failure names what to add or remove. CI runs the same tests
 in its test job.
 
 `cargo xtask hygiene` reports the combined size of the workspace `target/` and
@@ -102,6 +102,22 @@ to the binary to exercise. `scripts/fixture.sh probe` opens it in a private tmux
 session; `scripts/fixture.sh rm` removes that fixture. `scripts/tui-test.sh`
 also supports explicit native binary probes; without the fixture's isolated
 configuration, treat a probe as read-only.
+
+A change to what the TUI draws is looked at in real Ghostty:
+`scripts/ghostty-shot.sh <probe> <out.png> [cols] [rows]` opens a background
+Ghostty window with the person's own font and theme, attached to the probe,
+captures that window alone and hands focus back. A locked screen captures
+nothing; `scripts/tui-test.sh snap-color` is the weaker fallback. The
+fixture cannot fabricate PR, check, review or session badges, so
+`WT_DENSE_DUMP=<dir> cargo test -p wt-tui dense_board_dump -- --ignored`
+renders a dense synthetic list (`render/list/dense_dump.rs`) to ANSI files
+to `cat` into a probe-sized pane for the same capture.
+
+The native checks (`scripts/native-*-check.py`) take wt's wording from
+`scripts/native_expect.py`: a worktree's name (`B4 slug`, read from the
+fixture's `wt ls --json`), the clock pattern, toasts, confirmation titles
+and CLI lines. Change a string there once when wt's wording changes, rather
+than in each check.
 
 With OpenCode 2.0.29 installed, run
 `python3 scripts/native-opencode-check.py --binary target/debug/wt --output /tmp/wt-opencode-validation`

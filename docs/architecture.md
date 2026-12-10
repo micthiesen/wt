@@ -10,20 +10,20 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | Crate | Responsibility |
 |---|---|
 | `wt-app` | The `wt` binary: passes its release version and build identity to `wt-cli` and nothing else, so a release recompiles only this crate ([ci.md](ci.md)) |
-| `wt-app-core` | Foundation of the application: `AppContext`, database, build identity, harness glue, host wire protocol and lane classification, feed helpers. Depends on no other application crate |
+| `wt-app-core` | Foundation of the application: `AppContext`, database, build identity, harness glue, host wire protocol and lane classification, feed helpers, refused credentials (`credentials`) and the instance's service and attached boards (`instance`). Depends on no other application crate |
 | `wt-ops` | Operations both the CLI and the host run: removal and its background worker, creation, fork bases, landing evidence, restacking, the GitHub events listener, updates, managed workers and remote dispatch, plus the command implementations they reuse. Depends on `wt-app-core` |
 | `wt-sources` | Everything that feeds the board: the host-local source graph (`sources::start`), its leaves and derived stages. Depends on `wt-app-core` and `wt-ops` |
 | `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, remote hosts and the fleet board, the terminal palette loop, and the terminal hub, server and client that carry boards to the controller. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
 | `wt-cli` (library crate `wt`) | Process composition (`wt::main`, the engine shared by the wt service and the in-process board) and the CLI command implementations, `wt service` included |
 | `wt-tui` | Board and modal models, input state machine, terminal rendering and action protocol |
-| `wt-config` | Config discovery, merge, validation, resolved process configuration |
-| `wt-core` | Pure identity, work-status, section and safety rules shared across domains |
-| `wt-store` | Durable SQLite state, repository scoping, payload migrations |
+| `wt-config` | Config discovery, merge, validation, resolved process configuration, and the keys each section reads (`known_keys`) |
+| `wt-core` | Pure identity, work-status, section and safety rules shared across domains, the feed's event kinds (`feed`) and how times read to a person (`time`) |
+| `wt-store` | Durable SQLite state, repository scoping, payload migrations, worktree IDs (`ids`) |
 | `wt-runtime` | Scoped task lifetimes, the query layer (sources with provenance, per-source disk cache, confirmed-only safety inputs, optimistic-change engine) and source scheduling |
 | `wt-platform` | Bounded subprocess execution, locks and platform services |
 | `wt-vcs`, `wt-stack`, `wt-lifecycle` | Git inventory/ref operations, stack replay, and worktree creation/removal safety |
 | `wt-github` | GitHub reads and mutations, checks, review requests and merge behavior |
-| `wt-harness` | Claude, Codex, OpenCode and Pi discovery, lifecycle, output and messaging adapters |
+| `wt-harness` | Claude, Codex, OpenCode and Pi discovery, lifecycle, output and messaging adapters, and the message they are sent (`message`) |
 | `wt-actions`, `wt-automations` | Tracked action execution and typed automation evaluation/ledger |
 | `wt-remote` | Native worker protocol and runtime transfer primitives |
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
@@ -116,6 +116,77 @@ copies of it; local hazards and removal revisions remain authoritative. Git-only
 evidence retains the published-base check. The prepared board nominates rows;
 it cannot authorize removal by itself.
 
+### Where things live
+
+Modules a contributor is likely to look for, and the rule each one owns:
+
+- `wt-lifecycle`'s service is a module per seam under
+  `crates/wt-lifecycle/src/service/`. `service.rs` keeps the public types,
+  construction, the slug lock, store helpers and path checks; `create` (the
+  transaction under the slug lock and its rollback), `restore` (from the
+  removed-history row the user saw), `remove` (the witnessed revision checked
+  again under the slug lock), `quarantine` (checkouts moved aside, and the
+  sweep of ones a dead worker left), `revision` (the fingerprint a
+  confirmation witnesses), `hazards` (what a removal would lose) and `git`.
+  Every external command goes through `git`'s one runner, `run_git_raw`
+  (`run_git` and `checked_text` check the exit), and names a `GitOp`, which
+  owns the operation's error wording, lane (`Shared`, `Heavy`, `Bulk`),
+  timeout, creation trace phase and whether exit 1 is an answer: never route
+  a command by its message text. Tests sit beside each module in
+  `<module>_tests.rs`, shared fixtures in `test_support.rs`. `seed.rs` is the
+  opt-in pnpm seed from a settled main clone.
+- `wt-tui`'s details pane: `render/details.rs` is the entry point (render,
+  title, which builder a selection takes) over one module per pane section in
+  `render/details/`: `facts` (title and definition rows), `blocks` (rebase,
+  conflicts, another PR, comments), `status` (header and note), `note`
+  (labelled sections, verify steps, links), `owed`, `review`, `section`,
+  `landed` and `cells` (fitting and wrapping spans). Tests follow the same
+  `<module>_tests.rs` layout.
+- `wt_harness::message`: what a session is sent is a `Message` (the body and
+  the `Subject` worktree, an ID and slug) with the sender on
+  `HarnessTarget`, rendered to text once in `HarnessService::send` for every
+  harness. `is_harness_command` is the one rule for which bodies go unstamped.
+  Callers never build a `[re: B4 slug]` or `[sender]` prefix themselves.
+- `wt_app_core::credentials`: a credential (the issue tracker, each MCP
+  server, an automation held on exit 77) is refused when a command exits 77,
+  names an OAuth refusal code on stderr, or an MCP server refuses a freshly
+  fetched token with 401. Readers ask `Credentials::held` and run nothing
+  until `retry_at_ms` (5 minutes, longer for a held automation) or a
+  refresh; a call that works `accept`s it and wakes whoever waits. The
+  attention feed has one `FeedEvent::Credential` line per credential, and
+  each credential is its own file in the cache root so processes never
+  overwrite each other's record. Display data, not durable state.
+- `wt_app_core::instance`: the service directory of a repository, the PID
+  its service recorded, and the boards attached to this process. Every
+  repository's service runs the same install, so whatever counts "this wt"
+  (the perf overlay) roots at these, never at a binary path.
+- `wt_config::known_keys`: the keys each section reads, taken from the serde
+  types it deserializes into. The loader's unknown-key warnings and the
+  `docs/configuration.md` mirror test both read it; there is no second list.
+- `wt_core::time`: `age` (`5m`), `countdown` (`2h5m`), `elapsed` (`12m30s`)
+  and `clock_time` (`02:29PM`). Anything shown to a person formats through
+  these; machine formats stay ISO and 24-hour.
+- `wt_core::feed::FeedEvent`: the kinds of feed line, recorded through
+  `wt_app_core::feeds::record` (see the activity source below). A new
+  producer adds a kind with its facts rather than a sentence the board
+  parses back.
+- `wt_store::ids`: worktree IDs, durable and held for 30 days after
+  removal. Creation (`ensure_worktree_id`, which also retires the ID of an
+  earlier worktree that had the slug), removal (`retire_worktree_id`) and
+  the engine's backfill are the only writers. The backfill runs in
+  `HostService` whenever the confirmed Git listing names a slug the previous
+  listing did not (so also at engine start), and the store decides inside
+  the write whether anything is issued. Commands only read IDs and show none
+  for a worktree not yet given one.
+- `wt_automations::queue`: the pending fires between passes. A fire keeps
+  its settle age while its key set is unchanged; one whose GitHub evidence
+  aged out or whose row is locked stays queued unconfirmed rather than being
+  dropped and requeued; a deferred `builtin:delete-branch` fire is checked
+  again when `deferral_view` (the open PRs and stacked worktrees the rows
+  show on its branch) changes.
+- `crates/wt-cli/src/commands/table.rs`: column alignment for the CLI's
+  plain-text tables (`wt ls`, `wt fleet`, `wt skills status`).
+
 ## Source and presentation boundaries
 
 The TUI input loop consumes prepared `Board` snapshots. It does not run Git,
@@ -182,9 +253,12 @@ waited-for time comes due; a board on which nothing waits is never woken by
 time. Remote rows carry what their own host prepared. A watch kept after its
 worktree was removed has no row and is not on the board.
 
-The activity source backfills a bounded tail from the seven rolling native
-JSON logs and manager reports. Attention transitions are written to that same
-log with their event timestamp, so both feeds can recover them after restart
+The activity source reads the newest of the seven rolling native JSON logs
+first, day by day, until it holds 500 entries (`feeds::MAX_ACTIVITY`) once
+consecutive origin fetches fold into one line (`ActivityLine.folded`), and
+adds manager reports. A day read only in part (over 8 MiB) is the last one
+read, so the window never skips part of a day. Attention transitions are
+written to that same log with their event timestamp, so both feeds can recover them after restart
 without a second durable event database. A feed line's kind is a
 `wt_core::feed::FeedEvent`: producers record one through
 `wt_app_core::feeds::record`, which derives the log text from it, logs it as
@@ -1330,8 +1404,8 @@ are not moved. Separate service daemons require their own resource policy.
 ## Durable state, caches, and operation safety
 
 `wt-store` is the authority for repository-scoped status, sections, issue
-overrides, fork bases, removed-worktree history, automation pause
-state, and other user-authored records. It also holds each worktree's event
+overrides, fork bases, removed-worktree history, worktree IDs, automation
+pause state, and other user-authored records. It also holds each worktree's event
 log, which is a record and never an input to a safety decision. SQLite schema migrations and the
 versioned worktree-state payload migrations are distinct compatibility
 boundaries. Opening the state database takes no write lock and
@@ -1517,5 +1591,8 @@ not hot-reloaded. See [configuration.md](configuration.md).
 - [Automations](automations.md), [stacked PRs](stacked-prs.md),
   [GitHub events](github-events.md), and [manager](manager.md) document their
   domain-specific contracts.
-- Run crate tests with `cargo test -p <crate>`; the workspace gate is defined
-  by `cargo xtask gate`.
+- [Development](development.md) covers the local gate, preflight, the docs
+  mirror check and the sealed fixture; [the wt service](service.md) covers
+  the engine's process from the user's side.
+- Run crate tests with `cargo nextest run -p <crate>` (or `cargo test -p`);
+  the workspace gate is defined by `cargo xtask gate`.
