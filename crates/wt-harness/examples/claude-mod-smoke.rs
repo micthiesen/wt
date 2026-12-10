@@ -31,15 +31,17 @@ impl Setup {
         );
         // The cheapest model, and the default permission mode whatever the
         // person's settings choose: the session only answers trivial prompts.
-        ClaudeSessionManager::new(ClaudeHarness::new(self.paths.clone()), tmux).with_launch_args(
-            Some(ClaudeLaunchArgs::new(
+        // A smoke session never updates the person's install, which the
+        // restart case reads from a scratch copy on PATH.
+        ClaudeSessionManager::new(ClaudeHarness::new(self.paths.clone()), tmux)
+            .with_launch_args(Some(ClaudeLaunchArgs::new(
                 SLUG,
                 &self.cwd,
                 ["--model", "haiku", "--permission-mode", "default"]
                     .map(str::to_owned)
                     .to_vec(),
-            )),
-        )
+            )))
+            .with_launch_env([("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned())])
     }
 
     fn target(&self) -> ClaudeSessionTarget {
@@ -66,7 +68,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let [step, home, cache, socket, cwd, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: <start|send|steer|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]".into(),
+            "usage: <start|stop|send|steer|restart|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]"
+                .into(),
         );
     };
     let setup = Setup {
@@ -92,6 +95,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await??;
             println!("{}", describe(&outcome));
+        }
+        ("stop", []) => {
+            setup.manager().stop(&setup.target(), &cancel).await?;
+            println!("stopped");
+        }
+        ("restart", []) => {
+            let manager = setup.manager();
+            let installed = manager
+                .installed_version()
+                .ok_or("the claude on PATH names no installed version")?;
+            let live = TmuxClient::new(
+                ProcessRunner::default(),
+                TmuxServer::at(&setup.socket).with_config_file("/dev/null"),
+            )
+            .list_sessions(&cancel)
+            .await?
+            .into_iter()
+            .find(|session| session.name == SLUG)
+            .ok_or("no live session")?;
+            let outcome = manager
+                .restart_if_outdated(
+                    &setup.target(),
+                    &wt_harness::LiveWitness {
+                        tmux_id: live.id,
+                        created_at: live.created_at,
+                    },
+                    &installed,
+                    &ProcessRunner::default(),
+                    &cancel,
+                )
+                .await?;
+            println!(
+                "{}",
+                serde_json::json!({"installed": installed, "outcome": format!("{outcome:?}")})
+            );
         }
         ("hooks", []) => {
             let dir = wt_harness::claude_hooks::hook_state_dir(&setup.paths.cache_dir);

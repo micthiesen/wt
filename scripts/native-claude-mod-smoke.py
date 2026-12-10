@@ -11,9 +11,13 @@ session. Every prompt is a trivial one-word reply.
 
 Cases: a message to an idle session with a draft in its input box, a slash
 command, a message to a busy session, a message after Esc, one with the
-mod switched off (WT_INSPECT=off), and a steering message taken into a
-running turn between its tool calls. The project allows `sleep` in Bash so
-that turn has a tool call to wait on.
+mod switched off (WT_INSPECT=off), a steering message taken into a
+running turn between its tool calls, and a restart onto an installed update
+(`restart_if_outdated`). The project allows `sleep` in Bash so the steering
+turn has a tool call to wait on. The restart case runs the two newest builds
+in ~/.local/share/claude/versions from clonefile copies in the scratch
+directory, put first on PATH, so the person's install is never changed.
+`--restart-only` runs that case alone.
 """
 
 from __future__ import annotations
@@ -21,8 +25,10 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -159,107 +165,204 @@ def main() -> None:
         wait_for("an idle session", idle, 60, screen)
         check("the session loaded wt's mod and its inbox is private", oct((inbox).stat().st_mode & 0o777) == "0o700")
 
-        print("Case 1: idle session with a draft")
-        tmux("send-keys", "-t", "=smoke:", "-l", DRAFT)
-        wait_for("the draft on screen", lambda: DRAFT in screen(), 10, screen)
-        hooks_before = json.loads(step("hooks")) or {}
-        started = time.time() * 1000
-        text = "Reply with only the word alpha."
-        outcome = send(text)
-        check("sent by wt's mod and confirmed", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
-        check("recorded as a bare user turn, no paste tag", text in user_texts() and not any("pasted_content" in t and "alpha" in t for t in user_texts()), user_texts()[-3:])
-        wait_for("the turn to end", idle, 90, screen)
-        check("the draft survived", DRAFT in screen())
-        hooks_after = json.loads(step("hooks")) or {}
-        check(
-            "the UserPromptSubmit hook recorded the mod's prompt",
-            hooks_after.get("seq", 0) > hooks_before.get("seq", 0) and (hooks_after.get("turnSince") or hooks_after.get("at", 0)) >= started,
-            hooks_after,
-        )
-        tmux("send-keys", "-t", "=smoke:", *(["BSpace"] * len(DRAFT)))
-        wait_for("the draft cleared", lambda: DRAFT not in screen(), 10, screen)
-
-        print("Case 2: slash command")
-        outcome = send("/wtsmoke")
-        check("the command ran through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
-        wait_for("the turn to end", idle, 90, screen)
-
-        print("Case 3: busy session")
-        outcome = send("Count from 1 to 80, one number per line, then say done.")
-        check("the long prompt went through wt's mod", outcome.get("transport") == "Mod", outcome)
-        busy_at_send = registry().get("status")
-        outcome = send("Reply with only the word gamma.")
-        check(f"queued behind the running turn (status {busy_at_send}) and confirmed", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
-        wait_for("the queued prompt to run", lambda: "Reply with only the word gamma." in user_texts(), 120, screen)
-        wait_for("the turn to end", idle, 120, screen)
-        check("the queued prompt ran as its own turn", True)
-
-        print("Case 4: after Esc")
-        send("Count from 1 to 200, one number per line.")
-        time.sleep(1.5)
-        tmux("send-keys", "-t", "=smoke:", "Escape")
-        wait_for("the stopped session to be idle", idle, 30, screen)
-        outcome = send("Reply with only the word delta.")
-        skip = outcome.get("mod_skip") or {}
-        check(
-            "the mod's drop moved it to the terminal, which delivered it",
-            outcome.get("transport") == "Terminal" and skip.get("kind") == "Dropped" and outcome.get("delivered") is True,
-            outcome,
-        )
-        wait_for("the turn to end", idle, 90, screen)
-
-        print("Case 5: mod switched off")
-        outcome = send("Reply with only the word epsilon.", environ={**env, "WT_INSPECT": "off"})
-        skip = outcome.get("mod_skip") or {}
-        check(
-            "WT_INSPECT=off typed it into the terminal",
-            outcome.get("transport") == "Terminal" and skip.get("kind") == "Disabled" and outcome.get("delivered") is True,
-            outcome,
-        )
-        wait_for("the turn to end", idle, 90, screen)
-
-        print("Case 6: steering into a running turn")
-        start = len(records())
-        send("Use the Bash tool to run exactly `sleep 20`. When it finishes, reply with only the word done.")
-        wait_for(
-            "the sleep to start",
-            lambda: any(
-                block.get("type") == "tool_use"
-                for record in records()[start:]
-                if record.get("type") == "assistant"
-                for block in record.get("message", {}).get("content", [])
-                if isinstance(block, dict)
-            ),
-            60,
-            screen,
-        )
-        steer = "Also put the word zeta after done in that same reply."
-        outcome = send(steer, how="steer")
-        check("sent by wt's mod as a steering message", outcome.get("transport") == "Mod" and outcome.get("unsteered") is None, outcome)
-        wait_for("the turn to end", idle, 120, screen)
-        later = records()[start:]
-        taken = [r for r in later if r.get("type") == "attachment" and steer in str(r.get("attachment", {}).get("prompt", ""))]
-        check("the running turn took it in, not a turn of its own", taken and steer not in user_texts(), [r.get("type") for r in later[-12:]])
-        def replies() -> list[str]:
-            return [
-                block.get("text", "")
-                for record in records()[start:]
-                if record.get("type") == "assistant"
-                for block in record.get("message", {}).get("content", [])
-                if isinstance(block, dict) and block.get("type") == "text"
-            ]
-
-        wait_for("the reply to the steering message", lambda: any("zeta" in text.lower() for text in replies()), 60, screen)
-        check("the turn finished its tool call and answered both in one reply", "done" in replies()[-1].lower(), replies()[-2:])
-        check("nothing was interrupted", not any("Request interrupted" in json.dumps(r) for r in records()[start:]), "")
-        leftovers = sorted(p.name for p in (inbox / "new").iterdir()) + sorted(p.name for p in (inbox / "cur").iterdir() if not p.name.endswith(".result"))
-        check("no message is left in the inbox", not leftovers, leftovers)
-        print("All six cases passed against a real Claude Code session.")
+        if "--restart-only" not in sys.argv:
+            six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
+        restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket)
+        print("All cases passed against a real Claude Code session.")
     finally:
         if starter and starter.poll() is None:
             starter.kill()
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, timeout=5, capture_output=True)
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env) -> None:
+    print("Case 1: idle session with a draft")
+    tmux("send-keys", "-t", "=smoke:", "-l", DRAFT)
+    wait_for("the draft on screen", lambda: DRAFT in screen(), 10, screen)
+    hooks_before = json.loads(step("hooks")) or {}
+    started = time.time() * 1000
+    text = "Reply with only the word alpha."
+    outcome = send(text)
+    check("sent by wt's mod and confirmed", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    check("recorded as a bare user turn, no paste tag", text in user_texts() and not any("pasted_content" in t and "alpha" in t for t in user_texts()), user_texts()[-3:])
+    wait_for("the turn to end", idle, 90, screen)
+    check("the draft survived", DRAFT in screen())
+    hooks_after = json.loads(step("hooks")) or {}
+    check(
+        "the UserPromptSubmit hook recorded the mod's prompt",
+        hooks_after.get("seq", 0) > hooks_before.get("seq", 0) and (hooks_after.get("turnSince") or hooks_after.get("at", 0)) >= started,
+        hooks_after,
+    )
+    tmux("send-keys", "-t", "=smoke:", *(["BSpace"] * len(DRAFT)))
+    wait_for("the draft cleared", lambda: DRAFT not in screen(), 10, screen)
+
+    print("Case 2: slash command")
+    outcome = send("/wtsmoke")
+    check("the command ran through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    wait_for("the turn to end", idle, 90, screen)
+
+    print("Case 3: busy session")
+    outcome = send("Count from 1 to 80, one number per line, then say done.")
+    check("the long prompt went through wt's mod", outcome.get("transport") == "Mod", outcome)
+    busy_at_send = registry().get("status")
+    outcome = send("Reply with only the word gamma.")
+    check(f"queued behind the running turn (status {busy_at_send}) and confirmed", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    wait_for("the queued prompt to run", lambda: "Reply with only the word gamma." in user_texts(), 120, screen)
+    wait_for("the turn to end", idle, 120, screen)
+    check("the queued prompt ran as its own turn", True)
+
+    print("Case 4: after Esc")
+    send("Count from 1 to 200, one number per line.")
+    time.sleep(1.5)
+    tmux("send-keys", "-t", "=smoke:", "Escape")
+    wait_for("the stopped session to be idle", idle, 30, screen)
+    outcome = send("Reply with only the word delta.")
+    skip = outcome.get("mod_skip") or {}
+    check(
+        "the mod's drop moved it to the terminal, which delivered it",
+        outcome.get("transport") == "Terminal" and skip.get("kind") == "Dropped" and outcome.get("delivered") is True,
+        outcome,
+    )
+    wait_for("the turn to end", idle, 90, screen)
+
+    print("Case 5: mod switched off")
+    outcome = send("Reply with only the word epsilon.", environ={**env, "WT_INSPECT": "off"})
+    skip = outcome.get("mod_skip") or {}
+    check(
+        "WT_INSPECT=off typed it into the terminal",
+        outcome.get("transport") == "Terminal" and skip.get("kind") == "Disabled" and outcome.get("delivered") is True,
+        outcome,
+    )
+    wait_for("the turn to end", idle, 90, screen)
+
+    print("Case 6: steering into a running turn")
+    start = len(records())
+    send("Use the Bash tool to run exactly `sleep 20`. When it finishes, reply with only the word done.")
+    wait_for(
+        "the sleep to start",
+        lambda: any(
+            block.get("type") == "tool_use"
+            for record in records()[start:]
+            if record.get("type") == "assistant"
+            for block in record.get("message", {}).get("content", [])
+            if isinstance(block, dict)
+        ),
+        60,
+        screen,
+    )
+    steer = "Also put the word zeta after done in that same reply."
+    outcome = send(steer, how="steer")
+    check("sent by wt's mod as a steering message", outcome.get("transport") == "Mod" and outcome.get("unsteered") is None, outcome)
+    wait_for("the turn to end", idle, 120, screen)
+    later = records()[start:]
+    taken = [r for r in later if r.get("type") == "attachment" and steer in str(r.get("attachment", {}).get("prompt", ""))]
+    check("the running turn took it in, not a turn of its own", taken and steer not in user_texts(), [r.get("type") for r in later[-12:]])
+    def replies() -> list[str]:
+        return [
+            block.get("text", "")
+            for record in records()[start:]
+            if record.get("type") == "assistant"
+            for block in record.get("message", {}).get("content", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+
+    wait_for("the reply to the steering message", lambda: any("zeta" in text.lower() for text in replies()), 60, screen)
+    check("the turn finished its tool call and answered both in one reply", "done" in replies()[-1].lower(), replies()[-2:])
+    check("nothing was interrupted", not any("Request interrupted" in json.dumps(r) for r in records()[start:]), "")
+    leftovers = sorted(p.name for p in (inbox / "new").iterdir()) + sorted(p.name for p in (inbox / "cur").iterdir() if not p.name.endswith(".result"))
+    check("no message is left in the inbox", not leftovers, leftovers)
+
+
+def restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket) -> None:
+    print("Case 7: restart onto an installed update")
+    versions = home / ".local" / "share" / "claude" / "versions"
+    builds = sorted(
+        (path.name for path in versions.iterdir() if re.fullmatch(r"\d+(\.\d+)+", path.name)),
+        key=lambda name: tuple(int(part) for part in name.split(".")),
+    )
+    if len(builds) < 2:
+        raise RuntimeError(f"the restart case needs two Claude Code builds in {versions}")
+    old, new = builds[-2], builds[-1]
+    install = scratch / "claude-install"
+    (install / "versions").mkdir(parents=True)
+    (install / "bin").mkdir()
+    for build in (old, new):
+        run(["cp", "-c", str(versions / build), str(install / "versions" / build)], env=env, timeout=60)
+
+    def installed(build: str) -> None:
+        link = install / "bin" / "claude"
+        link.unlink(missing_ok=True)
+        link.symlink_to(install / "versions" / build)
+
+    installed(old)
+    updated = {**env, "PATH": f"{install / 'bin'}:{env['PATH']}"}
+    step("stop")
+    wait_for("the session to end", lambda: not registry(), 30, screen)
+    step("start", environ=updated)
+    wait_for(f"an idle session on {old}", lambda: idle() and registry().get("version") == old, 90, screen)
+    outcome = send("Remember this code word for later: PLUM-42. Reply with only OK.", environ=updated)
+    check("the fact was delivered through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    wait_for("the turn to end", idle, 90, screen)
+    installed(new)
+
+    def restart() -> dict:
+        outcome = json.loads(step("restart", environ=updated))
+        print(f"  restart -> {json.dumps(outcome)}")
+        return outcome
+
+    def attached() -> bool:
+        return "smoke 1" in tmux("list-sessions", "-F", "#{session_name} #{session_attached}").splitlines()
+
+    client = subprocess.Popen(
+        ["tmux", "-S", str(socket), "-f", "/dev/null", "-C", "attach-session", "-t", "=smoke"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for("a client to attach", attached, 10, screen)
+        refused = restart()
+        check("an attached session is kept", refused["outcome"] == 'Kept("a terminal is attached")', refused)
+    finally:
+        client.kill()
+        client.wait()
+    wait_for("the client to leave", lambda: not attached(), 10, screen)
+
+    before = registry()
+    restarter = subprocess.Popen([str(example), "restart", *base], env=updated, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    wait_for("the old process to end", lambda: registry().get("pid") != before["pid"], 30, screen)
+    during = "Reply with only the word eta."
+    sender = subprocess.Popen([str(example), "send", *base, during], env=updated, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = restarter.communicate(timeout=120)[0]
+    print(f"  restart -> {output.strip()}")
+    restarted = json.loads(output)
+    check(
+        f"restarted from {old} to {new}",
+        restarted["installed"] == new and restarted["outcome"] == f'Restarted {{ from: "{old}", to: "{new}" }}',
+        restarted,
+    )
+    after = registry()
+    check("same conversation, a new process on the new build", after.get("pid") != before["pid"] and after.get("version") == new, after)
+    args = run(["ps", "-o", "args=", "-p", str(after["pid"])], env=env)
+    check("resumed with the same model and permission mode", f"--resume {after['sessionId']}" in args and "--permission-mode default" in args and "--model haiku" in args, args)
+    output = sender.communicate(timeout=150)[0]
+    print(f"  {during!r} -> {output.strip()}")
+    sent = json.loads(output)
+    check("the message sent during the restart reached the new process", sent.get("transport") == "Mod" and sent.get("delivered") is True, sent)
+    wait_for("the turn to end", idle, 90, screen)
+    check("it arrived exactly once", user_texts().count(during) == 1, user_texts()[-4:])
+    question = "What code word did I ask you to remember? Reply with only the code word."
+    outcome = send(question, environ=updated)
+    check("a follow-up went through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    wait_for("the turn to end", idle, 90, screen)
+    replies = [
+        block.get("text", "")
+        for record in records()
+        if record.get("type") == "assistant"
+        for block in record.get("message", {}).get("content", [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    check("the resumed conversation remembered the fact", "PLUM-42" in replies[-1], replies[-2:])
+    check("it is current now", restart()["outcome"] == "Current")
 
 
 if __name__ == "__main__":
