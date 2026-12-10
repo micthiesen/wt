@@ -6,6 +6,8 @@
 
 Each row shows live status, PR state, preview deployment, issue link, and coding-agent session activity (Claude Code, Codex, OpenCode, Pi) for one worktree, so the whole pile of in-progress work is visible on one screen. The configured coding-agent harness can also generate a title and description for each branch through its existing CLI authentication.
 
+wt keeps what is true about the work (statuses, what each worktree still owes, gates, merge order, history, which stage a change has reached) in one durable place every harness and session can read, and leaves how an agent runs to the harness. Each worker is a full session in its own checkout that shows on the board and that you can take over, so a mistake is visible while it happens rather than after it lands. Where wt still re-implements a harness mechanic it should drop its copy once harnesses catch up; **[docs/philosophy.md](docs/philosophy.md)** says what wt is for, what it is not, and how that is reviewed.
+
 The design principle behind all of it: **the human does only the work only a human can do** (merges, logins, judgment calls). Agents assert a per-worktree work status (`wt status`: `needs-human`, `needs-testing`, `ready` with a merge-risk level, and the rest), the list auto-sorts by what needs you, automations ping only when human action is genuinely required, and a singleton manager session coordinates the fleet. The full rationale and agency model: **[docs/fleet.md](docs/fleet.md)**.
 
 ![wt showing work statuses, sections, a stacked branch, and the attention feed in a demo repository](docs/screenshot.png)
@@ -107,7 +109,8 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/cli.md](docs/cli.md) | every subcommand and flag |
 | [docs/configuration.md](docs/configuration.md) | complete config.toml reference |
 | [docs/automations.md](docs/automations.md) | the `[[automations]]` engine: triggers, settle windows, breaker |
-| [docs/fleet.md](docs/fleet.md) | the philosophy: minimal human work, work statuses, and the agency levels |
+| [docs/philosophy.md](docs/philosophy.md) | why wt: its boundary with the harness, what it is not, the health metric and review checklist |
+| [docs/fleet.md](docs/fleet.md) | minimal human work, work statuses, and the agency levels |
 | [docs/skills.md](docs/skills.md) | agent skills & instructions distribution: startup updates, rulesync/symlink awareness |
 | [docs/service.md](docs/service.md) | the wt service: the background engine boards share, start at login, troubleshooting |
 | [docs/updates.md](docs/updates.md) | self-updates: CI-green targeting, boot probe, crash rollback, data migrations |

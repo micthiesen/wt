@@ -22,7 +22,10 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   TypeScript-era notes.
 - Read `docs/architecture.md` before changing composition, source scheduling,
   host routing, or terminal interaction. Read `docs/fleet.md` before changing
-  status, manager, or automation agency.
+  status, manager, or automation agency, and `docs/philosophy.md` before
+  adding anything that re-implements a harness mechanic (delivery, session
+  lifecycle, idle detection, skills distribution) or grows the always-loaded
+  instructions block.
 - Keep the source of truth current: `docs/configuration.md` mirrors
   `wt-config`; `docs/tui.md` mirrors keybindings and panes; `docs/cli.md`
   mirrors Clap commands and flags; `cargo xtask docs-check` (in the gate)
@@ -233,4 +236,5 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   immediately before honoring it; an unknown or stale copy creates no freeze.
 
 See [docs/architecture.md](docs/architecture.md) for the module map and
-[docs/fleet.md](docs/fleet.md) for status and coordination policy.
+[docs/fleet.md](docs/fleet.md) for status and coordination policy, and
+[docs/philosophy.md](docs/philosophy.md) for wt's boundary with the harness.

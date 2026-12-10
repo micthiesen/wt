@@ -1,0 +1,110 @@
+# Philosophy
+
+A single agent in a plain harness can now plan, write code, open pull requests
+and run subagents. This page says what wt adds on top of that, where its
+boundary with the harness is, and how to tell whether wt is still on the right
+side of it. [fleet.md](fleet.md) applies it to statuses and agency;
+[architecture.md](architecture.md) is how it is built.
+
+## The boundary
+
+wt owns what is true about the work: each worktree's status, what it still
+owes, its merge gate, merge edges, history, which stage a change has reached,
+and the board that shows all of it. The harness owns how an agent runs:
+spawning, messaging, steering, background work, context and permissions.
+
+Where wt re-implements harness mechanics it competes with the harness vendors,
+and it loses that race over time. Those parts should shrink as harnesses catch
+up, and every few releases someone should check which ones can go (the
+checklist below), removing the code and the instructions that explain it in
+the same change.
+
+## What wt adds
+
+- **State outlives sessions.** Owed checks, wakes and gates are rows in wt's
+  state database, not lines in a conversation. They survive compaction, a
+  crashed session and a switch to another harness. The manager is one reader
+  of that state, not where it lives: read from wt, not from memory.
+- **It knows the pipeline.** "Owes a staging check once this deploys" or "wake
+  one day after production" needs a tool that knows the project's stages,
+  deploy probes and release flow ([owed.md](owed.md)). A generic harness has
+  no way to say that.
+- **Real isolation.** Each worker is a full session with its own checkout and
+  its own dev-server slot, and the human can attach to it and take over. A
+  harness subagent shares its parent's context and ends with it.
+- **Harness neutrality.** Claude Code, Codex, OpenCode and Pi sessions sit on
+  one board and use the same statuses, wakes and messages.
+- **Visibility is a safety mechanism.** A coordinating agent once started a
+  production-release worktree it had no business starting. The human caught it
+  because a new row appeared on the board. With one agent behind a chat
+  window, the first sign would have been a teammate asking why their release
+  pull request had changed.
+- **Less seeding.** Shared conventions and workflows (`wt status`, the owed
+  list, the bundled skills) mean the human explains less per task.
+
+That last point has a cost: protocol weight. Every rule agents must know is
+context they carry. wt therefore prefers to put rules in the CLI, where they
+cost nothing until they apply: errors that name the fix (a second-branch
+`gh pr create` is refused with the two sanctioned routes), and next steps
+printed at the point of use (`wt status`, `wt owed`). Today the worker
+protocol (`skills/instructions.md`) still loads in every session on the
+machine, because it lives in the global instructions files
+([skills.md](skills.md)). Loading it only into sessions wt launches, as the
+Claude Code mod already is, is the intended direction.
+
+## What wt is not
+
+- Not a harness. It runs no model, tool loop, permission system or context
+  management, and answers no agent's question or approval. The one dialog it
+  answers, Claude Code's resume-from-summary prompt, is session lifecycle in
+  the table below.
+- Not a deploy or CI system. It reads deploy probes and check results; it
+  deploys nothing and runs no pipeline.
+- Not the tracker. Issues and their status stay in the team's tracker.
+- Not a chat bus between agents. `wt manager send` is a narrow channel for
+  cross-owner decisions, not a place for progress.
+- Not the manager's memory. A fact only the manager knows is a fact wt lost.
+
+## Where wt duplicates the harness
+
+| mechanism | where | what would let wt drop it |
+|---|---|---|
+| message delivery and queueing | the mod inbox, inspector and terminal-typing routes, the per-session send lock, Codex enqueue reconciliation ([manager.md](manager.md#how-a-message-reaches-a-session)) | a supported way to queue a message into a named running session and get a receipt |
+| steering (`--steer`) | the mod only ([cli.md](cli.md#wt-agent-sub)) | supported input into a running turn |
+| session lifecycle | tmux hosting, named conversation identities, cold starts, recycling stuck sessions, answering the resume-from-summary dialog, closing idle Landed sessions ([manager.md](manager.md#wt-owns-session-addressing-and-delivery)) | addressable background sessions with stable ids that resume without a dialog |
+| idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate ([automations.md](automations.md)) | turn-state events the harness publishes |
+| the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
+| restart onto updates | `[harness] restart_idle_on_update` ([configuration.md](configuration.md)) | harnesses that update in place between turns |
+| skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block ([skills.md](skills.md)) | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
+
+What stays wt's even then: which session belongs to which worktree, and the
+record of what was sent to it.
+
+## Health metric
+
+Human interventions per worktree should fall over time while the
+always-loaded protocol stays flat or shrinks. If the protocol keeps growing to
+stop agents misusing wt, wt is turning into a second harness.
+
+The worktree history ([worktree-history.md](worktree-history.md)) already
+records most interventions: a `message` with no `from` (a person sent it
+through wt), a `status` with no `by` (a person asserted it), a `status`
+whose `to` is `needs-human` (an agent escalated), and a `skill` with no
+`by` (a person invoked a listed skill). Text typed into an attached session,
+manual restarts and stale refusals are not recorded. There is no command for
+the metric yet; until there is, count `created` slugs and those events per
+week from the `worktree_events` table in the state database, read-only.
+
+## Review every few releases
+
+1. Always-loaded size: lines and bytes of `skills/instructions.md` against
+   the last review. Its budget test (`crates/wt-skills/src/bundle.rs`) is a
+   ceiling, not a target.
+2. Bundled skill sizes: `wc -c skills/*/SKILL.md`, and which grew.
+3. Interventions per worktree over the last 30 days, as above.
+4. Each row of the duplicates table: can every supported harness do it
+   natively now? If so, delete wt's copy and the docs and instructions that
+   explain it in one change.
+5. Each rule in the instructions block or a skill that exists to stop agents
+   misusing wt: can the CLI refuse the misuse, or print the fix where it
+   happens, instead? Move it there and delete the rule.

@@ -1,14 +1,8 @@
-# Philosophy — minimal human work
+# Fleet: minimal human work
 
-wt's intent doc. The mechanics live in [cli.md](cli.md#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps) (`wt status`), [automations.md](automations.md) (triggers, notify), [manager.md](manager.md) (the coordinator session), [owed.md](owed.md) (the one list of what a worktree still owes), and [configuration.md](configuration.md#ui) (sort, rows, badges). This page records **the philosophy, the user problem, the design intent, and the agency levels** so future work stays aligned with them. When a change would bend one of these, this is the doc to update deliberately — not drift past.
+wt's intent doc for the fleet. Why wt exists beside the harness, and where its boundary with the harness lies, is [philosophy.md](philosophy.md). The mechanics live in [cli.md](cli.md#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps) (`wt status`), [automations.md](automations.md) (triggers, notify), [manager.md](manager.md) (the coordinator session), [owed.md](owed.md) (the one list of what a worktree still owes), and [configuration.md](configuration.md#ui) (sort, rows, badges). This page records **the principle, the user problem, the design intent, and the agency levels** so future work stays aligned with them. When a change would bend one of these, this is the doc to update deliberately — not drift past.
 
 ## The principle
-
-Remote runtime setup belongs to the controller. Before using a worker, it
-provisions and verifies an immutable native runtime matching the controller
-build. The human supplies SSH access and worker configuration once. Each process
-uses one resolved configuration, and provisioning does not replace an executable
-used by an existing session.
 
 **The human does only the work only a human can do.** Everything else — anything agents are good at, anything deterministic code can express — belongs to agents or to wt itself. Concretely:
 
@@ -136,6 +130,10 @@ outside wt; branch advancement alone is not proof of a successful deployment.
 ## Known deliberate omissions
 
 - `auto-address-codex` (dispatch a fix session whenever the review bot has findings) exists as a commented-out automation — off until the status system has earned trust.
+- Remote runtime setup belongs to the controller: before using a worker it
+  provisions and verifies an immutable native runtime matching its own build,
+  and the human supplies SSH access and worker configuration once
+  ([remote.md](remote.md)).
 - Remote worktrees use the worker's ordinary status, action, and automation
   pipeline. Assertions and durable state stay on the owning host and are
   projected to the controller; the controller does not perform those writes
