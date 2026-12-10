@@ -1,7 +1,6 @@
 //! The input owner's presentation state: the prepared board it shows, the
 //! cursor, open prompts, and the user's pending requests.
 
-mod board;
 mod input;
 mod interaction;
 mod local_menu;
@@ -29,8 +28,14 @@ use wt_runtime::SourceState;
 
 use crate::UiAction;
 
-pub(crate) use board::INBOX_SECTION;
-pub use board::{
+pub use interaction::{
+    ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, ReviewerPrompt, TextPrompt,
+    TimelinePrompt, TitlePrompt,
+};
+pub(crate) use interaction::{digit_rows, overlay_scroll};
+pub(crate) use selection::{ListAnchor, VisualItem};
+pub(crate) use wt_board::board::INBOX_SECTION;
+pub use wt_board::board::{
     ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,
     AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
     DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE,
@@ -42,13 +47,6 @@ pub use board::{
     WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount,
     owed_block_refusal,
 };
-pub(crate) use input::REMOVAL_IN_PROGRESS;
-pub use interaction::{
-    ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, ReviewerPrompt, TextPrompt,
-    TimelinePrompt, TitlePrompt,
-};
-pub(crate) use interaction::{digit_rows, overlay_scroll};
-pub(crate) use selection::{ListAnchor, VisualItem};
 
 /// How a footer toast reads: plain feedback, a notice that the key had
 /// nothing to act on (yellow), or a failure.

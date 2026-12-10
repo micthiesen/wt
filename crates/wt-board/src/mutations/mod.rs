@@ -12,11 +12,11 @@ mod tests;
 use wt_core::Domain;
 use wt_runtime::{Deadlines, Mutation, Target};
 
-use crate::{Board, BoardRow, BoardSection, UiReply, model::INBOX_SECTION};
+use crate::{Board, BoardRow, BoardSection, UiReply, board::INBOX_SECTION};
 
 pub use effect::Effect;
 pub use github::GithubChange;
-pub(crate) use layout::PressReply;
+pub use layout::PressReply;
 pub use layout::{
     Burst, LayoutChange, ReorderStep, STATUS_SORT_PINS, StackMeeting, plan_reorder,
     reorder_refusal, stack_meeting, unit_at_creation_position, unit_rank,
@@ -127,7 +127,7 @@ impl MutationKind {
 
 /// Begin `mutation` as request `id`. A move of a burst (J, K, or the
 /// section picker) takes over the pending claim of its burst.
-pub(crate) fn begin(
+pub fn begin(
     pending: &mut wt_runtime::Pending<Board, UiMutation>,
     id: u64,
     mut mutation: UiMutation,
@@ -143,7 +143,7 @@ pub(crate) fn begin(
 /// Stop showing request `id`, whose write failed or changed nothing. When
 /// it is the last move of a burst, the move before it becomes the claim
 /// again, in the state the host's answer to it left it.
-pub(crate) fn withdraw(
+pub fn withdraw(
     pending: &mut wt_runtime::Pending<Board, UiMutation>,
     id: u64,
     now: tokio::time::Instant,
@@ -235,7 +235,7 @@ impl UiMutation {
 
     /// Record the host's answer to this claim's own move, which a later move
     /// of its burst may carry.
-    pub(crate) fn record_reply(&mut self, reply: layout::PressReply) {
+    pub fn record_reply(&mut self, reply: layout::PressReply) {
         if let MutationKind::Layout(change) = &mut self.kind
             && let Some(burst) = change.burst_mut()
         {
@@ -244,7 +244,7 @@ impl UiMutation {
     }
 
     /// The earlier move `id` this claim carries.
-    pub(crate) fn carried_press(&mut self, id: u64) -> Option<&mut layout::Press> {
+    pub fn carried_press(&mut self, id: u64) -> Option<&mut layout::Press> {
         let MutationKind::Layout(change) = &mut self.kind else {
             return None;
         };
@@ -256,7 +256,7 @@ impl UiMutation {
     }
 
     /// Stop showing the earlier move `id` of this claim's burst.
-    pub(crate) fn drop_press(&mut self, id: u64) {
+    pub fn drop_press(&mut self, id: u64) {
         if let MutationKind::Layout(change) = &mut self.kind
             && let Some(burst) = change.burst_mut()
         {
@@ -267,7 +267,7 @@ impl UiMutation {
     }
 
     /// Whether this claim carries the earlier move `id`.
-    pub(crate) fn carries_press(&self, id: u64) -> bool {
+    pub fn carries_press(&self, id: u64) -> bool {
         let MutationKind::Layout(change) = &self.kind else {
             return false;
         };
@@ -278,7 +278,7 @@ impl UiMutation {
     }
 
     /// Give each creation its own operation identity, separate from inventory.
-    pub(crate) fn assign_creation(&mut self, id: u64) -> bool {
+    pub fn assign_creation(&mut self, id: u64) -> bool {
         let MutationKind::Lifecycle(LifecycleChange::Create { request_id, .. }) = &mut self.kind
         else {
             return false;
@@ -290,7 +290,7 @@ impl UiMutation {
 
     /// Record what the host's accepting reply decided: the key of a created
     /// row, or the harness a cycle switched to.
-    pub(crate) fn on_accepted(&mut self, reply: &UiReply) {
+    pub fn on_accepted(&mut self, reply: &UiReply) {
         match &mut self.kind {
             MutationKind::Lifecycle(LifecycleChange::Create {
                 resolved,

@@ -33,7 +33,7 @@ pub const OTHER_SESSION: &str = "session:";
 
 /// `;`: a worktree row's session palette. A slot's sessions are its own
 /// palette's (`<` `>` `\\` and `M`), so a slot target opens that.
-pub(super) fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
+pub fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) -> LocalMenu {
     let key = match (target, key) {
         (SessionTarget::Harness, Some(key)) => key,
         (SessionTarget::Manager, _) => {
@@ -161,7 +161,7 @@ fn visible_harnesses(
 
 /// The harness a target's palette acts on: the one its host says `F12`
 /// uses there, else the primary, else the first visible one.
-pub(crate) fn target_harness(
+pub fn target_harness(
     board: &Board,
     menu_key: &str,
     (visible, primary): &(Vec<HarnessId>, Option<HarnessId>),
@@ -391,7 +391,7 @@ pub fn session_value(selection: &SessionSelection) -> String {
 }
 
 /// The other live session an option value names.
-pub(crate) fn other_session<'a>(ops: &'a SessionOps, value: &str) -> Option<&'a SessionSelection> {
+pub fn other_session<'a>(ops: &'a SessionOps, value: &str) -> Option<&'a SessionSelection> {
     let value = value.strip_prefix(OTHER_SESSION)?;
     ops.others
         .iter()
@@ -972,7 +972,7 @@ mod tests {
     #[test]
     fn a_rows_palette_offers_its_continue_editor_and_custom_actions() {
         let mut board = board(vec![]);
-        board.display.actions = crate::menus::palette::tests::catalog();
+        board.display.actions = crate::menus::palette::fixtures::catalog();
         let modal = row_menu(&board);
         let UiModal::Picker { options, .. } = &modal else {
             panic!()
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn slot_palettes_and_m_carry_the_same_ops_beside_their_actions() {
-        let mut board = crate::menus::palette::tests::board();
+        let mut board = crate::menus::palette::fixtures::board();
         board.display.harnesses = vec![HarnessId::Claude, HarnessId::Codex];
         let main = ActionSurface::Slot {
             target: SessionTarget::Main,

@@ -6,9 +6,7 @@ use super::{
     InputResult, Interaction, Model, TextPrompt, TitlePrompt, ToastTone, VisualItem, overlay_scroll,
 };
 use crate::{LineEditor, SessionTarget, TextAction, UiAction, UrlKind, editor::EditResult};
-
-/// Session entry on a checkout whose removal was accepted.
-pub(crate) const REMOVAL_IN_PROGRESS: &str = "removal is already in progress";
+pub(crate) use wt_board::menus::REMOVAL_IN_PROGRESS;
 
 /// Why keys are held for a moment, which decides which keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

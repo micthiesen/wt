@@ -21,6 +21,16 @@ use crate::{
     theme,
 };
 
+/// The color of a kept row's title and of its reason in the menu.
+pub(crate) fn mark_color(mark: CleanupMark) -> Color {
+    match mark {
+        CleanupMark::Remove => theme::OK,
+        CleanupMark::Held => theme::WARN,
+        CleanupMark::Unknown => theme::INFO,
+        CleanupMark::Unlanded => theme::FG_DIM,
+    }
+}
+
 /// Room kept for a split-stack reference, and the label width it must
 /// leave behind: identity beats relationship when there is no room for both.
 const SECTION_REF_CELLS: usize = 20;
@@ -559,7 +569,7 @@ impl RowContext<'_> {
         if let Some(mark) = mark.filter(|mark| *mark != CleanupMark::Remove) {
             for (index, span) in spans.iter_mut().enumerate() {
                 let color = if index == title_span {
-                    mark.color()
+                    mark_color(mark)
                 } else {
                     theme::FG_DIM
                 };

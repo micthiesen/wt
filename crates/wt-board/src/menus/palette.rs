@@ -276,7 +276,7 @@ pub fn slot_name(target: SessionTarget) -> &'static str {
 }
 
 /// Everything one surface's palette is built from.
-pub(crate) struct Scope<'a> {
+pub struct Scope<'a> {
     pub display: &'a DisplayPolicy,
     pub state: &'a ActionState,
     /// The row a row or keyed manager surface names.
@@ -285,7 +285,7 @@ pub(crate) struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     /// `None` when the surface names a row the board does not list.
-    pub(crate) fn of(board: &'a Board, surface: &ActionSurface) -> Option<Self> {
+    pub fn of(board: &'a Board, surface: &ActionSurface) -> Option<Self> {
         let key = match surface {
             ActionSurface::Row { key } => Some(key),
             ActionSurface::Manager { key } => key.as_ref(),
@@ -310,16 +310,16 @@ impl<'a> Scope<'a> {
         })
     }
 
-    pub(crate) fn entries(&self, surface: &ActionSurface) -> &'a [ActionEntry] {
+    pub fn entries(&self, surface: &ActionSurface) -> &'a [ActionEntry] {
         self.display.actions.entries(surface)
     }
 
-    pub(crate) fn facts(&self) -> &'a ActionFacts {
+    pub fn facts(&self) -> &'a ActionFacts {
         self.row.map_or(&NO_FACTS, |row| &row.action_facts)
     }
 
     /// Why nothing can run on a slot surface whose checkout is unavailable.
-    pub(crate) fn slot_blocked(&self, surface: &ActionSurface) -> Option<&'a str> {
+    pub fn slot_blocked(&self, surface: &ActionSurface) -> Option<&'a str> {
         let ActionSurface::Slot { target } = surface else {
             return None;
         };
@@ -332,7 +332,7 @@ impl<'a> Scope<'a> {
     /// The tracked run active in the surface's own action slot. The
     /// manager's and a slot's palettes carry the selected row only as
     /// context: a run on that row is not theirs to stop.
-    pub(crate) fn active_run(&self, surface: &ActionSurface) -> Option<&'a ActiveRunView> {
+    pub fn active_run(&self, surface: &ActionSurface) -> Option<&'a ActiveRunView> {
         match surface {
             ActionSurface::Row { .. } => self.row?.action_facts.active_run.as_ref(),
             ActionSurface::Manager { .. } => self.state.runs.get("manager"),
@@ -341,7 +341,7 @@ impl<'a> Scope<'a> {
     }
 
     /// What a commit for this surface says it was shown.
-    pub(crate) fn seen(&self, entry: &ActionEntry) -> Seen<ActionSeen> {
+    pub fn seen(&self, entry: &ActionEntry) -> Seen<ActionSeen> {
         let needs_pr = entry.needs_pr();
         Seen(ActionSeen {
             row: self.row.map(|row| ActionRowSeen {
@@ -609,7 +609,7 @@ fn push<'g>(groups: &mut Vec<(&'g str, Vec<PickerOption>)>, group: &'g str, opti
 
 /// The prompt for the value an action asks for: a text prompt, or a picker
 /// of recent values when it has any.
-pub(crate) fn arg_modal(
+pub fn arg_modal(
     surface: &ActionSurface,
     entry: &ActionEntry,
     label: &str,
@@ -663,7 +663,7 @@ pub(crate) fn arg_modal(
 
 /// The freeform prompt, or the optional extra instructions of a prompt
 /// action.
-pub(crate) fn extras_modal(
+pub fn extras_modal(
     surface: &ActionSurface,
     entry: &ActionEntry,
     arg: Option<String>,
@@ -747,12 +747,13 @@ fn assign_keys(entries: &[ActionEntry], reserved: &[char]) -> BTreeMap<String, c
     keys
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// Palette fixtures for this crate's tests and the model's.
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures {
     use super::*;
-    use crate::{BoardRow, PrPresentation};
+    use crate::BoardRow;
 
-    fn entry(id: &str, name: &str) -> ActionEntry {
+    pub fn entry(id: &str, name: &str) -> ActionEntry {
         ActionEntry {
             id: id.into(),
             name: name.into(),
@@ -760,7 +761,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn custom(target: ActionDelivery) -> ActionEntry {
+    pub fn custom(target: ActionDelivery) -> ActionEntry {
         ActionEntry {
             key: Some("c".into()),
             target,
@@ -770,7 +771,7 @@ pub(crate) mod tests {
     }
 
     /// A catalog with one entry of every shape the palettes treat apart.
-    pub(crate) fn catalog() -> ActionCatalog {
+    pub fn catalog() -> ActionCatalog {
         ActionCatalog {
             row: vec![
                 ActionEntry {
@@ -846,7 +847,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn board() -> Board {
+    pub fn board() -> Board {
         Board {
             display: DisplayPolicy {
                 actions: catalog(),
@@ -864,6 +865,13 @@ pub(crate) mod tests {
             ..Default::default()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+    use crate::{BoardRow, PrPresentation};
 
     fn row_surface() -> ActionSurface {
         ActionSurface::Row { key: "one".into() }

@@ -16,24 +16,25 @@
 //! builder or name the host-only content it fetches.
 
 mod base;
-pub(crate) mod idle;
-pub(crate) mod notify;
-pub(crate) mod palette;
+pub mod idle;
+pub mod notify;
+pub mod palette;
 mod remove;
-mod restack_idle;
+pub mod restack_idle;
 mod section;
-#[cfg(test)]
-mod session_renders;
 mod status;
 
 mod confirms;
-pub(crate) mod github;
-pub(crate) mod sessions;
+pub mod github;
+pub mod sessions;
 
 pub use confirms::new_worktree_prompt;
-pub(crate) use section::NEW_SECTION;
+pub use section::NEW_SECTION;
 
 use crate::{Board, SessionTarget, UiAction, UiModal};
+
+/// Session entry on a checkout whose removal was accepted.
+pub const REMOVAL_IN_PROGRESS: &str = "removal is already in progress";
 
 /// Where a menu request is answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +85,7 @@ pub enum LocalMenu {
 }
 
 impl LocalMenu {
-    pub(crate) fn modal(modal: UiModal) -> Self {
+    pub fn modal(modal: UiModal) -> Self {
         Self::Modal {
             modal: Box::new(modal),
             warm: None,
@@ -249,7 +250,7 @@ impl UiAction {
 
 /// The display policy of the host a row lives on: a remote row's menus read
 /// its own host's configuration, not this machine's.
-pub(crate) fn row_display<'a>(board: &'a Board, row: &crate::BoardRow) -> &'a crate::DisplayPolicy {
+pub fn row_display<'a>(board: &'a Board, row: &crate::BoardRow) -> &'a crate::DisplayPolicy {
     row.host
         .as_ref()
         .and_then(|host| board.host_display.get(host))
@@ -257,7 +258,7 @@ pub(crate) fn row_display<'a>(board: &'a Board, row: &crate::BoardRow) -> &'a cr
 }
 
 /// What to say when a remote row's host has not sent what a menu needs.
-pub(crate) fn host_unknown(
+pub fn host_unknown(
     board: &Board,
     row: &crate::BoardRow,
     what: &str,

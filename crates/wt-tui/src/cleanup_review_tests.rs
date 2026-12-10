@@ -276,7 +276,7 @@ pub(crate) fn board() -> Board {
     open.git.landed_on = None;
     open.pr = pr(4222, "OPEN");
     rows.push(open);
-    super::sessions_read(Board {
+    crate::cleanup::sessions_read(Board {
         rows,
         hosts: vec![
             crate::HostChoice {
@@ -335,7 +335,7 @@ pub(crate) fn screen(board: Board, width: u16, height: u16, keys: &[char]) -> St
         .join("\n")
 }
 
-fn kept_phrases(review: &super::CleanupReview, title: &str) -> Vec<String> {
+fn kept_phrases(review: &crate::cleanup::CleanupReview, title: &str) -> Vec<String> {
     review
         .kept
         .iter()
@@ -352,7 +352,7 @@ fn each_owed_item_reads_as_what_and_when() {
     use OwedState::{Due, Waiting};
     use VerifyStage::{Production, Staging};
     let board = board();
-    let phrase = |item: &OwedView| super::owed_phrase(item, &board);
+    let phrase = |item: &OwedView| crate::cleanup::owed_phrase(item, &board);
     assert_eq!(
         phrase(&check(Due, Staging, B::Due, "x")),
         "staging check due"
@@ -391,7 +391,7 @@ fn each_owed_item_reads_as_what_and_when() {
 #[test]
 fn the_review_groups_kept_rows_by_their_most_blocking_reason() {
     let board = board();
-    let (modal, review) = super::open(&board);
+    let (modal, review) = crate::cleanup::open(&board);
     // What confirming removes is decided as before: every row nothing holds.
     let crate::UiModal::Confirm {
         action: crate::ConfirmAction::CleanupTargets { targets },
@@ -405,7 +405,7 @@ fn the_review_groups_kept_rows_by_their_most_blocking_reason() {
     let expected: Vec<_> = board
         .rows
         .iter()
-        .filter(|row| super::hold_reason(&board, row).is_none())
+        .filter(|row| crate::cleanup::hold_reason(&board, row).is_none())
         .map(|row| row.key.as_str())
         .collect();
     assert_eq!(keys, expected);
@@ -423,7 +423,7 @@ fn the_review_groups_kept_rows_by_their_most_blocking_reason() {
         .iter()
         .map(|(group, rows)| (*group, rows.len()))
         .collect();
-    use super::KeptGroup as G;
+    use crate::cleanup::KeptGroup as G;
     assert_eq!(
         groups,
         [
@@ -544,11 +544,11 @@ fn other_branch_prs_are_kept_and_unpushed_counts_are_left_to_the_host() {
         state: wt_core::OtherPrState::Merged,
         draft: false,
     }];
-    let board = super::sessions_read(Board {
+    let board = crate::cleanup::sessions_read(Board {
         rows: vec![unpushed, other, answered],
         ..Default::default()
     });
-    let (modal, review) = super::open(&board);
+    let (modal, review) = crate::cleanup::open(&board);
     let crate::UiModal::Confirm {
         action: crate::ConfirmAction::CleanupTargets { targets },
         ..
@@ -568,12 +568,12 @@ fn other_branch_prs_are_kept_and_unpushed_counts_are_left_to_the_host() {
     assert_eq!(kept_phrases(&review, "Other"), ["PR unknown on old"]);
     let other = &board.rows[1];
     assert_eq!(
-        super::hold_reason(&board, other).as_deref(),
+        crate::cleanup::hold_reason(&board, other).as_deref(),
         Some(wt_core::unknown_pr_hazard("old").as_str())
     );
     // The remove menu leaves it to the host, which plans it as a hazard.
     for row in &board.rows[..2] {
-        assert_eq!(super::checkout_hold_reason(row, false), None);
+        assert_eq!(crate::cleanup::checkout_hold_reason(row, false), None);
     }
 }
 
@@ -581,11 +581,11 @@ fn other_branch_prs_are_kept_and_unpushed_counts_are_left_to_the_host() {
 fn a_title_with_colons_is_never_split_into_a_reason() {
     let mut row = landed("colons", "Fix: auth: token refresh");
     row.git.untracked_files = Some(2);
-    let board = super::sessions_read(Board {
+    let board = crate::cleanup::sessions_read(Board {
         rows: vec![row],
         ..Default::default()
     });
-    let (_, review) = super::open(&board);
+    let (_, review) = crate::cleanup::open(&board);
     let kept = &review.kept[0].1[0];
     assert_eq!(kept.title, "Fix: auth: token refresh");
     assert_eq!(kept.phrases, ["2 untracked files"]);
@@ -597,7 +597,7 @@ fn v_changes_only_what_is_shown_never_what_enter_removes() {
     let crate::UiModal::Confirm {
         action: crate::ConfirmAction::CleanupTargets { targets },
         ..
-    } = super::menu(&board)
+    } = crate::cleanup::menu(&board)
     else {
         panic!("six rows are ready");
     };

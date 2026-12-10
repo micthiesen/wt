@@ -12,7 +12,7 @@ use crate::{
 /// The row states the menu offers, as watch conditions, with their words
 /// and chords. The words match what a condition reads as everywhere else.
 /// No chord is a picker movement key (`g` jumps to the top).
-pub(crate) const STATES: [(&str, &str, char); 5] = [
+pub const STATES: [(&str, &str, char); 5] = [
     ("ready", "ready", 'r'),
     ("green", "checks green", 'c'),
     ("merged", "merged", 'm'),
@@ -21,7 +21,7 @@ pub(crate) const STATES: [(&str, &str, char); 5] = [
 ];
 
 /// A state's words, for a watch shown before its host has stored it.
-pub(crate) fn state_words(state: &str) -> &str {
+pub fn state_words(state: &str) -> &str {
     STATES
         .iter()
         .find(|(name, ..)| *name == state)
@@ -29,7 +29,7 @@ pub(crate) fn state_words(state: &str) -> &str {
 }
 
 /// The person's own watch that waits for exactly this state.
-pub(crate) fn set_for<'a>(row: &'a BoardRow, state: &str) -> Option<&'a WatchView> {
+pub fn set_for<'a>(row: &'a BoardRow, state: &str) -> Option<&'a WatchView> {
     row.watches.iter().find(|watch| {
         watch.is_human_notify()
             && matches!(watch.conditions.as_slice(), [only] if only.key == state)

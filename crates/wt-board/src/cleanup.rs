@@ -1,17 +1,15 @@
 //! Cleanup review from the prepared board. Opening this menu does no I/O.
 use std::collections::BTreeSet;
 
-use ratatui::style::Color;
-
 use wt_core::cleanup_review::phrase;
 use wt_core::session_state::KeptReason;
 
 use crate::{
-    Board, BoardRow, BusyView, CleanupTarget, ConfirmAction, OtherPrView, OwedView, UiModal, theme,
+    Board, BoardRow, BusyView, CleanupTarget, ConfirmAction, OtherPrView, OwedView, UiModal,
 };
 
 /// Title of the overlay shown when nothing can be cleaned.
-pub(crate) const LOG_TITLE: &str = "Clean worktrees";
+pub const LOG_TITLE: &str = "Clean worktrees";
 const NOT_LANDED: &str = wt_core::cleanup_review::NOT_LANDED;
 const HOST_UNAVAILABLE: &str = "host is unavailable";
 const CHECKOUT_UNAVAILABLE: &str = "checkout is unavailable";
@@ -26,15 +24,14 @@ const UNCOMMITTED: &str = "uncommitted changes";
 /// What nothing to remove reads as.
 const NOTHING_READY: &str = "Nothing is ready to clean.";
 /// Said once, at the foot of the review.
-pub(crate) const RECHECKED: &str =
-    "From background results. Each removal checks current state again.";
+pub const RECHECKED: &str = "From background results. Each removal checks current state again.";
 /// A kept group longer than this shows its first rows and a count until
 /// `V` shows everything.
 const GROUP_SHOWN: usize = 6;
 
 /// What the open cleanup menu decided for a row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CleanupMark {
+pub enum CleanupMark {
     /// Confirming removes it.
     Remove,
     /// Its work landed, but something still holds the checkout.
@@ -46,7 +43,7 @@ pub(crate) enum CleanupMark {
 }
 
 impl CleanupMark {
-    pub(crate) fn from_reason(reason: &str) -> Self {
+    pub fn from_reason(reason: &str) -> Self {
         match reason {
             NOT_LANDED => Self::Unlanded,
             HOST_UNAVAILABLE
@@ -58,25 +55,15 @@ impl CleanupMark {
             _ => Self::Held,
         }
     }
-
-    /// The color of a kept row's title and of its reason in the menu.
-    pub(crate) fn color(self) -> Color {
-        match self {
-            Self::Remove => theme::OK,
-            Self::Held => theme::WARN,
-            Self::Unknown => theme::INFO,
-            Self::Unlanded => theme::FG_DIM,
-        }
-    }
 }
 
 /// The open cleanup menu's decisions, for painting the list behind it.
-pub(crate) struct CleanupPreview<'a> {
+pub struct CleanupPreview<'a> {
     targets: BTreeSet<&'a str>,
 }
 
 impl<'a> CleanupPreview<'a> {
-    pub(crate) fn new(targets: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn new(targets: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             targets: targets.into_iter().collect(),
         }
@@ -86,7 +73,7 @@ impl<'a> CleanupPreview<'a> {
     /// `Remove` even after a refresh. A row that became cleanable since the
     /// menu opened is not one of them, and reads as unknown until reopened.
     /// A row the menu leaves out (see [`surprising`]) wears no mark.
-    pub(crate) fn mark(&self, board: &Board, row: &BoardRow) -> Option<CleanupMark> {
+    pub fn mark(&self, board: &Board, row: &BoardRow) -> Option<CleanupMark> {
         if row.key.starts_with('\0') {
             return None;
         }
@@ -104,7 +91,7 @@ impl<'a> CleanupPreview<'a> {
 /// What a kept row is kept for, by its most blocking reason. The review
 /// lists kept rows in this order, under these headings.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum KeptGroup {
+pub enum KeptGroup {
     /// Its work asks for a person (needs-human), as the Landed block's
     /// `human` count says.
     NeedsYou,
@@ -130,7 +117,7 @@ pub(crate) enum KeptGroup {
 impl KeptGroup {
     /// The group's heading with its count: `Still owed · 6`, and the
     /// advice after the count where there is one.
-    pub(crate) fn heading(self, count: usize) -> String {
+    pub fn heading(self, count: usize) -> String {
         let title = match self {
             Self::NeedsYou => "Needs you",
             Self::Owed => "Still owed",
@@ -150,7 +137,7 @@ impl KeptGroup {
     /// How the summary line counts the group.
     fn counted(self, count: usize) -> String {
         match self {
-            Self::NeedsYou => format!("{count} {}", crate::badges::needs_you(count)),
+            Self::NeedsYou => format!("{count} {}", crate::board::needs_you(count)),
             Self::Owed => format!("{count} still owed"),
             Self::Changes => format!("{count} with changes"),
             Self::OtherPr => format!("{count} with another PR"),
@@ -165,38 +152,38 @@ impl KeptGroup {
 /// One row as the review shows it: a single line, with `details` beneath
 /// it only when `V` asks for everything.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ReviewRow {
+pub struct ReviewRow {
     /// What the board calls the row.
-    pub(crate) title: String,
+    pub title: String,
     /// The worktree's ID, drawn in the list's ID column.
-    pub(crate) id: Option<wt_core::WorktreeId>,
+    pub id: Option<wt_core::WorktreeId>,
     /// The host's label, for a row on another host.
-    pub(crate) host: Option<String>,
-    pub(crate) mark: CleanupMark,
+    pub host: Option<String>,
+    pub mark: CleanupMark,
     /// For a kept row, why, most blocking first (`staging check due`); for a
     /// row to remove, why that is safe (`PR #12 merged`).
-    pub(crate) phrases: Vec<String>,
+    pub phrases: Vec<String>,
     /// Every reason in full, as removal itself words them.
-    pub(crate) details: Vec<String>,
+    pub details: Vec<String>,
 }
 
 /// The cleanup menu's content, built once from the board when it opens.
 /// It never changes while open, so it says what confirming does.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CleanupReview {
+pub struct CleanupReview {
     /// The keys confirming removes, in the order the confirmation names them.
-    pub(crate) targets: Vec<String>,
+    pub targets: Vec<String>,
     /// Hosts the board could not read: label and error.
-    pub(crate) hosts: Vec<(String, String)>,
-    pub(crate) remove: Vec<ReviewRow>,
-    pub(crate) kept: Vec<(KeptGroup, Vec<ReviewRow>)>,
+    pub hosts: Vec<(String, String)>,
+    pub remove: Vec<ReviewRow>,
+    pub kept: Vec<(KeptGroup, Vec<ReviewRow>)>,
     /// `V`: every kept row, each with its reasons in full.
-    pub(crate) expanded: bool,
+    pub expanded: bool,
 }
 
 /// One logical line of the review, in the order it is drawn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReviewEntry<'a> {
+pub enum ReviewEntry<'a> {
     Summary,
     Host {
         label: &'a str,
@@ -215,7 +202,7 @@ impl CleanupReview {
     /// `6 to remove · 14 kept`: the summary without each group's count,
     /// for when the full one does not fit on a line. The headings carry the
     /// breakdown.
-    pub(crate) fn short_summary(&self) -> String {
+    pub fn short_summary(&self) -> String {
         let kept: usize = self.kept.iter().map(|(_, rows)| rows.len()).sum();
         match (self.remove.len(), kept) {
             (0, 0) => NOTHING_READY.into(),
@@ -226,7 +213,7 @@ impl CleanupReview {
     }
 
     /// `6 to remove · 14 kept: 5 still owed, 4 with changes`.
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         let kept: usize = self.kept.iter().map(|(_, rows)| rows.len()).sum();
         let head = if self.remove.is_empty() {
             NOTHING_READY.trim_end_matches('.').to_owned()
@@ -252,7 +239,7 @@ impl CleanupReview {
     /// Whether this review is the one an open cleanup menu draws: the
     /// confirmation removing exactly its targets, or (`None`) the overlay
     /// saying nothing is ready.
-    pub(crate) fn belongs_to(&self, targets: Option<&[CleanupTarget]>) -> bool {
+    pub fn belongs_to(&self, targets: Option<&[CleanupTarget]>) -> bool {
         match targets {
             Some(targets) => {
                 targets.len() == self.targets.len()
@@ -266,14 +253,14 @@ impl CleanupReview {
     }
 
     /// Whether `V` would show more than the collapsed review does.
-    pub(crate) fn expandable(&self) -> bool {
+    pub fn expandable(&self) -> bool {
         !self.kept.is_empty()
     }
 
     /// What is drawn, line by line. Collapsed, a group longer than
     /// [`GROUP_SHOWN`] shows its first rows and counts the rest. Rows to
     /// remove are never collapsed: the confirmation shows all it does.
-    pub(crate) fn entries(&self) -> Vec<ReviewEntry<'_>> {
+    pub fn entries(&self) -> Vec<ReviewEntry<'_>> {
         self.entries_as(self.expanded)
     }
 
@@ -312,7 +299,7 @@ impl CleanupReview {
 
     /// The review as plain text, one line per entry of the expanded review:
     /// the most lines the overlay can scroll through.
-    pub(crate) fn lines(&self) -> Vec<String> {
+    pub fn lines(&self) -> Vec<String> {
         self.entries_as(true)
             .into_iter()
             .map(|entry| match entry {
@@ -338,21 +325,21 @@ impl CleanupReview {
 /// What keeps `row` out of `c`'s sweep, in the review's words, or `None`
 /// when the sweep would remove it now. The Landed block's pane asks here,
 /// so it and the review agree.
-pub(crate) fn kept_phrase(board: &Board, row: &BoardRow) -> Option<String> {
+pub fn kept_phrase(board: &Board, row: &BoardRow) -> Option<String> {
     holds(board, row, true)
         .first()
         .map(|hold| hold.phrase(board))
 }
 
 /// The menu `c` opens.
-#[cfg(test)]
-pub(crate) fn menu(board: &Board) -> UiModal {
+#[cfg(any(test, feature = "testing"))]
+pub fn menu(board: &Board) -> UiModal {
     open(board).0
 }
 
 /// The menu `c` opens and the review it draws. The confirmation's
 /// action is the witness; the review only presents it.
-pub(crate) fn open(board: &Board) -> (UiModal, CleanupReview) {
+pub fn open(board: &Board) -> (UiModal, CleanupReview) {
     let mut review = CleanupReview::default();
     let mut targets = Vec::new();
     for (host, error) in &board.host_errors {
@@ -726,14 +713,14 @@ fn reason(holds: &[Hold<'_>], row: &BoardRow) -> Option<String> {
     })
 }
 
-fn hold_reason(board: &Board, row: &BoardRow) -> Option<String> {
+pub fn hold_reason(board: &Board, row: &BoardRow) -> Option<String> {
     reason(&holds(board, row, true), row)
 }
 
 /// The board with every row's agent sessions read and none running, as
 /// a fixture whose rows should be judged on everything else.
-#[cfg(test)]
-pub(crate) fn sessions_read(mut board: Board) -> Board {
+#[cfg(any(test, feature = "testing"))]
+pub fn sessions_read(mut board: Board) -> Board {
     let keys: Vec<String> = board.rows.iter().map(|row| row.key.clone()).collect();
     for key in keys {
         board.session_menus.entry(key).or_default();
@@ -815,7 +802,7 @@ fn owed_reason(row: &BoardRow) -> Option<String> {
 }
 
 /// [`phrase::owed`] of a board item, its time in the host's terse words.
-pub(crate) fn owed_phrase(item: &OwedView, board: &Board) -> String {
+pub fn owed_phrase(item: &OwedView, board: &Board) -> String {
     phrase::owed(phrase::OwedFacts {
         kind: item.kind,
         stage: item.stage,
@@ -882,12 +869,9 @@ fn safe_phrase(row: &BoardRow) -> String {
 /// `c` cleanup menu and the `d` remove menu. Cleanup also needs proof that the
 /// row's own work landed, or that it ended with nothing to land; the remove menu does not, because the host plans
 /// unpushed work itself and returns its hazards for review.
-pub(crate) fn checkout_hold_reason(row: &BoardRow, landing_required: bool) -> Option<String> {
+pub fn checkout_hold_reason(row: &BoardRow, landing_required: bool) -> Option<String> {
     reason(&checkout_holds(row, landing_required), row)
 }
-
-#[cfg(test)]
-pub(crate) mod review_tests;
 
 #[cfg(test)]
 mod tests {

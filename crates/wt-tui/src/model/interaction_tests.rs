@@ -149,7 +149,7 @@ fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
     // manager's and a slot's is their session, which says why it cannot be
     // offered before its sessions are read.
     for (opener, first) in [('M', ""), ('<', ""), ('!', "teardown")] {
-        let mut shown = crate::menus::palette::tests::board();
+        let mut shown = crate::menus::palette::fixtures::board();
         shown.rows[0].action_facts.tracker_id = true;
         let mut model = Model::default();
         model.apply(SourceSnapshot::test_live(
@@ -1522,7 +1522,7 @@ fn a_vanished_picker_option_drops_the_next_commit_key() {
 #[test]
 fn a_rows_palette_opens_its_editor_and_continues_through_the_row_actions() {
     let mut prepared = session_board(Vec::new());
-    prepared.display.actions = crate::menus::palette::tests::catalog();
+    prepared.display.actions = crate::menus::palette::fixtures::catalog();
     let (result, _) = palette_key(&prepared, None, KeyCode::Char('z'));
     assert_eq!(
         result,
@@ -1544,7 +1544,7 @@ fn a_rows_palette_opens_its_editor_and_continues_through_the_row_actions() {
 fn m_keeps_its_fleet_plays_beside_capital_session_ops() {
     use wt_core::HarnessId::*;
     let mut prepared = session_board(Vec::new());
-    prepared.display.actions = crate::menus::palette::tests::catalog();
+    prepared.display.actions = crate::menus::palette::fixtures::catalog();
     let own = crate::SessionMenuEntry {
         selection: SessionSelection {
             key: None,

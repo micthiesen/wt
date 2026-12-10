@@ -6,7 +6,7 @@ use crate::{Board, PickerAction, PickerOption, Seen, UiModal};
 
 /// Picker value of the "+ new section" row. A leading NUL is reserved for
 /// derived groups, so no real section can collide with it.
-pub(crate) const NEW_SECTION: &str = "\0new-section";
+pub const NEW_SECTION: &str = "\0new-section";
 
 pub(super) fn menu(board: &Board, key: &str) -> LocalMenu {
     let Some(index) = board.rows.iter().position(|row| row.key == key) else {

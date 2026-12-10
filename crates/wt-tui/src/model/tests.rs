@@ -336,7 +336,7 @@ fn grouped(keys: &[&str], folded: bool) -> SourceSnapshot<Board> {
 fn action_palette_chords_and_arguments_keep_the_original_target() {
     let listed = |keys: &[&str]| {
         let mut shown = snapshot(keys);
-        shown.test_data_mut().display.actions = crate::menus::palette::tests::catalog();
+        shown.test_data_mut().display.actions = crate::menus::palette::fixtures::catalog();
         shown
     };
     let mut model = Model::default();
@@ -374,7 +374,7 @@ fn action_palette_chords_and_arguments_keep_the_original_target() {
 fn special_palettes_open_without_a_selected_worktree() {
     let mut model = Model::default();
     let mut shown = snapshot(&[]);
-    shown.test_data_mut().display.actions = crate::menus::palette::tests::catalog();
+    shown.test_data_mut().display.actions = crate::menus::palette::fixtures::catalog();
     model.apply(shown);
     let mut opened = |key: char| {
         assert_eq!(
@@ -2593,7 +2593,7 @@ fn keys_typed_for_a_palette_never_commit_the_stop_confirmation_in_its_place() {
         let mut model = Model::default();
         let mut shown = snapshot(&["one"]);
         let board = shown.test_data_mut();
-        board.display.actions = crate::menus::palette::tests::catalog();
+        board.display.actions = crate::menus::palette::fixtures::catalog();
         board.rows[0].action_facts.active_run = Some(crate::ActiveRunView {
             action_key: "one".into(),
             run_id: "run".into(),

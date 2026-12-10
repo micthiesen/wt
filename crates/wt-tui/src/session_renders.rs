@@ -324,7 +324,8 @@ fn print_session_renders() {
     let mut shown = board.clone();
     shown.display.harnesses = vec![HarnessId::Claude];
     for case in cases() {
-        match super::sessions::sessions_menu(&shown, Some(case.key), SessionTarget::Harness) {
+        match crate::menus::sessions::sessions_menu(&shown, Some(case.key), SessionTarget::Harness)
+        {
             LocalMenu::Modal { modal, .. } => {
                 if let UiModal::Picker { title, .. } = *modal {
                     println!("{title}");
@@ -335,13 +336,16 @@ fn print_session_renders() {
     }
     println!();
     println!("=== C on the board");
-    match super::idle::plan(&board, &IdleScope::Board) {
+    match crate::menus::idle::plan(&board, &IdleScope::Board) {
         Ok(sessions) => println!("closes {} sessions", sessions.len()),
         Err(menu) => lines(menu).iter().for_each(|line| println!("{line}")),
     }
     println!();
     println!("=== S confirmation");
-    for line in lines(super::restack_idle::confirm_menu(&board, &IdleScope::Board)) {
+    for line in lines(crate::menus::restack_idle::confirm_menu(
+        &board,
+        &IdleScope::Board,
+    )) {
         println!("{line}");
     }
 }

@@ -20,7 +20,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
         .as_ref()
         .is_some_and(|removal| removal.error.is_none())
     {
-        return Menu::Local(LocalMenu::Notice(crate::model::REMOVAL_IN_PROGRESS.into()));
+        return Menu::Local(LocalMenu::Notice(super::REMOVAL_IN_PROGRESS.into()));
     }
     if let Some(removal) = row.removal.as_ref()
         && removal.checkout_absent

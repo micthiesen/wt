@@ -1,28 +1,27 @@
 //! Event-driven terminal presentation. All repository and service work lives
 //! outside this crate; the input owner receives only prepared snapshots.
 
-mod actions;
 mod badges;
-mod cleanup;
+#[cfg(test)]
+mod cleanup_review_tests;
 mod editor;
 mod feed_lines;
-mod glyphs;
 mod help;
 mod history;
-mod menus;
 mod model;
 mod mouse;
-mod mutations;
-mod os_text;
 mod output;
 mod refresh_wave;
 mod render;
 mod reviews;
-mod session_state;
+#[cfg(test)]
+mod session_renders;
 pub use session_state::{with_input_word, words as session_words};
 mod terminal;
 mod terminal_probe;
 mod theme;
+
+use wt_board::{actions, cleanup, glyphs, menus, mutations, session_state};
 
 pub use actions::{
     ActionController, ActionSurface, CleanupTarget, ConfirmAction, ControllerClock,
@@ -70,7 +69,7 @@ pub use terminal::{BoardOptions, Relaunch, SessionRunner, run, run_with_palette_
 pub mod testing {
     /// A board with every shape the renderer draws, for `rows` worktrees.
     pub fn busy_board(rows: usize) -> crate::Board {
-        crate::render::frame_cost::busy_board(rows)
+        wt_board::testing::busy_board(rows)
     }
 
     /// Begin `action` as request `id`, as a key that sent it would.

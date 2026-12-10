@@ -9,7 +9,7 @@ license.workspace = true
 [features]
 # Fixtures for other crates' tests: a populated board and a hook to begin a
 # pending change.
-testing = []
+testing = ["wt-board/testing"]
 
 [dependencies]
 crossterm.workspace = true
@@ -22,11 +22,13 @@ tokio-util.workspace = true
 tracing.workspace = true
 unicode-width.workspace = true
 wt-runtime.workspace = true
+wt-board.workspace = true
 wt-core.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 serde_json.workspace = true
+wt-board = { workspace = true, features = ["testing"] }
 wt-runtime = { workspace = true, features = ["testing"] }
 
 [lints]

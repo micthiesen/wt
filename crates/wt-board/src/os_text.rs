@@ -52,27 +52,22 @@ fn from_bytes(bytes: Vec<u8>) -> OsString {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
-pub(crate) fn serialize<S: Serializer>(value: &OsString, serializer: S) -> Result<S::Ok, S::Error> {
+pub fn serialize<S: Serializer>(value: &OsString, serializer: S) -> Result<S::Ok, S::Error> {
     encode(value).serialize(serializer)
 }
 
-pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<OsString, D::Error> {
+pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<OsString, D::Error> {
     Encoded::deserialize(deserializer).map(decode)
 }
 
-pub(crate) mod list {
+pub mod list {
     use super::*;
 
-    pub(crate) fn serialize<S: Serializer>(
-        values: &[OsString],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(values: &[OsString], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(values.iter().map(|value| encode(value)))
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<OsString>, D::Error> {
         Ok(Vec::<Encoded>::deserialize(deserializer)?
@@ -82,27 +77,25 @@ pub(crate) mod list {
     }
 }
 
-pub(crate) mod path {
+pub mod path {
     use super::*;
 
-    pub(crate) fn serialize<S: Serializer>(
+    pub fn serialize<S: Serializer>(
         value: &std::path::Path,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         encode(value.as_os_str()).serialize(serializer)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<PathBuf, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
         Encoded::deserialize(deserializer).map(|value| decode(value).into())
     }
 }
 
-pub(crate) mod env {
+pub mod env {
     use super::*;
 
-    pub(crate) fn serialize<S: Serializer>(
+    pub fn serialize<S: Serializer>(
         values: &[(OsString, Option<OsString>)],
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
@@ -113,7 +106,7 @@ pub(crate) mod env {
         )
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<(OsString, Option<OsString>)>, D::Error> {
         Ok(

@@ -1,0 +1,24 @@
+[package]
+name = "wt-board"
+# Fixed: only the shipped binaries carry the release version (docs/ci.md).
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Fixtures for other crates' tests.
+testing = []
+
+[dependencies]
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+wt-core.workspace = true
+wt-runtime.workspace = true
+
+[dev-dependencies]
+wt-runtime = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

@@ -1337,7 +1337,7 @@ pub struct PreparedDetailGroup {
 }
 
 /// Board key of the inbox section, prepared by the host.
-pub(crate) const INBOX_SECTION: &str = "\0inbox";
+pub const INBOX_SECTION: &str = "\0inbox";
 
 /// An accepted removal, read from durable state on the owning host.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1560,6 +1560,12 @@ pub struct BoardRow {
     /// same slug has another, so a menu commit carries it as its witness.
     #[serde(default)]
     pub created_at: Option<String>,
+}
+
+/// The one phrase for work that asks for a person, outside the status
+/// name itself: `1 needs you`, `2 need you`.
+pub fn needs_you(count: usize) -> &'static str {
+    if count == 1 { "needs you" } else { "need you" }
 }
 
 #[cfg(test)]

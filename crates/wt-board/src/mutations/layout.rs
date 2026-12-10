@@ -63,22 +63,22 @@ pub enum LayoutChange {
 /// when it was made, which it took over (see [`super::begin`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Burst {
-    pub(crate) press: u64,
-    pub(crate) reply: PressReply,
-    pub(crate) earlier: Vec<Press>,
+    pub press: u64,
+    pub reply: PressReply,
+    pub earlier: Vec<Press>,
 }
 
 /// An earlier move of a burst, as it was claimed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Press {
-    pub(crate) target: Target,
-    pub(crate) change: LayoutChange,
+    pub target: Target,
+    pub change: LayoutChange,
 }
 
 /// The host's answer to one move of a burst. A move whose later one is
 /// refused is shown again on its own, in the state its answer left it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum PressReply {
+pub enum PressReply {
     #[default]
     InFlight,
     Accepted(wt_runtime::Stamp),
@@ -112,7 +112,7 @@ impl LayoutChange {
         }
     }
 
-    pub(crate) fn burst(&self) -> Option<&Burst> {
+    pub fn burst(&self) -> Option<&Burst> {
         match self {
             Self::MoveSection { burst, .. }
             | Self::Pass { burst, .. }
@@ -122,7 +122,7 @@ impl LayoutChange {
         }
     }
 
-    pub(crate) fn burst_mut(&mut self) -> Option<&mut Burst> {
+    pub fn burst_mut(&mut self) -> Option<&mut Burst> {
         match self {
             Self::MoveSection { burst, .. }
             | Self::Pass { burst, .. }
@@ -133,7 +133,7 @@ impl LayoutChange {
     }
 
     /// The earlier moves of its burst, oldest first.
-    pub(crate) fn earlier(&self) -> &[Press] {
+    pub fn earlier(&self) -> &[Press] {
         self.burst().map_or(&[], |burst| burst.earlier.as_slice())
     }
 }

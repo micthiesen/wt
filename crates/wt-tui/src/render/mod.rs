@@ -4,7 +4,7 @@
 pub(crate) mod details;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod frame_cost;
-mod list;
+pub(crate) mod list;
 mod overlays;
 pub(crate) use overlays::automation_line_count;
 pub(crate) mod status;

@@ -20,7 +20,7 @@ const ROW_GONE: &str = "worktree is no longer on the board";
 
 /// What every pull-request key and palette entry says on a host whose
 /// GitHub reads are switched off.
-pub(crate) const GITHUB_OFF: &str = "GitHub is switched off by WT_GITHUB=off";
+pub const GITHUB_OFF: &str = "GitHub is switched off by WT_GITHUB=off";
 
 /// The pull request the board shows for a row, with its number.
 fn shown_pr(row: &BoardRow) -> Option<(&PrPresentation, u64)> {

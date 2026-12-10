@@ -25,6 +25,9 @@ use crate::{
     SessionView, WatchTruth, WatchView, WorkPresentation, glyphs, theme,
 };
 
+pub use crate::glyphs::harness_glyph;
+pub(crate) use wt_board::board::needs_you;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub glyph: &'static str,
@@ -77,12 +80,6 @@ pub(crate) fn risk_token(risk: WorkRisk) -> Vec<Span<'static>> {
         Span::styled(format!("{}  ", risk_glyph(risk)), style),
         Span::styled(risk.as_str(), style),
     ]
-}
-
-/// The one phrase for work that asks for a person, outside the status
-/// name itself: `1 needs you`, `2 need you`.
-pub(crate) fn needs_you(count: usize) -> &'static str {
-    if count == 1 { "needs you" } else { "need you" }
 }
 
 pub(crate) fn risk_color(risk: WorkRisk) -> Color {
@@ -462,15 +459,6 @@ pub(crate) fn row_session_activity<'a>(
     policy: &DisplayPolicy,
 ) -> Option<(&'a str, wt_core::SessionState)> {
     session_activity(&row.live_sessions, &row.sessions, &policy.primary_harness)
-}
-
-pub fn harness_glyph(harness: &str) -> &'static str {
-    match harness.to_ascii_lowercase().as_str() {
-        "codex" => glyphs::CODEX,
-        "opencode" => glyphs::OPENCODE,
-        "pi" => glyphs::PI,
-        _ => glyphs::CLAUDE,
-    }
 }
 
 pub(crate) fn harness_color(harness: &str) -> Color {

@@ -293,7 +293,7 @@ fn row_lines(
         (
             glyphs::SLASH,
             theme::fg(theme::FG_MID),
-            theme::fg(reason.unwrap_or_else(|| row.mark.color())),
+            theme::fg(reason.unwrap_or_else(|| crate::render::list::mark_color(row.mark))),
         )
     };
     let label = label(row);
@@ -302,7 +302,7 @@ fn row_lines(
     let reason_room = room.saturating_sub(column + GAP);
     let mut spans = crate::badges::prefix(
         glyph,
-        theme::fg(row.mark.color()),
+        theme::fg(crate::render::list::mark_color(row.mark)),
         row.id,
         ids,
         theme::fg(theme::FG_DIM),

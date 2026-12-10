@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use wt_runtime::{SourceSnapshot, SourceState};
 
 use super::{InputResult, Interaction, Model, ToastTone};
-use crate::menus::palette::tests::board;
+use crate::menus::palette::fixtures::board;
 use crate::{
     AUTO_MERGE_ACTION_ID, ActionFacts, ActionRowSeen, ActionSeen, ActionSurface, ActiveRunView,
     ArgValue, Board, BoardRow, CUSTOM_ACTION_ID, ConfirmAction, DEV_LOGS_ACTION_ID,

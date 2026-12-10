@@ -1405,7 +1405,7 @@ fn with_github_off_the_pr_keys_and_the_palette_say_so() {
         display: DisplayPolicy {
             reviewers: true,
             github_off: true,
-            actions: crate::menus::palette::tests::catalog(),
+            actions: crate::menus::palette::fixtures::catalog(),
             ..Default::default()
         },
         ..Board::default()
@@ -1472,7 +1472,7 @@ fn a_stop_confirmation_says_when_its_run_has_finished() {
         let mut shown = live(Board {
             rows: vec![row("one")],
             display: DisplayPolicy {
-                actions: crate::menus::palette::tests::catalog(),
+                actions: crate::menus::palette::fixtures::catalog(),
                 ..Default::default()
             },
             ..Board::default()

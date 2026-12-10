@@ -1,5 +1,5 @@
 use super::fit_phrases;
-use crate::cleanup::review_tests::{board, check, landed, screen};
+use crate::cleanup_review_tests::{board, check, landed, screen};
 use ratatui::{Terminal, backend::TestBackend};
 use wt_core::{OwedState, VerifyStage};
 

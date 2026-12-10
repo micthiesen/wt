@@ -14,15 +14,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum OutputTarget {
-    #[default]
-    Attention,
-    Activity,
-    Selected,
-    Slot(String),
-}
+pub use wt_board::output::OutputTarget;
 
 #[derive(Default)]
 pub(crate) struct OutputState {

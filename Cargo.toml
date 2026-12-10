@@ -65,6 +65,7 @@ wt-store = { path = "crates/wt-store" }
 wt-vcs = { path = "crates/wt-vcs" }
 wt-tmux = { path = "crates/wt-tmux" }
 wt-tui = { path = "crates/wt-tui" }
+wt-board = { path = "crates/wt-board" }
 wt-harness = { path = "crates/wt-harness" }
 wt-github = { path = "crates/wt-github" }
 wt-lifecycle = { path = "crates/wt-lifecycle" }

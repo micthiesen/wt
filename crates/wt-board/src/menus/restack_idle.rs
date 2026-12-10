@@ -358,7 +358,7 @@ fn push_note(unit: &Unit<'_>) -> String {
 
 /// The confirmation for one scope: each stack it restacks, each it skips
 /// with why, and what it leaves out.
-pub(super) fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
+pub fn confirm_menu(board: &Board, scope: &IdleScope) -> LocalMenu {
     let Some((place, rows)) = scope_rows(board, scope) else {
         return LocalMenu::Notice("that section is no longer on the board".into());
     };

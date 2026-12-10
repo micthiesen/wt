@@ -3050,6 +3050,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wt-board"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "tokio-util",
+ "wt-core",
+ "wt-runtime",
+]
+
+[[package]]
 name = "wt-cli"
 version = "0.0.0"
 dependencies = [
@@ -3476,6 +3487,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "unicode-width",
+ "wt-board",
  "wt-core",
  "wt-runtime",
 ]

@@ -47,7 +47,7 @@ pub enum Idleness {
 }
 
 /// Whether an entry is a live worktree agent session `C` and `S` read.
-pub(crate) fn eligible(entry: &SessionMenuEntry) -> bool {
+pub fn eligible(entry: &SessionMenuEntry) -> bool {
     let selection = &entry.selection;
     entry.is_live
         && selection.live_slot.is_some()
@@ -215,7 +215,7 @@ fn witness(entry: &SessionMenuEntry, kind: IdleKind) -> IdleSession {
 /// host checks again, or what to say instead when it closes none. Closing
 /// is not confirmed: a closed session's conversation stays and `;` resumes
 /// it, and the host closes only one still idle and still the one shown.
-pub(crate) fn plan(board: &Board, scope: &IdleScope) -> Result<Vec<IdleSession>, LocalMenu> {
+pub fn plan(board: &Board, scope: &IdleScope) -> Result<Vec<IdleSession>, LocalMenu> {
     let Some((place, rows)) = scope_rows(board, scope) else {
         return Err(LocalMenu::Notice(
             "that section is no longer on the board".into(),
