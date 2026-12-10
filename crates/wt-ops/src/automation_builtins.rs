@@ -495,6 +495,13 @@ async fn delete_branch(ctx: &AppContext, fire: &AutomationFire) -> Result<Builti
         GuardedDelete::Deferred(reason) => {
             return Ok(BuiltinExecution::Defer { reason, frozen });
         }
+        GuardedDelete::Targeted(children) => {
+            let named = name_targeting(ctx, &children).await;
+            return Ok(BuiltinExecution::Defer {
+                reason: targeted_reason(branch, &named),
+                frozen,
+            });
+        }
         GuardedDelete::Attempted(outcome) => outcome,
     };
     match outcome {
@@ -541,6 +548,8 @@ const DELETE_TIP_VAR: &str = "delete_branch_tip";
 enum GuardedDelete {
     /// Something may still be based on the branch. Nothing was pushed.
     Deferred(String),
+    /// These open pull requests target the branch. Nothing was pushed.
+    Targeted(Vec<wt_github::BasedPullRequest>),
     Attempted(LeasedDelete),
 }
 
@@ -569,16 +578,7 @@ async fn delete_remote_branch_guarded(
         .await
     {
         Ok(children) if children.is_empty() => {}
-        Ok(children) => {
-            let numbers = children
-                .iter()
-                .map(|number| format!("#{number}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Ok(GuardedDelete::Deferred(format!(
-                "open PR(s) {numbers} still target {branch}; deleting it would close them"
-            )));
-        }
+        Ok(children) => return Ok(GuardedDelete::Targeted(children)),
         Err(error) => {
             return Ok(GuardedDelete::Deferred(format!(
                 "cannot list PRs based on {branch}: {error}"
@@ -608,20 +608,77 @@ async fn delete_remote_branch_guarded(
     Ok(GuardedDelete::Attempted(outcome))
 }
 
-/// Live worktrees other than `own_slug` whose recorded fork base is `branch`:
-/// a restack has yet to move them to the trunk.
+/// Live worktrees other than `own_slug` whose recorded fork base is `branch`,
+/// named `B4 slug`: a restack has yet to move them to the trunk.
 async fn stacked_worktrees(ctx: &AppContext, branch: &str, own_slug: &str) -> Result<Vec<String>> {
     let rows = ctx.repository.inventory(&ctx.cancellation).await?;
     let state = ctx
         .database
         .call(|store| Ok(store.read_wt_state()?))
         .await?;
-    Ok(rows
+    let mut stacked = Vec::new();
+    for row in rows
         .iter()
         .filter(|row| !row.is_main && row.target.slug() != own_slug)
         .filter(|row| state["slugs"][row.target.slug()]["baseBranch"].as_str() == Some(branch))
-        .map(|row| row.target.slug().to_owned())
-        .collect())
+    {
+        stacked.push(crate::commands::resolve::worktree_label(ctx, row.target.slug()).await);
+    }
+    Ok(stacked)
+}
+
+/// Each pull request that still targets the branch, with the worktree it
+/// comes from when that is here, and what holds it there when its checkout
+/// or GitHub shows that: the restack that would retarget it has stopped.
+async fn name_targeting(ctx: &AppContext, children: &[wt_github::BasedPullRequest]) -> Vec<String> {
+    let rows = ctx
+        .repository
+        .inventory(&ctx.cancellation)
+        .await
+        .unwrap_or_default();
+    let mut named = Vec::new();
+    for pr in children {
+        let mut notes = Vec::new();
+        let row = rows.iter().find(|row| {
+            !row.is_main
+                && row.target.branch == pr.head_ref_name
+                && matches!(row.target.location(), wt_core::WorktreeLocation::Local)
+        });
+        let mut rebasing = false;
+        if let Some(row) = row {
+            notes.push(crate::commands::resolve::worktree_label(ctx, row.target.slug()).await);
+            if let Some(git_dir) = &row.git_dir {
+                for marker in ["rebase-merge", "rebase-apply"] {
+                    rebasing |= tokio::fs::try_exists(git_dir.join(marker))
+                        .await
+                        .unwrap_or(false);
+                }
+            }
+        }
+        if rebasing {
+            notes.push("a rebase there stopped on a conflict".to_owned());
+        } else if pr.mergeable == "CONFLICTING" {
+            notes.push("it conflicts with its base".to_owned());
+        }
+        named.push(if notes.is_empty() {
+            format!("#{}", pr.number)
+        } else {
+            format!("#{} ({})", pr.number, notes.join(", "))
+        });
+    }
+    named
+}
+
+fn targeted_reason(branch: &str, named: &[String]) -> String {
+    match named {
+        [one] => {
+            format!("open PR {one} still targets {branch}; deleting the branch would close it")
+        }
+        many => format!(
+            "open PRs {} still target {branch}; deleting the branch would close them",
+            many.join(", ")
+        ),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -802,7 +859,7 @@ fn confirms_delete(prs: &[PullRequestRef], claimed: Option<u64>, tip: Option<&st
 mod tests {
     use super::{
         GuardedDelete, LeasedDelete, PullRequestRef, confirms_delete, delete_remote_branch_at,
-        delete_remote_branch_guarded,
+        delete_remote_branch_guarded, targeted_reason,
     };
     use std::{path::Path, process::Command};
     use wt_platform::process::ProcessRunner;
@@ -987,8 +1044,21 @@ mod tests {
         std::fs::write(&children, r#"[{"number":3248}]"#).unwrap();
         let open_child = attempt(vec![]).await;
         assert!(
-            matches!(&open_child, GuardedDelete::Deferred(reason) if reason.contains("#3248")),
+            matches!(&open_child, GuardedDelete::Targeted(children) if children[0].number == 3248),
             "{open_child:?}"
+        );
+        std::fs::write(
+            &children,
+            r#"[{"number":3248,"headRefName":"child","mergeable":"CONFLICTING"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            attempt(vec![]).await,
+            GuardedDelete::Targeted(vec![wt_github::BasedPullRequest {
+                number: 3248,
+                head_ref_name: "child".into(),
+                mergeable: "CONFLICTING".into(),
+            }])
         );
         assert_eq!(remote_tip(), merged);
         let asked = std::fs::read_to_string(&args).unwrap();
@@ -1015,6 +1085,22 @@ mod tests {
         let retargeted = attempt(vec![]).await;
         assert_eq!(retargeted, GuardedDelete::Attempted(LeasedDelete::Deleted));
         assert_eq!(remote_tip(), "");
+    }
+
+    #[test]
+    fn a_held_delete_names_what_still_targets_its_branch() {
+        assert_eq!(
+            targeted_reason(
+                "parent",
+                &["#7 (B4 child, a rebase there stopped on a conflict)".into()]
+            ),
+            "open PR #7 (B4 child, a rebase there stopped on a conflict) still targets parent; \
+             deleting the branch would close it"
+        );
+        assert_eq!(
+            targeted_reason("parent", &["#7".into(), "#8".into()]),
+            "open PRs #7, #8 still target parent; deleting the branch would close them"
+        );
     }
 
     #[test]

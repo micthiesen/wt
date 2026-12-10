@@ -945,16 +945,20 @@ impl GithubClient {
         &self,
         branch: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Vec<u64>, GithubError> {
-        #[derive(serde::Deserialize)]
-        struct Number {
-            number: u64,
-        }
+    ) -> Result<Vec<BasedPullRequest>, GithubError> {
         let out = self
             .run(
                 [
-                    "pr", "list", "--state", "open", "--base", branch, "--limit", "100", "--json",
-                    "number",
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--base",
+                    branch,
+                    "--limit",
+                    "100",
+                    "--json",
+                    "number,headRefName,mergeable",
                 ],
                 cancellation,
             )
@@ -962,9 +966,8 @@ impl GithubClient {
         if !out.status.success() {
             return Err(classify_output(&out));
         }
-        let prs: Vec<Number> = serde_json::from_slice(&out.stdout)
-            .map_err(|e| GithubError::Protocol(format!("unparseable gh pr list response: {e}")))?;
-        Ok(prs.into_iter().map(|pr| pr.number).collect())
+        serde_json::from_slice(&out.stdout)
+            .map_err(|e| GithubError::Protocol(format!("unparseable gh pr list response: {e}")))
     }
 
     pub async fn edit_reviewers(

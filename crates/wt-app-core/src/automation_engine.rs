@@ -34,6 +34,10 @@ const DEFER_RETRY_MS: i64 = 30 * 1000;
 /// ...and this often once it is older than `DEFER_SLOW_AFTER_MS`.
 const DEFER_SLOW_RETRY_MS: i64 = 5 * 60 * 1000;
 const DEFER_SLOW_AFTER_MS: i64 = 10 * 60 * 1000;
+/// A deferral that fresh rows show waiting on work stacked on its branch is
+/// checked again when that changes, and otherwise this often: a stacked
+/// child can stay stopped on a restack conflict for most of a day.
+const DEFER_WATCHED_RETRY_MS: i64 = 60 * 60 * 1000;
 /// How long a deferred or retried fire's backoff is kept while no pass
 /// produces the fire. A condition read from GitHub holds only while that
 /// data is fresh, which on a quiet fleet is a minute or two in every ten:
@@ -263,6 +267,10 @@ struct Deferral {
     /// The intent as it was when a pass stopped producing the fire, and
     /// when that was. It resumes from there if the same occurrence returns.
     dormant: Option<(i64, AutomationIntent)>,
+    /// When it was last deferred, and what fresh rows showed since of what
+    /// it waits on ([`wt_automations::deferral_view`]).
+    deferred_at_ms: i64,
+    board_view: Option<String>,
 }
 
 /// A launched headless action whose exit decides whether its fire is done.
@@ -505,7 +513,8 @@ impl AutomationEngine {
     }
 
     /// Whether the fire `id` waits for nothing but the end of its settle
-    /// window: it is about to be decided, on the evidence of that moment.
+    /// window, or for evidence that it still holds: it is about to be
+    /// decided, on the evidence of that moment.
     pub fn in_settle_window(&self, id: &str) -> bool {
         self.settling.contains(id)
     }
@@ -628,6 +637,8 @@ impl AutomationEngine {
                         .as_u64()
                         .map_or(0, |runs| u32::try_from(runs).unwrap_or(u32::MAX)),
                     dormant: None,
+                    deferred_at_ms: now_ms,
+                    board_view: None,
                 },
             );
             // A retry keeps the time it was put off to across a restart.
@@ -636,6 +647,7 @@ impl AutomationEngine {
                 fire,
                 queued_at_ms,
                 settle_at_ms: retry_at_ms.max(now_ms.saturating_add(DEFER_RETRY_MS)),
+                unconfirmed: false,
             };
             if let Some(since_ms) = record["dormantSinceMs"].as_i64() {
                 if let Some(deferral) = self.deferrals.get_mut(&id) {
@@ -792,6 +804,7 @@ impl AutomationEngine {
                     fire: active.fire,
                     queued_at_ms: active.queued_at_ms,
                     settle_at_ms: active.settle_at_ms,
+                    unconfirmed: false,
                 },
             );
         }
@@ -1079,6 +1092,32 @@ impl AutomationEngine {
             }
         }
 
+        // A deferral that fresh rows show waiting on work stacked on its
+        // branch is checked again when that work moves, not on a timer.
+        if input.context.github_fresh {
+            for (id, deferral) in &mut self.deferrals {
+                let Some(intent) = self.intents.get_mut(id) else {
+                    continue;
+                };
+                let Some(view) = wt_automations::deferral_view(&intent.fire, input.rows) else {
+                    continue;
+                };
+                match deferral.board_view.replace(view.clone()) {
+                    None if !view.is_empty() => {
+                        intent.settle_at_ms = intent.settle_at_ms.max(
+                            deferral
+                                .deferred_at_ms
+                                .saturating_add(DEFER_WATCHED_RETRY_MS),
+                        );
+                    }
+                    Some(seen) if seen != view => {
+                        intent.settle_at_ms = intent.settle_at_ms.min(input.now_ms);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let mut queue = self.intents.values().cloned().collect::<Vec<_>>();
         queue.sort_by_key(|intent| (intent.queued_at_ms, fire_identity(&intent.fire)));
         let mut occupied_slugs = BTreeSet::new();
@@ -1247,6 +1286,24 @@ impl AutomationEngine {
                             self.settling.insert(id.clone());
                         }
                         "its settle delay".into()
+                    }
+                };
+                self.waiting.insert(id, reason);
+                continue;
+            }
+            if intent.unconfirmed {
+                // Decided on the evidence of the pass that confirms it.
+                let reason = match quiesce_block(&fire, gate, &input) {
+                    Some(Block { reason, unresolved }) => {
+                        if unresolved {
+                            self.engine_held.insert(id.clone());
+                        }
+                        reason
+                    }
+                    None if input.context.github_fresh => format!("{} is busy", fire.slug),
+                    None => {
+                        self.settling.insert(id.clone());
+                        "a fresh GitHub read".into()
                     }
                 };
                 self.waiting.insert(id, reason);
@@ -1610,6 +1667,7 @@ impl AutomationEngine {
                             fire: active.fire,
                             queued_at_ms: active.queued_at_ms,
                             settle_at_ms: now_ms.saturating_add(DEFER_RETRY_MS),
+                            unconfirmed: false,
                         },
                     );
                 }
@@ -1668,6 +1726,8 @@ impl AutomationEngine {
                         frozen: carried,
                         failed_runs,
                         dormant: None,
+                        deferred_at_ms: now_ms,
+                        board_view: None,
                     },
                 );
                 self.intents.insert(
@@ -1676,6 +1736,7 @@ impl AutomationEngine {
                         fire: active.fire,
                         queued_at_ms: active.queued_at_ms,
                         settle_at_ms: now_ms.saturating_add(delay),
+                        unconfirmed: false,
                     },
                 );
             }
@@ -1852,6 +1913,8 @@ impl AutomationEngine {
                 frozen: BTreeMap::new(),
                 failed_runs: runs,
                 dormant: None,
+                deferred_at_ms: now_ms,
+                board_view: None,
             },
         );
         self.intents.insert(
@@ -1860,6 +1923,7 @@ impl AutomationEngine {
                 fire: run.fire,
                 queued_at_ms: run.queued_at_ms,
                 settle_at_ms: now_ms.saturating_add(delay),
+                unconfirmed: false,
             },
         );
         Ok(Some(report))
@@ -2890,6 +2954,189 @@ mod tests {
         assert!(after.claims.is_empty());
         assert_eq!(engine.pending_count(), 0);
         assert!(ledger.deferred().await.unwrap().is_empty());
+    }
+
+    /// A delete deferred on a stacked child's open PR was dispatched every
+    /// five minutes for 15 hours, each try a GitHub read, while the child
+    /// sat stopped on a restack conflict. It now waits for the rows to show
+    /// the child move, with an hourly re-check behind that.
+    #[tokio::test]
+    async fn a_deferred_delete_waits_for_its_stacked_child_to_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "delete-branch-on-merge".into(),
+            on: AutomationTrigger::WtMerged,
+            run: "builtin:delete-branch".into(),
+            settle_seconds: 0.0,
+            ..AutomationDef::default()
+        }];
+        let child = |base: &str| AutomationRow {
+            slug: "child".into(),
+            branch: "child".into(),
+            pr: Some(wt_automations::AutomationPr {
+                number: 7,
+                state: "OPEN".into(),
+                base: base.into(),
+                ..Default::default()
+            }),
+            ..AutomationRow::default()
+        };
+        let landed = AutomationRow {
+            local_merged: Some(true),
+            clean_candidate: true,
+            ..row()
+        };
+        let waiting = [landed.clone(), child("worktree")];
+        let moved = [landed, child("main")];
+        let context = AutomationEvalContext {
+            github_fresh: true,
+            ..AutomationEvalContext::default()
+        };
+        let requirements = BTreeMap::new();
+        let quiescence = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+        let pass = |rows, at| {
+            input(
+                &rules,
+                rows,
+                &context,
+                &requirements,
+                &quiescence,
+                &activity,
+                at,
+            )
+        };
+        let deferred = || AutomationOutcome::Deferred {
+            reason: "open PR #7 still targets worktree".into(),
+            frozen: BTreeMap::new(),
+        };
+        async fn claim_of(
+            engine: &mut AutomationEngine,
+            input: AutomationPassInput<'_>,
+        ) -> Option<ClaimedFire> {
+            engine.tick(input).await.unwrap().claims.into_iter().next()
+        }
+
+        let first = claim_of(&mut engine, pass(&waiting, start)).await.unwrap();
+        engine.finish(&first, deferred(), start + 1).await.unwrap();
+        for after in [DEFER_RETRY_MS, DEFER_SLOW_RETRY_MS, 30 * 60 * 1000] {
+            let early = claim_of(&mut engine, pass(&waiting, start + 2 + after)).await;
+            assert!(early.is_none(), "re-checked {after} ms after deferring");
+        }
+        // Nothing moved in an hour: checked once anyway.
+        let at = start + 2 + DEFER_WATCHED_RETRY_MS;
+        let backstop = claim_of(&mut engine, pass(&waiting, at)).await.unwrap();
+        engine.finish(&backstop, deferred(), at).await.unwrap();
+        assert!(
+            claim_of(&mut engine, pass(&waiting, at + DEFER_RETRY_MS + 1))
+                .await
+                .is_none()
+        );
+
+        // The child's PR now targets the trunk: checked at once.
+        let at = at + DEFER_RETRY_MS + 2;
+        let moved_on = claim_of(&mut engine, pass(&moved, at)).await.unwrap();
+        // GitHub had not caught up; with nothing left in the rows to wait
+        // for, it is checked again on the usual backoff.
+        engine.finish(&moved_on, deferred(), at).await.unwrap();
+        assert!(
+            claim_of(&mut engine, pass(&moved, at + DEFER_SLOW_RETRY_MS + 1))
+                .await
+                .is_some()
+        );
+    }
+
+    /// A fire whose GitHub evidence ages out while it is held stays queued
+    /// with its age, is never dispatched on the stale read, and goes at the
+    /// next fresh one without settling again.
+    #[tokio::test]
+    async fn an_unconfirmed_fire_waits_for_fresh_evidence_and_keeps_its_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "ci".into(),
+            on: AutomationTrigger::PrChecksFailed,
+            run: "fix".into(),
+            settle_seconds: 120.0,
+            ..AutomationDef::default()
+        }];
+        let rows = [AutomationRow {
+            pr: Some(wt_automations::AutomationPr {
+                number: 7,
+                state: "OPEN".into(),
+                head_sha: Some("abc".into()),
+                checks_failed: true,
+                ..Default::default()
+            }),
+            ..row()
+        }];
+        let fresh = AutomationEvalContext {
+            github_fresh: true,
+            ..AutomationEvalContext::default()
+        };
+        let stale = AutomationEvalContext::default();
+        let requirements = BTreeMap::from([("ci|worktree".to_owned(), RequirementState::Ready)]);
+        let locked = BTreeMap::from([(
+            "worktree".to_owned(),
+            WorktreeQuiescence {
+                locked: true,
+                ..WorktreeQuiescence::default()
+            },
+        )]);
+        let quiet = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let start = now_ms();
+
+        let held = engine
+            .tick(input(
+                &rules,
+                &rows,
+                &fresh,
+                &requirements,
+                &locked,
+                &activity,
+                start,
+            ))
+            .await
+            .unwrap();
+        assert!(held.claims.is_empty());
+        let later = start + 10 * 60 * 1000;
+        let unseen = engine
+            .tick(input(
+                &rules,
+                &rows,
+                &stale,
+                &requirements,
+                &quiet,
+                &activity,
+                later,
+            ))
+            .await
+            .unwrap();
+        assert!(unseen.claims.is_empty());
+        let queued = engine.queued();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert_eq!(queued[0].queued_at_ms, start);
+        assert_eq!(queued[0].waiting_for, "a fresh GitHub read");
+        assert!(engine.in_settle_window("ci|worktree"));
+
+        let confirmed = engine
+            .tick(input(
+                &rules,
+                &rows,
+                &fresh,
+                &requirements,
+                &quiet,
+                &activity,
+                later + 1,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(confirmed.claims.len(), 1);
     }
 
     /// A landing first seen on trunk alone and then through its merged PR is

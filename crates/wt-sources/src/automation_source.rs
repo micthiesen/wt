@@ -511,9 +511,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             automation_facts::refresh_sessions(facts, confirmed_sessions.as_ref(), confirmed_inventory.as_ref());
             let queued = engine.retained_fires();
             // A fire held back (settling, queued behind a busy session, an
-            // unmet requirement) is dropped once its GitHub evidence is 90
-            // seconds old, and on a quiet fleet nothing reads GitHub again
-            // for minutes. Keep the evidence young while one waits on it.
+            // unmet requirement) cannot be dispatched once its GitHub
+            // evidence is 90 seconds old, and on a quiet fleet nothing reads
+            // GitHub again for minutes. Keep the evidence young while one
+            // waits on it.
             let evidence_wanted = evidence_asks.wanted(
                 queued
                     .iter()

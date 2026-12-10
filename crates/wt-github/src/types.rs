@@ -109,6 +109,17 @@ pub struct MergeQueueEntry {
     pub estimated_time_to_merge: Option<u64>,
 }
 
+/// An open pull request that targets a given branch, as `gh pr list`
+/// answers for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BasedPullRequest {
+    pub number: u64,
+    pub head_ref_name: String,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+    pub mergeable: String,
+}
+
 /// Serialized into the events daemon's snapshot and the query cache, which
 /// other builds read: a field that changes meaning there bumps
 /// `wt_events::SNAPSHOT_SCHEMA` and the query cache's schema.

@@ -216,6 +216,7 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
                 fire,
                 queued_at_ms,
                 settle_at_ms,
+                unconfirmed: false,
             },
         );
     }
@@ -227,6 +228,22 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
             continue;
         }
         if !is_frozen_external_fire(fire) {
+            // A pass that cannot see the condition is no evidence that it
+            // cleared. Dropped and queued again at the next read, the fire
+            // would start its settle delay over each time and never show
+            // how long it has waited.
+            let row = row_by_slug.get(fire.slug.as_str()).copied();
+            if row.is_some_and(|row| unseen(fire, row, context))
+                && open_keys(&fire.fire_keys, handled) == fire.fire_keys
+            {
+                output.insert(
+                    id,
+                    AutomationIntent {
+                        unconfirmed: true,
+                        ..intent.clone()
+                    },
+                );
+            }
             continue;
         }
         if context.pauses.slugs.contains(&fire.slug) {
@@ -253,6 +270,56 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
         }
     }
     output.into_values().collect()
+}
+
+/// Whether this pass could not have produced `fire` for `row` whatever
+/// its condition: the row is locked, or the fire needs GitHub evidence
+/// that has aged out. A row on its way out or paused is an answer.
+fn unseen(fire: &AutomationFire, row: &AutomationRow, context: &AutomationEvalContext) -> bool {
+    if row.removing
+        || context.pauses.slugs.contains(&fire.slug)
+        || fire
+            .stack_id
+            .as_ref()
+            .is_some_and(|stack| context.pauses.stack_ids.contains(stack))
+    {
+        return false;
+    }
+    row.busy
+        || (!context.github_fresh
+            && crate::evaluate::lapses_with_github_evidence(fire.rule.on, row))
+}
+
+/// What the rows show of the work stacked on the branch a deferred
+/// `builtin:delete-branch` fire waits to delete: each open pull request
+/// that targets it and each worktree stacked on it. The fire is checked
+/// again when this changes. `None` for a fire that waits on nothing the
+/// rows show. Pull requests are only in the rows while GitHub evidence is
+/// fresh, so compare views from such passes only.
+pub fn deferral_view(fire: &AutomationFire, rows: &[AutomationRow]) -> Option<String> {
+    let branch = fire.delete_branch.as_deref()?;
+    let mut seen = rows
+        .iter()
+        .filter_map(|row| {
+            let pr = row
+                .pr
+                .as_ref()
+                .filter(|pr| pr.state == "OPEN" && pr.base == branch)
+                .map(|pr| pr.number);
+            let stacked = row
+                .stack
+                .as_ref()
+                .and_then(|stack| stack.parent.as_ref())
+                .is_some_and(|parent| parent.branch == branch);
+            (pr.is_some() || stacked).then(|| {
+                let pr = pr.map(|number| format!(" #{number}")).unwrap_or_default();
+                let stacked = if stacked { " stacked" } else { "" };
+                format!("{}{pr}{stacked}", row.slug)
+            })
+        })
+        .collect::<Vec<_>>();
+    seen.sort();
+    Some(seen.join(", "))
 }
 
 /// A fire that touches no checkout and carries what it needs: it outlives
@@ -303,6 +370,7 @@ mod tests {
             fire: fire("old", "s"),
             queued_at_ms: 100,
             settle_at_ms: 10_100,
+            unconfirmed: false,
         };
         let unchanged = queue_intents(QueueIntentsInput {
             existing: std::slice::from_ref(&old),
@@ -331,6 +399,123 @@ mod tests {
         });
         assert_eq!(changed[0].queued_at_ms, 5_000);
         assert_eq!(changed[0].settle_at_ms, 15_000);
+    }
+
+    /// A fire held past its settle delay (behind a working session, say)
+    /// outlived its GitHub evidence, left the queue and came back at the
+    /// next read with a new queue time: 129 such drops in six days, each
+    /// restarting the settle delay. It now waits in the queue, unconfirmed,
+    /// keeping its age, until a pass with evidence keeps or drops it.
+    #[test]
+    fn a_fire_whose_evidence_lapses_waits_unconfirmed_with_its_age() {
+        let mut ci = fire("ci:s:abc", "s");
+        ci.rule.on = wt_config::AutomationTrigger::PrChecksFailed;
+        let old = AutomationIntent {
+            fire: ci.clone(),
+            queued_at_ms: 100,
+            settle_at_ms: 10_100,
+            unconfirmed: false,
+        };
+        let row = AutomationRow {
+            slug: "s".into(),
+            pr: Some(crate::types::AutomationPr::default()),
+            ..AutomationRow::default()
+        };
+        let fresh = AutomationEvalContext {
+            github_fresh: true,
+            ..AutomationEvalContext::default()
+        };
+        let pass = |existing: &[AutomationIntent],
+                    current: &[AutomationFire],
+                    row: &AutomationRow,
+                    context: &AutomationEvalContext| {
+            queue_intents(QueueIntentsInput {
+                existing,
+                current,
+                rows: std::slice::from_ref(row),
+                context,
+                now_ms: 200_000,
+                paused: false,
+                state_ready: true,
+                handled: &BTreeSet::new(),
+                executing: &BTreeSet::new(),
+                deferred: &BTreeSet::new(),
+            })
+        };
+
+        let stale = pass(
+            std::slice::from_ref(&old),
+            &[],
+            &row,
+            &AutomationEvalContext::default(),
+        );
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].unconfirmed);
+        assert_eq!(
+            (stale[0].queued_at_ms, stale[0].settle_at_ms),
+            (100, 10_100)
+        );
+        let mut locked = row.clone();
+        locked.busy = true;
+        let held = pass(std::slice::from_ref(&old), &[], &locked, &fresh);
+        assert!(held[0].unconfirmed);
+
+        // Evidence again: the same occurrence resumes, settled long ago.
+        let back = pass(&stale, std::slice::from_ref(&ci), &row, &fresh);
+        assert!(!back[0].unconfirmed);
+        assert_eq!((back[0].queued_at_ms, back[0].settle_at_ms), (100, 10_100));
+        // Evidence that the condition cleared drops it.
+        assert!(pass(&stale, &[], &row, &fresh).is_empty());
+        // So does a worktree on its way out, and a fire that needs no
+        // GitHub evidence.
+        let mut removing = row.clone();
+        removing.removing = true;
+        let default = AutomationEvalContext::default();
+        assert!(pass(std::slice::from_ref(&old), &[], &removing, &default).is_empty());
+        let created = AutomationIntent {
+            fire: fire("created:s", "s"),
+            ..old.clone()
+        };
+        assert!(pass(&[created], &[], &row, &default).is_empty());
+    }
+
+    #[test]
+    fn a_branch_delete_waits_on_what_the_rows_show_stacked_on_it() {
+        let mut delete = fire("merged:s", "s");
+        delete.delete_branch = Some("parent".into());
+        let child = |base: &str, state: &str| AutomationRow {
+            slug: "child".into(),
+            pr: Some(crate::types::AutomationPr {
+                number: 7,
+                state: state.into(),
+                base: base.into(),
+                ..Default::default()
+            }),
+            ..AutomationRow::default()
+        };
+        let waiting = deferral_view(&delete, &[child("parent", "OPEN")]).unwrap();
+        assert_eq!(waiting, "child #7");
+        assert_eq!(
+            deferral_view(&delete, &[child("main", "OPEN")]).unwrap(),
+            ""
+        );
+        assert_eq!(
+            deferral_view(&delete, &[child("parent", "CLOSED")]).unwrap(),
+            ""
+        );
+        let mut stacked = child("main", "OPEN");
+        stacked.stack = Some(crate::types::AutomationStack {
+            id: "parent".into(),
+            parent: Some(crate::types::StackParent {
+                branch: "parent".into(),
+                slug: None,
+            }),
+        });
+        assert_eq!(deferral_view(&delete, &[stacked]).unwrap(), "child stacked");
+        assert_eq!(
+            deferral_view(&fire("a", "s"), &[child("parent", "OPEN")]),
+            None
+        );
     }
 
     #[test]

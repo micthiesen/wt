@@ -323,6 +323,7 @@ pub async fn prepare(
         let pr = known_pr.map(|pr| AutomationPr {
             number: pr.number,
             state: pr.state.clone(),
+            base: pr.base_ref_name.clone(),
             head_sha: pr.head_ref_oid.clone(),
             is_draft: pr.is_draft,
             checks_failed: pr.checks == PrChecks::Fail,

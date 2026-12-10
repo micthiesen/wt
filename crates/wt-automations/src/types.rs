@@ -49,6 +49,8 @@ pub struct AutomationRow {
 pub struct AutomationPr {
     pub number: u64,
     pub state: String,
+    /// The branch it targets.
+    pub base: String,
     pub head_sha: Option<String>,
     pub is_draft: bool,
     pub checks_failed: bool,
@@ -310,6 +312,11 @@ pub struct AutomationIntent {
     pub fire: AutomationFire,
     pub queued_at_ms: i64,
     pub settle_at_ms: i64,
+    /// Seen holding, but the latest pass could not tell whether it still
+    /// does: its GitHub evidence aged out, or its worktree is locked. It
+    /// keeps its queue time and is not dispatched until a pass confirms it
+    /// again, or dropped when one finds it cleared.
+    pub unconfirmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

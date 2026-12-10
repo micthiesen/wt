@@ -569,6 +569,22 @@ pub fn fire_identity(fire: &AutomationFire) -> String {
     }
 }
 
+/// Whether a rule's fire for `row` is produced only on fresh GitHub
+/// evidence, and so vanishes when that evidence ages out without its
+/// condition having changed. A merge is final and read at any age; a
+/// conflict on a branch with no pull request is probed locally.
+pub(crate) fn lapses_with_github_evidence(trigger: AutomationTrigger, row: &AutomationRow) -> bool {
+    match trigger {
+        AutomationTrigger::PrChecksFailed
+        | AutomationTrigger::ReviewBotUnresolved
+        | AutomationTrigger::ReviewChangesRequested
+        | AutomationTrigger::PrMergeDropped
+        | AutomationTrigger::StatusVerificationDue => true,
+        AutomationTrigger::PrConflict => row.pr.is_some(),
+        _ => false,
+    }
+}
+
 pub fn eligible(row: &AutomationRow, context: &AutomationEvalContext) -> bool {
     !row.removing && !row.busy && !context.pauses.slugs.contains(&row.slug)
 }
@@ -1918,6 +1934,7 @@ mod tests {
             pr: Some(crate::types::AutomationPr {
                 number: 42,
                 state: "OPEN".into(),
+                base: "main".into(),
                 head_sha: Some("abc12345".into()),
                 is_draft: false,
                 checks_failed: true,
