@@ -930,7 +930,10 @@ impl FeedLayout {
                 | FeedEvent::Credential {
                     health: CredentialHealth::Restored,
                     ..
-                } => format!("after {} reports", entry.repeats - 1),
+                } => format!(
+                    "after {}",
+                    wt_core::cleanup_review::phrase::plural(entry.repeats - 1, "report")
+                ),
                 _ => format!("×{}", entry.repeats),
             }));
         }
@@ -1690,6 +1693,20 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains("issue tracker credential works again  after 2 reports"),
+            "{shown:#?}"
+        );
+
+        let mut once = super::tests::model(
+            vec![
+                line(1_000, refused, None),
+                line(2_000, CredentialHealth::Restored, None),
+            ],
+            &[],
+        );
+        let shown: Vec<String> = once.output_view(10, 150).1.iter().map(text).collect();
+        assert!(
+            shown[0].contains("issue tracker credential works again  after 1 report")
+                && !shown[0].contains("reports"),
             "{shown:#?}"
         );
     }

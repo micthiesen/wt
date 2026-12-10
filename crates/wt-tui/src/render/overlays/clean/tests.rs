@@ -1,5 +1,6 @@
 use super::fit_phrases;
 use crate::cleanup::review_tests::{board, check, landed, screen};
+use ratatui::{Terminal, backend::TestBackend};
 use wt_core::{OwedState, VerifyStage};
 
 fn phrases(words: &[&str]) -> Vec<String> {
@@ -187,4 +188,69 @@ fn v_shows_a_long_owed_note_whole_wrapped_at_the_dialog_width() {
         }
         assert!(!text.contains(" …"), "{width}x{height}:\n{text}");
     }
+}
+
+/// Rows with IDs: the dialog is as wide as its rows with their ID column,
+/// so a reason with room beside it is never cut, and a kept row's reason
+/// is the colour of the group heading above it.
+#[test]
+fn rows_with_ids_keep_their_reasons_whole_in_their_groups_colour() {
+    let id = |text: &str| wt_core::WorktreeId::parse(text);
+    let mut done = landed("done", "Landed work, nothing left behind");
+    done.id = id("Q7");
+    let mut asks = landed("asks", "Landed work that still needs a person");
+    asks.id = id("TV");
+    asks.work = Some(crate::WorkPresentation {
+        effective_state: Some(wt_core::WorkState::NeedsHuman),
+        ..Default::default()
+    });
+    let mut changed = landed("changed", "Landed work, then kept going");
+    changed.id = id("4E");
+    changed.git.tracked_changes = Some(1);
+    changed.git.untracked_files = Some(1);
+    let board = crate::cleanup::sessions_read(crate::Board {
+        rows: vec![done, asks, changed],
+        ..Default::default()
+    });
+    let mut model = crate::Model {
+        board: std::sync::Arc::new(board),
+        ..Default::default()
+    };
+    model.input(
+        crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('c')),
+        45,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(150, 45)).unwrap();
+    terminal
+        .draw(|frame| crate::render::render(frame, &mut model))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let rows: Vec<String> = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let screen = rows.join("\n");
+    let changes = rows
+        .iter()
+        .find(|row| row.contains("1 file changed"))
+        .unwrap();
+    assert!(
+        changes.contains("1 file changed + 1 untracked "),
+        "{screen}"
+    );
+    let (y, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.contains("needs a person  waiting on you"))
+        .unwrap();
+    let x = row.find("waiting on you").unwrap();
+    let x = row[..x].chars().count() as u16;
+    assert_eq!(
+        buffer[(x, y as u16)].fg,
+        crate::badges::LandedNeed::Human.color(),
+        "{screen}"
+    );
 }

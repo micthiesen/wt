@@ -114,10 +114,23 @@ fn natural_width(review: &CleanupReview, entry: &ReviewEntry<'_>) -> usize {
         ReviewEntry::Summary => review.short_summary().width(),
         ReviewEntry::Host { label, error } => label.width() + error.width() + 18,
         ReviewEntry::Row(row) => {
-            LEAD + 1 + title_width(review) + GAP + row.phrases.join(", ").width()
+            LEAD + 1
+                + usize::from(with_ids(review)) * crate::badges::ID_CELLS
+                + title_width(review)
+                + GAP
+                + row.phrases.join(", ").width()
         }
         _ => 0,
     }
+}
+
+/// Whether any row has an ID, so every row draws the ID column.
+fn with_ids(review: &CleanupReview) -> bool {
+    review
+        .remove
+        .iter()
+        .chain(review.kept.iter().flat_map(|(_, rows)| rows))
+        .any(|row| row.id.is_some())
 }
 
 /// The title column's width: three titles in four fit whole, within
@@ -156,11 +169,7 @@ pub(super) fn rows(
         .max()
         .unwrap_or(0);
     let titles = title_width(review);
-    let ids = review
-        .remove
-        .iter()
-        .chain(review.kept.iter().flat_map(|(_, rows)| rows))
-        .any(|row| row.id.is_some());
+    let ids = with_ids(review);
     // Reasons are what the review is for: past half the room a title
     // gives way before a reason does.
     let column = if titles + GAP + widest_reason <= room {
@@ -172,6 +181,7 @@ pub(super) fn rows(
                 .min(room.saturating_sub(GAP + REASON_MIN)),
         )
     };
+    let mut group = None;
     entries
         .iter()
         .map(|entry| match entry {
@@ -213,15 +223,28 @@ pub(super) fn rows(
                 }
             }
             ReviewEntry::Blank => vec![Line::raw("")],
-            ReviewEntry::RemoveHeading => vec![Line::styled(
-                format!("Remove · {}", review.remove.len()),
-                theme::bold(theme::OK),
-            )],
-            ReviewEntry::KeptHeading(group, count) => vec![Line::styled(
-                truncate_end(&group.heading(*count), width.max(1)),
-                theme::bold(heading_color(*group)),
-            )],
-            ReviewEntry::Row(row) => row_lines(row, ids, column, room, review.expanded),
+            ReviewEntry::RemoveHeading => {
+                group = None;
+                vec![Line::styled(
+                    format!("Remove · {}", review.remove.len()),
+                    theme::bold(theme::OK),
+                )]
+            }
+            ReviewEntry::KeptHeading(kept, count) => {
+                group = Some(*kept);
+                vec![Line::styled(
+                    truncate_end(&kept.heading(*count), width.max(1)),
+                    theme::bold(heading_color(*kept)),
+                )]
+            }
+            ReviewEntry::Row(row) => row_lines(
+                row,
+                group.map(heading_color),
+                ids,
+                column,
+                room,
+                review.expanded,
+            ),
             ReviewEntry::More(count) => vec![Line::styled(
                 format!("{}+{count} more · V shows all", " ".repeat(LEAD)),
                 theme::dim(),
@@ -247,8 +270,11 @@ fn heading_color(group: KeptGroup) -> Color {
     }
 }
 
+/// `reason`: the colour of the kept group the row is listed under, which
+/// its reason wears so a group reads as one colour.
 fn row_lines(
     row: &ReviewRow,
+    reason: Option<Color>,
     ids: bool,
     column: usize,
     room: usize,
@@ -267,7 +293,7 @@ fn row_lines(
         (
             glyphs::SLASH,
             theme::fg(theme::FG_MID),
-            theme::fg(row.mark.color()),
+            theme::fg(reason.unwrap_or_else(|| row.mark.color())),
         )
     };
     let label = label(row);
