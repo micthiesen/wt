@@ -21,17 +21,24 @@ ID = f"[{ID_ALPHABET}]{{2}}"
 CLOCK = r"\d\d:\d\d[AP]M"
 
 
-def worktree_ids(binary, env, cwd) -> dict[str, str]:
-    """Each live worktree's ID by slug, as `wt ls --json` reports it."""
+def worktree_ids(binary, env, cwd) -> dict[str, str | None]:
+    """Each live worktree's ID by slug, as `wt ls --json` reports it. A
+    worktree made outside wt has none until an engine (the service or an
+    in-process board) has started, so read this after the board is up."""
     listed = subprocess.run([str(binary), "ls", "--json"], env=env, cwd=cwd, check=True,
                             capture_output=True, text=True, timeout=60)
-    return {row["slug"]: row["id"] for row in json.loads(listed.stdout)
-            if row.get("kind") == "live" and row.get("id")}
+    return {row["slug"]: row.get("id") for row in json.loads(listed.stdout) if row.get("kind") == "live"}
 
 
-def name(worktree_id: str, slug: str) -> str:
-    """How text names a worktree: `B4 slug`."""
-    return f"{worktree_id} {slug}"
+def worktree_names(binary, env, cwd) -> dict[str, str]:
+    """Each live worktree's `name` by slug."""
+    return {slug: name(worktree_id, slug)
+            for slug, worktree_id in worktree_ids(binary, env, cwd).items()}
+
+
+def name(worktree_id: str | None, slug: str) -> str:
+    """How text names a worktree: `B4 slug`, or the bare slug before it has an ID."""
+    return f"{worktree_id} {slug}" if worktree_id else slug
 
 
 def compact(data: bytes) -> bytes:
@@ -50,7 +57,6 @@ def squeezed(text: str) -> bytes:
 RETURNED = "Returned from session"
 NEW_NAME_PROMPT = "New worktree name:"
 STILL_CREATING = "worktree is still being created"
-REMOVE_CONFIRM = "Remove worktree?"
 REMOVAL_REVIEW = "Review removal hazards"
 CLEAR_CACHES_CONFIRM = "Clear derived caches?"
 CACHES_CLEARED = "Caches cleared"
@@ -72,6 +78,10 @@ def sessions_palette(worktree: str, harness: str) -> str:
 
 def closed_session(harness: str) -> str:
     return f"Closed {harness} session"
+
+
+def remove_confirm(worktree: str) -> str:
+    return f"Remove {worktree}?"
 
 
 def move_to_section(worktree: str) -> str:

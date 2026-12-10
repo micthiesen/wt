@@ -363,8 +363,6 @@ def main():
         subprocess.run([str(binary), "section", "mv", "--only", "--",
                         "bench-000", "bench-001", "bench-002", "Creation batch"],
                        env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
-    names = {slug: expect.name(worktree_id, slug)
-             for slug, worktree_id in expect.worktree_ids(binary, env, main_clone).items()}
     board_env = native_service.board_env(env, args.mode)
     if args.warm:
         subprocess.run([str(binary), "service", "start"], env=board_env, cwd=main_clone,
@@ -469,6 +467,8 @@ def main():
         wait_for(lambda data: all(title in expect.compact(data)
                                   for title in (b"Fixturework0", b"Fixturework1", b"Fixturework2")))
         launch_to_titles_ms = (time.monotonic() - launched) * 1000
+        # The engine gives the fixture's worktrees their IDs as it starts.
+        names = expect.worktree_names(binary, env, main_clone)
         # Watch registration and its initial metadata fingerprint are separate
         # startup events. The latter may legitimately repaint after half a
         # second of silence. Observe it, then require a full Git quiet window
@@ -627,11 +627,13 @@ def main():
             def compact_terminal(data):
                 return expect.compact(data).lower()
 
-            remove_confirm = expect.squeezed(expect.REMOVE_CONFIRM).lower()
+            def remove_confirm(slug):
+                return expect.squeezed(expect.remove_confirm(names[slug])).lower()
+
             removal_review = expect.squeezed(expect.REMOVAL_REVIEW).lower()
             first_menu_started = time.monotonic()
             os.write(master, b"gd")
-            first_menu = wait_for(lambda data: remove_confirm in compact_terminal(data))
+            first_menu = wait_for(lambda data: remove_confirm("bench-000") in compact_terminal(data))
             first_menu_ms = (time.monotonic() - first_menu_started) * 1000
             (root / "first-removal-confirm.ansi").write_bytes(first_menu)
             os.write(master, b"y")
@@ -658,7 +660,7 @@ def main():
                 # its neighbour. Inspect cells, since draws update
                 # incrementally. The summary counts the two remaining rows.
                 return (expect.board_summary(2, 1) in visible
-                        and expect.REMOVE_CONFIRM not in visible
+                        and not any(expect.remove_confirm(name) in visible for name in names.values())
                         and "Fixture work 0" in visible)
 
             wait_for(first_removal_shown, timeout=10)
@@ -668,14 +670,12 @@ def main():
             # teardown to finish.
             removal_menu_started = time.monotonic()
             os.write(master, b"gjd")
-            # The confirmation names the worktree and its branch.
-            second_name = re.compile(b"|".join(
-                re.escape(expect.squeezed(f"{names[slug]}(bench/{slug})").lower())
-                for slug in ("bench-001", "bench-002")))
-            second_menu = wait_for(lambda data: remove_confirm in compact_terminal(data)
-                                   and re.search(second_name, compact_terminal(data)), timeout=3)
-            matched = second_name.search(compact_terminal(second_menu)).group().decode()
-            second_retained = next(slug for slug in ("bench-001", "bench-002") if slug in matched)
+            # The confirmation names the worktree it removes.
+            neighbours = ("bench-001", "bench-002")
+            second_menu = wait_for(lambda data: any(remove_confirm(slug) in compact_terminal(data)
+                                                    for slug in neighbours), timeout=3)
+            second_retained = next(slug for slug in neighbours
+                                   if remove_confirm(slug) in compact_terminal(second_menu))
             removal_menu_ms = (time.monotonic() - removal_menu_started) * 1000
             (root / "second-removal-confirm.ansi").write_bytes(second_menu)
             assert not removal_release.exists()

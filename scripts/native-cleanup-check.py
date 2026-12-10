@@ -110,7 +110,7 @@ def main() -> None:
         (worktrees / "dirty/untracked.txt").write_text("keep this file\n")
         run(str(binary), "status", "verification", "ready", "--risk", "low",
             "--verify-in-staging", "Confirm fixture environment after deployment")
-        landed = expect.name(expect.worktree_ids(binary, env, repo)["landed"], "landed")
+        landed = expect.worktree_names(binary, env, repo)["landed"]
         output = run(str(binary), "clean", "--yes", "--foreground")
         assert expect.removed(landed) in output, output
         assert not (worktrees / "landed").exists(), output

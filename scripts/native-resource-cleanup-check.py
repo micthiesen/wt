@@ -574,7 +574,7 @@ def main() -> None:
                 f"record={server_record!r}; listeners={dev_pids!r}"
             )
 
-            foo = expect.name(expect.worktree_ids(binary, env, main_clone)["foo"], "foo")
+            foo = expect.worktree_names(binary, env, main_clone)["foo"]
             removed = run(
                 [str(binary), "rm", "--yes", "--force", "foo"],
                 cwd=main_clone,

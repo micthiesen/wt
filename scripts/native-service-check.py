@@ -905,7 +905,7 @@ def main():
         late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
         wt("service", "start", extra=late_env)
         engine = one_service()
-        bench = expect.name(expect.worktree_ids(binary, env, main_clone)["bench-000"], "bench-000")
+        bench = expect.worktree_names(binary, env, main_clone)["bench-000"]
         said = wt("wake", "25s", "--slug", "bench-000", "-m", "native late wake", extra=late_env).stdout
         assert expect.wakes(bench) in said, said
         due = time.monotonic() + 25

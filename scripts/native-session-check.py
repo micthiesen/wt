@@ -51,8 +51,6 @@ def main():
     for key in ("WT_REPO_CONFIG", "WT_REPO_ID", "WT_AGENT", "TMUX", "TMUX_PANE",
                 "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "NO_COLOR", "NO_COLOUR"):
         env.pop(key, None)
-    bench = expect.name(expect.worktree_ids(binary, env, main_clone)["bench-000"], "bench-000")
-    codex_palette = expect.squeezed(expect.sessions_palette(bench, "Codex"))
     returned = expect.squeezed(expect.RETURNED)
     board_env = native_service.board_env(env, args.mode)
     finished = False
@@ -107,6 +105,9 @@ def main():
             return b"worktrees" in data and time.monotonic() - seen["since"] >= 1.0
 
         wait_for(board_settled, timeout=20)
+        # The engine gives the fixture's worktrees their IDs as it starts.
+        bench = expect.worktree_names(binary, env, main_clone)["bench-000"]
+        codex_palette = expect.squeezed(expect.sessions_palette(bench, "Codex"))
         os.write(terminal, b"\x1b[21~")  # F10: selected worktree shell.
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_name}").stdout.strip() == "bench-000-shell")
         marker = root / "shell-input-received"
