@@ -565,6 +565,9 @@ impl LifecycleService {
             .map(|text| text.lines().map(str::to_owned).collect()))
     }
 
+    /// Count commits on HEAD that the branch's origin ref lacks. A branch
+    /// with no origin ref (deleted after merge, or local-only) relies on the
+    /// caller's landing proof and counts as zero here.
     async fn commits_beyond_origin_branch(
         &self,
         row: &WorktreeRecord,

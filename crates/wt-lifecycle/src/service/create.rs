@@ -1414,9 +1414,6 @@ impl LifecycleService {
         result.map_err(|source| process_error("create Rift clone", main, source))
     }
 
-    /// Count commits on HEAD that the branch's origin ref lacks. A branch
-    /// with no origin ref (deleted after merge, or local-only) relies on the
-    /// caller's landing proof and counts as zero here.
     /// An existing branch adopted into a worktree forked from somewhere wt
     /// never saw. Its merge base with the configured base is where its own
     /// work starts; without that record nothing could later tell its commits
@@ -1525,9 +1522,6 @@ pub(super) fn validate_relative_path(path: &str) -> Result<PathBuf, LifecycleErr
     Ok(relative.to_path_buf())
 }
 
-/// The branch name a base ref denotes, as recorded in `baseBranch` and
-/// `gh-merge-base`. `baseBranch == trunk` means "no parent", so every spelling
-/// of the trunk must normalize to the same name.
 fn restore_slug_record(
     store: &mut Store,
     slug: &str,
