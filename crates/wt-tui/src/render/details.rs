@@ -78,14 +78,29 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         .filter(|row| !row.slug.is_empty())
         .map(|row| {
             let marker = badges::marker(row, &model.board.display);
-            badges::prefix(
+            if row.host.is_none() {
+                return badges::prefix(
+                    marker.glyph,
+                    theme::fg(marker.color),
+                    row.id,
+                    row.id.is_some(),
+                    theme::fg(theme::FG_DIM),
+                )
+                .to_vec();
+            }
+            let mut lead = badges::hosted_prefix(
                 marker.glyph,
                 theme::fg(marker.color),
-                row.id,
-                row.id.is_some(),
+                row.hosted_id.as_ref(),
+                row.hosted_id.is_some(),
                 theme::fg(theme::FG_DIM),
             )
-            .to_vec()
+            .to_vec();
+            lead.push(ratatui::text::Span::styled(
+                format!("{} ", badges::REMOTE_HOST.glyph),
+                theme::fg(badges::REMOTE_HOST.color),
+            ));
+            lead
         })
         .unwrap_or_default();
     let lead_width: usize = lead

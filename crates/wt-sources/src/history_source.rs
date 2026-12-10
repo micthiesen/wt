@@ -498,6 +498,7 @@ fn present(
             .get("id")
             .and_then(Value::as_str)
             .and_then(wt_core::WorktreeId::parse),
+        hosted_id: None,
         branch: sanitize_terminal_text(&entry.branch),
         title: entry
             .extra

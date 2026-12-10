@@ -225,8 +225,11 @@ fn compose(
                 row.host = Some(host.clone());
                 // The host gives its rows IDs from its own store; IDs on
                 // this board name this controller's worktrees only, so a
-                // remote row shows its slug where an ID would go.
-                row.id = None;
+                // remote row carries its host's ID qualified by that host.
+                row.hosted_id = row
+                    .id
+                    .take()
+                    .map(|id| wt_core::HostedWorktreeId::new(id, label.clone()));
                 row.badge = format!("▣ {label} {}", row.badge);
                 row.details.insert(0, format!("Host: {label}"));
                 if let Some(error) = &error {
@@ -384,6 +387,10 @@ fn compose(
                 for mut row in remote.removed_history.rows.clone() {
                     row.key = wt_core::remote_worktree_ledger_key(&host, &row.key);
                     row.host = Some(host.clone());
+                    row.hosted_id = row
+                        .id
+                        .take()
+                        .map(|id| wt_core::HostedWorktreeId::new(id, label.clone()));
                     for value in [
                         &mut row.slug,
                         &mut row.title,
@@ -1178,6 +1185,14 @@ mod tests {
                     event: None,
                     folded: 0,
                 }],
+                removed_history: wt_tui::RemovedHistorySnapshot {
+                    rows: vec![wt_tui::RemovedHistoryRow {
+                        key: "gone".into(),
+                        slug: "gone".into(),
+                        id: wt_core::WorktreeId::parse("B5"),
+                        ..Default::default()
+                    }],
+                },
                 ..Default::default()
             }),
             state: HostState::Ready,
@@ -1204,6 +1219,15 @@ mod tests {
             [(wt_core::WorktreeId::parse("B4").unwrap(), None)],
             "only the local row is B4"
         );
+        // The host's own ID stays with the row, qualified by its host.
+        let hosted = board.rows.iter().find(|row| row.host.is_some()).unwrap();
+        assert_eq!(hosted.hosted_id.as_ref().unwrap().to_string(), "B4@A");
+        assert_eq!(hosted.name(), "B4@A one");
+        let [gone] = board.removed_history.rows.as_slice() else {
+            panic!("{:?}", board.removed_history.rows);
+        };
+        assert_eq!(gone.id, None);
+        assert_eq!(gone.name(), "B5@A gone");
         assert!(board.attention.iter().all(|line| line.id.is_none()));
         assert!(board.activity.iter().all(|line| line.id.is_none()));
         fixture.close().await.unwrap();

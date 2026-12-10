@@ -361,7 +361,11 @@ pub async fn execute(
                 let uri = wt_app_core::editor::remote_uri(&remote.endpoint.host, &row.path)?;
                 wt_app_core::editor::open(context, std::path::Path::new(&uri)).await?;
                 Ok(UiReply {
-                    message: format!("Opened {} on {}", row.name(), remote.endpoint.label),
+                    // A hosted ID already names the host: `Opened B4@cachy fix`.
+                    message: match row.hosted_id {
+                        Some(_) => format!("Opened {}", row.name()),
+                        None => format!("Opened {} on {}", row.name(), remote.endpoint.label),
+                    },
                     ..Default::default()
                 })
             } else {

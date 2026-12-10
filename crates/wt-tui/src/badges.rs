@@ -544,6 +544,41 @@ pub(crate) fn prefix(
     ids: bool,
     id_style: ratatui::style::Style,
 ) -> [ratatui::text::Span<'static>; 2] {
+    written_prefix(
+        glyph,
+        glyph_style,
+        id.map(|id| id.to_string()),
+        ids,
+        id_style,
+    )
+}
+
+/// [`prefix`] of a remote row: the ID its host gave it, in the ID's
+/// cells. A caller draws the host glyph after it, so the bare ID never
+/// stands alone as one of this host's.
+pub(crate) fn hosted_prefix(
+    glyph: &str,
+    glyph_style: ratatui::style::Style,
+    id: Option<&wt_core::HostedWorktreeId>,
+    ids: bool,
+    id_style: ratatui::style::Style,
+) -> [ratatui::text::Span<'static>; 2] {
+    written_prefix(
+        glyph,
+        glyph_style,
+        id.map(wt_core::HostedWorktreeId::on_host),
+        ids,
+        id_style,
+    )
+}
+
+fn written_prefix(
+    glyph: &str,
+    glyph_style: ratatui::style::Style,
+    id: Option<String>,
+    ids: bool,
+    id_style: ratatui::style::Style,
+) -> [ratatui::text::Span<'static>; 2] {
     use ratatui::text::Span;
     let rest = match (ids, id) {
         (false, _) => "\u{a0} ".to_owned(),

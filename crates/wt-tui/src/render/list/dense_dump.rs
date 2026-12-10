@@ -120,6 +120,7 @@ pub(crate) fn board() -> Board {
         WorkState::Working,
     );
     remote.host = Some("box".into());
+    remote.hosted_id = wt_core::HostedWorktreeId::parse("C7@box");
     push(&mut inbox, session(remote, "working"));
     let mut babysat = state(
         row("a5", "A5", "Babysat row driving its own merge"),
@@ -532,8 +533,12 @@ fn glyph_width_dump() {
         ..Default::default()
     };
     let mut board = board();
+    let mut remote = removed("on-the-box", None, "today", "merged");
+    remote.host = Some("box".into());
+    remote.hosted_id = wt_core::HostedWorktreeId::parse("C8@box");
     board.removed_history.rows = vec![
         removed("kept-its-id", Some("C4"), "today", "merged"),
+        remote,
         removed("before-ids", None, "today", "merged"),
         removed("another-id", Some("C5"), "today", "clean"),
         removed("older-no-id", None, "yesterday", "clean"),

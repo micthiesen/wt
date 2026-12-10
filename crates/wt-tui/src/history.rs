@@ -415,13 +415,23 @@ fn history_row(
     let filler = budget.saturating_sub(label.width());
     let marker = status_badge(row);
     let mut spans = vec![Span::styled(" ", style(theme::FG))];
-    spans.extend(badges::prefix(
-        marker.glyph,
-        style(marker.color),
-        row.id,
-        ids,
-        style(theme::FG_DIM),
-    ));
+    spans.extend(if remote {
+        badges::hosted_prefix(
+            marker.glyph,
+            style(marker.color),
+            row.hosted_id.as_ref(),
+            ids,
+            style(theme::FG_DIM),
+        )
+    } else {
+        badges::prefix(
+            marker.glyph,
+            style(marker.color),
+            row.id,
+            ids,
+            style(theme::FG_DIM),
+        )
+    });
     if remote {
         spans.push(Span::styled(
             format!("{} ", badges::REMOTE_HOST.glyph),
@@ -458,7 +468,10 @@ fn history_lines(
 ) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut row_count = 0;
-    let ids = crate::render::shows_ids(width) && rows.iter().any(|row| row.id.is_some());
+    let ids = crate::render::shows_ids(width)
+        && rows
+            .iter()
+            .any(|row| row.id.is_some() || row.hosted_id.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
@@ -557,21 +570,38 @@ fn record_lines(
     let marker = status_badge(row);
     let mut lines = Vec::new();
     // Named as the list names it: its prefix, with the ID it held.
-    let ids = row.id.is_some();
-    let lead_cells = badges::prefix_cells(ids);
+    let remote = row.host.is_some();
+    let ids = if remote {
+        row.hosted_id.is_some()
+    } else {
+        row.id.is_some()
+    };
+    let lead_cells = badges::prefix_cells(ids) + if remote { 2 } else { 0 };
     for (index, text) in wrap(&row.title, width.saturating_sub(lead_cells))
         .into_iter()
         .enumerate()
     {
         let mut spans = if index == 0 {
-            badges::prefix(
-                marker.glyph,
-                theme::fg(marker.color),
-                row.id,
-                ids,
-                theme::fg(theme::FG_DIM),
-            )
-            .to_vec()
+            let (glyph_style, id_style) = (theme::fg(marker.color), theme::fg(theme::FG_DIM));
+            let mut lead = if remote {
+                badges::hosted_prefix(
+                    marker.glyph,
+                    glyph_style,
+                    row.hosted_id.as_ref(),
+                    ids,
+                    id_style,
+                )
+                .to_vec()
+            } else {
+                badges::prefix(marker.glyph, glyph_style, row.id, ids, id_style).to_vec()
+            };
+            if remote {
+                lead.push(Span::styled(
+                    format!("{} ", badges::REMOTE_HOST.glyph),
+                    theme::fg(badges::REMOTE_HOST.color),
+                ));
+            }
+            lead
         } else {
             vec![Span::raw(" ".repeat(lead_cells))]
         };

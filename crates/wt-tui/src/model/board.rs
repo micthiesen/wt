@@ -683,9 +683,13 @@ pub struct RemovedHistorySnapshot {
 }
 
 impl RemovedHistoryRow {
-    /// `B4 eng-12-fix`, or the slug alone.
+    /// `B4 eng-12-fix`, `B4@cachy eng-12-fix` for a remote row, or the
+    /// slug alone.
     pub fn name(&self) -> String {
-        wt_core::worktree_display_name(self.id, &self.slug)
+        match &self.hosted_id {
+            Some(id) => wt_core::hosted_display_name(Some(id), &self.slug),
+            None => wt_core::worktree_display_name(self.id, &self.slug),
+        }
     }
 }
 
@@ -697,6 +701,9 @@ pub struct RemovedHistoryRow {
     /// The ID the worktree held when it was removed.
     #[serde(default, rename = "number")]
     pub id: Option<wt_core::WorktreeId>,
+    /// The ID a remote worktree held on its host; see [`BoardRow::hosted_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_id: Option<wt_core::HostedWorktreeId>,
     pub branch: String,
     pub title: String,
     pub removed_at: String,
@@ -1383,10 +1390,14 @@ impl OtherPrView {
 
 impl BoardRow {
     /// How a person reads the row's name in plain text where there is room:
-    /// `B4 eng-12-fix`, or the slug alone when it has no ID. Where a glyph
-    /// can be drawn, `badges::prefix` names it instead.
+    /// `B4 eng-12-fix`, `B4@cachy eng-12-fix` for a remote row, or the
+    /// slug alone when it has no ID. Where a glyph can be drawn,
+    /// `badges::prefix` names it instead.
     pub fn name(&self) -> String {
-        wt_core::worktree_display_name(self.id, &self.slug)
+        match &self.hosted_id {
+            Some(id) => wt_core::hosted_display_name(Some(id), &self.slug),
+            None => wt_core::worktree_display_name(self.id, &self.slug),
+        }
     }
 }
 
@@ -1409,6 +1420,10 @@ pub struct BoardRow {
     /// record, or a remote host's row.
     #[serde(default, rename = "number")]
     pub id: Option<wt_core::WorktreeId>,
+    /// A remote row's ID on its own host (`B4@cachy`), which names it in
+    /// text but never resolves as one of this host's IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_id: Option<wt_core::HostedWorktreeId>,
     /// The title exactly as named. Issue identity, removal progress and
     /// other status belong to the marker, badges and details, never the title.
     pub title: String,

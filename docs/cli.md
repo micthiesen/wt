@@ -54,6 +54,13 @@ Anything else, such as `wt-b4` or v0.2.8's numbers (`204`), is refused like
 any unknown name. An ID is not an issue tracker id: those stay in
 `issue_id`.
 
+IDs belong to the host that issued them: an SSH remote's worktrees have
+IDs from that host's own store, and a bare `B4` here never names one. The
+board names a remote row by its host's ID qualified with the host's label,
+`B4@cachy <slug>`, in text (confirmations, toasts). Given to a command
+here, `B4@cachy` is refused with the command to run on that host
+(`wt remote --host cachy <command> B4`).
+
 A worktree gets its ID when it is created and keeps it for its life, across
 `wt next`. IDs are unique among a repository's live worktrees. They are
 handed out in a fixed scrambled order, so worktrees made one after another

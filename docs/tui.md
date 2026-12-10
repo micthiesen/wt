@@ -21,7 +21,8 @@ stack lane, each branch carried on to the row's marker), the work-status marker 
 touching it, dim, and one space before the title (`◆B4 Title`), so every
 title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
-its place; and left out on every
+its place, and its host's own ID shows in its details border, `◆B4 ▣ slug`,
+and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every
 row, the marker keeping two blanks, the first of them a remote row's server
 glyph, when the pane is narrower than 36 cells),
 the title exactly as named (issue

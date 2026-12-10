@@ -309,6 +309,13 @@ fn by_id<'a>(
     ids: &WorktreeIds,
     input: &str,
 ) -> Option<Result<&'a WorktreeRecord>> {
+    if let Some(hosted) = wt_core::HostedWorktreeId::parse(input) {
+        let host = hosted.host();
+        return Some(Err(anyhow!(
+            "{hosted} is a worktree on {host}; run the command there: `wt remote --host {host} <command> {}`",
+            hosted.on_host()
+        )));
+    }
     let id = wt_core::parse_worktree_id(input)?;
     Some(
         records
@@ -522,6 +529,56 @@ mod tests {
                     .target
                     .slug(),
                 "eng-2-search"
+            );
+        }
+    }
+
+    /// Another host's ID never names a worktree here: written bare it is
+    /// this host's ID, and a remote record holding that slug is not the
+    /// worktree it names; written host-qualified it points to that host.
+    #[test]
+    fn a_remote_worktree_is_never_named_by_an_id_here() {
+        let mut remote = record("search", "michael/search");
+        remote.target = wt_core::remote_worktree_target(
+            "search",
+            "michael/search",
+            "/remote/search",
+            wt_core::RemoteEndpoint {
+                host: "cachy".into(),
+                label: "cachy".into(),
+                wt_path: "wt".into(),
+            },
+        );
+        let records = [remote, record("fix", "michael/fix")];
+        let ids: WorktreeIds = [("search".to_owned(), WorktreeId::parse("B4").unwrap())].into();
+        for input in ["B4", "b4"] {
+            let refused = "no live worktree is B4; `wt ls` lists the IDs";
+            assert_eq!(
+                resolve_from_inventory(&records, &ids, input, true)
+                    .unwrap_err()
+                    .to_string(),
+                refused
+            );
+            assert_eq!(
+                resolve_exact_from_inventory(&records, &ids, input)
+                    .unwrap_err()
+                    .to_string(),
+                refused
+            );
+        }
+        let routed = "B4@cachy is a worktree on cachy; run the command there: `wt remote --host cachy <command> B4`";
+        for input in ["B4@cachy", "b4@cachy"] {
+            assert_eq!(
+                resolve_from_inventory(&records, &ids, input, true)
+                    .unwrap_err()
+                    .to_string(),
+                routed
+            );
+            assert_eq!(
+                resolve_exact_from_inventory(&records, &ids, input)
+                    .unwrap_err()
+                    .to_string(),
+                routed
             );
         }
     }

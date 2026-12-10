@@ -103,6 +103,75 @@ pub fn worktree_display_name(id: Option<WorktreeId>, slug: &str) -> String {
     }
 }
 
+/// A worktree ID another host issued, with the host it belongs to: what
+/// a remote row is called on its own host. It is not a [`WorktreeId`] and
+/// yields none, so it can never name a worktree on this host; text writes
+/// it host-qualified, `B4@cachy`, a form no local name takes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HostedWorktreeId {
+    id: WorktreeId,
+    host: String,
+}
+
+impl HostedWorktreeId {
+    /// `id` as `host` issued it; `host` is the name people know the
+    /// host by (its configured label).
+    pub fn new(id: WorktreeId, host: impl Into<String>) -> Self {
+        Self {
+            id,
+            host: host.into(),
+        }
+    }
+
+    /// `B4@cachy` or `b4@cachy`; anything else is not a hosted ID.
+    pub fn parse(input: &str) -> Option<Self> {
+        let (id, host) = input.split_once('@')?;
+        if host.is_empty() {
+            return None;
+        }
+        Some(Self::new(parse_worktree_id(id)?, host))
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The two characters alone (`B4`), for a pane that draws the host
+    /// beside them. What its host's own commands accept.
+    pub fn on_host(&self) -> String {
+        self.id.to_string()
+    }
+}
+
+impl fmt::Display for HostedWorktreeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&format!("{}@{}", self.id, self.host))
+    }
+}
+
+impl Serialize for HostedWorktreeId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for HostedWorktreeId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a hosted worktree ID: {text:?}")))
+    }
+}
+
+/// [`worktree_display_name`] of another host's worktree: `B4@cachy
+/// eng-12-fix`, or the slug alone.
+pub fn hosted_display_name(id: Option<&HostedWorktreeId>, slug: &str) -> String {
+    match id {
+        Some(id) => format!("{id} {slug}"),
+        None => slug.to_owned(),
+    }
+}
+
 /// The ID `input` names when it is written as one: `b4` or `B4`.
 /// Anything else is not an ID, whatever worktree it might name.
 pub fn parse_worktree_id(input: &str) -> Option<WorktreeId> {
@@ -133,6 +202,42 @@ mod tests {
         }
         assert_eq!(worktree_display_name(Some(id("B4")), "fix"), "B4 fix");
         assert_eq!(worktree_display_name(None, "fix"), "fix");
+    }
+
+    /// Another host's ID reads host-qualified and is never a local ID.
+    #[test]
+    fn a_hosted_id_is_written_with_its_host_and_never_parses_as_local() {
+        let hosted = HostedWorktreeId::new(id("B4"), "cachy");
+        assert_eq!(hosted.to_string(), "B4@cachy");
+        assert_eq!(hosted.on_host(), "B4");
+        assert_eq!(hosted.host(), "cachy");
+        assert_eq!(parse_worktree_id(&hosted.to_string()), None);
+        for input in ["B4@cachy", "b4@cachy"] {
+            assert_eq!(
+                HostedWorktreeId::parse(input),
+                Some(hosted.clone()),
+                "{input}"
+            );
+        }
+        for input in [
+            "B4",
+            "B4@",
+            "@cachy",
+            "I4@cachy",
+            "eng-12@cachy",
+            "B4 @cachy",
+        ] {
+            assert_eq!(HostedWorktreeId::parse(input), None, "{input}");
+        }
+        let json = serde_json::to_string(&hosted).unwrap();
+        assert_eq!(json, "\"B4@cachy\"");
+        assert_eq!(
+            serde_json::from_str::<HostedWorktreeId>(&json).unwrap(),
+            hosted
+        );
+        assert!(serde_json::from_str::<WorktreeId>(&json).is_err());
+        assert_eq!(hosted_display_name(Some(&hosted), "fix"), "B4@cachy fix");
+        assert_eq!(hosted_display_name(None, "fix"), "fix");
     }
 
     #[test]

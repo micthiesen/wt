@@ -460,6 +460,9 @@ async fn a_populated_board_round_trips() {
     board.session_full_permissions.insert("@box/one".into());
     let id = wt_core::WorktreeId::parse("B4");
     board.rows[0].id = id;
+    let hosted = wt_core::HostedWorktreeId::parse("C7@box");
+    board.rows[1].host = Some("box".into());
+    board.rows[1].hosted_id = hosted.clone();
     let frame = BoardFrame {
         data: Some(Arc::new(board.clone())),
         state: SourceState::Refreshing,
@@ -471,6 +474,7 @@ async fn a_populated_board_round_trips() {
     assert_eq!(decoded, frame);
     assert_eq!(decoded.data.as_deref(), Some(&board));
     assert_eq!(decoded.data.as_ref().unwrap().rows[0].id, id);
+    assert_eq!(decoded.data.as_ref().unwrap().rows[1].hosted_id, hosted);
     same_json(&decoded, &frame);
     assert_eq!(
         decoded.domains[&Domain::Git].observed_for("one"),
