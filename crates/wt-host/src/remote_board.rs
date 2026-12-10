@@ -165,6 +165,7 @@ fn compose(
                     source: label.clone(),
                     text: text.clone(),
                     event: None,
+                    folded: 0,
                 });
                 board.attention.push(wt_tui::AttentionLine::from_text(
                     status.at_ms,
@@ -498,6 +499,7 @@ fn compose(
                 source: label.clone(),
                 text: text.clone(),
                 event: None,
+                folded: 0,
             });
             board.attention.push(wt_tui::AttentionLine::from_text(
                 at_ms,
@@ -1174,6 +1176,7 @@ mod tests {
                     number: wt_core::WorktreeId::parse("B4"),
                     text: line.text.clone(),
                     event: None,
+                    folded: 0,
                 }],
                 ..Default::default()
             }),

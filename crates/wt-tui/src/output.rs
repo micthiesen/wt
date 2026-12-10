@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Board, Interaction, Model, PickerAction, PickerOption,
+    Interaction, Model, PickerAction, PickerOption,
     feed_lines::{self, FeedEntry, FeedLayout},
     glyphs,
     model::PickerPrompt,
@@ -36,22 +36,35 @@ pub(crate) struct OutputState {
     activity: ActivityFold,
 }
 
-/// All activity folded, kept for the board it was folded from so a frame
-/// pays for folding only when the feed changed.
+/// All activity folded, kept while the feed is unchanged: a board arrives
+/// with every snapshot, and a frame folds only when its feed changed.
 #[derive(Default)]
 struct ActivityFold {
-    /// Weak, so a replaced board is freed, yet its address cannot name the
-    /// next board while this still points at it.
-    board: std::sync::Weak<Board>,
+    /// The feed folded: its length, its first line and its last line with
+    /// its count. The feed grows at its end and ages out at its start.
+    feed: Option<(usize, LineId, LineId, usize)>,
     entries: Vec<Folded>,
+    #[cfg(test)]
+    folds: usize,
 }
 
-#[derive(Clone, Copy)]
+/// A line told apart from the others: when, who, and what it says.
+type LineId = (u64, String, String);
+
+fn line_id(line: &crate::ActivityLine) -> LineId {
+    (line.at_ms, line.source.clone(), line.text.clone())
+}
+
+fn same_line(id: &LineId, line: &crate::ActivityLine) -> bool {
+    id.0 == line.at_ms && id.1 == line.source && id.2 == line.text
+}
+
+#[derive(Clone)]
 struct Folded {
     /// The latest line it stands for, in `Board::activity`.
     index: usize,
     repeats: usize,
-    at_ms: u64,
+    line: LineId,
 }
 
 impl OutputState {
@@ -121,39 +134,67 @@ impl OutputState {
         }
     }
 
-    /// Fold all activity, once per board. A scrolled pane keeps the entry
+    /// Fold all activity when it changed. A scrolled pane keeps the entry
     /// at its top in place while repeats fold away above it and old lines
-    /// leave the feed.
-    fn fold_activity(&mut self, board: &Arc<Board>) {
-        if std::ptr::eq(self.activity.board.as_ptr(), Arc::as_ptr(board)) {
+    /// leave the feed; when that entry itself folded into a later line, the
+    /// entry after it takes the top.
+    fn fold_activity(&mut self, board: &crate::Board) {
+        let activity = &board.activity;
+        let unchanged = match (&self.activity.feed, activity.first(), activity.last()) {
+            (Some((len, first, last, folded)), Some(head), Some(tail)) => {
+                *len == activity.len()
+                    && same_line(first, head)
+                    && same_line(last, tail)
+                    && *folded == tail.folded
+            }
+            (None, None, None) => true,
+            _ => false,
+        };
+        if unchanged {
             return;
         }
-        let keys: Vec<(String, String)> = board
-            .activity
+        let keys: Vec<(String, String, usize)> = activity
             .iter()
             .map(|line| {
                 let event = line.feed_event();
-                let (who, what) = feed_lines::fold_key(&event, &line.source, &line.text);
-                (who.to_owned(), what.to_owned())
+                let (who, what) = feed_lines::activity_fold_key(&event, &line.source, &line.text);
+                (who.to_owned(), what.to_owned(), line.reports())
             })
             .collect();
-        let entries: Vec<Folded> =
-            feed_lines::fold_repeats(&keys, |(who, what)| (who.as_str(), what.as_str()))
-                .into_iter()
-                .map(|(index, repeats)| Folded {
-                    index,
-                    repeats,
-                    at_ms: board.activity[index].at_ms,
-                })
+        let entries: Vec<Folded> = feed_lines::fold_counted(
+            &keys,
+            |(who, what, _)| (who.as_str(), what.as_str()),
+            |(_, _, reports)| *reports,
+        )
+        .into_iter()
+        .map(|(index, repeats)| Folded {
+            index,
+            repeats,
+            line: line_id(&activity[index]),
+        })
+        .collect();
+        if self.top.is_some() {
+            let now: std::collections::HashMap<&LineId, usize> = entries
+                .iter()
+                .enumerate()
+                .map(|(at, entry)| (&entry.line, at))
                 .collect();
-        if self.top.is_some()
-            && let Some(shown) = self.activity.entries.get(self.last_top)
-        {
-            self.top = Some(entries.partition_point(|entry| entry.at_ms < shown.at_ms));
+            let kept = self
+                .activity
+                .entries
+                .iter()
+                .skip(self.last_top)
+                .find_map(|entry| now.get(&entry.line).copied());
+            self.top = Some(kept.unwrap_or(entries.len()));
         }
         self.activity = ActivityFold {
-            board: Arc::downgrade(board),
+            feed: activity
+                .first()
+                .zip(activity.last())
+                .map(|(head, tail)| (activity.len(), line_id(head), line_id(tail), tail.folded)),
             entries,
+            #[cfg(test)]
+            folds: self.activity.folds + 1,
         };
     }
 
@@ -476,7 +517,7 @@ impl Model {
         let shown: Vec<Folded> = self.output.activity.entries[top.min(count)..]
             .iter()
             .take(height)
-            .copied()
+            .cloned()
             .collect();
         let lines = if events.is_empty() {
             vec![Line::styled("no events yet", theme::dim())]
@@ -792,6 +833,83 @@ mod tests {
         assert_eq!(
             shown[3].trim_end(),
             format!("00:06Z {branch}\u{a0}  fetched origin  backstop  120ms")
+        );
+    }
+
+    /// All activity keeps every state an MCP rule went through, the loss
+    /// of events above all; only routine fetches fold across words.
+    #[test]
+    fn all_activity_keeps_each_mcp_state() {
+        let mcp = |at_ms, health, detail: Option<&str>| {
+            let event = wt_core::feed::FeedEvent::Mcp {
+                health,
+                detail: detail.map(Into::into),
+            };
+            crate::ActivityLine {
+                text: event.text(),
+                event: Some(event),
+                ..said(at_ms, "mcp-feedback", "WARN", "")
+            }
+        };
+        use wt_core::feed::McpHealth;
+        let mut model = activity(0);
+        Arc::make_mut(&mut model.board).activity = vec![
+            mcp(1_000, McpHealth::Unavailable, Some("timed out")),
+            mcp(2_000, McpHealth::Missed, Some("cursor expired")),
+            mcp(3_000, McpHealth::Recovered, None),
+        ];
+        let shown: Vec<String> = model.output_view(10, 120).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 3, "{shown:#?}");
+        assert!(shown[1].contains("MCP events may be missed"), "{shown:#?}");
+    }
+
+    /// Lines logged in one millisecond keep a scrolled pane's top where it
+    /// is, and a new board with the same feed is not folded again.
+    #[test]
+    fn a_scrolled_pane_keeps_its_top_among_lines_of_one_instant() {
+        let mut model = activity(0);
+        Arc::make_mut(&mut model.board).activity = (1..=20)
+            .map(|n| said(60_000, "test", "INFO", &format!("line {n}")))
+            .collect();
+        let first = |model: &mut Model| text(&model.output_view(4, 60).1[0]);
+        model.output_view(4, 60);
+        model.output.scroll(true);
+        assert!(
+            first(&mut model).ends_with("line 14"),
+            "{}",
+            first(&mut model)
+        );
+        let mut board = (*model.board).clone();
+        board.activity.push(said(60_000, "test", "INFO", "line 21"));
+        model.board = Arc::new(board);
+        assert!(
+            first(&mut model).ends_with("line 14"),
+            "{}",
+            first(&mut model)
+        );
+        let folds = model.output.activity.folds;
+        model.board = Arc::new((*model.board).clone());
+        first(&mut model);
+        assert_eq!(model.output.activity.folds, folds);
+    }
+
+    /// A line the activity source already folded counts every fetch it
+    /// stands for.
+    #[test]
+    fn a_line_the_source_folded_counts_its_fetches() {
+        let mut model = activity(0);
+        Arc::make_mut(&mut model.board).activity = vec![
+            crate::ActivityLine {
+                folded: 40,
+                ..fetched(60_000, "backstop")
+            },
+            fetched(120_000, "events daemon"),
+        ];
+        let shown: Vec<String> = model.output_view(10, 100).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        assert!(
+            shown[0].contains("fetched origin  ×42  events daemon"),
+            "{shown:#?}"
         );
     }
 

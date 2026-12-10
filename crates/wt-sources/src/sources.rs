@@ -395,6 +395,7 @@ fn compose(
             source: "activity feed".into(),
             text: text.clone(),
             event: None,
+            folded: 0,
         });
         board.attention.push(wt_tui::AttentionLine::from_text(
             at_ms,
@@ -766,6 +767,7 @@ mod tests {
                     source: "manager".into(),
                     text: "manager report".into(),
                     event: None,
+                    folded: 0,
                 }],
                 attention: vec![wt_tui::AttentionLine::from_text(
                     1,

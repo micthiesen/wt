@@ -10,13 +10,15 @@ use std::{
 use notify::Watcher;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use wt_core::Domain;
+use wt_core::{Domain, feed::FeedEvent};
 use wt_runtime::{LeafHandle, Persistence, RefreshPolicy, SourceSpec, TaskScope, start_source};
 use wt_tui::{ActivityLine, AttentionLine};
 
 use wt_app_core::feeds::{MAX_ACTIVITY, MAX_ATTENTION, REPEAT_WINDOW_MS, collapse_repeats};
 
-const MAX_TAIL_BYTES: u64 = 512 * 1024;
+/// How much of one day's log is read. A busy day logs about 2 MiB, most
+/// of it lines no feed shows.
+const MAX_DAY_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActivitySnapshot {
@@ -225,6 +227,7 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
             source: "manager".into(),
             text: wt_core::sanitize_terminal_text(&report.text),
             event: None,
+            folded: 0,
         });
     }
     activity.sort_by_key(|event| event.at_ms);
@@ -241,6 +244,14 @@ fn read_snapshot(reports: &Path, app_log_dir: &Path) -> anyhow::Result<ActivityS
 }
 
 fn read_app_logs(directory: &Path) -> anyhow::Result<Vec<ActivityLine>> {
+    read_app_logs_within(directory, MAX_DAY_BYTES)
+}
+
+/// The newest days' feed lines, newest day first until the window holds
+/// `MAX_ACTIVITY` entries once origin fetches fold, so it shows days of
+/// activity rather than a day of fetches. A day read only in part is the
+/// last one read: the window never skips the part of a day it left out.
+fn read_app_logs_within(directory: &Path, day_bytes: u64) -> anyhow::Result<Vec<ActivityLine>> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -257,10 +268,10 @@ fn read_app_logs(directory: &Path) -> anyhow::Result<Vec<ActivityLine>> {
         }
     }
     paths.sort();
-    let mut events = Vec::new();
-    for path in paths.iter().rev().take(7).rev() {
-        let contents = match read_tail(path, MAX_TAIL_BYTES) {
-            Ok(contents) => contents,
+    let mut lines: Vec<ActivityLine> = Vec::new();
+    for path in paths.iter().rev().take(7) {
+        let (contents, whole) = match read_tail(path, day_bytes) {
+            Ok(read) => read,
             Err(error)
                 if error
                     .downcast_ref::<std::io::Error>()
@@ -270,17 +281,64 @@ fn read_app_logs(directory: &Path) -> anyhow::Result<Vec<ActivityLine>> {
             }
             Err(error) => return Err(error),
         };
-        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
-            if let Some(event) = parse_app_log_line(line) {
-                events.push(event);
-            }
+        let mut day: Vec<ActivityLine> = contents
+            .lines()
+            .filter(|line| might_be_feed(line))
+            .filter_map(parse_app_log_line)
+            .collect();
+        day.sort_by_key(|event| event.at_ms);
+        day.append(&mut lines);
+        lines = day;
+        if !whole || fold_fetches(&lines).len() >= MAX_ACTIVITY {
+            break;
         }
     }
-    events.sort_by_key(|event| event.at_ms);
-    if events.len() > MAX_ACTIVITY {
-        events.drain(..events.len() - MAX_ACTIVITY);
+    lines.sort_by_key(|event| event.at_ms);
+    let folded = fold_fetches(&lines);
+    let Some(oldest) = folded.len().checked_sub(MAX_ACTIVITY) else {
+        return Ok(folded);
+    };
+    // Fold again from the oldest entry kept, so a fold that started before
+    // it counts only the fetches the window covers.
+    let from_ms = folded[oldest].at_ms;
+    lines.retain(|line| line.at_ms >= from_ms);
+    let mut folded = fold_fetches(&lines);
+    if folded.len() > MAX_ACTIVITY {
+        folded.drain(..folded.len() - MAX_ACTIVITY);
     }
-    Ok(events)
+    Ok(folded)
+}
+
+/// Whether a raw log line can be a feed line: one that names an event, or
+/// an error. Most of a day's log is neither, and is not parsed.
+fn might_be_feed(line: &str) -> bool {
+    line.contains("\"event_") || line.contains("\"ERROR\"") || line.contains("\"error\"")
+}
+
+/// Time-ordered lines with each origin fetch folded into the next one, as
+/// the pane shows them. Anything else origin says keeps the fetches on
+/// either side of it apart.
+fn fold_fetches(lines: &[ActivityLine]) -> Vec<ActivityLine> {
+    let mut folded: Vec<ActivityLine> = Vec::with_capacity(lines.len());
+    // The latest origin line kept, and whether it is a fetch.
+    let mut origin: Option<(usize, bool)> = None;
+    let mut gone = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut line = line.clone();
+        if line.source == "origin" {
+            let fetch = matches!(line.feed_event(), FeedEvent::OriginFetched { .. });
+            if fetch && let Some((at, true)) = origin {
+                line.folded += folded[at].reports();
+                gone[at] = true;
+            }
+            origin = Some((folded.len(), fetch));
+        }
+        folded.push(line);
+        gone.push(false);
+    }
+    let mut gone = gone.into_iter();
+    folded.retain(|_| !gone.next().unwrap_or(false));
+    folded
 }
 
 /// Collapses burst duplicates: N processes observing one transition each
@@ -305,7 +363,9 @@ fn dedupe_repeats(events: &mut Vec<ActivityLine>) {
     });
 }
 
-fn read_tail(path: &Path, limit: u64) -> anyhow::Result<String> {
+/// The last `limit` bytes of a file from its first whole line, and whether
+/// that is the whole file.
+fn read_tail(path: &Path, limit: u64) -> anyhow::Result<(String, bool)> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let start = length.saturating_sub(limit);
@@ -322,7 +382,7 @@ fn read_tail(path: &Path, limit: u64) -> anyhow::Result<String> {
             contents.drain(..=newline);
         }
     }
-    Ok(String::from_utf8_lossy(&contents).into_owned())
+    Ok((String::from_utf8_lossy(&contents).into_owned(), start == 0))
 }
 
 /// Parses one native log record into a feed line. The feeds show only
@@ -396,6 +456,7 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         source: wt_core::sanitize_terminal_text(&source),
         text: wt_core::sanitize_terminal_text(&text),
         event,
+        folded: 0,
     })
 }
 
@@ -583,6 +644,7 @@ mod tests {
             source: source.into(),
             text: text.into(),
             event: None,
+            folded: 0,
         };
         let attention = attention_from_activity(&[
             line(
@@ -619,6 +681,7 @@ mod tests {
             source: "wt".into(),
             text: text.into(),
             event: None,
+            folded: 0,
         };
         let attention = attention_from_activity(&[
             line(1_000, "action failed: offline"),
@@ -707,6 +770,7 @@ mod tests {
                 source: "test".into(),
                 text: at_ms.to_string(),
                 event: None,
+                folded: 0,
             })
             .collect::<Vec<_>>();
         assert_eq!(activity.len(), MAX_ACTIVITY + 10);
@@ -723,6 +787,7 @@ mod tests {
             source: "wt".into(),
             text: "feature: ready".into(),
             event: None,
+            folded: 0,
         };
         let mut events = vec![line(1_000), line(4_000), line(8_000)];
         dedupe_repeats(&mut events);
@@ -732,13 +797,109 @@ mod tests {
         );
     }
 
+    /// A log record as a producer writes one.
+    fn record(at_ms: u64, source: &str, level: &str, text: &str) -> String {
+        serde_json::json!({
+            "timestamp": "2026-12-09T12:00:00Z",
+            "level": level,
+            "fields": {"event_at_ms": at_ms, "event_source": source, "event_text": text},
+            "target": "wt_attention",
+        })
+        .to_string()
+    }
+
+    fn fetch(at_ms: u64) -> String {
+        record(
+            at_ms,
+            "origin",
+            "INFO",
+            "fetched git origin (90ms, backstop)",
+        )
+    }
+
+    /// Fetches fold before the window is cut, so it holds the entries
+    /// that are not fetches, across days; a fold the cut runs through
+    /// counts only the fetches inside the window, at the latest one's time.
+    #[test]
+    fn the_window_holds_activity_and_fetches_fold_inside_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut at_ms = 0;
+        for day in ["wt-native.2026-12-08.log", "wt-native.2026-12-09.log"] {
+            let mut log = String::new();
+            for n in 0..400 {
+                at_ms += 1_000;
+                log.push_str(&fetch(at_ms));
+                log.push('\n');
+                // Plumbing the feeds never show sits between the records.
+                log.push_str(r#"{"timestamp":"2026-12-09T12:00:00Z","level":"INFO","fields":{"message":"input latency"},"target":"wt_tui::terminal"}"#);
+                log.push('\n');
+                at_ms += 1_000;
+                log.push_str(&record(at_ms, "one", "INFO", &format!("line {n}")));
+                log.push('\n');
+            }
+            at_ms += 1_000;
+            log.push_str(&fetch(at_ms));
+            log.push('\n');
+            std::fs::write(directory.path().join(day), log).unwrap();
+        }
+        let lines = read_app_logs(directory.path()).unwrap();
+        assert_eq!(lines.len(), MAX_ACTIVITY);
+        let fetches: Vec<_> = lines
+            .iter()
+            .filter(|line| line.source == "origin")
+            .collect();
+        assert_eq!(fetches.len(), 1);
+        // 499 lines of the 800 are kept; the fetches from the first kept
+        // one on are 499 between them and one after the last.
+        assert_eq!(lines[0].text, "line 301");
+        assert_eq!(fetches[0].reports(), 500);
+        assert_eq!(fetches[0].at_ms, at_ms);
+        assert_eq!(lines.last().unwrap().at_ms, at_ms);
+    }
+
+    /// A failure from origin keeps the fetches either side of it apart,
+    /// and a day read only in part is the oldest one read.
+    #[test]
+    fn a_failure_breaks_the_fold_and_a_day_read_in_part_ends_the_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let older = [record(1, "one", "INFO", "moved to the inbox")].join("\n");
+        let newer = [
+            fetch(10),
+            record(11, "one", "INFO", "moved to Web"),
+            fetch(12),
+            record(13, "origin", "WARN", "git origin fetch is failing: offline"),
+            fetch(14),
+            fetch(15),
+        ]
+        .join("\n");
+        std::fs::write(directory.path().join("wt-native.2026-12-08.log"), &older).unwrap();
+        std::fs::write(directory.path().join("wt-native.2026-12-09.log"), &newer).unwrap();
+        let shown = |lines: Vec<ActivityLine>| {
+            lines
+                .iter()
+                .map(|line| (line.at_ms, line.reports()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(read_app_logs(directory.path()).unwrap()),
+            [(1, 1), (11, 1), (12, 2), (13, 1), (15, 2)]
+        );
+        // Cut inside the newer day: the older one is not read.
+        let cut = newer.len() as u64 - 10;
+        assert_eq!(
+            shown(read_app_logs_within(directory.path(), cut).unwrap()),
+            [(11, 1), (12, 1), (13, 1), (15, 2)]
+        );
+    }
+
     #[test]
     fn tail_cutoff_inside_unicode_scalar_skips_partial_record() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("wt-native.log");
         std::fs::write(&path, "12345678🙂discard\nretained\n").unwrap();
         let length = std::fs::metadata(&path).unwrap().len();
-        let contents = read_tail(&path, length - 9).unwrap();
+        let (contents, whole) = read_tail(&path, length - 9).unwrap();
         assert_eq!(contents, "retained\n");
+        assert!(!whole);
     }
 }

@@ -173,6 +173,7 @@ pub(crate) fn busy_board(rows: usize) -> Board {
                     "checks passed; review requested from the configured bot and one human reviewer"
                         .into(),
                 event: None,
+                folded: 0,
             })
             .collect(),
         attention: (0..200)

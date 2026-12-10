@@ -1452,6 +1452,7 @@ fn compose(
                 source: event.source.clone(),
                 text: event.text.clone(),
                 event: Some(event.event.clone()),
+                folded: 0,
             });
         }
     }

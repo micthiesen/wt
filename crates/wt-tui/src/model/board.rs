@@ -310,6 +310,14 @@ pub struct ActivityLine {
     /// [`ActivityLine::feed_event`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<wt_core::feed::FeedEvent>,
+    /// Earlier origin fetches the activity source folded into this one, so
+    /// its window of lines holds days of activity rather than fetches.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folded: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl ActivityLine {
@@ -319,6 +327,12 @@ impl ActivityLine {
         self.event
             .clone()
             .unwrap_or_else(|| wt_core::feed::FeedEvent::classify(&self.level, &self.text))
+    }
+
+    /// How many reports the line stands for: itself and the earlier ones
+    /// folded into it.
+    pub fn reports(&self) -> usize {
+        1 + self.folded
     }
 }
 

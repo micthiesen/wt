@@ -392,6 +392,7 @@ fn compose(
                 source: "agent session".into(),
                 text,
                 event: None,
+                folded: 0,
             });
         }
         if let Some(usage) = &feed.usage {

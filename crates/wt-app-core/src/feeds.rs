@@ -78,6 +78,7 @@ pub fn append_activity_at(
         source: wt_core::sanitize_terminal_text(source),
         text: wt_core::sanitize_terminal_text(text),
         event: None,
+        folded: 0,
     };
     if !board.activity.iter().rev().take(20).any(|previous| {
         previous.source == event.source
@@ -107,6 +108,7 @@ pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, 
         source: source.clone(),
         text: text.clone(),
         event: None,
+        folded: 0,
     });
     board
         .attention

@@ -495,15 +495,20 @@ pane ends in `…`. In attention, a question, a failure and a conflict wrap at
 word boundaries onto rows indented four cells from the pane's edge, and show
 every word: a fact that does not fit its row starts the next one whole (an
 over-long branch keeps its two ends); everything else stays on one row. In
-both feeds, a worktree that says the same thing again folds its
-earlier line into the later one with a dim `×N`, and MCP delivery for one
+both feeds, a worktree that says the same thing again folds its earlier
+line into the later one with a dim `×N`. In attention, MCP delivery for one
 rule folds into its latest state (`after N reports` once it recovers), as
-do each stage's deploy probe and each credential. Origin fetches, most of what all activity
-records, fold the same way into the latest one, whatever asked for it
-(`fetched origin  ×41  events daemon  1.2s`); anything else origin reports,
-such as a failing fetch, keeps the fetches on either side of it apart.
-Scrolled back, the pane keeps its top entry in place as lines fold or age
-out below and above it. Lines
+do each stage's deploy probe and each credential; events that may have been missed stay their
+own line, since a recovery does not undo the loss. All activity keeps every
+one of those states, and folds only origin fetches, most of what it
+records: each folds into the latest one, whatever asked for it
+(`fetched origin  ×41  events daemon  1.2s`), and anything else origin
+reports, such as a failing fetch, keeps the fetches on either side of it
+apart. Its window of 500 entries is counted after fetches fold, read from
+the newest day's log back without skipping part of a day, so it holds
+about a day of activity rather than of fetches, and a fold's count covers
+only fetches inside the window. Scrolled back, the pane keeps its top
+entry in place as lines fold or age out below and above it. Lines
 about the selected worktree (its ID, or its tracker issue) are filled with the
 selection colour, wrapped rows included. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its

@@ -800,20 +800,38 @@ fn wraps(event: &FeedEvent) -> bool {
     }
 }
 
-/// What makes two lines the same report, for folding: who said it, and
-/// what. An MCP rule's health is one state, whatever each report said, and
-/// so is each stage's deploy probe and each credential; every origin fetch is
-/// the same fact.
+/// What makes two attention lines the same report, for folding: who said
+/// it, and what. An MCP rule's health is one state, whatever each report
+/// said, and so is each stage's deploy probe and each credential. Events that may have been
+/// missed are not a state a recovery replaces: that line stays its own.
 pub(crate) fn fold_key<'a>(
     event: &'a FeedEvent,
     source: &'a str,
     text: &'a str,
 ) -> (&'a str, &'a str) {
     match event {
+        FeedEvent::Mcp {
+            health: McpHealth::Missed,
+            ..
+        } => (source, text),
         FeedEvent::Mcp { .. } => (source, "mcp events"),
         FeedEvent::DeployProbe { stage, .. } => (stage, "deploy probe"),
-        FeedEvent::OriginFetched { .. } => (source, "origin fetched"),
         FeedEvent::Credential { name, .. } => (name, "credential"),
+        _ => (source, text),
+    }
+}
+
+/// What makes two lines of all activity the same report: the same words
+/// from the same source, except that every origin fetch is one routine
+/// fact. All activity keeps each state an MCP rule, a deploy probe or a
+/// credential went through.
+pub(crate) fn activity_fold_key<'a>(
+    event: &FeedEvent,
+    source: &'a str,
+    text: &'a str,
+) -> (&'a str, &'a str) {
+    match event {
+        FeedEvent::OriginFetched { .. } => (source, "origin fetched"),
         _ => (source, text),
     }
 }
@@ -1072,16 +1090,26 @@ pub(crate) fn fold_repeats<T>(
     lines: &[T],
     key: impl Fn(&T) -> (&str, &str),
 ) -> Vec<(usize, usize)> {
+    fold_counted(lines, key, |_| 1)
+}
+
+/// [`fold_repeats`] over lines that may each stand for several reports
+/// already (`reports`), as all activity's folded fetches do.
+pub(crate) fn fold_counted<T>(
+    lines: &[T],
+    key: impl Fn(&T) -> (&str, &str),
+    reports: impl Fn(&T) -> usize,
+) -> Vec<(usize, usize)> {
     let mut entries: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
     let mut latest: HashMap<&str, usize> = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
         let (source, text) = key(line);
-        let mut repeats = 1;
+        let mut repeats = reports(line);
         if let Some(&at) = latest.get(source)
             && let Some((previous, count)) = entries[at]
             && key(&lines[previous]).1 == text
         {
-            repeats = count + 1;
+            repeats += count;
             entries[at] = None;
         }
         latest.insert(source, entries.len());
@@ -1662,6 +1690,37 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains("issue tracker credential works again  after 2 reports"),
+            "{shown:#?}"
+        );
+    }
+
+    /// Events that may have been lost stay on attention when delivery
+    /// recovers after them: a recovery does not undo the loss.
+    #[test]
+    fn missed_mcp_events_stay_when_delivery_recovers() {
+        let health = |at, health, detail: Option<&str>| {
+            AttentionLine::of(
+                at,
+                "mcp-feedback",
+                FeedEvent::Mcp {
+                    health,
+                    detail: detail.map(Into::into),
+                },
+            )
+        };
+        let mut model = model(
+            vec![
+                health(1_000, McpHealth::Unavailable, Some("timed out")),
+                health(2_000, McpHealth::Missed, Some("cursor expired")),
+                health(3_000, McpHealth::Recovered, None),
+            ],
+            &[],
+        );
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert!(
+            shown
+                .iter()
+                .any(|line| line.contains("MCP events may be missed")),
             "{shown:#?}"
         );
     }
