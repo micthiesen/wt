@@ -774,7 +774,13 @@ fn landed_labels(title: &str, rows: &[&BoardRow]) -> Vec<LandedLabel> {
     };
     let mut labels = vec![named(landed_count_pieces(rows, false, 4))];
     for kinds in [4, 3, 2] {
-        let label = named(landed_count_pieces(rows, true, kinds));
+        // A form that dropped every count says nothing: the last form with
+        // counts stays the shortest, given up rule first, never counts.
+        let counts = landed_count_pieces(rows, true, kinds);
+        if counts.is_empty() && !landed_count_pieces(rows, true, 4).is_empty() {
+            break;
+        }
+        let label = named(counts);
         if !labels.contains(&label) {
             labels.push(label);
         }
@@ -1775,6 +1781,23 @@ mod tests {
             assert!(ends.iter().all(|end| *end == ends[0]), "{width}: {ends:?}");
             // The row with the glyph still wears it, right of the column.
             assert!(lines[2].line.to_string().contains(glyphs::PENCIL));
+        }
+    }
+
+    /// A block with only waiting and done rows keeps a count however
+    /// narrow: dropping `done` and then the waiting count would leave none.
+    #[test]
+    fn a_waiting_only_landed_header_keeps_its_counts_when_narrow() {
+        let mut board = landed_board();
+        board
+            .rows
+            .retain(|row| row.owed_block != Some(crate::OwedBlock::Due));
+        let rows: Vec<_> = board.rows.iter().collect();
+        let [human, due, waiting, done] = landed_counts(&rows);
+        assert!(human == 0 && due == 0 && waiting > 0 && done > 0);
+        for width in 20..=40 {
+            let text = plain(&drawn(&board, width)[0]);
+            assert!(text.contains(&format!("{waiting} wait")), "{width}: {text}");
         }
     }
 
