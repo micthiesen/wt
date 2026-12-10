@@ -373,6 +373,125 @@ mod tests {
         assert_eq!(parse_iso_millis("1970-01-02"), Some(86_400_000));
     }
 
+    /// Every field lands where it belongs: a wrong unit or sign moves a
+    /// stored stamp by hours or days.
+    #[test]
+    fn every_field_and_offset_sign_counts() {
+        // 2024-02-29T23:59:59.999Z: a leap day and the last instant of it.
+        assert_eq!(
+            parse_iso_millis("2024-02-29T23:59:59.999Z"),
+            Some(1_709_251_199_999)
+        );
+        assert_eq!(
+            parse_iso_millis("2026-12-31T00:00:00Z"),
+            Some(1_798_675_200_000)
+        );
+        assert_eq!(
+            parse_iso_millis("2026-12-31T00:00:00"),
+            Some(1_798_675_200_000)
+        );
+        let instant = Some(1_791_474_137_250); // 2026-10-08T15:42:17.250Z
+        for written in [
+            "2026-10-08T15:42:17.250Z",
+            "2026-10-08t15:42:17.25z",
+            "2026-10-08 15:42:17.2509Z",
+            "2026-10-08T15:42:17.250",
+            "2026-10-08T15:42:17.25",
+            "2026-10-08T21:12:17.250+05:30",
+            "2026-10-08T08:42:17.250-07:00",
+            "2026-10-09T15:41:17.250+23:59",
+        ] {
+            assert_eq!(parse_iso_millis(written), instant, "{written}");
+        }
+    }
+
+    #[test]
+    fn month_lengths_follow_the_gregorian_calendar() {
+        for valid in ["2024-02-29", "2000-02-29", "2026-04-30", "2026-01-31"] {
+            assert!(parse_iso_millis(valid).is_some(), "{valid}");
+        }
+        for invalid in [
+            "2025-02-29",
+            "2100-02-29",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-06-31",
+            "2026-09-31",
+            "2026-11-31",
+        ] {
+            assert_eq!(parse_iso_millis(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_iso_shapes() {
+        for input in [
+            "2026/10/08",
+            "2026-10/08",
+            "2026/10-08",
+            "2026-00-08",
+            "2026-13-08",
+            "2026-10-00",
+            "2026-10-32",
+            "2026-0:-08",
+            "2026-10-08X15:42:17Z",
+            "2026-10-08T15",
+            "2026-10-08T15:42",
+            "2026-10-08T15-42:17Z",
+            "2026-10-08T15:42-17Z",
+            "2026-10-08T24:00:00Z",
+            "2026-10-08T15:60:00Z",
+            "2026-10-08T15:42:60Z",
+            "2026-10-08T15:42:17.Z",
+            "2026-10-08T15:42:17Zjunk",
+            "2026-10-08T15:42:17+01:00junk",
+            "2026-10-08T15:42:17+01x00",
+            "2026-10-08T15:42:17+0100",
+            "2026-10-08T15:42:17+24:00",
+            "2026-10-08T15:42:17+00:60",
+            "2026-10-08T15:42:17 UTC",
+        ] {
+            assert_eq!(parse_iso_millis(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn legacy_forms_keep_every_clock_field_and_reject_strays() {
+        let instant = parse_iso_millis("2026-10-08T15:42:17.250Z");
+        for written in [
+            "October 8, 2026 15:42:17.250 UTC",
+            "Thu, 8 Oct 2026 15:42:17.250 GMT",
+            "8 October 2026 15:42:17.250 Z",
+            "8 Oct 2026 21:12:17.250 +05:30",
+            "8 Oct 2026 08:42:17.250 -0700",
+        ] {
+            assert_eq!(parse_iso_millis(written), instant, "{written}");
+        }
+        for (legacy, iso) in [
+            ("October 31, 2026 12:00 UTC", "2026-10-31T12:00:00Z"),
+            ("October 1, 2026 12:00 UTC", "2026-10-01T12:00:00Z"),
+            ("1 Oct 2026 12:00 +2359", "2026-09-30T12:01:00Z"),
+        ] {
+            assert_eq!(parse_iso_millis(legacy), parse_iso_millis(iso), "{legacy}");
+        }
+        for input in [
+            "junk 8 Oct 2026 12:00 UTC",
+            "October 0, 2026 12:00 UTC",
+            "October 32, 2026 12:00 UTC",
+            "October +8, 2026 12:00 UTC",
+            "October 8, 2026 24:00 UTC",
+            "October 8, 2026 12:00:00:00 UTC",
+            "October 8, 2026 12:00 +2400",
+            "October 8, 2026 12:00 +0060",
+            "October 8, 2026 12:60 UTC",
+            "October 8, 2026 12:00:60 UTC",
+            "October 8, 2026 12:00:00.2x UTC",
+            "October 8, 2026 12:00 +05-30",
+        ] {
+            assert_eq!(parse_iso_millis(input), None, "{input}");
+        }
+    }
+
     #[test]
     fn rejects_invalid_calendar_and_clock_values() {
         assert_eq!(parse_iso_millis("2026-02-30"), None);

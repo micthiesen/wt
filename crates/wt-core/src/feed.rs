@@ -888,6 +888,54 @@ mod tests {
         ));
     }
 
+    /// A skipped action is routine; a restack that stopped short of a
+    /// conflict (kept, refused, on uncommitted changes) did not fail.
+    #[test]
+    fn action_labels_read_as_their_outcome() {
+        let outcome = |label: &str| match FeedEvent::classify(
+            "INFO",
+            &format!("Action {label}: one / Restack stack"),
+        ) {
+            FeedEvent::Action { outcome, .. } => outcome,
+            other => panic!("{label}: {other:?}"),
+        };
+        assert_eq!(outcome("skipped"), ActionOutcome::Skipped);
+        for label in [
+            "killed",
+            "uncertain",
+            "start uncertain",
+            "running",
+            "kept",
+            "refused",
+            "stopped on uncommitted changes",
+        ] {
+            assert_eq!(outcome(label), ActionOutcome::Uncertain, "{label}");
+        }
+        assert_eq!(outcome("failed"), ActionOutcome::Failed);
+        assert_eq!(outcome("Install dependencies"), ActionOutcome::Failed);
+    }
+
+    #[test]
+    fn sanitized_strips_terminal_controls_and_keeps_the_words() {
+        let event = FeedEvent::Comment {
+            author: "alice".into(),
+            body: "looks \u{1b}[2Jgood".into(),
+        }
+        .sanitized();
+        let FeedEvent::Comment { author, body } = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(author, "alice");
+        assert!(!body.contains('\u{1b}') && body.contains("looks") && body.contains("good"));
+    }
+
+    #[test]
+    fn cut_marks_only_text_it_shortened() {
+        assert_eq!(cut("abcdef", 3), "abc…");
+        assert_eq!(cut("abc", 3), "abc");
+        assert_eq!(cut("äöü", 2), "äö…");
+    }
+
     /// Origin fetches logged as sentences, which are most of a week's
     /// activity, read back as fetches so the feed can fold them.
     #[test]

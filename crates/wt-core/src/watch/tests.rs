@@ -346,6 +346,58 @@ fn what_cannot_be_meant_is_refused_with_the_reason() {
     assert_eq!(problem("  "), "it is empty");
 }
 
+/// Each form's limits are where a person expects them, on both sides.
+#[test]
+fn times_are_read_up_to_their_limits_and_no_further() {
+    let at = |arg: &str| match parse(arg, UTC)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .cond
+    {
+        Condition::At { at_ms } => at_ms,
+        other => panic!("{arg}: {other:?}"),
+    };
+    assert_eq!(at("17:59"), NOON + 5 * HOUR_MS + 59 * MINUTE_MS);
+    assert_eq!(at("23:30"), NOON + 11 * HOUR_MS + 30 * MINUTE_MS);
+    assert_eq!(at("2026-12-01T09:00"), NOON + 6 * DAY_MS + 21 * HOUR_MS);
+    assert_eq!(at("2026-11-25T09:00+14:00"), NOON + 7 * HOUR_MS);
+    assert_eq!(
+        at("2026-11-25T09:00+05:30"),
+        NOON + 15 * HOUR_MS + 30 * MINUTE_MS
+    );
+    // A minute is two digits, and an hour alone needs am or pm.
+    for not_a_time in ["5:3pm", "17"] {
+        assert!(parse(not_a_time, UTC).is_err(), "{not_a_time}");
+    }
+    for missing in [
+        "2026-11-00T09:00",
+        "2026-11-25T09:60",
+        "2026-11-25T09:00:60",
+    ] {
+        assert!(problem(missing).contains("does not exist"), "{missing}");
+    }
+    // An offset follows a clock's digits and has real minutes and digits;
+    // anything else after a plus is a delay, and not one.
+    for not_an_offset in ["5pm+02:00", "17:00+02:60", "17:00+0x:00"] {
+        assert!(
+            problem(not_an_offset).contains("a delay looks like"),
+            "{not_an_offset}"
+        );
+    }
+    // Text that starts like a clock gets the time forms as its answer.
+    for meant in ["3hours", "5:00 tomorrow"] {
+        assert!(
+            problem(meant).starts_with("a time is a clock time"),
+            "{meant}"
+        );
+    }
+    // A count is plain digits: a sign is not part of one.
+    assert_eq!(Delay::parse("+5m"), None);
+    assert!(problem("++5m").contains("a time from now"));
+    for commit in ["commit:abc:production", "commit:zzzzzzz:production"] {
+        assert!(problem(commit).contains("a commit is commit:"), "{commit}");
+    }
+}
+
 #[test]
 fn a_refusal_teaches_the_grammar() {
     let text = parse("mergd", UTC).unwrap_err().to_string();
@@ -492,6 +544,15 @@ fn a_time_shown_now_says_its_utc_and_kept_text_does_not() {
     );
     assert_eq!(late.describe(WEST), "07:00PM tomorrow");
     assert_eq!(late.label(WEST), "Wed 07:00PM");
+    // Another worktree's slug is cut only past twelve characters.
+    assert_eq!(
+        cond("abcdefghijkl:merged").label(UTC),
+        "abcdefghijkl merged"
+    );
+    assert_eq!(
+        cond("abcdefghijklm:gone").label(UTC),
+        "abcdefghijk… removed"
+    );
     let mut set_west = watch(&[]);
     set_west.utc_offset_minutes = WEST.utc_offset_minutes;
     set_west.when = vec![late];
@@ -608,7 +669,15 @@ fn a_time_reads_at_and_anything_else_reads_when() {
     // Earlier builds spaced the meridiem.
     assert_eq!(when_phrase("05:00 PM"), "at 05:00 PM");
     assert_eq!(when_phrase("Nov 26 09:00 AM"), "at Nov 26 09:00 AM");
-    for words in ["1h after merged", "May flowers", "Nov 30", "17:00 sharp"] {
+    for words in [
+        "1h after merged",
+        "May flowers",
+        "Nov 30",
+        "17:00 sharp",
+        "Nov x 05:00PM",
+        "Jan 2 09:00AM, 27",
+        "Jan 2 sharp, 2027",
+    ] {
         assert!(!is_time_phrase(words), "{words}");
     }
 }
