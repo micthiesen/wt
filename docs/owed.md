@@ -186,6 +186,15 @@ The ready note therefore carries no phased `OPS` lines: `wt status` refuses
 them and says where each kind goes. A note may say `OPS: none` only while the
 list is empty.
 
+Bare `wt status` reads the list too, for a row that owes something, and
+when an item is due its last line names it and how it closes, so an agent
+that only checks its status still finds what it owes:
+
+    next: due now: confirm the logs; do it, then wt done 93co6q -m "<evidence>"
+
+A gate nothing watches gets `next: blocked on "<gate>", which nothing
+watches: ...` instead.
+
 ## Stacks
 
 A stack member whose own work has landed is no longer a parent **for

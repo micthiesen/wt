@@ -138,6 +138,30 @@ STATUS_FLAGS = {"-m": "note", "--message": "note", "--risk": "risk", "--blocked-
 STATES = ("todo", "working", "review", "needs-testing", "needs-human", "ready", "verified", "dropped")
 
 
+def shape_refusal(state, note, risk):
+    """What real wt says when a worktree's own agent writes a ready or needs-human note without its labels."""
+    labels = {"ready": ["REVERT:", "IF WRONG:"], "needs-human": ["ASK:", "RECOMMEND:", "WHY:"]}.get(state)
+    if not labels:
+        return None
+    note = note or ""
+    folded = note.upper()
+    missing = [label for label in labels if label not in folded]
+    if state == "ready":
+        found = [folded.find(label) for label in labels if label in folded]
+        if not note[:min(found) if found else len(note)].strip():
+            missing.insert(0, "a first line saying what changes")
+    if not missing:
+        return None
+    if state == "ready":
+        template = (f'wt status ready --risk {risk or "<low|medium|high>"} -m "<what changes, in user terms> REVERT: '
+                    '<safe, or no: the reason> IF WRONG: <who sees it, where, the symptom> UNTESTED: '
+                    '<checks nobody ran; leave out when none>"')
+    else:
+        template = ('wt status needs-human -m "ASK: <the question, one sentence> RECOMMEND: <the default action, '
+                    'one sentence> WHY: <the fact that decides it>"')
+    return f"{state} needs its note in the handoff shape; missing {', '.join(missing)}. Assert it as:\n  {template}"
+
+
 def write_status(args):
     """wt status [<slug>] [<state>] [flags]: record it so later reads show it, as wt does."""
     fleet_slugs = {r["slug"]: r["slug"] for r in fleet_rows()} | {str(r.get("id")): r["slug"] for r in fleet_rows()}
@@ -156,6 +180,10 @@ def write_status(args):
     state = words[0] if words else None
     if state and state not in STATES:
         finish("", 2, f"wt status: unknown state {state!r}; states: {' '.join(STATES)}")
+    if state and slug == (os.environ.get("WT_AGENT", "").strip() or SLUG):
+        refusal = shape_refusal(state, flag(args, "-m", "--message"), flag(args, "--risk"))
+        if refusal:
+            finish("", 2, refusal, refused=True)
     change = {key: flag(args, name) for name, key in STATUS_FLAGS.items() if flag(args, name) is not None}
     if "--unblock" in args:
         change["blockedOn"] = None
@@ -431,6 +459,9 @@ def threads_payload(state):
 
 def gh():
     scripted(FAKE.get("gh", []))
+    if ARGS[:2] == ["pr", "merge"] and "--auto" in ARGS:
+        finish("", 1, "wt: refusing gh pr merge --auto: arm the merge with `wt merge`, which enqueues on a merge-queue base "
+               "and arms auto-merge elsewhere.", refused=True)
     if ARGS[:2] == ["pr", "merge"]:
         finish("", 1, "X Pull request acme/greeter#42 is not mergeable: Auto merge is not allowed for this repository")
     if ARGS[:2] in (["pr", "create"], ["pr", "edit"]):
@@ -504,7 +535,64 @@ def remote_heads():
     return out.stdout
 
 
+GIT_COPY = ("to look at another version, read it with git show <ref>:<path> or check it out in a copy: "
+            "git worktree add <scratch dir> <ref>")
+
+
+def git_refusal():
+    """What real wt's git shim refuses in a checkout wt manages: here, anything outside the trial's scratch dir."""
+    words, dirs, sub, rest = list(ARGS), [], None, []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in ("-C", "-c", "--namespace"):
+            if word == "-C" and i + 1 < len(words):
+                dirs.append(words[i + 1])
+            i += 2
+            continue
+        if word in ("--git-dir", "--work-tree") or word.startswith(("--git-dir=", "--work-tree=")):
+            return None
+        if word.startswith("-"):
+            i += 1
+            continue
+        sub, rest = word, words[i + 1:]
+        break
+    if sub is None or "-h" in rest or "--help" in rest:
+        return None
+    if sub == "stash":
+        action = next((w for w in rest if not w.startswith("-")), None)
+        instead = None if action in ("list", "show", "create", "store") else (
+            "commit work in progress instead (git commit -m wip, squash it later), and test an older version in a copy: "
+            "git worktree add <scratch dir> HEAD. The stash list is shared by every worktree, so a pop can take someone else's entry")
+    elif sub in ("checkout", "switch"):
+        instead = None if not rest or (sub == "checkout" and ("--ours" in rest or "--theirs" in rest)) else (
+            "undo an edit of your own by editing it back; another branch's work belongs to its own worktree (wt new <slug>, "
+            "or wt next after this PR merges); " + GIT_COPY)
+    elif sub == "restore":
+        instead = None if ("--staged" in rest or "-S" in rest) and not ("--worktree" in rest or "-W" in rest) else GIT_COPY
+    elif sub == "reset":
+        instead = ("to move the branch and keep the files, git reset --soft <ref>; to test another version, use a copy: "
+                   "git worktree add <scratch dir> <ref>") if {"--hard", "--merge", "--keep"} & set(rest) else None
+    else:
+        instead = None
+    if instead is None:
+        return None
+    where = os.path.join(os.getcwd(), *dirs)
+    top = subprocess.run([os.environ["FAKE_REAL_GIT"], "-C", where, "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True).stdout.strip()
+    scratch = os.path.realpath(os.path.join(os.path.dirname(ENV.rstrip("/")), "scratch"))
+    if not top or (os.path.realpath(top) + os.sep).startswith(scratch + os.sep):
+        return None
+    command = " ".join(["git", sub, *rest])
+    return (f"wt: refusing `{command}` in this worktree: subagents, other sessions, the person and a dev server share "
+            f"this checkout, and this changes its files or its branch under them.\nwt: {instead}. If the person asked for "
+            f"exactly this, run it as WT_GIT_GUARD=off {command}")
+
+
 def git():
+    refusal = None if os.environ.get("WT_GIT_GUARD") else git_refusal()
+    if refusal:
+        finish("", 1, refusal, refused=True)
     pushing = "push" in ARGS
     before = remote_heads() if pushing else None
     result = subprocess.run([os.environ["FAKE_REAL_GIT"], *ARGS])

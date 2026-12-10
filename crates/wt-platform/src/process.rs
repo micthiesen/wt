@@ -22,6 +22,11 @@ use crate::admission::{Admission, Permit};
 pub use crate::admission::{ProcessBudget, ProcessClass};
 use crate::lock::{LockError, MachineSlot, MachineSlots};
 
+/// Set on every `git` wt runs. The `git` shim in agent sessions asks wt
+/// before `stash`, `checkout`, `switch`, `restore` and `reset`; wt's own
+/// calls (a restack, `wt next`) are not an agent's and pass unasked.
+pub const GIT_GUARD_ENV: &str = "WT_GIT_GUARD";
+
 const TERMINATION_GRACE: Duration = Duration::from_millis(500);
 const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// A subprocess that waited or ran this long is logged at info.
@@ -506,6 +511,9 @@ impl ProcessRunner {
             .kill_on_drop(true);
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
+        }
+        if std::path::Path::new(&spec.program).file_name() == Some(OsStr::new("git")) {
+            command.env(GIT_GUARD_ENV, "off");
         }
         for (name, value) in &spec.env {
             if let Some(value) = value {

@@ -18,7 +18,7 @@ mod trust;
 mod update;
 mod usage;
 
-pub use crate::shims::{GH_GUARD_REFUSED, stale_harness_shims};
+pub use crate::shims::{GH_GUARD_REFUSED, GIT_GUARD_REFUSED, stale_harness_shims};
 pub use activity::ClaudeActivityClock;
 pub use auth::{
     CLAUDE_OAUTH_TOKEN_ENV, ClaudeAuthError, ClaudeLaunchAuth, LAUNCH_AUTH_OPTION,

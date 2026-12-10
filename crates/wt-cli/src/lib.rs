@@ -218,6 +218,13 @@ Examples:
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Asked by wt's git shim before a command that can discard or replace
+    /// files in a checkout; ARGS are git's own.
+    #[command(name = "_git-guard", hide = true)]
+    GitGuard {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     #[command(name = "_snapshot", hide = true)]
     Snapshot { args: Vec<String> },
     #[command(name = "_session", hide = true)]
@@ -285,13 +292,13 @@ Examples:
     List(commands::list::ListArgs),
     /// Show or assert a worktree's work status.
     #[command(
-        after_help = "Bare `wt status` shows the status; naming a state asserts it: todo, working, review, needs-testing, needs-human, ready, verified, dropped. `ready` needs `--risk` (and `-m` above low risk); `needs-human`, `verified` and `dropped` need `-m`. Each assertion prints the expected next step.
+        after_help = "Bare `wt status` shows the status and, inside a worktree, ends with its next step; naming a state asserts it: todo, working, review, needs-testing, needs-human, ready, verified, dropped. `ready` needs `--risk` (and `-m` above low risk); `needs-human`, `verified` and `dropped` need `-m`. The worktree's own agent writes `ready` notes with REVERT: and IF WRONG:, and `needs-human` notes with ASK:, RECOMMEND: and WHY:. Each assertion prints the expected next step.
 
 Examples:
   wt status working
-  wt status ready --risk low -m \"Checkout retries a declined card once\"
-  wt status needs-human -m \"blocked on a staging API key; tried the vault and CI secrets\"
-  wt status ready --risk low --blocked-on \"needs #3806 live\" --until pr:3806:production
+  wt status ready --risk low -m \"Checkout retries a declined card once REVERT: safe IF WRONG: shoppers see a second decline\"
+  wt status needs-human -m \"ASK: may I use the vault's staging API key? RECOMMEND: yes, read-only WHY: no other key reaches staging\"
+  wt status ready --risk low -m \"Drops the legacy column REVERT: no: the data is gone IF WRONG: old app builds fail to load profiles\" --blocked-on \"needs #3806 live\" --until pr:3806:production
   wt status B4 --json"
     )]
     Status(commands::status::StatusArgs),
@@ -456,14 +463,18 @@ pub fn main(info: BuildInfo) {
         return;
     }
     let hook = matches!(&cli.command, Some(Command::Mark(args)) if args.claude_hook);
-    let gh_guard = matches!(&cli.command, Some(Command::GhGuard { .. }));
+    let guard = matches!(
+        &cli.command,
+        Some(Command::GhGuard { .. } | Command::GitGuard { .. })
+    );
     match run(cli) {
         // A harness shows a hook's output to the model or the person on
         // every prompt, so a hook that cannot record says nothing.
         _ if hook => std::process::exit(0),
-        // The person ran gh, not wt: in a repository wt does not manage, or
-        // wherever else wt cannot answer, gh runs with nothing said.
-        Err(_) if gh_guard => std::process::exit(0),
+        // The person ran gh or git, not wt: in a repository wt does not
+        // manage, or wherever else wt cannot answer, it runs with nothing
+        // said.
+        Err(_) if guard => std::process::exit(0),
         Ok(code) => {
             // A service that restarts in place runs its successor here,
             // once its socket, database and runtime are released; it hands
@@ -1041,6 +1052,7 @@ async fn dispatch_command(
         Command::Restack(args) => commands::restack::run(context, args).await,
         Command::Hello { args } => commands::_hello::run(&context.config, args),
         Command::GhGuard { args } => commands::_gh_guard::run(context, args).await,
+        Command::GitGuard { args } => commands::_git_guard::run(context, args).await,
         Command::Snapshot { args } => commands::_snapshot::run(context, args).await,
         Command::Session { args } => commands::_session::run(context, args).await,
         Command::WorkerDispatch { args } => Box::pin(commands::_remote::run(context, args)).await,

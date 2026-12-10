@@ -2275,6 +2275,7 @@ pub const ROLES: &[&str] = &[
     "_dev-giveup",
     "_dev-supervise",
     "_gh-guard",
+    "_git-guard",
     "_hello",
     "_host",
     "_install-dependencies",

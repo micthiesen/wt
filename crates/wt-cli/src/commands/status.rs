@@ -780,6 +780,15 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             }
             let merged = shown_merge(ctx, &record, &state, work.as_ref()).await;
             super::merged_hint::print(merged.as_ref());
+            // The step is the current worktree's own; a merged PR's hint is
+            // itself the step.
+            if target.is_none()
+                && merged.is_none()
+                && !hints_off()
+                && let Some(next) = shown_next_step(ctx, &state, &record, work.as_ref()).await
+            {
+                println!("next: {next}");
+            }
             Ok(0)
         }
         Action::Clear(target) => {
@@ -939,6 +948,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             let list_asked = !verify.is_empty() || !unverify.is_empty() || gate_asked;
             let needs_gate = until.is_some();
             let gate_owner = slug.clone();
+            let handoff = super::next_step::own_handoff(next.by.as_deref(), &slug);
             // A dropped check goes in the same write as the rest, so a
             // command that is refused drops nothing.
             let drops = unverify.clone();
@@ -949,6 +959,12 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                     append,
                     false,
                 );
+                if handoff
+                    && let Some(refusal) =
+                        super::next_step::note_shape_refusal(work_state, merged.as_deref(), risk)
+                {
+                    return Err(refusal);
+                }
                 wt_ops::status_checks::assert_gate(&mut next, previous.as_ref(), blocked);
                 if needs_gate && next.blocked_on.is_none() {
                     return Err(format!(
@@ -1033,6 +1049,11 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 nothing_to_merge(ctx, &state, &record, work_state, merged.as_ref()).await;
             if nothing_to_merge {
                 println!("{NOTHING_TO_MERGE}");
+            } else if work_state == WorkState::Ready
+                && !hints_off()
+                && let Some(guide) = super::next_step::guide_prompt(ctx, &state, &record).await
+            {
+                println!("{guide}");
             }
             let changed = list_asked || clears.is_some() || previous_gate != next.blocked_on;
             if !reads_list(work_state, changed) {
@@ -1221,6 +1242,33 @@ async fn shown_merge(
     super::merged_hint::merged_pr(ctx, record, state)
         .await
         .map(Merged::Pr)
+}
+
+/// The step bare `wt status` ends with. The owed list is read only for a
+/// row that owes something, since reading it reads the row's landing.
+async fn shown_next_step(
+    ctx: &AppContext,
+    state: &Value,
+    record: &WorktreeRecord,
+    work: Option<&WorkStatusRecord>,
+) -> Option<String> {
+    let slug = record.target.slug();
+    let owed = if work.is_some_and(record_owes) || steps_owed(state, slug) {
+        super::owed::read(ctx, record).await.ok()
+    } else {
+        None
+    };
+    let guide = if work.is_some_and(|work| work.state == WorkState::Ready) {
+        super::next_step::guide_prompt(ctx, state, record).await
+    } else {
+        None
+    };
+    super::next_step::next_step(
+        work,
+        record.head_sha.as_deref(),
+        owed.as_ref().map_or(&[], |owed| owed.items.as_slice()),
+        guide,
+    )
 }
 
 /// The worktree came to owe something outside its status (a wake was set):
