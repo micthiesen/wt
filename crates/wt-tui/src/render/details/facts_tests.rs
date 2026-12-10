@@ -211,3 +211,38 @@ fn the_git_line_omits_a_sync_group_it_has_no_counts_for() {
     assert!(!text(&local).contains('—'), "{}", text(&local));
     assert!(!text(&local).ends_with("· "), "{}", text(&local));
 }
+
+/// Yellow and red mean needs-testing and needs-human on this board, so the
+/// git line's counts never borrow them, and a zero count is left out.
+#[test]
+fn git_counts_are_body_text_and_a_zero_side_is_left_out() {
+    let mut row = row();
+    row.git.diff.as_mut().unwrap().removed = 0;
+    row.git.behind = Some(10);
+    let spans = git_value(&row, 200, 0);
+    let text = Line::from(spans.clone()).to_string();
+    assert!(text.contains("· +10 (2 files) ·"), "{text}");
+    assert!(text.ends_with("(↑2 ↓10) [↑3 ↓1]"), "{text}");
+    let counts: Vec<_> = spans
+        .iter()
+        .filter(|span| span.content.starts_with(['+', '−', '↑', '↓']))
+        .collect();
+    assert_eq!(counts.len(), 5, "{counts:?}");
+    for span in counts {
+        assert_eq!(span.style.fg, Some(theme::FG), "{span:?}");
+    }
+}
+
+/// A new worktree's last commit is its base's, so it has not committed yet.
+#[test]
+fn a_row_with_nothing_ahead_of_its_base_says_no_commit_age() {
+    let text = |row: &BoardRow| Line::from(git_value(row, 200, 60_000)).to_string();
+    let mut fresh = row();
+    fresh.git.last_commit_ms = Some(0);
+    fresh.git.created_ms = Some(0);
+    assert!(text(&fresh).contains("committed 1m"), "{}", text(&fresh));
+    fresh.git.base_ahead = Some(0);
+    let shown = text(&fresh);
+    assert!(!shown.contains("committed"), "{shown}");
+    assert!(shown.contains("created 1m"), "{shown}");
+}

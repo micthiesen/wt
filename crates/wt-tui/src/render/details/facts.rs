@@ -602,6 +602,9 @@ fn session_spans(session: &SessionView) -> Spans {
 /// `verb · +N −M (K files) · committed 5m · created 3d · (↑1 ↓2) [↑3 ↓4]`,
 /// compacted by priority: the verb is sticky, change state (diff, sync)
 /// outranks ages, and `created` drops before `committed`.
+///
+/// Counts are body text, not status hues: yellow and red already mean
+/// needs-testing and needs-human, and the verb beside them carries the state.
 fn git_value(row: &BoardRow, width: usize, now: u64) -> Spans {
     let (verb, mut text) = badges::status_verb(row);
     // Name where it landed, using the base the branch line shows.
@@ -624,11 +627,16 @@ fn git_value(row: &BoardRow, width: usize, now: u64) -> Spans {
             .diff
             .filter(|diff| diff.added > 0 || diff.removed > 0)
     {
-        let counts = vec![
-            Span::styled(format!("+{}", diff.added), theme::fg(theme::WARN)),
-            Span::raw(" "),
-            Span::styled(format!("−{}", diff.removed), theme::fg(theme::ERR)),
-        ];
+        let mut counts = Vec::new();
+        for (sign, n) in [("+", diff.added), ("−", diff.removed)] {
+            if n == 0 {
+                continue;
+            }
+            if !counts.is_empty() {
+                counts.push(Span::raw(" "));
+            }
+            counts.push(count(format!("{sign}{n}")));
+        }
         let mut full = counts.clone();
         if diff.files > 0 {
             full.push(Span::styled(
@@ -642,7 +650,12 @@ fn git_value(row: &BoardRow, width: usize, now: u64) -> Spans {
         }
         segments.push(Segment::new(2, vec![full, counts]));
     }
-    if inspectable && let Some(at) = row.git.last_commit_ms {
+    // With nothing ahead of its base, the last commit is the base's.
+    let own_commits = row.git.base_ahead != Some(0);
+    if inspectable
+        && own_commits
+        && let Some(at) = row.git.last_commit_ms
+    {
         let age = age(at, now);
         segments.push(Segment::new(
             3,
@@ -692,23 +705,27 @@ fn git_value(row: &BoardRow, width: usize, now: u64) -> Spans {
     fit_segments(segments, width)
 }
 
-/// `(↑a ↓b)`: ahead warns, behind errs, zero is dim.
+/// `(↑a ↓b)`: a zero side is left out, and a group with neither is dim.
 fn sync_group(open: &str, close: &str, (ahead, behind): (u32, u32)) -> Spans {
     if ahead == 0 && behind == 0 {
         return vec![Span::styled(format!("{open}↑0 ↓0{close}"), theme::dim())];
     }
     let mut spans = vec![Span::styled(open.to_owned(), theme::dim())];
     if ahead > 0 {
-        spans.push(Span::styled(format!("↑{ahead}"), theme::fg(theme::WARN)));
+        spans.push(count(format!("↑{ahead}")));
     }
     if ahead > 0 && behind > 0 {
         spans.push(Span::raw(" "));
     }
     if behind > 0 {
-        spans.push(Span::styled(format!("↓{behind}"), theme::fg(theme::ERR)));
+        spans.push(count(format!("↓{behind}")));
     }
     spans.push(Span::styled(close.to_owned(), theme::dim()));
     spans
+}
+
+fn count(text: String) -> Span<'static> {
+    Span::styled(text, theme::fg(theme::FG))
 }
 
 #[cfg(test)]

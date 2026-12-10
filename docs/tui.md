@@ -272,7 +272,10 @@ failing names, review, review bot, and with `[guides] enabled` the change
 guide last), `claude` (every Claude, Codex, OpenCode, and Pi
 session, the F12 target first), and `git` (dirty or clean, diff against the
 merge-base, last commit and creation ages, upstream counts in parentheses, base
-counts in brackets). The pane no longer shows a `path` row: the id is ignored
+counts in brackets). The git row's counts are body text, never the status
+yellow or red, and leave out a zero side (`+12`, not `+12 −0`); a row with no
+commits ahead of its base shows no `committed` age, because its last commit
+is the base's. The pane no longer shows a `path` row: the id is ignored
 where it is still listed, as unknown group names are. On narrow panes the `pr` and `git` rows drop their least important
 parts first. When GitHub removed the pull request from the merge queue after
 wt armed it and nothing holds the merge, the `pr` row says `removed from the
