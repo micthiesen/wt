@@ -12,6 +12,7 @@ use tokio::{
     task::JoinSet,
 };
 use wt_automations::{AutomationLedger, fire_identity};
+use wt_core::feed::{AutomationReport, FeedEvent};
 use wt_runtime::{Confirmed, LeafHandle, SourceHandle, SourceState, TaskScope, derived_channel};
 use wt_tui::Board;
 
@@ -282,13 +283,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             match engine.finish_with_cancellation(
                                 &claim, outcome, now_ms(), &accepted_context.cancellation,
                             ).await {
-                                Ok(Some(notice)) => tracing::warn!(
-                                    target: "wt_attention",
-                                    event_channel = "attention",
-                                    event_source = %claim.fire().slug,
-                                    event_text = %notice,
-                                    "automation still deferred"
-                                ),
+                                Ok(Some(notice)) => {
+                                    wt_app_core::feeds::record(&claim.fire().slug, None, notice);
+                                }
                                 Ok(None) => {}
                                 Err(error) => {
                                     latest_error = Some(format!("automation ledger finish: {error:#}"));
@@ -423,13 +420,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             lifecycle_retry.completed(!next.errors.is_empty() || next.deferred);
                             for (slug, error) in &next.errors {
                                 if lifecycle_errors.get(slug) != Some(error) {
-                                    tracing::warn!(
-                                        target: "wt_attention",
-                                        event_channel = "attention",
-                                        event_source = %slug,
-                                        event_text = %format!("Automation cleanup/landing evidence unavailable for {slug}: {error}"),
-                                        "automation local evidence unavailable"
-                                    );
+                                    wt_app_core::feeds::record(slug, None, FeedEvent::notice(
+                                        "WARN",
+                                        format!("Automation cleanup/landing evidence unavailable for {slug}: {error}"),
+                                    ));
                                 }
                             }
                             lifecycle_errors = next.errors;
@@ -701,13 +695,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             };
             record_skipped(&context, engine.take_skipped()).await;
             for wait in engine.take_long_waits() {
-                tracing::warn!(
-                    target: "wt_attention",
-                    event_channel = "attention",
-                    event_source = %wait.slug,
-                    event_text = %wait.text,
-                    "automation still waiting"
-                );
+                wt_app_core::feeds::record(&wait.slug, None, wait.event);
             }
             if settled_watches.len() > 512 { settled_watches.clear(); }
             for settled in tick.settled_watches {
@@ -906,12 +894,14 @@ async fn settle(
             let reason =
                 wt_app_core::automation_engine::failed_reason(failed.exit_code, failed.runs);
             if failed.retried {
-                tracing::warn!(
-                    target: "wt_attention",
-                    event_channel = "attention",
-                    event_source = %failed.slug,
-                    event_text = %format!("auto {}: failed, {reason}", failed.rule),
-                    "automation failed"
+                wt_app_core::feeds::record(
+                    &failed.slug,
+                    None,
+                    FeedEvent::Automation {
+                        rule: failed.rule.clone(),
+                        report: AutomationReport::Failed,
+                        detail: reason.clone(),
+                    },
                 );
             } else {
                 tracing::warn!(rule = %failed.rule, slug = %failed.slug, %reason, "automation failed");
@@ -942,16 +932,14 @@ async fn settle(
     }
     // Told once, here: the ledger records the outcome for one process only.
     for unknown in engine.take_unknown_runs() {
-        let text = format!(
-            "auto {}: outcome unknown, not run again: {}",
-            unknown.rule, unknown.reason
-        );
-        tracing::warn!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = %unknown.slug,
-            event_text = %text,
-            "automation outcome unknown"
+        wt_app_core::feeds::record(
+            &unknown.slug,
+            None,
+            FeedEvent::Automation {
+                rule: unknown.rule.clone(),
+                report: AutomationReport::OutcomeUnknown,
+                detail: unknown.reason.clone(),
+            },
         );
         if unknown.slug != wt_automations::FLEET_SLUG {
             let event = wt_core::WorktreeEventKind::Automation {
@@ -1538,8 +1526,9 @@ async fn raise_missed_notice(
         missed.slug = wt_ops::commands::resolve::last_worktree_label(&context, &missed.slug).await;
     }
     let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
-    let text = crate::late_watches::notice(&missed, gap, clock);
-    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "timed watches came due while nothing judged them");
+    let event = crate::late_watches::event(&missed, gap, clock);
+    let text = event.text();
+    wt_app_core::feeds::record("wt", None, event);
     if let Some(Err(error)) =
         wt_ops::watch_actions::notify_command(&context, "wt · missed wake-ups", &text).await
     {
@@ -1612,7 +1601,7 @@ impl QueueReport {
                 let text = format!(
                     "another wt engine (pid {pid}) runs automations for this repository beside the wt service; quit boards started before wt 0.2.0"
                 );
-                tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "wt", event_text = %text, "a second engine shares the automation queue report");
+                wt_app_core::feeds::record("wt", None, FeedEvent::notice("WARN", text));
             }
         }
         let report = serde_json::json!({

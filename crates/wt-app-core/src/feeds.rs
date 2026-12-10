@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wt_core::feed::FeedEvent;
+use wt_core::feed::{FeedEvent, NoticeLevel};
 use wt_tui::{ActivityLine, AttentionLine};
 
 pub const MAX_ACTIVITY: usize = 500;
@@ -114,9 +114,9 @@ pub fn append_attention_at(board: &mut wt_tui::Board, at_ms: u64, source: &str, 
     bound_feeds(board);
 }
 
-/// Log one feed event about `source` on the channel it belongs to, its text
-/// derived from it and the event itself carried as JSON, so the log reads
-/// well and the feeds read back the structure. `number` is the worktree's
+/// Log one feed event about `source` on the channel it belongs to, at its
+/// level, its text derived from it and the event itself carried as JSON, so
+/// the log reads well and the feeds read back the structure. `number` is the worktree's
 /// ID when `source` is one, logged beside it so a line about a worktree
 /// removed since still names it, and so the log greps by either.
 /// Returns the line the attention feed shows, or `None` when the event
@@ -133,17 +133,27 @@ pub fn record(
     let data = serde_json::to_string(&event).unwrap_or_default();
     let channel = event.channel();
     let worktree = number.map(|number| format!("{number} {source}"));
-    tracing::info!(
-        target: "wt_attention",
-        event_at_ms = at_ms,
-        event_channel = channel,
-        event_source = %source,
-        event_text = %text,
-        event_data = %data,
-        event_id = number.map(tracing::field::display),
-        event_worktree = worktree,
-        "feed event"
-    );
+    macro_rules! log {
+        ($level:expr) => {
+            tracing::event!(
+                target: "wt_attention",
+                $level,
+                event_at_ms = at_ms,
+                event_channel = channel,
+                event_source = %source,
+                event_text = %text,
+                event_data = %data,
+                event_id = number.map(tracing::field::display),
+                event_worktree = worktree,
+                "feed event"
+            )
+        };
+    }
+    match event.level() {
+        NoticeLevel::Info => log!(tracing::Level::INFO),
+        NoticeLevel::Warning => log!(tracing::Level::WARN),
+        NoticeLevel::Failed => log!(tracing::Level::ERROR),
+    }
     let wanted = event.wants_attention();
     wanted.then_some(AttentionLine {
         at_ms,

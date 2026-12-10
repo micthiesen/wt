@@ -1224,20 +1224,22 @@ fn action_reply_with_context(
 }
 
 fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncertain: bool) {
-    let event_text = context.map_or_else(
-        || reply.message.clone(),
-        |context| {
-            let target = context
-                .target
-                .as_deref()
-                .map(|target| format!(" for {target}"))
-                .unwrap_or_default();
-            wt_core::sanitize_terminal_text(&format!(
-                "{} on {}{}: {}",
-                context.operation, context.host, target, reply.message
-            ))
+    let event = match context {
+        Some(context) => wt_core::feed::FeedEvent::HostOperation {
+            operation: context.operation.to_string(),
+            host: context.host.clone(),
+            target: context.target.clone(),
+            message: reply.message.clone(),
+            uncertain,
         },
-    );
+        None => wt_core::feed::FeedEvent::notice(
+            if uncertain { "WARN" } else { "ERROR" },
+            reply.message.clone(),
+        ),
+    }
+    .sanitized();
+    let event_text = event.text();
+    let event_data = serde_json::to_string(&event).unwrap_or_default();
     if let Some(context) = context {
         if uncertain {
             tracing::warn!(
@@ -1245,6 +1247,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
                 event_channel = "attention",
                 event_source = "wt",
                 event_text = %event_text,
+                event_data = %event_data,
                 terminal = context.terminal,
                 operation_id = context.operation_id,
                 operation = %context.operation,
@@ -1259,6 +1262,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
                 event_channel = "attention",
                 event_source = "wt",
                 event_text = %event_text,
+                event_data = %event_data,
                 terminal = context.terminal,
                 operation_id = context.operation_id,
                 operation = %context.operation,
@@ -1274,6 +1278,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
             event_channel = "attention",
             event_source = "wt",
             event_text = %event_text,
+            event_data = %event_data,
             "action outcome unknown"
         );
     } else {
@@ -1282,6 +1287,7 @@ fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncer
             event_channel = "attention",
             event_source = "wt",
             event_text = %event_text,
+            event_data = %event_data,
             "action failed"
         );
     }

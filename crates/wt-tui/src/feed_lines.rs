@@ -17,7 +17,10 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 use wt_core::{
     WorkRisk, WorkState, WorktreeId,
-    feed::{ActionOutcome, FeedEvent, McpHealth, NoticeLevel},
+    feed::{
+        ActionOutcome, AutomationReport, FeedEvent, McpDropped, McpHealth, MergeWhenReady,
+        NoticeLevel, Prompt,
+    },
 };
 
 use crate::{
@@ -213,10 +216,33 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
         (
             FeedEvent::Automation {
                 rule: String::new(),
-                detail: "delivered".into(),
+                report: AutomationReport::StillWaiting { minutes: 0 },
+                detail: String::new(),
             },
-            "an automation's report",
+            "an automation that failed or waits long (red failed)",
             "automation rule",
+        ),
+        (
+            FeedEvent::MergeWhenReady {
+                pr: 0,
+                outcome: MergeWhenReady::GaveUp,
+                error: None,
+            },
+            "merge when ready that did not arm (red failed)",
+            "merge queue auto-merge",
+        ),
+        (
+            FeedEvent::LateWatches {
+                watches: Vec::new(),
+                unjudged: false,
+            },
+            "a watch that fired late, or a prompt not confirmed",
+            "watch wake bell",
+        ),
+        (
+            FeedEvent::TerminalFailed,
+            "a session's terminal command failed",
+            "terminal session",
         ),
         (
             FeedEvent::DeployProbe {
@@ -288,6 +314,9 @@ fn about_a_worktree(event: &FeedEvent) -> bool {
         FeedEvent::Issue { .. }
             | FeedEvent::ManagerWaiting
             | FeedEvent::Mcp { .. }
+            | FeedEvent::McpDropped { .. }
+            | FeedEvent::LateWatches { .. }
+            | FeedEvent::ConfigWarning { .. }
             | FeedEvent::DeployProbe { .. }
             | FeedEvent::HostOperation { .. }
             | FeedEvent::Notice { .. }
@@ -483,9 +512,11 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                 .is_some_and(|detail| detail.contains("refused the credential"));
             let (color, words) = match health {
                 McpHealth::Recovered => (theme::OK, "MCP events arriving again"),
+                McpHealth::StreamRecovered => (theme::OK, "MCP stream working again"),
                 McpHealth::Unavailable if refused => (theme::ERR, "MCP credential refused"),
                 McpHealth::Unavailable => (theme::WARN, "MCP events unavailable"),
                 McpHealth::Missed => (theme::WARN, "MCP events may be missed"),
+                McpHealth::Polling => (theme::WARN, "MCP events polled, not streamed"),
             };
             facts.extend(source_token(source));
             // The headline says the credential was refused; the note keeps
@@ -502,29 +533,132 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                 note,
             )
         }
-        FeedEvent::Automation { rule, detail } => {
-            let color = if detail.starts_with("failed") || detail.starts_with("NOT ") {
-                theme::ERR
-            } else if detail.starts_with("still waiting") || detail.starts_with("outcome unknown") {
-                theme::WARN
-            } else {
-                theme::OK
+        FeedEvent::McpDropped { count, why } => {
+            facts.extend(source_token(source));
+            let (words, why) = match why {
+                McpDropped::Undeliverable => (
+                    "discarded",
+                    "undelivered: too many waiting, or waiting over 7 days",
+                ),
+                McpDropped::Malformed => ("skipped", "no eventId or name"),
             };
-            // `still waiting after 60 min: <why>`: the state, then why.
-            let (state, why) = match detail.split_once(": ") {
-                Some((state, why)) => (state, Some(why.to_owned())),
-                None => (detail.as_str(), None),
+            (
+                Badge {
+                    glyph: glyphs::PLUG,
+                    color: theme::WARN,
+                },
+                bold(&format!("{count} MCP events {words}"), theme::WARN),
+                Some(why.to_owned()),
+            )
+        }
+        FeedEvent::Automation {
+            rule,
+            report,
+            detail,
+        } => {
+            let (color, state) = match report {
+                AutomationReport::Failed => (theme::ERR, "failed".to_owned()),
+                AutomationReport::OutcomeUnknown => (theme::WARN, "outcome unknown".to_owned()),
+                AutomationReport::StillWaiting { minutes } => {
+                    (theme::WARN, format!("still waiting after {minutes} min"))
+                }
             };
-            facts.push(vec![Span::styled(state.to_owned(), theme::fg(color))]);
+            facts.push(vec![Span::styled(state, theme::fg(color))]);
+            if *report == AutomationReport::OutcomeUnknown {
+                facts.push(dim("not run again"));
+            }
             (
                 Badge {
                     glyph: glyphs::AUTOMATION,
                     color,
                 },
                 bold(rule, color),
-                why,
+                Some(detail.clone()),
             )
         }
+        FeedEvent::MergeWhenReady { pr, outcome, error } => {
+            let (color, words, note) = match outcome {
+                MergeWhenReady::Failed => (theme::ERR, "merge when ready failed", error.clone()),
+                MergeWhenReady::GaveUp => (
+                    theme::WARN,
+                    "merge when ready gave up",
+                    Some("required checks never appeared".to_owned()),
+                ),
+                MergeWhenReady::NotArmed => (
+                    theme::WARN,
+                    "merge when ready not armed",
+                    Some("wt quit while it waited for required checks".to_owned()),
+                ),
+            };
+            facts.push(token(glyphs::PR_OPEN, theme::FG_MID, format!("#{pr}")));
+            (
+                Badge {
+                    glyph: glyphs::MERGE_QUEUE,
+                    color,
+                },
+                bold(words, color),
+                note,
+            )
+        }
+        FeedEvent::PromptUnconfirmed { prompt, .. } => {
+            let (words, note) = match prompt {
+                Prompt::Wake { watch } => ("wake-up not confirmed", Some(watch.clone())),
+                Prompt::Check { stage } => {
+                    facts.push(token(glyphs::DOT_OUTLINE, theme::FG_DIM, stage.clone()));
+                    ("check prompt not confirmed", None)
+                }
+            };
+            facts.push(dim("not sent again, check the session"));
+            (
+                Badge {
+                    glyph: glyphs::WATCH,
+                    color: theme::WARN,
+                },
+                bold(words, theme::WARN),
+                note,
+            )
+        }
+        FeedEvent::LateWatches { watches, unjudged } => {
+            let count = watches.len();
+            facts.push(dim(if *unjudged {
+                "wt could not judge watches"
+            } else {
+                "nothing was evaluating watches"
+            }));
+            (
+                Badge {
+                    glyph: glyphs::WATCH,
+                    color: theme::WARN,
+                },
+                bold(
+                    &format!(
+                        "{count} timed watch{} fired late",
+                        if count == 1 { "" } else { "es" }
+                    ),
+                    theme::WARN,
+                ),
+                Some(watches.join("; ")),
+            )
+        }
+        FeedEvent::TerminalFailed => {
+            facts.push(dim("F12 starts it again"));
+            (
+                Badge {
+                    glyph: glyphs::SKILL,
+                    color: theme::WARN,
+                },
+                bold("terminal command failed", theme::WARN),
+                Some("open the session to read its error; Enter there retries".to_owned()),
+            )
+        }
+        FeedEvent::ConfigWarning { warning } => (
+            Badge {
+                glyph: glyphs::GEAR,
+                color: theme::WARN,
+            },
+            bold("config", theme::WARN),
+            Some(warning.clone()),
+        ),
         FeedEvent::DeployProbe { stage, error } => (
             Badge {
                 glyph: glyphs::ROCKET,
@@ -617,19 +751,26 @@ fn wraps(event: &FeedEvent) -> bool {
         FeedEvent::Action { outcome, .. } => {
             matches!(outcome, ActionOutcome::Failed | ActionOutcome::Conflict)
         }
-        FeedEvent::RemovalRefused { .. } => true,
+        FeedEvent::RemovalRefused { .. } | FeedEvent::LateWatches { .. } => true,
+        FeedEvent::MergeWhenReady { outcome, .. } => *outcome == MergeWhenReady::Failed,
         FeedEvent::HostOperation { uncertain, .. } => !uncertain,
         FeedEvent::Notice { level, .. } => *level == NoticeLevel::Failed,
         _ => false,
     }
 }
 
-/// What makes two lines from one source the same report, for folding. An
-/// MCP rule's health is one state, whatever each report said.
-pub(crate) fn fold_key<'a>(event: &FeedEvent, text: &'a str) -> &'a str {
+/// What makes two lines the same report, for folding: who said it, and
+/// what. An MCP rule's health is one state, whatever each report said, and
+/// so is each stage's deploy probe.
+pub(crate) fn fold_key<'a>(
+    event: &'a FeedEvent,
+    source: &'a str,
+    text: &'a str,
+) -> (&'a str, &'a str) {
     match event {
-        FeedEvent::Mcp { .. } => "mcp events",
-        _ => text,
+        FeedEvent::Mcp { .. } => (source, "mcp events"),
+        FeedEvent::DeployProbe { stage, .. } => (stage, "deploy probe"),
+        _ => (source, text),
     }
 }
 
@@ -721,7 +862,7 @@ impl FeedLayout {
         if entry.repeats > 1 {
             tokens.push(dim(match entry.event {
                 FeedEvent::Mcp {
-                    health: McpHealth::Recovered,
+                    health: McpHealth::Recovered | McpHealth::StreamRecovered,
                     ..
                 } => format!("after {} reports", entry.repeats - 1),
                 _ => format!("×{}", entry.repeats),
@@ -907,7 +1048,10 @@ mod tests {
 
     use ratatui::text::Line;
     use unicode_width::UnicodeWidthStr;
-    use wt_core::{WorktreeId, feed::FeedEvent};
+    use wt_core::{
+        WorktreeId,
+        feed::{AutomationReport, FeedEvent, McpDropped, McpHealth, MergeWhenReady, Prompt},
+    };
 
     use crate::{AttentionLine, Board, BoardRow, Model, glyphs, theme};
 
@@ -1028,10 +1172,12 @@ mod tests {
                 AttentionLine::of(
                     2_000,
                     "mcp-feedback",
-                    FeedEvent::classify(
-                        "WARN",
-                        "MCP events unavailable: https://api.example/mcp refused the credential (HTTP 401)",
-                    ),
+                    FeedEvent::Mcp {
+                        health: McpHealth::Unavailable,
+                        detail: Some(
+                            "https://api.example/mcp refused the credential (HTTP 401)".into(),
+                        ),
+                    },
                 ),
                 AttentionLine {
                     number: Some(id("K7")),
@@ -1131,17 +1277,17 @@ mod tests {
                 vec![glyphs::MERGE, "verified", "shipped"],
             ),
             (
-                FeedEvent::classify(
-                    "ERROR",
-                    "Removal refused, nothing was changed: refusing lifecycle operation: one: its agent is not idle",
-                ),
+                FeedEvent::RemovalRefused {
+                    reason: "refusing lifecycle operation: one: its agent is not idle".into(),
+                },
                 vec![glyphs::TRASH, "removal refused", "its agent is not idle"],
             ),
             (
-                FeedEvent::classify(
-                    "WARN",
-                    "auto watch: still waiting after 60 min: another automation",
-                ),
+                FeedEvent::Automation {
+                    rule: "watch".into(),
+                    report: AutomationReport::StillWaiting { minutes: 60 },
+                    detail: "another automation".into(),
+                },
                 vec![
                     glyphs::AUTOMATION,
                     "watch",
@@ -1150,14 +1296,88 @@ mod tests {
                 ],
             ),
             (
-                FeedEvent::classify(
-                    "WARN",
-                    "Deploy probe for staging is failing: python3 exited with 1",
-                ),
+                FeedEvent::DeployProbe {
+                    stage: "staging".into(),
+                    error: "python3 exited with 1".into(),
+                },
                 vec![
                     glyphs::ROCKET,
                     "staging deploy probe failing",
                     "python3 exited with 1",
+                ],
+            ),
+            (
+                FeedEvent::Automation {
+                    rule: "issue-in-review-on-merge".into(),
+                    report: AutomationReport::Failed,
+                    detail: "exit 1 after 3 runs".into(),
+                },
+                vec![
+                    glyphs::AUTOMATION,
+                    "issue-in-review-on-merge",
+                    "failed",
+                    "exit 1 after 3 runs",
+                ],
+            ),
+            (
+                FeedEvent::MergeWhenReady {
+                    pr: 3806,
+                    outcome: MergeWhenReady::GaveUp,
+                    error: None,
+                },
+                vec![
+                    glyphs::MERGE_QUEUE,
+                    "merge when ready gave up",
+                    glyphs::PR_OPEN,
+                    "#3806",
+                    "required checks never appeared",
+                ],
+            ),
+            (
+                FeedEvent::PromptUnconfirmed {
+                    slug: "one".into(),
+                    prompt: Prompt::Check {
+                        stage: "staging".into(),
+                    },
+                },
+                vec![
+                    glyphs::WATCH,
+                    "check prompt not confirmed",
+                    glyphs::DOT_OUTLINE,
+                    "staging",
+                    "not sent again, check the session",
+                ],
+            ),
+            (
+                FeedEvent::LateWatches {
+                    watches: vec!["wake-up for B2 one, due 02:29PM, 3h late".into()],
+                    unjudged: false,
+                },
+                vec![
+                    glyphs::WATCH,
+                    "1 timed watch fired late",
+                    "nothing was evaluating watches",
+                    "wake-up for B2 one, due 02:29PM, 3h late",
+                ],
+            ),
+            (
+                FeedEvent::TerminalFailed,
+                vec![
+                    glyphs::SKILL,
+                    "terminal command failed",
+                    "F12 starts it again",
+                ],
+            ),
+            (
+                FeedEvent::McpDropped {
+                    count: 2,
+                    why: McpDropped::Malformed,
+                },
+                vec![
+                    glyphs::PLUG,
+                    "2 MCP events skipped",
+                    "one",
+                    "no eventId or name",
                 ],
             ),
             (
@@ -1308,7 +1528,10 @@ mod tests {
             AttentionLine::of(
                 at,
                 "mcp-feedback",
-                FeedEvent::classify("WARN", &format!("MCP events unavailable: {why}")),
+                FeedEvent::Mcp {
+                    health: McpHealth::Unavailable,
+                    detail: Some(why.into()),
+                },
             )
         };
         let mut model = model(
@@ -1335,13 +1558,46 @@ mod tests {
         lines.push(AttentionLine::of(
             4_000,
             "mcp-feedback",
-            FeedEvent::classify("INFO", "MCP events are arriving again"),
+            FeedEvent::Mcp {
+                health: McpHealth::Recovered,
+                detail: None,
+            },
         ));
         Arc::make_mut(&mut model.board).attention = lines;
         let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
         assert_eq!(shown.len(), 1, "{shown:#?}");
         assert!(
             shown[0].contains("MCP events arriving again  after 3 reports  mcp-feedback"),
+            "{shown:#?}"
+        );
+    }
+
+    /// A stage's probe failing with a new error is the same failure, said
+    /// again; another stage's is its own.
+    #[test]
+    fn a_stages_deploy_probe_folds_into_its_latest_error() {
+        let failing = |at, stage: &str, error: &str| {
+            AttentionLine::of(
+                at,
+                "deploy probe",
+                FeedEvent::DeployProbe {
+                    stage: stage.into(),
+                    error: error.into(),
+                },
+            )
+        };
+        let mut model = model(
+            vec![
+                failing(1_000, "staging", "python3 exited with 1"),
+                failing(2_000, "production", "python3 exited with 1"),
+                failing(3_000, "staging", "HTTP 503"),
+            ],
+            &[],
+        );
+        let shown: Vec<String> = model.output_view(10, 150).1.iter().map(text).collect();
+        assert_eq!(shown.len(), 2, "{shown:#?}");
+        assert!(
+            shown[1].contains("staging deploy probe failing  ×2  HTTP 503"),
             "{shown:#?}"
         );
     }

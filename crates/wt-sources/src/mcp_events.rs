@@ -17,6 +17,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use wt_app_core::context::AppContext;
 use wt_config::{AutomationDef, AutomationTrigger, McpDelivery, McpServerConfig};
+use wt_core::feed::{FeedEvent, McpDropped, McpHealth};
 use wt_platform::process::{CommandSpec, ProcessError};
 
 use crate::mcp_delivery::DeliveryBoard;
@@ -383,7 +384,7 @@ impl Poller {
 
     fn recovered(&mut self) {
         if self.reported.take().is_some() {
-            tracing::info!(target: "wt_attention", event_channel = "attention", event_source = %self.rule.id, event_text = "MCP events are arriving again", "mcp events recovered");
+            health(&self.rule, McpHealth::Recovered, None);
         }
     }
 
@@ -528,7 +529,7 @@ impl Poller {
         self.stream.failing_since = None;
         self.stream.retry = self.timing.stream_retry;
         if std::mem::take(&mut self.stream.failing_told) {
-            tracing::info!(target: "wt_attention", event_channel = "attention", event_source = %self.rule.id, event_text = "the MCP event stream is working again", "mcp event stream recovered");
+            health(&self.rule, McpHealth::StreamRecovered, None);
         }
         self.recovered();
     }
@@ -806,7 +807,7 @@ impl Poller {
             .await
             .context("record MCP events")?;
         if discarded > 0 {
-            tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = %self.rule.id, event_text = %format!("discarded {discarded} undelivered MCP event(s): too many waiting, or waiting over 7 days"), "mcp events discarded");
+            dropped(&self.rule, discarded, McpDropped::Undeliverable);
         }
         self.board.update(&self.rule.id, |entry| {
             entry.last_ok_ms = Some(received);
@@ -837,20 +838,40 @@ impl Poller {
     }
 }
 
-fn attention_error(rule: &AutomationDef, message: &str) {
-    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = %rule.id, event_text = %format!("MCP events unavailable: {message}"), "mcp events unavailable");
+fn health(rule: &AutomationDef, health: McpHealth, detail: Option<&str>) {
+    wt_app_core::feeds::record(
+        &rule.id,
+        None,
+        FeedEvent::Mcp {
+            health,
+            detail: detail.map(str::to_owned),
+        },
+    );
 }
 
+fn dropped(rule: &AutomationDef, count: usize, why: McpDropped) {
+    wt_app_core::feeds::record(&rule.id, None, FeedEvent::McpDropped { count, why });
+}
+
+fn attention_error(rule: &AutomationDef, message: &str) {
+    health(rule, McpHealth::Unavailable, Some(message));
+}
+
+/// Events arrive by polling, not the stream the rule asked for.
 fn attention_warn(rule: &AutomationDef, message: &str) {
-    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = %rule.id, event_text = %format!("MCP event delivery: {message}"), "mcp event delivery");
+    health(rule, McpHealth::Polling, Some(message));
 }
 
 fn truncated_notice(rule: &AutomationDef) {
-    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = %rule.id, event_text = "MCP events may have been missed: the server could not replay from wt's cursor", "mcp events truncated");
+    health(
+        rule,
+        McpHealth::Missed,
+        Some("the server could not replay from wt's cursor"),
+    );
 }
 
 fn malformed_notice(rule: &AutomationDef, count: usize) {
-    tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = %rule.id, event_text = %format!("skipped {count} MCP event(s) without an eventId or name"), "mcp events malformed");
+    dropped(rule, count, McpDropped::Malformed);
 }
 
 /// A JSON-RPC error's code and terminal-safe message.

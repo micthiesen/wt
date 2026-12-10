@@ -11,6 +11,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use wt_app_core::database::Database;
+use wt_core::feed::{FeedEvent, MergeWhenReady};
 use wt_github::{GithubClient, PrMergeTarget};
 use wt_runtime::TaskScope;
 
@@ -223,8 +224,8 @@ fn spawn_retry_owner(
     });
 }
 
-/// Each outcome names its PR, branch and worktree, so the activity feed
-/// attributes a background retry to the row it belongs to.
+/// Each outcome names its PR and worktree, so the feed attributes a
+/// background retry to the row it belongs to.
 fn log_finished(finished: &RetryFinished) {
     let RetryFinished {
         number,
@@ -237,10 +238,15 @@ fn log_finished(finished: &RetryFinished) {
             tracing::info!(pr = number, %branch, %worktree, "armed merge when ready after checks appeared")
         }
         RetryOutcome::Failed(error) => {
-            tracing::warn!(pr = number, %branch, %worktree, %error, event_channel = "attention", event_source = %worktree, event_text = %format_args!("#{number}: merge when ready failed: {error}"), "background merge-when-ready retry failed")
+            merge_when_ready(
+                *number,
+                worktree,
+                MergeWhenReady::Failed,
+                Some(error.clone()),
+            );
         }
         RetryOutcome::GaveUp => {
-            tracing::warn!(pr = number, %branch, %worktree, event_channel = "attention", event_source = %worktree, event_text = %format_args!("#{number}: merge when ready gave up waiting for required checks"), "gave up waiting for required checks to appear")
+            merge_when_ready(*number, worktree, MergeWhenReady::GaveUp, None);
         }
         RetryOutcome::Cancelled => {
             tracing::info!(pr = number, %branch, %worktree, "cancelled pending merge-when-ready retry")
@@ -251,13 +257,20 @@ fn log_finished(finished: &RetryFinished) {
 /// Shutdown, not the user, cancelled a retry the user was told would arm the
 /// PR. Nothing persists it, so say so where the next session shows it.
 fn log_dropped(finished: &RetryFinished) {
-    let RetryFinished {
-        number,
-        branch,
+    merge_when_ready(
+        finished.number,
+        &finished.worktree,
+        MergeWhenReady::NotArmed,
+        None,
+    );
+}
+
+fn merge_when_ready(pr: u64, worktree: &str, outcome: MergeWhenReady, error: Option<String>) {
+    wt_app_core::feeds::record(
         worktree,
-        ..
-    } = finished;
-    tracing::warn!(pr = number, %branch, %worktree, event_channel = "attention", event_source = %worktree, event_text = %format_args!("#{number}: merge when ready was still waiting for required checks when wt quit and was not armed"), "dropped pending merge-when-ready retry at shutdown");
+        None,
+        FeedEvent::MergeWhenReady { pr, outcome, error },
+    );
 }
 
 async fn retry_arm(

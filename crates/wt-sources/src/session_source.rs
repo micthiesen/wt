@@ -409,9 +409,8 @@ pub struct SessionSources {
     pub git: SourceHandle<Vec<WorktreeSnapshot>>,
 }
 
-/// The attention line for a pane whose command failed, and the prefix a
+/// The prefix of [`wt_core::feed::FeedEvent::TerminalFailed`]'s line that a
 /// resolving event names it by.
-const TERMINAL_FAILED: &str = "Terminal command failed. F12 starts an agent session again; open any session to read its error, Enter there retries, and its key returns to wt.";
 const TERMINAL_FAILED_PREFIX: &str = "Terminal command failed.";
 
 pub fn start(
@@ -525,11 +524,7 @@ fn spawn_inventory(
                     let now_failed = panes.iter().filter(|pane| pane.dead)
                         .map(|pane| (pane.id.clone(), pane.pid, pane.session_name.clone())).collect::<BTreeSet<_>>();
                     for pane in panes.iter().filter(|pane| pane.dead && !failed_panes.contains(&(pane.id.clone(), pane.pid, pane.session_name.clone()))) {
-                        tracing::warn!(target: "wt_attention",
-                            event_channel = "attention",
-                            event_source = %pane.session_name,
-                            event_text = TERMINAL_FAILED,
-                            "terminal command failed");
+                        wt_app_core::feeds::record(&pane.session_name, None, wt_core::feed::FeedEvent::TerminalFailed);
                     }
                     // A failed pane that runs again (F12, Enter) or is gone
                     // takes its line off the attention feed.

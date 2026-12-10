@@ -107,15 +107,13 @@ impl Probe {
                 if self.failures < FAILED_INTERVALS {
                     return;
                 }
-                let text = format!("Deploy probe for {stage} is failing: {error}");
+                let event = wt_core::feed::FeedEvent::DeployProbe {
+                    stage: stage.to_string(),
+                    error: error.clone(),
+                };
+                let text = event.text();
                 if self.reported.as_deref() != Some(text.as_str()) {
-                    tracing::warn!(
-                        target: "wt_attention",
-                        event_channel = "attention",
-                        event_source = "deploy probe",
-                        event_text = %text,
-                        "deploy probe failing"
-                    );
+                    wt_app_core::feeds::record("deploy probe", None, event);
                     self.reported = Some(text);
                 }
                 self.deploy.error = Some(error);

@@ -4,7 +4,8 @@
 //! ([`FeedEvent::text`]) and the event itself rides along as JSON, so the
 //! board reads back the structure it was given. Lines older than the
 //! structure, and producers that only log a level and a sentence, are
-//! recovered with [`FeedEvent::classify`].
+//! recovered with [`FeedEvent::classify`]: the kinds wt logged as sentences
+//! before they carried structure, and a notice for anything else.
 
 use serde::{Deserialize, Serialize};
 
@@ -72,8 +73,38 @@ pub enum FeedEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// An automation rule's report: `auto <rule>: <detail>`.
-    Automation { rule: String, detail: String },
+    /// An automation rule's fire went wrong or is held long:
+    /// `auto <rule>: <report>: <detail>`.
+    Automation {
+        rule: String,
+        report: AutomationReport,
+        detail: String,
+    },
+    /// MCP events a rule will never deliver.
+    McpDropped { count: usize, why: McpDropped },
+    /// A merge-when-ready request that waited for required checks ended
+    /// without arming the PR.
+    MergeWhenReady {
+        pr: u64,
+        outcome: MergeWhenReady,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// A prompt wt sent to a session may not have arrived, and is not sent
+    /// again.
+    PromptUnconfirmed { slug: String, prompt: Prompt },
+    /// Timed watches that came due while nothing judged them, each said as
+    /// `<does> for <worktree>, due <time>, <late> late`, fired late.
+    LateWatches {
+        watches: Vec<String>,
+        /// wt was running but could not judge watches, rather than not
+        /// running at all.
+        unjudged: bool,
+    },
+    /// A session's terminal command exited; the session waits for a key.
+    TerminalFailed,
+    /// The configuration has a problem wt worked around.
+    ConfigWarning { warning: String },
     /// A stage's deploy probe keeps failing.
     DeployProbe { stage: String, error: String },
     /// A request a host ran for the board failed, or its outcome is
@@ -99,6 +130,49 @@ pub enum McpHealth {
     Recovered,
     /// The server could not replay from the cursor: events may be lost.
     Missed,
+    /// Events arrive by polling where the rule asked for a stream.
+    Polling,
+    /// The event stream works again after failing.
+    StreamRecovered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpDropped {
+    /// Waiting too long, or too many waiting, to be delivered.
+    Undeliverable,
+    /// Without an `eventId` or a name, so nothing could act on them.
+    Malformed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutomationReport {
+    /// Its action failed and will not run again by itself.
+    Failed,
+    /// It may have run; wt will not run it again.
+    OutcomeUnknown,
+    /// Queued this long without running.
+    StillWaiting { minutes: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeWhenReady {
+    Failed,
+    /// Required checks never appeared.
+    GaveUp,
+    /// wt quit while it waited for required checks.
+    NotArmed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Prompt {
+    /// A watch's wake-up, by the headline of what it says.
+    Wake { watch: String },
+    /// The prompt for a check due in `stage`.
+    Check { stage: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +218,11 @@ const REMOVAL_REFUSED: &str = "Removal refused, nothing was changed: ";
 const MCP_UNAVAILABLE: &str = "MCP events unavailable: ";
 const MCP_RECOVERED: &str = "MCP events are arriving again";
 const MCP_MISSED: &str = "MCP events may have been missed: ";
+const MCP_POLLING: &str = "MCP event delivery: ";
+const MCP_STREAM_RECOVERED: &str = "the MCP event stream is working again";
+const TERMINAL_FAILED: &str = "Terminal command failed. F12 starts an agent session again; open any session to read its error, Enter there retries, and its key returns to wt.";
+const NOT_SENT_AGAIN: &str =
+    "was sent but its delivery is not confirmed, and wt will not send it again. Check the session";
 /// How an action run that stopped on a restack conflict reads. Its worker
 /// has already handed the conflict to the failing worktree's session.
 pub const CONFLICT_LABEL: &str = "stopped on a conflict";
@@ -201,7 +280,17 @@ impl FeedEvent {
             Self::Notice { text, .. } => clean(text),
             Self::RemovalRefused { reason } => clean(reason),
             Self::Mcp { detail, .. } => detail.iter_mut().for_each(clean),
-            Self::Automation { rule, detail } => [rule, detail].into_iter().for_each(clean),
+            Self::Automation { rule, detail, .. } => [rule, detail].into_iter().for_each(clean),
+            Self::MergeWhenReady { error, .. } => error.iter_mut().for_each(clean),
+            Self::PromptUnconfirmed { slug, prompt } => {
+                clean(slug);
+                match prompt {
+                    Prompt::Wake { watch } => clean(watch),
+                    Prompt::Check { stage } => clean(stage),
+                }
+            }
+            Self::LateWatches { watches, .. } => watches.iter_mut().for_each(clean),
+            Self::ConfigWarning { warning } => clean(warning),
             Self::DeployProbe { stage, error } => [stage, error].into_iter().for_each(clean),
             Self::HostOperation {
                 operation,
@@ -213,7 +302,11 @@ impl FeedEvent {
                 [operation, host, message].into_iter().for_each(clean);
                 target.iter_mut().for_each(clean);
             }
-            Self::Removed | Self::DevCrashed | Self::ManagerWaiting => {}
+            Self::Removed
+            | Self::DevCrashed
+            | Self::ManagerWaiting
+            | Self::McpDropped { .. }
+            | Self::TerminalFailed => {}
         }
         self
     }
@@ -282,9 +375,65 @@ impl FeedEvent {
                     McpHealth::Unavailable => format!("{MCP_UNAVAILABLE}{detail}"),
                     McpHealth::Recovered => MCP_RECOVERED.to_owned(),
                     McpHealth::Missed => format!("{MCP_MISSED}{detail}"),
+                    McpHealth::Polling => format!("{MCP_POLLING}{detail}"),
+                    McpHealth::StreamRecovered => MCP_STREAM_RECOVERED.to_owned(),
                 }
             }
-            Self::Automation { rule, detail } => format!("auto {rule}: {detail}"),
+            Self::McpDropped { count, why } => match why {
+                McpDropped::Undeliverable => format!(
+                    "discarded {count} undelivered MCP event(s): too many waiting, or waiting over 7 days"
+                ),
+                McpDropped::Malformed => {
+                    format!("skipped {count} MCP event(s) without an eventId or name")
+                }
+            },
+            Self::Automation {
+                rule,
+                report,
+                detail,
+            } => match report {
+                AutomationReport::Failed => format!("auto {rule}: failed, {detail}"),
+                AutomationReport::OutcomeUnknown => {
+                    format!("auto {rule}: outcome unknown, not run again: {detail}")
+                }
+                AutomationReport::StillWaiting { minutes } => {
+                    format!("auto {rule}: still waiting after {minutes} min: {detail}")
+                }
+            },
+            Self::MergeWhenReady { pr, outcome, error } => match outcome {
+                MergeWhenReady::Failed => format!(
+                    "#{pr}: merge when ready failed: {}",
+                    error.as_deref().unwrap_or_default()
+                ),
+                MergeWhenReady::GaveUp => {
+                    format!("#{pr}: merge when ready gave up waiting for required checks")
+                }
+                MergeWhenReady::NotArmed => format!(
+                    "#{pr}: merge when ready was still waiting for required checks when wt quit and was not armed"
+                ),
+            },
+            Self::PromptUnconfirmed { slug, prompt } => match prompt {
+                Prompt::Wake { watch } => format!("Wake-up for {slug} {NOT_SENT_AGAIN}: {watch}"),
+                Prompt::Check { stage } => {
+                    format!("The prompt for {slug}'s check in {stage} {NOT_SENT_AGAIN}.")
+                }
+            },
+            Self::LateWatches { watches, unjudged } => {
+                let count = watches.len();
+                let why = if *unjudged {
+                    "while wt could not judge watches (its engine ran without the facts watches need, for some or all of that time)"
+                } else {
+                    "while nothing was evaluating watches (no wt service or board was running, or the machine was asleep)"
+                };
+                format!(
+                    "{count} timed watch{} came due {why} and fire{} late now: {}.",
+                    if count == 1 { "" } else { "es" },
+                    if count == 1 { "s" } else { "" },
+                    watches.join("; ")
+                )
+            }
+            Self::TerminalFailed => TERMINAL_FAILED.to_owned(),
+            Self::ConfigWarning { warning } => warning.clone(),
             Self::DeployProbe { stage, error } => {
                 format!("Deploy probe for {stage} is failing: {error}")
             }
@@ -326,9 +475,52 @@ impl FeedEvent {
             | Self::RemovalRefused { .. }
             | Self::Mcp { .. }
             | Self::Automation { .. }
+            | Self::McpDropped { .. }
+            | Self::MergeWhenReady { .. }
+            | Self::PromptUnconfirmed { .. }
+            | Self::LateWatches { .. }
+            | Self::TerminalFailed
+            | Self::ConfigWarning { .. }
             | Self::DeployProbe { .. }
             | Self::HostOperation { .. }
             | Self::Notice { .. } => true,
+        }
+    }
+
+    /// How bad it is: the level a producer logs it at.
+    pub fn level(&self) -> NoticeLevel {
+        match self {
+            Self::Notice { level, .. } => *level,
+            Self::RemovalRefused { .. } => NoticeLevel::Failed,
+            Self::HostOperation { uncertain, .. } => {
+                if *uncertain {
+                    NoticeLevel::Warning
+                } else {
+                    NoticeLevel::Failed
+                }
+            }
+            Self::Mcp {
+                health: McpHealth::Recovered | McpHealth::StreamRecovered,
+                ..
+            } => NoticeLevel::Info,
+            Self::Mcp { .. }
+            | Self::McpDropped { .. }
+            | Self::Automation { .. }
+            | Self::MergeWhenReady { .. }
+            | Self::PromptUnconfirmed { .. }
+            | Self::LateWatches { .. }
+            | Self::TerminalFailed
+            | Self::ConfigWarning { .. }
+            | Self::DeployProbe { .. } => NoticeLevel::Warning,
+            Self::Status { .. }
+            | Self::Moved { .. }
+            | Self::Issue { .. }
+            | Self::Comment { .. }
+            | Self::Comments { .. }
+            | Self::Action { .. }
+            | Self::Removed
+            | Self::DevCrashed
+            | Self::ManagerWaiting => NoticeLevel::Info,
         }
     }
 
@@ -383,11 +575,7 @@ impl FeedEvent {
                 authors: authors.split(", ").map(str::to_owned).collect(),
             };
         }
-        // Read only as what reproduces the line exactly, so a sentence that
-        // merely looks like one of these stays a notice.
-        parse_report(level, text)
-            .filter(|event| event.text() == text)
-            .unwrap_or_else(|| Self::notice(level, text))
+        Self::notice(level, text)
     }
 }
 
@@ -498,71 +686,6 @@ fn parse_action(text: &str) -> Option<FeedEvent> {
     })
 }
 
-/// The reports wt writes as sentences: a refused removal, MCP event
-/// health, an automation's note, a failing deploy probe, a host request.
-fn parse_report(level: &str, text: &str) -> Option<FeedEvent> {
-    if let Some(reason) = text.strip_prefix(REMOVAL_REFUSED) {
-        return Some(FeedEvent::RemovalRefused {
-            reason: reason.to_owned(),
-        });
-    }
-    if text == MCP_RECOVERED {
-        return Some(FeedEvent::Mcp {
-            health: McpHealth::Recovered,
-            detail: None,
-        });
-    }
-    for (prefix, health) in [
-        (MCP_UNAVAILABLE, McpHealth::Unavailable),
-        (MCP_MISSED, McpHealth::Missed),
-    ] {
-        if let Some(detail) = text.strip_prefix(prefix) {
-            return Some(FeedEvent::Mcp {
-                health,
-                detail: Some(detail.to_owned()),
-            });
-        }
-    }
-    if let Some((rule, detail)) = text
-        .strip_prefix("auto ")
-        .and_then(|rest| rest.split_once(": "))
-        && !rule.is_empty()
-        && !rule.contains(' ')
-    {
-        return Some(FeedEvent::Automation {
-            rule: rule.to_owned(),
-            detail: detail.to_owned(),
-        });
-    }
-    if let Some((stage, error)) = text
-        .strip_prefix("Deploy probe for ")
-        .and_then(|rest| rest.split_once(" is failing: "))
-    {
-        return Some(FeedEvent::DeployProbe {
-            stage: stage.to_owned(),
-            error: error.to_owned(),
-        });
-    }
-    // `<operation> on <host>[ for <target>]: <message>`, as the host logs
-    // a request that failed or whose outcome is unknown.
-    let (head, message) = text.split_once(": ")?;
-    let (operation, place) = head.split_once(" on ")?;
-    let (host, target) = match place.split_once(" for ") {
-        Some((host, target)) => (host, Some(target.to_owned())),
-        None => (place, None),
-    };
-    let level = NoticeLevel::of_log_level(level);
-    (level != NoticeLevel::Info && !operation.is_empty() && !host.is_empty()).then(|| {
-        FeedEvent::HostOperation {
-            operation: operation.to_owned(),
-            host: host.to_owned(),
-            target,
-            message: message.to_owned(),
-            uncertain: level == NoticeLevel::Warning,
-        }
-    })
-}
-
 /// Cut to `limit` characters, marking the cut.
 pub fn cut(value: &str, limit: usize) -> String {
     let mut chars = value.chars();
@@ -620,28 +743,6 @@ mod tests {
             ("INFO", "manager session is waiting on input (m to attach)"),
             ("INFO", "alice commented: looks good"),
             ("INFO", "4 new PR comments (a, b, c)"),
-            ("WARN", "MCP events unavailable: events/poll timed out"),
-            (
-                "ERROR",
-                "Removal refused, nothing was changed: its agent is not idle",
-            ),
-            ("INFO", "MCP events are arriving again"),
-            (
-                "WARN",
-                "auto watch: still waiting after 60 min: another automation on the same worktree",
-            ),
-            (
-                "WARN",
-                "Deploy probe for staging is failing: python3 exited with 1: check your internet connection",
-            ),
-            (
-                "ERROR",
-                "clean worktrees on local host for coz-4735-task: This machine: its agent is not idle",
-            ),
-            (
-                "WARN",
-                "open session on local host: tmux client exited with exit status: 1",
-            ),
             ("WARN", "skipped 2 MCP event(s) without an eventId or name"),
         ];
         let events: Vec<FeedEvent> = cases
@@ -709,34 +810,6 @@ mod tests {
         assert!(matches!(&events[18], FeedEvent::Comments { count: 4, .. }));
         assert!(matches!(
             &events[19],
-            FeedEvent::Mcp { health: McpHealth::Unavailable, detail: Some(detail) }
-                if detail == "events/poll timed out"
-        ));
-        assert!(matches!(&events[20], FeedEvent::RemovalRefused { .. }));
-        assert!(matches!(
-            &events[21],
-            FeedEvent::Mcp {
-                health: McpHealth::Recovered,
-                detail: None
-            }
-        ));
-        assert!(matches!(&events[22], FeedEvent::Automation { rule, .. } if rule == "watch"));
-        assert!(matches!(&events[23], FeedEvent::DeployProbe { stage, .. } if stage == "staging"));
-        assert!(matches!(
-            &events[24],
-            FeedEvent::HostOperation { operation, target: Some(target), uncertain: false, .. }
-                if operation == "clean worktrees" && target == "coz-4735-task"
-        ));
-        assert!(matches!(
-            &events[25],
-            FeedEvent::HostOperation {
-                target: None,
-                uncertain: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            &events[26],
             FeedEvent::Notice {
                 level: NoticeLevel::Warning,
                 ..
@@ -744,13 +817,141 @@ mod tests {
         ));
     }
 
-    /// A progress sentence that happens to say "on" is not a host request.
+    /// The reports wt once logged only as sentences say the same words now
+    /// that they carry structure, so the log reads and greps as it did; the
+    /// sentences already logged still read, as notices.
     #[test]
-    fn an_info_sentence_with_on_and_a_colon_stays_a_notice() {
-        assert!(matches!(
-            FeedEvent::classify("INFO", "fetched origin on local host: 147ms"),
-            FeedEvent::Notice { .. }
-        ));
+    fn reports_say_what_their_sentences_said() {
+        let cases = [
+            (
+                FeedEvent::Mcp {
+                    health: McpHealth::Unavailable,
+                    detail: Some("events/poll timed out".into()),
+                },
+                "WARN",
+                "MCP events unavailable: events/poll timed out",
+            ),
+            (
+                FeedEvent::Mcp {
+                    health: McpHealth::Recovered,
+                    detail: None,
+                },
+                "INFO",
+                "MCP events are arriving again",
+            ),
+            (
+                FeedEvent::Mcp {
+                    health: McpHealth::StreamRecovered,
+                    detail: None,
+                },
+                "INFO",
+                "the MCP event stream is working again",
+            ),
+            (
+                FeedEvent::Mcp {
+                    health: McpHealth::Polling,
+                    detail: Some("delivery = \"stream\", but cozee does not offer chat.message over events/stream; polling instead".into()),
+                },
+                "WARN",
+                "MCP event delivery: delivery = \"stream\", but cozee does not offer chat.message over events/stream; polling instead",
+            ),
+            (
+                FeedEvent::McpDropped {
+                    count: 2,
+                    why: McpDropped::Malformed,
+                },
+                "WARN",
+                "skipped 2 MCP event(s) without an eventId or name",
+            ),
+            (
+                FeedEvent::RemovalRefused {
+                    reason: "its agent is not idle".into(),
+                },
+                "ERROR",
+                "Removal refused, nothing was changed: its agent is not idle",
+            ),
+            (
+                FeedEvent::Automation {
+                    rule: "watch".into(),
+                    report: AutomationReport::StillWaiting { minutes: 60 },
+                    detail: "another automation on the same worktree".into(),
+                },
+                "WARN",
+                "auto watch: still waiting after 60 min: another automation on the same worktree",
+            ),
+            (
+                FeedEvent::Automation {
+                    rule: "issue-in-review-on-merge".into(),
+                    report: AutomationReport::Failed,
+                    detail: "exit 1 after 3 runs".into(),
+                },
+                "WARN",
+                "auto issue-in-review-on-merge: failed, exit 1 after 3 runs",
+            ),
+            (
+                FeedEvent::DeployProbe {
+                    stage: "staging".into(),
+                    error: "python3 exited with 1: check your internet connection".into(),
+                },
+                "WARN",
+                "Deploy probe for staging is failing: python3 exited with 1: check your internet connection",
+            ),
+            (
+                FeedEvent::HostOperation {
+                    operation: "clean worktrees".into(),
+                    host: "local host".into(),
+                    target: Some("coz-4735-task".into()),
+                    message: "This machine: its agent is not idle".into(),
+                    uncertain: false,
+                },
+                "ERROR",
+                "clean worktrees on local host for coz-4735-task: This machine: its agent is not idle",
+            ),
+            (
+                FeedEvent::HostOperation {
+                    operation: "open session".into(),
+                    host: "local host".into(),
+                    target: None,
+                    message: "tmux client exited with exit status: 1".into(),
+                    uncertain: true,
+                },
+                "WARN",
+                "open session on local host: tmux client exited with exit status: 1",
+            ),
+            (
+                FeedEvent::MergeWhenReady {
+                    pr: 3806,
+                    outcome: MergeWhenReady::GaveUp,
+                    error: None,
+                },
+                "WARN",
+                "#3806: merge when ready gave up waiting for required checks",
+            ),
+            (
+                FeedEvent::PromptUnconfirmed {
+                    slug: "B4 move-webhooks".into(),
+                    prompt: Prompt::Check {
+                        stage: "staging".into(),
+                    },
+                },
+                "WARN",
+                "The prompt for B4 move-webhooks's check in staging was sent but its delivery is not confirmed, and wt will not send it again. Check the session.",
+            ),
+            (
+                FeedEvent::TerminalFailed,
+                "WARN",
+                "Terminal command failed. F12 starts an agent session again; open any session to read its error, Enter there retries, and its key returns to wt.",
+            ),
+        ];
+        for (event, level, line) in cases {
+            assert_eq!(event.text(), line);
+            assert_eq!(event.level(), NoticeLevel::of_log_level(level), "{line}");
+            let old = FeedEvent::classify(level, line);
+            assert!(matches!(old, FeedEvent::Notice { .. }), "{old:?}");
+            assert_eq!(old.text(), line);
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<FeedEvent>(&json).unwrap(), event);
+        }
     }
 
     #[test]

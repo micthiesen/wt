@@ -458,9 +458,14 @@ speech bubble before its author, a tracker change the tracker status glyph.
 Removals are a dim trash can (red when refused), a dev server crash a red bolt,
 the manager waiting a session-needs dot, an action a check (green done, dim
 skip, yellow when its outcome is unknown, red failed), MCP event delivery a
-plug (green arriving, yellow unavailable, red when the credential is refused),
-an automation the gears, a deploy probe a rocket, and a notice an info mark,
-a yellow warning or a red cross by level. Routine news from the manager, the
+plug (green arriving, yellow unavailable, polled where a stream was asked for,
+or events dropped, red when the credential is refused), an automation that
+failed or waits long the gears (red failed, yellow outcome unknown or still
+waiting), merge when ready that did not arm the merge-queue mark before its PR
+number, timed watches that fired late and a wake-up or check prompt not
+confirmed the bell, a session's failed terminal command the terminal prompt,
+a configuration warning the gear, a deploy probe a rocket, and a notice an
+info mark, a yellow warning or a red cross by level. Routine news from the manager, the
 git remote or configuration wears that source's glyph. Anything that is not
 a worktree is named in the message by its own words (`origin`,
 `mcp-feedback`), and a worktree without an ID by its title or slug, dim.
@@ -470,7 +475,8 @@ word boundaries onto rows indented four cells from the pane's edge, and show
 every word: a fact that does not fit its row starts the next one whole (an
 over-long branch keeps its two ends); everything else stays on one row. A worktree that says the same thing again folds its
 earlier line into the later one with a dim `×N`, and MCP delivery for one
-rule folds into its latest state (`after N reports` once it recovers). Lines
+rule folds into its latest state (`after N reports` once it recovers), as
+does each stage's deploy probe. Lines
 about the selected worktree (its ID, or its tracker issue) are filled with the
 selection colour, wrapped rows included. While following, the newest entry
 ends on the bottom row and an entry cut off at the top shows its rows from its

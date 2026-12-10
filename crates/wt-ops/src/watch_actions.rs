@@ -10,7 +10,10 @@ use wt_app_core::{
     context::AppContext,
 };
 use wt_automations::{AutomationFire, CheckFire, WatchFire};
-use wt_core::watch::WatchAction;
+use wt_core::{
+    feed::{FeedEvent, Prompt},
+    watch::WatchAction,
+};
 use wt_platform::process::CommandSpec;
 
 const NOTIFY_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,16 +30,15 @@ pub async fn dispatch_check(
     };
     let outcome = crate::action_dispatch::wake_session(ctx, &fire.slug, &check_prompt(check)).await;
     if matches!(outcome, AutomationOutcome::Ambiguous { .. }) {
-        tracing::warn!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = %fire.slug,
-            event_text = %format!(
-                "The prompt for {}'s check in {} was sent but its delivery is not confirmed, and wt will not send it again. Check the session.",
-                fire.slug,
-                check.stage.as_str()
-            ),
-            "check prompt delivery not confirmed"
+        wt_app_core::feeds::record(
+            &fire.slug,
+            None,
+            FeedEvent::PromptUnconfirmed {
+                slug: fire.slug.clone(),
+                prompt: Prompt::Check {
+                    stage: check.stage.as_str().to_owned(),
+                },
+            },
         );
     }
     (outcome, None)
@@ -95,12 +97,10 @@ pub async fn dispatch(
                 // Not sent again, so the person is the retry: say it once
                 // where they look.
                 AutomationOutcome::Ambiguous { .. } => {
-                    tracing::warn!(
-                        target: "wt_attention",
-                        event_channel = "attention",
-                        event_source = %fire.slug,
-                        event_text = %unconfirmed_wake_notice(&fire.slug, watch),
-                        "wake-up delivery not confirmed"
+                    wt_app_core::feeds::record(
+                        &fire.slug,
+                        None,
+                        unconfirmed_wake(&fire.slug, watch),
                     );
                     complete(ctx, watch, true).await
                 }
@@ -123,11 +123,13 @@ fn defer(reason: String) -> AutomationOutcome {
 }
 
 /// The attention line for a wake that may not have reached its session.
-fn unconfirmed_wake_notice(slug: &str, watch: &WatchFire) -> String {
-    let note = wt_core::sanitize_terminal_text(&wt_core::watch::headline(&watch.text));
-    format!(
-        "Wake-up for {slug} was sent but its delivery is not confirmed, and wt will not send it again. Check the session: {note}"
-    )
+fn unconfirmed_wake(slug: &str, watch: &WatchFire) -> FeedEvent {
+    FeedEvent::PromptUnconfirmed {
+        slug: slug.to_owned(),
+        prompt: Prompt::Wake {
+            watch: wt_core::watch::headline(&watch.text),
+        },
+    }
 }
 
 /// The action is no longer owed by the watch. A wake delivered once the
@@ -709,7 +711,7 @@ mod tests {
         let mut wake = fire("one", None);
         wake.text = "\nRun the smoke test\x1b[31m.\nThen report.".into();
         assert_eq!(
-            unconfirmed_wake_notice("fix-login", &wake),
+            unconfirmed_wake("fix-login", &wake).sanitized().text(),
             "Wake-up for fix-login was sent but its delivery is not confirmed, and wt will not send it again. Check the session: Run the smoke test."
         );
     }

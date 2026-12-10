@@ -196,32 +196,28 @@ pub fn missed(
     missed
 }
 
-/// The one attention line, and the [notify] body, for a gap.
-pub fn notice(missed: &[Missed], gap: Gap, clock: LocalClock) -> String {
-    let count = missed.len();
-    let items = missed
-        .iter()
-        .map(|missed| {
-            format!(
-                "{} for {}, due {}, {} late",
-                missed.does.label(),
-                wt_core::sanitize_terminal_text(&missed.slug),
-                wt_core::watch::describe_instant_with_utc(missed.due_at_ms, clock),
-                wt_core::watch::countdown(clock.now_ms.saturating_sub(missed.due_at_ms)),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    let why = if gap.unjudged {
-        "while wt could not judge watches (its engine ran without the facts watches need, for some or all of that time)"
-    } else {
-        "while nothing was evaluating watches (no wt service or board was running, or the machine was asleep)"
-    };
-    format!(
-        "{count} timed watch{} came due {why} and fire{} late now: {items}.",
-        if count == 1 { "" } else { "es" },
-        if count == 1 { "s" } else { "" },
-    )
+/// The one attention line for a gap; its text is the [notify] body.
+pub fn event(missed: &[Missed], gap: Gap, clock: LocalClock) -> wt_core::feed::FeedEvent {
+    wt_core::feed::FeedEvent::LateWatches {
+        watches: missed
+            .iter()
+            .map(|missed| {
+                format!(
+                    "{} for {}, due {}, {} late",
+                    missed.does.label(),
+                    wt_core::sanitize_terminal_text(&missed.slug),
+                    wt_core::watch::describe_instant_with_utc(missed.due_at_ms, clock),
+                    wt_core::watch::countdown(clock.now_ms.saturating_sub(missed.due_at_ms)),
+                )
+            })
+            .collect(),
+        unjudged: gap.unjudged,
+    }
+}
+
+#[cfg(test)]
+fn notice(missed: &[Missed], gap: Gap, clock: LocalClock) -> String {
+    event(missed, gap, clock).text()
 }
 
 #[cfg(test)]

@@ -97,7 +97,11 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         &config_warnings_record(&context.config.paths.cache_root, &context.config.repo_id),
         &context.config.warnings,
     ) {
-        tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "config", event_text = %warning, "config warning");
+        wt_app_core::feeds::record(
+            "config",
+            None,
+            wt_core::feed::FeedEvent::ConfigWarning { warning },
+        );
     }
     let local_sources = crate::local_source::start(scope, context);
     let history = crate::history_source::start(

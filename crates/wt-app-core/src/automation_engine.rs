@@ -15,6 +15,7 @@ use wt_automations::{
     evaluate_breaker_resets, fire_identity, queue_intents,
 };
 use wt_config::{AutomationBusyPolicy, AutomationDef};
+use wt_core::feed::{AutomationReport, FeedEvent};
 
 /// Fires that hold something for minutes at a time: a prompt into a
 /// worktree's session, a headless agent run, or a restack or clean that
@@ -337,7 +338,7 @@ pub struct UnknownRun {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LongWait {
     pub slug: String,
-    pub text: String,
+    pub event: FeedEvent,
 }
 
 /// A fire whose shell action exited non-zero.
@@ -1425,11 +1426,7 @@ impl AutomationEngine {
             let reason = self.waiting.get(id).map_or("its turn", String::as_str);
             self.long_waits.push(LongWait {
                 slug: intent.fire.slug.clone(),
-                text: format!(
-                    "auto {}: still waiting after {} min: {reason}",
-                    shown_rule(&intent.fire),
-                    waited_ms / 60_000
-                ),
+                event: still_waiting(&shown_rule(&intent.fire), waited_ms, reason),
             });
         }
         for id in told_deferrals {
@@ -1529,7 +1526,7 @@ impl AutomationEngine {
         claim: &ClaimedFire,
         outcome: AutomationOutcome,
         now_ms: i64,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<FeedEvent>> {
         self.finish_with_cancellation(claim, outcome, now_ms, &self.cancellation.clone())
             .await
     }
@@ -1544,7 +1541,7 @@ impl AutomationEngine {
         outcome: AutomationOutcome,
         now_ms: i64,
         cancellation: &CancellationToken,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<FeedEvent>> {
         let Some(active) = self.active.get(&claim.id) else {
             anyhow::bail!("automation dispatch {} is not active", claim.id);
         };
@@ -1593,7 +1590,7 @@ impl AutomationEngine {
         outcome: AutomationOutcome,
         now_ms: i64,
         cancellation: &CancellationToken,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<FeedEvent>> {
         let mut notice = None;
         match outcome {
             AutomationOutcome::NotStarted => {
@@ -1661,11 +1658,7 @@ impl AutomationEngine {
                     });
                 let report = !reported && age >= DEFER_REPORT_AFTER_MS;
                 if report {
-                    notice = Some(format!(
-                        "auto {}: still waiting after {} min: {reason}",
-                        active.fire.rule.id,
-                        age / 60_000
-                    ));
+                    notice = Some(still_waiting(&active.fire.rule.id, age, &reason));
                 }
                 self.deferrals.insert(
                     claim.id.clone(),
@@ -1953,6 +1946,17 @@ fn is_wake(fire: &AutomationFire) -> bool {
 
 /// The rule name a person reads: every watch fire runs under one implicit
 /// rule whose id says nothing.
+/// The attention line for a fire queued `waited_ms` without running.
+fn still_waiting(rule: &str, waited_ms: i64, reason: &str) -> FeedEvent {
+    FeedEvent::Automation {
+        rule: rule.to_owned(),
+        report: AutomationReport::StillWaiting {
+            minutes: u64::try_from(waited_ms / 60_000).unwrap_or(0),
+        },
+        detail: reason.to_owned(),
+    }
+}
+
 fn shown_rule(fire: &AutomationFire) -> String {
     if fire.watch.is_some() {
         "watch".into()
@@ -2864,7 +2868,7 @@ mod tests {
         }
         assert!(attempts > wt_automations::BREAKER_LIMIT as usize);
         assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains("#7"), "{notices:?}");
+        assert!(notices[0].text().contains("#7"), "{notices:?}");
 
         // Children retargeted: the delete runs and the fire is done.
         let last = engine.tick(pass(&[], at)).await.unwrap();
@@ -4668,11 +4672,14 @@ mod tests {
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!(told[0].slug, "worktree");
         assert!(
-            told[0].text.contains("action requirements to be evaluated"),
+            told[0]
+                .event
+                .text()
+                .contains("action requirements to be evaluated"),
             "{told:?}"
         );
         assert_eq!(
-            told[0].text,
+            told[0].event.text(),
             "auto test: still waiting after 121 min: action requirements to be evaluated"
         );
     }
@@ -4755,7 +4762,7 @@ mod tests {
         let told = engine.take_long_waits();
         assert_eq!(
             told.iter()
-                .map(|wait| wait.text.as_str())
+                .map(|wait| wait.event.text())
                 .collect::<Vec<_>>(),
             ["auto test: still waiting after 60 min: session on worktree: has a scheduled wake"]
         );

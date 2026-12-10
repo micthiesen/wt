@@ -77,8 +77,11 @@ pub async fn refresh_for(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for warning in newly_raised(&mut seen, current) {
-        let text = wt_core::sanitize_terminal_text(&warning);
-        tracing::warn!(target: "wt_attention", event_channel = "attention", event_source = "origin", event_text = %text, "Git ref maintenance");
+        wt_app_core::feeds::record(
+            "origin",
+            None,
+            wt_core::feed::FeedEvent::notice("WARN", warning),
+        );
     }
     drop(seen);
     Ok(report)

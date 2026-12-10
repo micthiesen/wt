@@ -10,7 +10,7 @@ use clap::Args;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
-use wt_core::worktree_target_key;
+use wt_core::{feed::FeedEvent, worktree_target_key};
 use wt_lifecycle::{QuarantinedCheckout, RemovalRevision, RemoveOptions};
 use wt_platform::process::CommandSpec;
 use wt_vcs::WorktreeRecord;
@@ -890,7 +890,7 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
                     .ok()
                     .flatten()
             };
-            wt_app_core::feeds::record(&source, number, wt_core::feed::FeedEvent::Removed);
+            wt_app_core::feeds::record(&source, number, FeedEvent::Removed);
             delete_after_success(ctx, &job, quarantined).await;
             Ok(0)
         }
@@ -916,13 +916,11 @@ pub async fn run_worker(ctx: &AppContext, args: &DestroyWorkerArgs) -> Result<i3
             job["completedAt"] = json!(now_string());
             atomic_write(&job_path, &job).await?;
             publish_removal_result(ctx, &job).await?;
-            if let Some(text) = failure_attention(&job, &format!("{error:#}")) {
-                tracing::error!(
-                    target: "wt_attention",
-                    event_channel = "attention",
-                    event_source = job["target"]["key"].as_str().unwrap_or("wt"),
-                    event_text = %text,
-                    "background removal failed"
+            if let Some(event) = failure_attention(&job, &format!("{error:#}")) {
+                wt_app_core::feeds::record(
+                    job["target"]["key"].as_str().unwrap_or("wt"),
+                    None,
+                    event,
                 );
             }
             Err(error)
@@ -958,13 +956,18 @@ async fn publish_removal_result(ctx: &AppContext, job: &Value) -> Result<()> {
 /// refusal is said as one. Before the worker held the worktree's lock its
 /// starter was still waiting on the job and reports the refusal itself, so
 /// the worker says nothing then, or the feed would carry it twice.
-fn failure_attention(job: &Value, error: &str) -> Option<String> {
+fn failure_attention(job: &Value, error: &str) -> Option<FeedEvent> {
     if job[ABANDONED] != true {
-        return Some(format!("Removal failed: {error}"));
+        return Some(FeedEvent::notice(
+            "ERROR",
+            format!("Removal failed: {error}"),
+        ));
     }
     job[LOCK_HELD_AT]
         .is_string()
-        .then(|| format!("Removal refused, nothing was changed: {error}"))
+        .then(|| FeedEvent::RemovalRefused {
+            reason: error.to_owned(),
+        })
 }
 
 /// Whether a removal that failed with `error` tore nothing down: the
@@ -1064,12 +1067,10 @@ async fn delete_after_success(
             .await
     {
         eprintln!("warning: {warning}");
-        tracing::warn!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = job["target"]["key"].as_str().unwrap_or("wt"),
-            event_text = %format!("Removal warning: {warning}"),
-            "background removal left a warning"
+        wt_app_core::feeds::record(
+            job["target"]["key"].as_str().unwrap_or("wt"),
+            None,
+            FeedEvent::notice("WARN", format!("Removal warning: {warning}")),
         );
     }
     for warning in service.sweep_abandoned_quarantines(&ctx.cancellation).await {
@@ -1160,24 +1161,20 @@ async fn execute_job(
         .await?;
     if let Some(kept) = &removed.kept_branch {
         println!("{kept}");
-        tracing::info!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = key,
-            event_text = %format!("Removal {kept}"),
-            "background removal kept the branch"
+        wt_app_core::feeds::record(
+            key,
+            None,
+            FeedEvent::notice("INFO", format!("Removal {kept}")),
         );
     }
     // Past the commit point, leftovers (such as an undeletable quarantine)
     // are warnings: the removal succeeded and has nothing to retry.
     for warning in removed.warnings {
         eprintln!("warning: {warning}");
-        tracing::warn!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = key,
-            event_text = %format!("Removal warning: {warning}"),
-            "background removal left a warning"
+        wt_app_core::feeds::record(
+            key,
+            None,
+            FeedEvent::notice("WARN", format!("Removal warning: {warning}")),
         );
     }
     if !removed.removed {
@@ -1293,12 +1290,13 @@ async fn reap_abandoned(ctx: &AppContext, directory: &Path) -> Result<()> {
         job["completedAt"] = json!(now_string());
         atomic_write(&entry.path(), &job).await?;
         publish_removal_result(ctx, &job).await?;
-        tracing::error!(
-            target: "wt_attention",
-            event_channel = "attention",
-            event_source = job["target"]["key"].as_str().unwrap_or("wt"),
-            event_text = "Removal failed: worker process disappeared before recording completion; checkout remains in Removing",
-            "background removal worker disappeared"
+        wt_app_core::feeds::record(
+            job["target"]["key"].as_str().unwrap_or("wt"),
+            None,
+            FeedEvent::notice(
+                "ERROR",
+                "Removal failed: worker process disappeared before recording completion; checkout remains in Removing",
+            ),
         );
     }
     Ok(())
@@ -1590,11 +1588,15 @@ mod tests {
         assert_eq!(failure_attention(&refused, "stop failed"), None);
         let after_lock = json!({ABANDONED: true, LOCK_HELD_AT: "now"});
         assert_eq!(
-            failure_attention(&after_lock, "stop failed").as_deref(),
+            failure_attention(&after_lock, "stop failed")
+                .map(|event| event.text())
+                .as_deref(),
             Some("Removal refused, nothing was changed: stop failed")
         );
         assert_eq!(
-            failure_attention(&json!({}), "permission denied").as_deref(),
+            failure_attention(&json!({}), "permission denied")
+                .map(|event| event.text())
+                .as_deref(),
             Some("Removal failed: permission denied")
         );
     }

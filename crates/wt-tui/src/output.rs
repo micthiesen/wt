@@ -165,10 +165,7 @@ impl Model {
                 let rows = feed_lines::Rows::of(&board);
                 let selected = self.selected_row().map(|row| row.key.clone());
                 let shown = feed_lines::fold_repeats(events, |event| {
-                    (
-                        event.source.as_str(),
-                        feed_lines::fold_key(&event.event, &event.text),
-                    )
+                    feed_lines::fold_key(&event.event, &event.source, &event.text)
                 });
                 let layout = FeedLayout::new(
                     width,
