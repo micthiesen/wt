@@ -23,6 +23,7 @@ import termios
 import threading
 import time
 
+import native_expect as expect
 import native_service
 
 
@@ -178,7 +179,7 @@ def main():
         os.write(terminal, b"g\x1b[24~")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-opencode", "F12 OpenCode attach")
         tmux("detach-client", "-s", "bench-000-opencode")
-        wait(lambda: b"Returned from session" in screen.text(), "return from F12")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from F12")
         os.write(terminal, b";")
         wait(lambda: b"sessions" in screen.text().lower() and b"OpenCode /" in screen.text()
              and b"waiting" in screen.text(), "OpenCode session picker")
@@ -186,18 +187,18 @@ def main():
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-opencode", "picker attaches exact live OpenCode")
         assert identity("bench-000") == first, "picker replaced the existing OpenCode conversation"
         tmux("detach-client", "-s", "bench-000-opencode")
-        wait(lambda: b"Returned from session" in screen.text(), "return from picker")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from picker")
         tmux("kill-session", "-t", "=bench-000-opencode")
         os.write(terminal, b"\x1b[24~")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-opencode", "resume closed OpenCode slot")
         assert identity("bench-000") == first, "F12 did not resume the saved conversation"
         tmux("detach-client", "-s", "bench-000-opencode")
-        wait(lambda: b"Returned from session" in screen.text(), "return from resumed session")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from resumed session")
         os.write(terminal, b"m")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "manager-opencode", "manager entry")
         assert identity("manager") != main_session, "manager borrowed main's live conversation"
         tmux("detach-client", "-s", "manager-opencode")
-        wait(lambda: b"Returned from session" in screen.text(), "return from manager")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from manager")
         os.write(terminal, b"q")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

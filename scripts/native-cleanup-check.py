@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
+import native_expect as expect
+
 
 def main() -> None:
     binary = Path(os.environ.get("WT_NATIVE_BIN", "target/debug/wt")).resolve()
@@ -108,8 +110,9 @@ def main() -> None:
         (worktrees / "dirty/untracked.txt").write_text("keep this file\n")
         run(str(binary), "status", "verification", "ready", "--risk", "low",
             "--verify-in-staging", "Confirm fixture environment after deployment")
+        landed = expect.name(expect.worktree_ids(binary, env, repo)["landed"], "landed")
         output = run(str(binary), "clean", "--yes", "--foreground")
-        assert "removed NH landed" in output, output
+        assert expect.removed(landed) in output, output
         assert not (worktrees / "landed").exists(), output
         for slug in ["dirty", "verification", "empty", "unlanded"]:
             assert (worktrees / slug).is_dir(), (slug, output)

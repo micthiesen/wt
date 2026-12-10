@@ -31,6 +31,8 @@ import time
 import urllib.error
 import urllib.request
 
+import native_expect as expect
+
 
 class Board:
     """One board in its own pseudo-terminal, read continuously so it never
@@ -903,8 +905,9 @@ def main():
         late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
         wt("service", "start", extra=late_env)
         engine = one_service()
+        bench = expect.name(expect.worktree_ids(binary, env, main_clone)["bench-000"], "bench-000")
         said = wt("wake", "25s", "--slug", "bench-000", "-m", "native late wake", extra=late_env).stdout
-        assert "wakes NH bench-000" in said, said
+        assert expect.wakes(bench) in said, said
         due = time.monotonic() + 25
 
         def sleep_holds(pid):
@@ -932,8 +935,7 @@ def main():
                        "the late wake reached the fake Pi session")
         prompt = json.loads(prompts[0])
         result["late_wake_prompt"] = prompt
-        assert re.match(r"\[wt\] It is \d\d:\d\d[AP]M: the wake-up (you set|\S+ set for you), due .+, arrives .+ late\.\n"
-                        r"Check that the step still makes sense now before you act on it\.\n", prompt), prompt
+        assert expect.LATE_WAKE_PROMPT.match(prompt), prompt
         assert prompt.endswith("native late wake"), prompt
         notices = wait(lambda: told.exists() and told.read_text().splitlines(), 20,
                        "the missed wake-ups notice reached [notify] command")
@@ -941,7 +943,7 @@ def main():
         result["missed_notice"] = notice
         assert notice[0] == "wt · missed wake-ups", notice
         assert notice[1].startswith("1 timed watch came due while nothing was evaluating watches"), notice
-        assert "wake-up for NH bench-000, due " in notice[1], notice
+        assert expect.missed_wake(bench) in notice[1], notice
 
         def attention_lines():
             found = 0

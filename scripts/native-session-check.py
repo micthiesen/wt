@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import pty
-import re
 import select
 import shlex
 import signal
@@ -17,6 +16,7 @@ import subprocess
 import termios
 import time
 
+import native_expect as expect
 import native_service
 
 # The list marks the cursor row with the selection background, not a glyph.
@@ -51,6 +51,9 @@ def main():
     for key in ("WT_REPO_CONFIG", "WT_REPO_ID", "WT_AGENT", "TMUX", "TMUX_PANE",
                 "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "NO_COLOR", "NO_COLOUR"):
         env.pop(key, None)
+    bench = expect.name(expect.worktree_ids(binary, env, main_clone)["bench-000"], "bench-000")
+    codex_palette = expect.squeezed(expect.sessions_palette(bench, "Codex"))
+    returned = expect.squeezed(expect.RETURNED)
     board_env = native_service.board_env(env, args.mode)
     finished = False
     pid, terminal = pty.fork()
@@ -91,9 +94,6 @@ def main():
         assert len(matches) == 1 and matches[0].startswith("$"), (name, sessions.stdout)
         return matches[0]
 
-    def printed(data):
-        return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", data).replace(b" ", b"")
-
     try:
         # The board fills in row by row and the terminal patches only the
         # cells that changed, so "2 worktrees" need not appear as one run of
@@ -118,7 +118,7 @@ def main():
         detached = tmux("detach-client", "-s", "bench-000-shell")
         assert detached.returncode == 0, detached.stderr
         # Ratatui may advance over unchanged blank cells with cursor commands.
-        wait_for(lambda data: b"Returnedfromsession" in printed(data))
+        wait_for(lambda data: returned in expect.compact(data))
         # Model the startup window before Codex publishes a conversation UUID.
         # These are plain shells in this test's private server, never agents.
         for name in ("bench-000-codex", "picker-unrelated"):
@@ -130,20 +130,20 @@ def main():
         assert not tmux("show-option", "-qv", "-t", "=bench-000-codex", "@wt-harness-session-id").stdout.strip()
         # Change the primary through the actual board key, then reopen the
         # existing Codex slot. Its physical identity must stay the same.
-        for primary in (b"Codex", b"OpenCode", b"Pi", b"Claude"):
+        for primary in ("Codex", "OpenCode", "Pi", "Claude"):
             os.write(terminal, b"\x1b[Z")  # Shift+Tab.
-            wait_for(lambda data: b"Primaryharness:" + primary in printed(data))
+            wait_for(lambda data: expect.squeezed(expect.primary_harness(primary)) in expect.compact(data))
         os.write(terminal, b"\x1b[24~")  # F12.
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
         assert session_id("bench-000-codex") == unknown_id
         assert not unexpected_launch.exists(), "F12 started an agent after the primary changed"
         detached = tmux("detach-client", "-s", "bench-000-codex")
         assert detached.returncode == 0, detached.stderr
-        wait_for(lambda data: b"Returnedfromsession" in printed(data))
+        wait_for(lambda data: returned in expect.compact(data))
         # F12 recorded Codex as the row's harness: the palette targets its
         # live slot, and Enter attaches it.
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7NHbench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: codex_palette in expect.compact(data))
         os.write(terminal, b"\r")
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
         picker_marker = root / "picker-input-received"
@@ -153,9 +153,9 @@ def main():
         assert not unexpected_launch.exists(), "picker started Codex instead of attaching the existing slot"
         detached = tmux("detach-client", "-s", "bench-000-codex")
         assert detached.returncode == 0, detached.stderr
-        wait_for(lambda data: b"Returnedfromsession" in printed(data))
+        wait_for(lambda data: returned in expect.compact(data))
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7NHbench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: codex_palette in expect.compact(data))
         os.write(terminal, b"k")  # Kill only the palette's witnessed live slot.
         wait_for(lambda _: tmux("has-session", "-t", "=bench-000-codex").returncode != 0)
         assert session_id("picker-unrelated") == unrelated_id
@@ -168,8 +168,9 @@ def main():
         assert created.returncode == 0, created.stderr
         named_id = session_id(named)
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7NHbench-000\xc2\xb7Codex\xc2\xb7" in printed(data)
-                 and b"othersessions" in printed(data) and b"existing" in printed(data))
+        wait_for(lambda data: codex_palette in expect.compact(data)
+                 and expect.squeezed(expect.OTHER_SESSIONS) in expect.compact(data)
+                 and b"existing" in expect.compact(data))
         escaped = time.monotonic()
         os.write(terminal, b"\x1b")
         # A lone Esc is told from an escape sequence by the pause after it.
@@ -195,7 +196,7 @@ def main():
         assert selected.returncode == 0, selected.stderr
         graceful_session = session_id("bench-000-codex")
         os.write(terminal, b";")
-        wait_for(lambda data: b"Sessions\xc2\xb7NHbench-000\xc2\xb7Codex\xc2\xb7" in printed(data))
+        wait_for(lambda data: codex_palette in expect.compact(data))
         close_started = time.monotonic()
         os.write(terminal, b"d")
         # The picker opens from the board, whose tmux inventory may still name
@@ -204,14 +205,15 @@ def main():
         # repeated key then closes the exact current slot.
         for _ in range(5):
             try:
-                wait_for(lambda data: b"ClosedCodexsession" in printed(data), timeout=3)
+                wait_for(lambda data: expect.squeezed(expect.closed_session("Codex")) in expect.compact(data), timeout=3)
                 break
             except AssertionError:
                 # Refused as stale, or the palette was drawn before the board
                 # saw the new slot: nothing may have closed. A notice stays
                 # on screen, so retry on time, never on its text.
-                shown = printed(bytes(transcript)).lower()
-                assert b"changedsinceyoulooked" in shown or b"isn'tlive,nothingtoclose" in shown
+                shown = expect.compact(bytes(transcript)).lower()
+                assert any(expect.squeezed(notice).lower() in shown
+                           for notice in (expect.STALE_REFUSAL, expect.NOTHING_TO_CLOSE))
                 assert f"{first_pane}|{first_pid}" in tmux(
                     "list-panes", "-s", "-t", graceful_session, "-F", "#{pane_id}|#{pane_pid}"
                 ).stdout.splitlines(), "a stale picker closed a pane"
@@ -230,7 +232,7 @@ def main():
         os.write(terminal, b"j")
         wait_for(lambda data: SELECTED_ROW in data)
         os.write(terminal, b"t\x15After session\r")
-        wait_for(lambda data: b"Titlesaved" in printed(data))
+        wait_for(lambda data: expect.squeezed(expect.TITLE_SAVED) in expect.compact(data))
         os.write(terminal, b"q")
         status = None
         deadline = time.monotonic() + 10

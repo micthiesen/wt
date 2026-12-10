@@ -142,6 +142,12 @@ a `service run` process carrying its tag, so a leak is caught by the check
 that caused it rather than by the service's own idle exit. The runner prints
 each check's elapsed time.
 
+The checks take wt's own words from `scripts/native_expect.py`: how a
+worktree is named (`B4 slug`, its ID read from the fixture's `wt ls --json`,
+never written down), clock times, toasts, confirmation titles and CLI lines.
+A change of wording is one edit there. Fixture data, such as commit subjects
+and titles a check types, stays in the check.
+
 ## The Pi runtime
 
 The native Pi check installs `@earendil-works/pi-coding-agent` with `npm ci`

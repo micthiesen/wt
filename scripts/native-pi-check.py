@@ -22,6 +22,7 @@ import termios
 import threading
 import time
 
+import native_expect as expect
 import native_service
 
 
@@ -173,7 +174,7 @@ def main():
         os.write(terminal, b"g\x1b[24~")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-pi", "F12 Pi attach")
         tmux("detach-client", "-s", "bench-000-pi")
-        wait(lambda: b"Returned from session" in screen.text(), "return from F12")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from F12")
         os.write(terminal, b";")
         wait(lambda: b"sessions" in screen.text().lower() and first[:8].encode() in screen.text()
              and b"finished" in screen.text(), "Pi session picker")
@@ -181,7 +182,7 @@ def main():
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-pi", "picker attaches exact live Pi")
         assert identity("bench-000") == first, "picker replaced the existing Pi conversation"
         tmux("detach-client", "-s", "bench-000-pi")
-        wait(lambda: b"Returned from session" in screen.text(), "return from picker")
+        wait(lambda: expect.RETURNED.encode() in screen.text(), "return from picker")
         os.write(terminal, b"q")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

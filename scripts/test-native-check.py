@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,8 @@ spec = importlib.util.spec_from_file_location("native_check", Path(__file__).wit
 runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
+
+import native_expect as expect
 
 ui_spec = importlib.util.spec_from_file_location("native_ui_check", Path(__file__).with_name("native-ui-check.py"))
 ui = importlib.util.module_from_spec(ui_spec)
@@ -81,6 +84,15 @@ class AnsiScreenTests(unittest.TestCase):
         self.assertFalse(screen.contains("Worktree is still being created"))
         screen.feed(b"\x1b[2;3H\x1b[2K")
         self.assertFalse(screen.contains("Created created-feedback"))
+
+    def test_search_reads_the_issued_id_from_a_toast(self):
+        screen = ui.AnsiScreen(rows=2, columns=60)
+        screen.feed(b"\x1b[1;3HCreated 4E bench-002-task-1")
+        self.assertEqual(screen.search(expect.created("bench-002-task-")).group(1), "4E")
+        self.assertIsNone(screen.search(expect.created("created-feedback")))
+        # O, I, L, 0 and 1 are never issued.
+        screen.feed(b"\x1b[1;3HCreated O1 created-feedback")
+        self.assertIsNone(screen.search(expect.created("created-feedback")))
 
     def test_chunked_utf8_glyph_does_not_shift_ascii_cells(self):
         screen = ui.AnsiScreen(rows=2, columns=30)
@@ -291,6 +303,14 @@ class NativeCheckTests(unittest.TestCase):
             "overlapping removal and prompt responsiveness (in-process)",
             "Linux CPU and RAM workload limits",
         ])
+
+
+
+class ExpectTests(unittest.TestCase):
+    def test_id_alphabet_is_wt_cores(self):
+        source = (Path(__file__).parents[1] / "crates/wt-core/src/worktree_id.rs").read_text()
+        declared = re.search(r'WORKTREE_ID_ALPHABET: &\[u8; \d+\] = b"([^"]+)"', source)
+        self.assertEqual(declared.group(1), expect.ID_ALPHABET)
 
 
 if __name__ == "__main__":

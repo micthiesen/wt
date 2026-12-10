@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 
+import native_expect as expect
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -573,13 +575,14 @@ def main() -> None:
                 f"record={server_record!r}; listeners={dev_pids!r}"
             )
 
+            foo = expect.name(expect.worktree_ids(binary, env, main_clone)["foo"], "foo")
             removed = run(
                 [str(binary), "rm", "--yes", "--force", "foo"],
                 cwd=main_clone,
                 env=env,
                 timeout=45,
             )
-            assert "removed ZR foo" in removed.stdout, removed.stdout
+            assert expect.removed(foo) in removed.stdout, removed.stdout
             assert not (worktree_root / "foo").exists(), "successful removal left the target checkout"
             wait_exit(direct_listener, "foo listener")
             assert neighbor_listener.poll() is None, "cleanup killed foo-codex's listener"

@@ -30,6 +30,7 @@ import termios
 import time
 import unicodedata
 
+import native_expect as expect
 import native_service
 
 # The list marks the cursor row with the selection background, not a glyph.
@@ -187,6 +188,10 @@ class AnsiScreen:
 
     def text(self):
         return "\n".join("".join(row) for row in self.cells).encode()
+
+    def search(self, pattern):
+        """The first match of `pattern` on one visible row."""
+        return next(filter(None, (pattern.search(row) for row in self.text().decode().splitlines())), None)
 
     def contains(self, phrase):
         expected = re.findall(rb"[a-z0-9]+", phrase.encode().lower())
@@ -358,6 +363,8 @@ def main():
         subprocess.run([str(binary), "section", "mv", "--only", "--",
                         "bench-000", "bench-001", "bench-002", "Creation batch"],
                        env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
+    names = {slug: expect.name(worktree_id, slug)
+             for slug, worktree_id in expect.worktree_ids(binary, env, main_clone).items()}
     board_env = native_service.board_env(env, args.mode)
     if args.warm:
         subprocess.run([str(binary), "service", "start"], env=board_env, cwd=main_clone,
@@ -459,9 +466,8 @@ def main():
         # painted first; raw terminal bytes need not contain "3 worktrees".
         # Unnamed rows use their first commit's subject after native Git
         # presentation resolves; the slug remains in selected details.
-        wait_for(lambda data: all(title in re.sub(
-            rb"\x1b\[[0-?]*[ -/]*[@-~]|\s+", b"", data
-        ) for title in (b"Fixturework0", b"Fixturework1", b"Fixturework2")))
+        wait_for(lambda data: all(title in expect.compact(data)
+                                  for title in (b"Fixturework0", b"Fixturework1", b"Fixturework2")))
         launch_to_titles_ms = (time.monotonic() - launched) * 1000
         # Watch registration and its initial metadata fingerprint are separate
         # startup events. The latter may legitimately repaint after half a
@@ -489,9 +495,7 @@ def main():
 
             wait_for(lambda _: seen_persisted())
             os.write(master, b"?/merge")
-            wait_for(lambda data: b"Togglemergewhenready" in re.sub(
-                rb"\x1b\[[0-?]*[ -/]*[@-~]|\s+", b"", data
-            ))
+            wait_for(lambda data: b"Togglemergewhenready" in expect.compact(data))
             # First Esc clears the search, second closes help.
             # Escapes read in one batch parse as a single Alt-Escape, which on
             # a loaded machine would leave the help open under the next keys.
@@ -541,7 +545,7 @@ def main():
         # Editing a title is a real controller command and durable write. Check
         # the resulting store, rather than mistaking input echo for success.
         os.write(master, b"t\x15Native UI title\r")
-        wait_for(lambda data: b"Title saved" in data)
+        wait_for(lambda data: expect.TITLE_SAVED.encode() in data)
         with sqlite3.connect(f"file:{root / 'state/wt.sqlite'}?mode=ro", uri=True) as state:
             records = [json.loads(row[0]) for row in state.execute("SELECT data FROM repository_state")]
         assert any(record.get("slugs", {}).get("bench-001", {}).get("manualTitle") == "Native UI title"
@@ -579,7 +583,7 @@ def main():
             f"a title-only edit rescanned Git worktrees: {rescans[:4]} ({selected_rereads} rereads of the selected row)"
         if args.sections:
             os.write(master, b"l")
-            wait_for(lambda data: b"Move ZR bench-001 to section" in data)
+            wait_for(lambda data: expect.move_to_section(names["bench-001"]).encode() in data)
             os.write(master, b"nRelease\r")
             wait_for(lambda _: stored_slug("bench-001").get("section") == "Release")
             drain_for(0.2)
@@ -601,7 +605,7 @@ def main():
             assert any(record.get("slugs", {}).get("bench-001", {}).get("section") == "Today"
                        for record in records), "renaming did not preserve section membership"
             os.write(master, b"h")
-            wait_for(lambda data: "removed · ".encode() in data)
+            wait_for(lambda data: expect.HISTORY_REMOVED.encode() in data)
             os.write(master, b"P")
             wait_for(lambda data: "Perf ·".encode() in data)
             os.write(master, b"P")
@@ -611,9 +615,9 @@ def main():
             os.write(master, b"h")
             wait_for(lambda data: b"bench-001" in data or b"Native UI title" in data)
             os.write(master, b"\x12")
-            wait_for(lambda data: b"Clear derived caches?" in data)
+            wait_for(lambda data: expect.CLEAR_CACHES_CONFIRM.encode() in data)
             os.write(master, b"\r")
-            wait_for(lambda data: b"Caches cleared" in data)
+            wait_for(lambda data: expect.CACHES_CLEARED.encode() in data)
             assert stored_slug("bench-001").get("manualTitle") == "Native UI title"
             assert stored_slug("bench-001").get("section") == "Today"
             drain_for(0.3)
@@ -621,20 +625,22 @@ def main():
         removal_quit_started = None
         if args.removal:
             def compact_terminal(data):
-                return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]|\s+", b"", data).lower()
+                return expect.compact(data).lower()
 
+            remove_confirm = expect.squeezed(expect.REMOVE_CONFIRM).lower()
+            removal_review = expect.squeezed(expect.REMOVAL_REVIEW).lower()
             first_menu_started = time.monotonic()
             os.write(master, b"gd")
-            first_menu = wait_for(lambda data: b"removeworktree?" in compact_terminal(data))
+            first_menu = wait_for(lambda data: remove_confirm in compact_terminal(data))
             first_menu_ms = (time.monotonic() - first_menu_started) * 1000
             (root / "first-removal-confirm.ansi").write_bytes(first_menu)
             os.write(master, b"y")
             # Cached warnings never authorize force. The host returns a fresh
             # hazard review before this dirty fixture can start removal.
             reviewed = wait_for(lambda data: removal_started.exists()
-                                or b"reviewremovalhazards" in compact_terminal(data), timeout=10)
+                                or removal_review in compact_terminal(data), timeout=10)
             if not removal_started.exists():
-                assert b"reviewremovalhazards" in compact_terminal(reviewed)
+                assert removal_review in compact_terminal(reviewed)
                 assert (root / "worktrees" / "bench-000").exists()
                 # The review arrived in a reply, so a commit key typed as it
                 # appears is ignored; one typed after it settles confirms.
@@ -651,8 +657,8 @@ def main():
                 # Wait for A to show as removing, in place, before choosing
                 # its neighbour. Inspect cells, since draws update
                 # incrementally. The summary counts the two remaining rows.
-                return ("2 worktrees · 1 removing" in visible
-                        and "Remove worktree?" not in visible
+                return (expect.board_summary(2, 1) in visible
+                        and expect.REMOVE_CONFIRM not in visible
                         and "Fixture work 0" in visible)
 
             wait_for(first_removal_shown, timeout=10)
@@ -662,13 +668,14 @@ def main():
             # teardown to finish.
             removal_menu_started = time.monotonic()
             os.write(master, b"gjd")
-            # The fixture gets its IDs by slug, in issuing order: bench-000 is
-            # NH, bench-001 ZR, bench-002 CY.
-            second_name = rb"(?:zr(bench-001)|cy(bench-002))\(bench/(?:\1|\2)\)"
-            second_menu = wait_for(lambda data: b"removeworktree?" in compact_terminal(data)
+            # The confirmation names the worktree and its branch.
+            second_name = re.compile(b"|".join(
+                re.escape(expect.squeezed(f"{names[slug]}(bench/{slug})").lower())
+                for slug in ("bench-001", "bench-002")))
+            second_menu = wait_for(lambda data: remove_confirm in compact_terminal(data)
                                    and re.search(second_name, compact_terminal(data)), timeout=3)
-            matched = re.search(second_name, compact_terminal(second_menu))
-            second_retained = (matched.group(1) or matched.group(2)).decode()
+            matched = second_name.search(compact_terminal(second_menu)).group().decode()
+            second_retained = next(slug for slug in ("bench-001", "bench-002") if slug in matched)
             removal_menu_ms = (time.monotonic() - removal_menu_started) * 1000
             (root / "second-removal-confirm.ansi").write_bytes(second_menu)
             assert not removal_release.exists()
@@ -689,7 +696,7 @@ def main():
             # `N` builds on the row under the cursor and stays beside it;
             # Ctrl+U drops the base it offers. `n` files in the Inbox.
             os.write(master, b"N" if args.create_section else b"n")
-            wait_for(lambda data: b"New worktree name:" in data)
+            wait_for(lambda data: expect.NEW_NAME_PROMPT.encode() in data)
             injected_create = time.monotonic()
             os.write(master, (b"\x15" if args.create_section else b"") + b"created-feedback\r")
             wait_for(lambda data: b"created-feedback" in data, timeout=0.5)
@@ -707,7 +714,7 @@ def main():
             os.write(master, b"\x1b[24~")
             # Differential rendering reuses cells from preceding frames.
             # Assert the visible screen, never a complete phrase in raw bytes.
-            wait_for(lambda _: screen.contains("worktree is still being created"))
+            wait_for(lambda _: screen.contains(expect.STILL_CREATING))
             # A preference write is independent of checkout creation. Require
             # the durable value, not merely its optimistic header, while the
             # creation inventory read is still held.
@@ -723,8 +730,11 @@ def main():
             os.write(master, b"k")
             drain_for(0.1)
             delay_inventory.unlink()
-            wait_for(lambda _: screen.contains("Created Q7 created-feedback"), timeout=15)
+            wait_for(lambda _: screen.search(expect.created("created-feedback")), timeout=15)
+            shown_id = screen.search(expect.created("created-feedback")).group(1)
             assert (root / "worktrees/created-feedback").exists()
+            assert expect.worktree_ids(binary, env, main_clone)["created-feedback"] == shown_id, \
+                "the creation toast named another ID than the one issued"
             if args.create_section:
                 assert stored_slug("created-feedback").get("section") == "Creation batch"
                 assert stored_slug("created-feedback").get("creationAfter") == "bench-001"
@@ -742,15 +752,15 @@ def main():
                                env=env, cwd=main_clone, check=True, capture_output=True, text=True, timeout=10)
                 wait_for(lambda _: screen.contains("Other batch"))
                 os.write(master, b"n")
-                wait_for(lambda _: screen.contains("New worktree name"))
+                wait_for(lambda _: screen.contains(expect.NEW_NAME_PROMPT))
                 os.write(master, b"bench-002 --no-install\r")
-                # An existing name gets a fresh slug (bench-002-task-…), numbered next.
-                wait_for(lambda _: screen.contains("Created 4E bench-002-task-"), timeout=10)
+                # An existing name gets a fresh slug (bench-002-task-…) and its own ID.
+                wait_for(lambda _: screen.search(expect.created("bench-002-task-")), timeout=10)
                 assert stored_slug("bench-002").get("section") == "Other batch", "reopening an existing name moved it"
                 # `n` leaves the new row in the Inbox, marked for filing,
                 # although the cursor is in a section.
                 os.write(master, b"n")
-                wait_for(lambda _: screen.contains("New worktree name"))
+                wait_for(lambda _: screen.contains(expect.NEW_NAME_PROMPT))
                 os.write(master, b"inboxed --no-install\r")
                 wait_for(lambda _: stored_slug("inboxed").get("unfiled") is True, timeout=15)
                 assert stored_slug("inboxed").get("section") is None
