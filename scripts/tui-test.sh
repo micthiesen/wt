@@ -75,7 +75,8 @@ case "$cmd" in
       # tmux trims an untouched pane to an empty capture. Avoid stripping
       # whitespace from a painted Unicode frame here: bash's pattern
       # replacement becomes pathologically slow as the pane grows.
-      if [[ "$out" == *worktrees* && "$out" == *Details* ]]; then
+      # The worktrees pane's title and the board's key hint line.
+      if [[ "$out" == *"─ worktrees ─"* && "$out" == *"? help"* ]]; then
         echo "started $name (${w}x${h})"; exit 0
       fi
       sleep 0.25
