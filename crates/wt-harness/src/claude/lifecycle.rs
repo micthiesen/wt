@@ -1574,7 +1574,7 @@ const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
 /// How long a finished send's files may stay in a live slot's inbox.
 const INBOX_LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
+const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
 
 /// Claude Code sources `CLAUDE_ENV_FILE` before each Bash command. Running
 /// sessions read it while another session starts, so it is replaced whole.
@@ -3422,12 +3422,21 @@ exec /bin/sleep 30
         let socket = tmp.path().join("s.sock");
         let pid_file = tmp.path().join("s.sock.pid");
         let run = || {
-            std::process::Command::new("/bin/sh")
+            let mut guard = std::process::Command::new("/bin/sh")
                 .args(["-c", INSPECTOR_GUARD, "sh"])
                 .arg(&socket)
                 .arg("/usr/bin/true")
-                .status()
-                .unwrap()
+                .spawn()
+                .unwrap();
+            let pid = guard.id();
+            let status = guard.wait().unwrap();
+            // The guard execs its command, so the owner it records is the
+            // process wt started.
+            assert_eq!(
+                fs::read_to_string(&pid_file).unwrap().trim(),
+                pid.to_string()
+            );
+            status
         };
         let mut dead = std::process::Command::new("/usr/bin/true").spawn().unwrap();
         let dead_pid = dead.id();

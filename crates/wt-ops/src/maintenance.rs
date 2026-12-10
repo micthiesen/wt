@@ -495,7 +495,13 @@ fn survey_files(ctx: &AppContext, alive: &Alive, now: SystemTime) -> Leftovers {
         now,
     );
     let by_session = |owner: &str| alive.owns(owner);
-    found.sockets = ownerless_files(&paths.cache_root.join("insp"), &[".sock"], by_session, now);
+    // Each pane's respawn guard records its owner beside the socket.
+    found.sockets = ownerless_files(
+        &paths.cache_root.join("insp"),
+        &[".sock.pid", ".sock"],
+        by_session,
+        now,
+    );
     found.session_logs = ownerless_files(
         &paths.cache_root.join("sessions"),
         &[".err"],
@@ -1097,7 +1103,13 @@ mod tests {
         }
         aged(&cache.join("dev/gone-recent.state"), DAY);
         fs::create_dir_all(cache.join("dev/waiting")).unwrap();
-        for name in ["gone.sock", "gone~2.sock", "one.sock"] {
+        for name in [
+            "gone.sock",
+            "gone.sock.pid",
+            "gone~2.sock",
+            "one.sock",
+            "one.sock.pid",
+        ] {
             aged(&cache.join("insp").join(name), old);
         }
         for name in ["gone.err", "two~2.err", "outside.err"] {
@@ -1178,7 +1190,10 @@ mod tests {
             names(&daily.dev_files),
             ["gone.crash.log", "gone.state", "gone.state.attempts"]
         );
-        assert_eq!(names(&daily.sockets), ["gone.sock", "gone~2.sock"]);
+        assert_eq!(
+            names(&daily.sockets),
+            ["gone.sock", "gone.sock.pid", "gone~2.sock"]
+        );
         assert_eq!(names(&daily.session_logs), ["gone.err"]);
         assert_eq!(names(&daily.versions), [version("v2").key()]);
         assert!(daily.runs.is_empty());
@@ -1192,6 +1207,7 @@ mod tests {
             cache.join("dev/gone-recent.state"),
             cache.join("dev/waiting"),
             cache.join("insp/one.sock"),
+            cache.join("insp/one.sock.pid"),
             cache.join("sessions/two~2.err"),
             cache.join("sessions/outside.err"),
             install.version_dir(&version("v1")),
