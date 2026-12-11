@@ -2299,6 +2299,10 @@ impl Store {
                         next.insert(key.clone(), value.clone());
                     }
                 }
+                // An earlier removal of this slug does not name this one.
+                if !incoming.extra.contains_key(wt_core::RemovedBy::KEY) {
+                    next.remove(wt_core::RemovedBy::KEY);
+                }
                 // These values can change while a removal confirmation or
                 // detached worker is pending. Refresh them from the current
                 // slug state in the same transaction as the history insert,
@@ -2345,7 +2349,11 @@ impl Store {
                     let landed =
                         serde_json::from_value::<RemovedWorktree>(Value::Object(next.clone()))
                             .is_ok_and(|entry| is_merged_removal(&entry));
-                    log.append(&incoming.slug, &WorktreeEventKind::Removed { landed })
+                    let by = incoming
+                        .extra
+                        .get(wt_core::RemovedBy::KEY)
+                        .and_then(|by| serde_json::from_value(by.clone()).ok());
+                    log.append(&incoming.slug, &WorktreeEventKind::Removed { landed, by })
                 });
                 crate::owed::settle_removed_checks(
                     &mut next,

@@ -1513,6 +1513,7 @@ async fn start_cleanup_with_evidence(
                     expected_revision: Some(plan.revision),
                     removed_snapshot: Some(plan.removed_snapshot),
                     require_idle_agents: true,
+                    by: Some(wt_core::RemovedBy::board(wt_core::RemovedVia::BoardCleanup)),
                 },
             )
             .await
@@ -2050,6 +2051,7 @@ mod tests {
                     landed: plan.landed,
                     removed_snapshot: Some(plan.removed_snapshot),
                     require_idle_agents: true,
+                    by: None,
                 },
                 &plan.revision,
                 &ctx.cancellation,

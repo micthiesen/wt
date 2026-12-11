@@ -301,8 +301,13 @@ fn describe(event: &WorktreeEventKind) -> Option<String> {
             format!("ran /{name}{args}{}", by_agent(who))
         }
         WorktreeEventKind::Mark { text, by: who } => format!("{text}{}", by_agent(who)),
-        WorktreeEventKind::Removed { landed: true } => "removed after landing".into(),
-        WorktreeEventKind::Removed { landed: false } => "removed".into(),
+        WorktreeEventKind::Removed { landed, by } => format!(
+            "removed{}{}",
+            if *landed { " after landing" } else { "" },
+            by.as_ref()
+                .map(|by| format!(" by {}", by.describe()))
+                .unwrap_or_default()
+        ),
         WorktreeEventKind::Unknown => return None,
     })
 }
@@ -540,7 +545,10 @@ mod tests {
                 store.append_worktree_event(
                     "gone",
                     4,
-                    &WorktreeEventKind::Removed { landed: true },
+                    &WorktreeEventKind::Removed {
+                        landed: true,
+                        by: None,
+                    },
                 )?;
                 Ok(())
             })

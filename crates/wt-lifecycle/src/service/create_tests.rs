@@ -808,6 +808,7 @@ async fn default_origin_and_short_stacked_refs_resolve_as_commits() {
                     landed: true,
                     removed_snapshot: None,
                     require_idle_agents: false,
+                    by: None,
                 },
                 &cancellation,
             )
@@ -899,6 +900,7 @@ async fn real_rift_create_and_remove_use_isolated_registry() {
                 landed: false,
                 removed_snapshot: None,
                 require_idle_agents: false,
+                by: None,
             },
             &cancellation,
         )
@@ -943,6 +945,7 @@ async fn real_rift_create_and_remove_use_isolated_registry() {
                 landed: false,
                 removed_snapshot: None,
                 require_idle_agents: false,
+                by: None,
             },
             &cancellation,
         )
@@ -1000,6 +1003,7 @@ async fn real_rift_create_and_remove_use_isolated_registry() {
                 landed: false,
                 removed_snapshot: None,
                 require_idle_agents: false,
+                by: None,
             },
             &cancellation,
         )
@@ -1014,6 +1018,7 @@ async fn real_rift_create_and_remove_use_isolated_registry() {
                 landed: false,
                 removed_snapshot: None,
                 require_idle_agents: false,
+                by: None,
             },
             &cancellation,
         )

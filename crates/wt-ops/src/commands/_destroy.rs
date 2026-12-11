@@ -59,6 +59,8 @@ pub struct DestroyOptions {
     pub removed_snapshot: Option<wt_store::RemovedWorktree>,
     /// `wt_lifecycle::RemoveOptions::require_idle_agents`, kept with the job.
     pub require_idle_agents: bool,
+    /// `wt_lifecycle::RemoveOptions::by`, kept with the job.
+    pub by: Option<wt_core::RemovedBy>,
 }
 
 /// Start a durable removal and return its job id.
@@ -483,6 +485,7 @@ async fn start_remove_inner(
             "ended": options.ended,
             "removedSnapshot": options.removed_snapshot,
             "requireIdleAgents": options.require_idle_agents,
+            "by": options.by,
         },
         "createdAt": now_string(),
         "workerPid": null,
@@ -1150,6 +1153,8 @@ async fn execute_job(
                 require_idle_agents: options["requireIdleAgents"]
                     .as_bool()
                     .context("removal job does not say whether its agent must be idle")?,
+                // Absent from a job an older build queued.
+                by: serde_json::from_value(options["by"].clone()).ok().flatten(),
             },
             &revision,
             wt_lifecycle::RemovalHandover {

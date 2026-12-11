@@ -880,7 +880,7 @@ pub(crate) fn event_badge(event: &WorktreeEventKind, policy: &DisplayPolicy) -> 
         Event::Restack { ok: true, .. } => busy_badge("restack"),
         Event::Restack { ok: false, .. } => badge(glyphs::RESTACK, theme::ERR),
         // A removal that discarded unlanded work is the one worth noticing.
-        Event::Removed { landed } => badge(
+        Event::Removed { landed, .. } => badge(
             glyphs::TRASH,
             if *landed { theme::FG_DIM } else { theme::WARN },
         ),
@@ -2112,7 +2112,11 @@ mod tests {
             Some(badge(glyphs::PRODUCTION, theme::OK))
         );
         assert_eq!(
-            event(Event::Removed { landed: true }).map(|badge| badge.glyph),
+            event(Event::Removed {
+                landed: true,
+                by: None
+            })
+            .map(|badge| badge.glyph),
             Some(glyphs::TRASH)
         );
         let watch_event = |change, unconfirmed| {

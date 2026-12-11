@@ -261,10 +261,14 @@ fn a_recreated_slug_starts_a_fresh_history_and_a_removed_one_keeps_its_last() {
     store
         .set_slug_work_status("one", Some(&status("working")))
         .unwrap();
-    // The removal is recorded twice while it confirms; it is one event.
-    store
-        .record_removed_worktrees(&[removal("one", &iso(now), true)], now)
-        .unwrap();
+    // The removal is recorded twice while it confirms; it is one event,
+    // and it names what asked for it.
+    let mut asked = removal("one", &iso(now), true);
+    asked.extra.insert(
+        wt_core::RemovedBy::KEY.to_owned(),
+        serde_json::json!({"via": "board-cleanup"}),
+    );
+    store.record_removed_worktrees(&[asked], now).unwrap();
     store
         .record_removed_worktrees(&[removal("one", &iso(now), true)], now)
         .unwrap();
@@ -277,7 +281,12 @@ fn a_recreated_slug_starts_a_fresh_history_and_a_removed_one_keeps_its_last() {
     );
     assert_eq!(
         first.last(),
-        Some(&WorktreeEventKind::Removed { landed: true })
+        Some(&WorktreeEventKind::Removed {
+            landed: true,
+            by: Some(wt_core::RemovedBy::board(
+                wt_core::RemovedVia::BoardCleanup
+            )),
+        })
     );
     assert_eq!(first.len(), 3, "created, status, removed: {first:?}");
 
@@ -333,7 +342,10 @@ fn an_incarnation_created_by_an_older_build_does_not_continue_the_previous_histo
         .append_worktree_event(
             "one",
             at(now - 7_000),
-            &WorktreeEventKind::Removed { landed: false },
+            &WorktreeEventKind::Removed {
+                landed: false,
+                by: None,
+            },
         )
         .unwrap();
     // An older build recreates the slug: it writes createdAt and no event.
@@ -385,7 +397,10 @@ fn an_incarnation_created_by_an_older_build_does_not_continue_the_previous_histo
         .unwrap();
     assert_eq!(
         kinds(&store, "one").last(),
-        Some(&WorktreeEventKind::Removed { landed: false })
+        Some(&WorktreeEventKind::Removed {
+            landed: false,
+            by: None
+        })
     );
     assert_eq!(kinds(&store, "one").len(), 5);
 }
@@ -722,7 +737,10 @@ fn what_happens_while_a_worktree_is_being_created_belongs_to_the_new_incarnation
         .append_worktree_event(
             "one",
             at(now - 8_000),
-            &WorktreeEventKind::Removed { landed: true },
+            &WorktreeEventKind::Removed {
+                landed: true,
+                by: None,
+            },
         )
         .unwrap();
     // Creation begins: the slug entry is reset. The install then runs while
@@ -1015,7 +1033,10 @@ fn an_incarnation_never_includes_lifecycle_events_inserted_before_its_creation()
     let mut store = Store::open(temp.path().join("state.sqlite"), identity()).unwrap();
     let t = u64::try_from(crate::store::now_ms()).unwrap() - 60_000;
     let created = WorktreeEventKind::Created { base: None };
-    let removed = WorktreeEventKind::Removed { landed: true };
+    let removed = WorktreeEventKind::Removed {
+        landed: true,
+        by: None,
+    };
     // The new creation is dated in the same millisecond as the previous
     // removal ("same"), before it ("earlier"), and after it ("later").
     for (slug, recreated_at) in [("same", t + 10), ("earlier", t + 5), ("later", t + 15)] {
@@ -1060,12 +1081,22 @@ fn an_incarnation_never_includes_lifecycle_events_inserted_before_its_creation()
         .record_removed_worktrees(&[removal("earlier", &iso(now), false)], now)
         .unwrap();
     store
-        .append_worktree_event("same", t + 9, &WorktreeEventKind::Removed { landed: false })
+        .append_worktree_event(
+            "same",
+            t + 9,
+            &WorktreeEventKind::Removed {
+                landed: false,
+                by: None,
+            },
+        )
         .unwrap();
     assert_eq!(
         kinds(&store, "same"),
         vec![
-            WorktreeEventKind::Removed { landed: false },
+            WorktreeEventKind::Removed {
+                landed: false,
+                by: None
+            },
             created.clone(),
             opened(3)
         ],
@@ -1073,7 +1104,10 @@ fn an_incarnation_never_includes_lifecycle_events_inserted_before_its_creation()
     );
     assert_eq!(
         kinds(&store, "earlier").last(),
-        Some(&WorktreeEventKind::Removed { landed: false })
+        Some(&WorktreeEventKind::Removed {
+            landed: false,
+            by: None
+        })
     );
     assert_eq!(kinds(&store, "earlier").len(), 3);
 

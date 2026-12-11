@@ -1131,7 +1131,10 @@ mod tests {
                 store.append_worktree_event(
                     "gone",
                     2,
-                    &WorktreeEventKind::Removed { landed: false },
+                    &WorktreeEventKind::Removed {
+                        landed: false,
+                        by: None,
+                    },
                 )?;
                 store.record_slug_created("gone", &removed_at)?;
                 store.record_removed_worktrees(
@@ -1190,7 +1193,10 @@ mod tests {
             timeline,
             [
                 &WorktreeEventKind::Created { base: None },
-                &WorktreeEventKind::Removed { landed: false }
+                &WorktreeEventKind::Removed {
+                    landed: false,
+                    by: None
+                }
             ],
             "its last incarnation, ending at the removal"
         );

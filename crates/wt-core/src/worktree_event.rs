@@ -14,6 +14,61 @@ pub struct WorktreeEvent {
     pub event: WorktreeEventKind,
 }
 
+/// What asked for a removal: the command, and the agent session it ran in
+/// when there was one. A person has no agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedBy {
+    pub via: RemovedVia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemovedVia {
+    /// The board's remove key.
+    Board,
+    /// The board's cleanup review.
+    BoardCleanup,
+    /// `wt rm`.
+    Cli,
+    /// `wt cleanup`.
+    CliCleanup,
+}
+
+impl RemovedBy {
+    /// Key of the removal record that carries this to the history.
+    pub const KEY: &'static str = "removedBy";
+
+    pub fn board(via: RemovedVia) -> Self {
+        Self { via, agent: None }
+    }
+
+    /// A command: `WT_AGENT` names the session it ran in.
+    pub fn command(via: RemovedVia) -> Self {
+        Self {
+            via,
+            agent: std::env::var("WT_AGENT")
+                .ok()
+                .filter(|agent| !agent.is_empty()),
+        }
+    }
+
+    /// "the board", "wt rm, run by B4's agent".
+    pub fn describe(&self) -> String {
+        let via = match self.via {
+            RemovedVia::Board => "the board",
+            RemovedVia::BoardCleanup => "the board's cleanup",
+            RemovedVia::Cli => "wt rm",
+            RemovedVia::CliCleanup => "wt cleanup",
+        };
+        match &self.agent {
+            Some(agent) => format!("{via}, run in {agent}'s session"),
+            None => via.to_owned(),
+        }
+    }
+}
+
 /// What happened. Stored as JSON, so a build that meets a kind it does not
 /// know reads it as `Unknown` and skips it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +177,10 @@ pub enum WorktreeEventKind {
     Removed {
         /// Whether the branch had landed when it was removed.
         landed: bool,
+        /// What asked for the removal. Absent from events recorded before
+        /// v0.2.28.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<RemovedBy>,
     },
     /// Something the worktree waits for was set, came true, was acted on or
     /// was given up.

@@ -529,6 +529,7 @@ pub async fn execute_with_shutdown(
                     expected_revision: Some(plan.revision.clone()),
                     removed_snapshot: Some(plan.removed_snapshot.clone()),
                     require_idle_agents: false,
+                    by: Some(wt_core::RemovedBy::board(wt_core::RemovedVia::Board)),
                 },
             )
             .await?;

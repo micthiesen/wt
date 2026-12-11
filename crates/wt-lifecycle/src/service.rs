@@ -157,6 +157,8 @@ pub struct RemoveOptions {
     /// Cleanup, not a removal a person asked for: refuse unless the idle
     /// agent check passes under the remove lock (`with_idle_agent_check`).
     pub require_idle_agents: bool,
+    /// What asked for this removal, recorded in the worktree's history.
+    pub by: Option<wt_core::RemovedBy>,
 }
 
 /// Bounded snapshot of the exact checkout that was shown in a destructive

@@ -182,6 +182,7 @@ async fn force_removal_revision_rejects_changed_diff_even_when_hazard_label_is_s
                 landed: false,
                 removed_snapshot: None,
                 require_idle_agents: false,
+                by: None,
             },
             &first,
             &cancellation,

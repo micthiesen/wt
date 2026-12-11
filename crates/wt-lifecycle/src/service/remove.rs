@@ -107,6 +107,7 @@ impl LifecycleService {
                         landed: true,
                         removed_snapshot: None,
                         require_idle_agents: true,
+                        by: None,
                     },
                     true,
                     None,
@@ -592,10 +593,15 @@ impl LifecycleService {
                 automations_paused: None,
                 extra: Default::default(),
             });
-        let removed = RemovedWorktree {
+        let mut removed = RemovedWorktree {
             removed_at: now_iso(),
             ..removed
         };
+        if let Some(by) = &options.by
+            && let Ok(by) = serde_json::to_value(by)
+        {
+            removed.extra.insert(wt_core::RemovedBy::KEY.to_owned(), by);
+        }
         if let Err(error) = self
             .mutate_store(&durable_write, move |store| {
                 let slug = removed.slug.clone();

@@ -587,7 +587,7 @@ fn show_event(
                 (false, None) => "restack stopped on a conflict".to_owned(),
             }
         }
-        Kind::Removed { landed } => {
+        Kind::Removed { landed, by } => {
             meta.push(
                 if *landed {
                     "after landing"
@@ -596,6 +596,9 @@ fn show_event(
                 }
                 .to_owned(),
             );
+            if let Some(by) = by {
+                meta.push(format!("by {}", by.describe()));
+            }
             "removed".to_owned()
         }
         Kind::Watch {
@@ -1339,7 +1342,13 @@ mod tests {
                     landed_at_ms: None,
                 },
             ),
-            at(now - 10 * MINUTE, Kind::Removed { landed: true }),
+            at(
+                now - 10 * MINUTE,
+                Kind::Removed {
+                    landed: true,
+                    by: None,
+                },
+            ),
         ]
     }
 
@@ -2327,7 +2336,13 @@ mod tests {
         assert!(summary(&[], NOW, None, true).spans.is_empty());
         let mut ready = status(WorkState::Ready);
         let mut events = vec![
-            at(NOW - 9 * DAY, Kind::Removed { landed: false }),
+            at(
+                NOW - 9 * DAY,
+                Kind::Removed {
+                    landed: false,
+                    by: None,
+                },
+            ),
             at(NOW - 3 * DAY - HOUR, Kind::Created { base: None }),
             at(NOW - DAY, findings("bot", 3)),
             at(NOW - 5 * HOUR, status(WorkState::Review)),

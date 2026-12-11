@@ -106,6 +106,7 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 expected_revision: Some(plan.revision),
                 removed_snapshot: Some(plan.removed_snapshot.clone()),
                 require_idle_agents: false,
+                by: Some(wt_core::RemovedBy::command(wt_core::RemovedVia::Cli)),
             },
         )
         .await?;
@@ -141,6 +142,7 @@ pub async fn run(ctx: &AppContext, args: &RemoveArgs) -> Result<i32> {
                 landed: plan.landed,
                 removed_snapshot: Some(plan.removed_snapshot),
                 require_idle_agents: false,
+                by: Some(wt_core::RemovedBy::command(wt_core::RemovedVia::Cli)),
             },
             &plan.revision,
             &ctx.cancellation,
