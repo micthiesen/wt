@@ -989,7 +989,7 @@ pub(crate) struct ClusterSlot {
     text: String,
     color: Color,
     width: usize,
-    /// Leading cells drawn as a rule: a list fills the empty cells between
+    /// Leading cells drawn as dots: a list fills the empty cells between
     /// a row's glyphs ([`TailColumns::align`]).
     rule: usize,
 }
@@ -1195,7 +1195,7 @@ impl TailColumns {
                 },
             ));
         }
-        // Empty cells right of the row's first glyph are ruled, so the row
+        // Empty cells right of the row's first glyph are dotted, so the row
         // reads as one group instead of glyphs either side of a gap. The
         // cell before a glyph stays blank, and nothing is drawn left of the
         // first glyph.
@@ -1245,7 +1245,7 @@ pub(crate) fn cluster_spans(
     let mut spans = vec![Span::styled("  ", style(theme::FG))];
     for slot in slots {
         if slot.rule > 0 {
-            spans.push(Span::styled("─".repeat(slot.rule), style(theme::BORDER)));
+            spans.push(Span::styled("·".repeat(slot.rule), style(theme::FG_DIM)));
         }
         let pad = slot.width.saturating_sub(slot.rule + slot.text.width());
         spans.push(Span::styled(
@@ -1409,10 +1409,10 @@ mod tests {
         assert_eq!(glyph_color(""), (glyphs::DOT_OUTLINE, theme::FG_DIM));
     }
 
-    /// Empty cells right of a row's first glyph are ruled, with a blank
+    /// Empty cells right of a row's first glyph are dotted, with a blank
     /// before the next glyph; cells left of the first glyph stay empty.
     #[test]
-    fn held_columns_right_of_the_first_glyph_are_ruled() {
+    fn held_columns_right_of_the_first_glyph_are_dotted() {
         let slot = |kind: u8| ClusterSlot {
             kind,
             text: "x".into(),
@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(
             shape(&[slot(2)]),
             [(0, text("x")), (4, text("")), (2, text(""))],
-            "ruled to the edge"
+            "dotted to the edge"
         );
         assert_eq!(
             shape(&[slot(2), slot(9)]),

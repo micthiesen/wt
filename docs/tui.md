@@ -36,8 +36,8 @@ checks. The PR and checks glyphs stand in two columns at the right edge on
 every row that has room to spare for them, so a row without checks or
 without a PR holds their cells rather than letting other glyphs slide
 into them; a row whose title needs the room keeps its glyphs together
-instead. Held cells to the right of a row's first glyph are drawn as a faint
-rule, so the row's glyphs read as one group; nothing is drawn to its left. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
+instead. Held cells to the right of a row's first glyph are drawn as dim dots,
+so the row's glyphs read as one group; nothing is drawn to its left. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
 While the row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
 and its pull request is open or not opened yet, the row's work-status marker

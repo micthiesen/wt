@@ -283,9 +283,7 @@ fn a_recreated_slug_starts_a_fresh_history_and_a_removed_one_keeps_its_last() {
         first.last(),
         Some(&WorktreeEventKind::Removed {
             landed: true,
-            by: Some(wt_core::RemovedBy::board(
-                wt_core::RemovedVia::BoardCleanup
-            )),
+            by: Some(wt_core::RemovedBy::board(wt_core::RemovedVia::BoardCleanup)),
         })
     );
     assert_eq!(first.len(), 3, "created, status, removed: {first:?}");
