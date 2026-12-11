@@ -709,7 +709,9 @@ fn action_detail(entry: &ActionEntry, primary: &str) -> String {
 pub fn reserved_keys(surface: &ActionSurface) -> &'static [char] {
     match surface {
         ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l'],
-        ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q'],
+        // `g` jumps to the top here. On rows and slots it stays the
+        // continue-work letter, which palettes act on before a move.
+        ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q', 'g'],
         ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd', 'x', 'p'],
     }
 }
@@ -1317,7 +1319,17 @@ mod tests {
         );
         assert_eq!(keys["explicit"], 'a');
         assert_ne!(keys["derived"], 'a');
-        assert!(!keys.values().any(|key| ['c', 'j', 'k', 'q'].contains(key)));
+        assert!(
+            !keys
+                .values()
+                .any(|key| ['c', 'j', 'k', 'q', 'g'].contains(key))
+        );
+        // A derived key passes over the top-of-list letter too.
+        let keys = assign_keys(
+            &[entry("go", "Go deploy")],
+            reserved_keys(&ActionSurface::Manager { key: None }),
+        );
+        assert_eq!(keys["go"], 'o');
     }
 
     #[test]
