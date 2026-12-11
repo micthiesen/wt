@@ -9,6 +9,7 @@ mod overlays;
 pub(crate) use overlays::automation_line_count;
 pub(crate) mod status;
 pub(crate) mod text;
+mod textarea;
 pub(crate) mod timeline;
 
 use ratatui::{
@@ -136,7 +137,13 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
         .min(3)
         .min(area.height.saturating_sub(5) as usize) as u16
     });
-    let panes = panes_with_footer(area, model.board.full_width_activity, 1 + error_height);
+    let input_height =
+        textarea::open(model).map_or(1, |(_, editor)| textarea::height(editor, area));
+    let panes = panes_with_footer(
+        area,
+        model.board.full_width_activity,
+        input_height + error_height,
+    );
     header(frame, model, panes.header);
     if model.history.active {
         crate::history::render(frame, model, panes.list, panes.details);
@@ -406,9 +413,13 @@ fn prompt_error(model: &Model) -> Option<&str> {
 fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     let base = Style::new().bg(theme::BG_ALT);
     frame.render_widget(Block::new().style(base), area);
-    let area = if let Some(error) = prompt_error(model).filter(|_| area.height > 1) {
+    let textarea = textarea::open(model);
+    let input_height = textarea.map_or(1, |(_, editor)| {
+        textarea::height(editor, frame.area()).min(area.height)
+    });
+    let area = if let Some(error) = prompt_error(model).filter(|_| area.height > input_height) {
         let [error_area, input_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(input_height)]).areas(area);
         frame.render_widget(
             Paragraph::new(
                 text::wrap(
@@ -429,6 +440,10 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     } else {
         area
     };
+    if let Some((label, editor)) = textarea {
+        textarea::render(frame, label, editor, area);
+        return;
+    }
     let prompt = match (&model.interaction, &model.title_prompt) {
         (_, Some(title)) => Some(("title:".to_owned(), &title.editor)),
         (Interaction::Text(prompt), None) => {
@@ -1365,6 +1380,50 @@ mod tests {
             .collect::<String>();
         // An empty board offers creation where a populated one offers a title.
         assert!(footer.contains("? help · n new"), "{footer}");
+    }
+
+    /// A custom prompt opens a textarea in the footer's place, its keys on
+    /// its last row; a refused leave says what the next key does there.
+    #[test]
+    fn a_textarea_takes_the_footer_and_asks_there_before_a_discard() {
+        let mut model = Model::default();
+        model.reply(crate::UiReply {
+            modal: Some(crate::UiModal::Text {
+                action: crate::TextAction::ActionExtras {
+                    surface: crate::ActionSurface::Row { key: "one".into() },
+                    id: crate::CUSTOM_ACTION_ID.into(),
+                    arg: None,
+                    seen: None,
+                },
+                prompt: "Prompt".into(),
+                initial: "first line\nsecond line".into(),
+                allow_empty: false,
+            }),
+            ..Default::default()
+        });
+        let rows = |model: &mut Model| {
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|frame| render(frame, model)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..30)
+                .map(|y| {
+                    (0..100)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let shown = rows(&mut model);
+        // Three text rows at least, inside a border titled with the prompt.
+        assert!(shown[24].contains("Prompt"), "{shown:#?}");
+        assert!(shown[25].contains("first line"));
+        assert!(shown[26].contains("second line"));
+        assert!(shown[28].contains("shift+enter"), "{shown:#?}");
+        model.input(
+            crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Esc),
+            20,
+        );
+        assert!(rows(&mut model)[28].contains("discard draft? esc again discards"));
     }
 
     #[test]

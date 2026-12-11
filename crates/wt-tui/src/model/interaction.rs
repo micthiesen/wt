@@ -15,6 +15,23 @@ pub struct TitlePrompt {
     pub editor: LineEditor,
 }
 
+/// The editor a prompt opens with: free text that may run long (a prompt
+/// for an agent, verification steps, a status note) gets the textarea;
+/// names, ids, arguments and the create line stay one footer line.
+pub(crate) fn prompt_editor(action: &TextAction, initial: &str) -> LineEditor {
+    match action {
+        TextAction::ActionExtras { .. } | TextAction::VerifyAfterMerge { .. } => {
+            LineEditor::textarea(initial, true)
+        }
+        // A note is one line wherever it is shown.
+        TextAction::StatusNote { .. } => LineEditor::textarea(initial, false),
+        TextAction::ActionArg { .. }
+        | TextAction::Create { .. }
+        | TextAction::RenameSection { .. }
+        | TextAction::IssueOverride { .. } => LineEditor::new(initial),
+    }
+}
+
 pub struct TextPrompt {
     pub action: TextAction,
     pub prompt: String,
@@ -611,9 +628,9 @@ impl Model {
                         )
                     };
                     self.interaction = Interaction::Text(TextPrompt {
+                        editor: prompt_editor(&action, &initial),
                         action,
                         prompt,
-                        editor: LineEditor::new(&initial),
                         allow_empty: true,
                     });
                     return InputResult::Draw;
@@ -835,15 +852,16 @@ impl Model {
                     PickerAction::Status { key, seen } => {
                         if let Some(steps) = option.verify_after_merge {
                             let stage = wt_core::VerifyStage::or_default(option.verify_in);
+                            let action = TextAction::VerifyAfterMerge {
+                                key: key.clone(),
+                                state: option.value.unwrap_or_else(|| "ready".into()),
+                                stage,
+                                seen: seen.clone(),
+                            };
                             self.interaction = Interaction::Text(TextPrompt {
-                                action: TextAction::VerifyAfterMerge {
-                                    key: key.clone(),
-                                    state: option.value.unwrap_or_else(|| "ready".into()),
-                                    stage,
-                                    seen: seen.clone(),
-                                },
+                                editor: prompt_editor(&action, &steps),
+                                action,
                                 prompt: verify_prompt(stage),
-                                editor: LineEditor::new(&steps),
                                 allow_empty: true,
                             });
                             InputResult::Draw

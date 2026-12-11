@@ -3,7 +3,7 @@
 use super::{
     ConfirmPrompt, Interaction, Model, PickerPrompt, ReviewerPrompt, TextPrompt, ToastTone,
 };
-use crate::{LineEditor, PickerAction, TextAction, UiModal, UiReply};
+use crate::{PickerAction, TextAction, UiModal, UiReply};
 
 /// How long a confirmation the user did not ask for ignores the keys that
 /// commit it. It can appear under a key already on its way to the board.
@@ -476,9 +476,9 @@ impl Model {
                     prompt
                 };
                 Interaction::Text(TextPrompt {
+                    editor: super::interaction::prompt_editor(&action, &initial),
                     action,
                     prompt,
-                    editor: LineEditor::new(&initial),
                     allow_empty,
                 })
             }

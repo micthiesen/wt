@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wt_runtime::{SourceSnapshot, SourceState};
 
 use super::{InputResult, Interaction, Model, ToastTone};
@@ -223,6 +223,33 @@ fn a_prompt_entry_opens_its_instructions_here_and_then_commits() {
         InputResult::Action(UiAction::RunAction { ref id, ref extras, .. })
             if id == CUSTOM_ACTION_ID && extras == "x"
     ));
+}
+
+/// The custom prompt (`! c`, `; c`) is a textarea that keeps line
+/// breaks. Leaving a draft asks once in its hint row; a second Esc
+/// discards it, any other key keeps editing.
+#[test]
+fn the_custom_prompt_is_a_textarea_that_asks_before_dropping_a_draft() {
+    let mut model = start(ready());
+    model.input(key(KeyCode::Char('!')), 20);
+    assert_eq!(model.input(key(KeyCode::Char('c')), 20), InputResult::Draw);
+    let Interaction::Text(prompt) = &model.interaction else {
+        panic!("expected the custom prompt")
+    };
+    assert!(prompt.editor.is_textarea() && prompt.editor.keeps_breaks());
+    type_text(&mut model, "rebase onto main");
+    model.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), 20);
+    type_text(&mut model, "then rerun");
+    assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
+    let Interaction::Text(prompt) = &model.interaction else {
+        panic!("the first Esc dropped the draft")
+    };
+    assert!(prompt.editor.discard_pending());
+    type_text(&mut model, "!");
+    assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::Text(_)));
+    assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::None));
 }
 
 #[test]

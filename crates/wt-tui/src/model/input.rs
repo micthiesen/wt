@@ -1058,13 +1058,9 @@ impl Model {
             return false;
         }
         if let Interaction::Text(prompt) = &mut self.interaction {
-            // Action prompts keep pasted line breaks (TS `! c`); footer
-            // prompts stay one line.
-            if matches!(prompt.action, TextAction::ActionExtras { .. }) {
-                prompt.editor.paste_multiline(text);
-            } else {
-                prompt.editor.paste(text);
-            }
+            // A textarea that keeps line breaks keeps pasted ones (`! c`);
+            // footer prompts stay one line.
+            prompt.editor.paste(text);
             self.presentation_changed();
             return true;
         }

@@ -44,7 +44,7 @@ pub(crate) const LINES: &[&str] = &[
     "  ! u / ! g          Agent: update work status / continue work",
     "  ! d / ! s          Start or restart / stop the dev server",
     "  ! l                Dev server logs (l closes) // output",
-    "  ! c                Custom prompt (paste keeps line breaks)",
+    "  ! c                Custom prompt in a textarea: shift+enter / ctrl+j new line, esc twice drops a draft",
     "  ;                  Session palette: the row's harness and its state // agent claude codex terminal",
     "  ; Enter / ; ;      Attach the harness's session, or start it",
     "  ; Tab              Switch the harness the row uses (F12 follows)",

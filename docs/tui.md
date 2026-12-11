@@ -1571,9 +1571,29 @@ statuses, bases, and harnesses, but not palette rows,
 which use their letters, or the section picker, where every key types into
 its filter. Reviewer selection
 uses `Space` to toggle entries. `Esc` or `Backspace` on an empty sub-prompt,
-such as a session name, returns to its picker. Text fields support cursor movement, word movement,
-Unicode-safe deletion, and `Ctrl+U`/`Ctrl+K` to clear to the start/end. A
-custom `! c` prompt keeps pasted line breaks.
+such as a session name, returns to its picker. Text fields support cursor movement, word movement
+(`Alt+B`/`Alt+F`, `Ctrl`/`Alt` with the arrows), Unicode-safe deletion,
+`Ctrl+W` and `Alt+Backspace` to delete the word before the cursor, `Alt+D`
+the word after it, and `Ctrl+U`/`Ctrl+K` to clear to the start/end.
+
+Free text that may run long opens in a textarea that takes the footer's
+place and grows with its text to a third of the screen, then scrolls: the
+custom prompt (`! c`, `; c`, and the slot and manager palettes' `c`), an
+action's extra instructions, the steps a `u` ready-with-check pick asks
+for, and the `u m` status note. Names, issue ids, action values and the
+`n` create line stay one footer line. Text wraps at spaces; `Up`/`Down`
+move by the rows on screen and keep their column, `Home`/`End` and
+`Ctrl+A`/`Ctrl+E` go to the line's start and end, `Ctrl+Home`/`Ctrl+End` to
+the text's, and `Ctrl+U`/`Ctrl+K` at a line's edge join it to its neighbour.
+`Enter` submits; `Shift+Enter`, `Alt+Enter` or `Ctrl+J` start a new line, and
+pasted line breaks are kept. The status note is one line wherever it is
+shown, so there a new line key does nothing and a pasted break becomes a
+space. `Backspace` on an empty textarea does nothing rather than closing it.
+Leaving a draft of 20 or more non-space characters, or of more than one
+line, takes two presses: the first `Esc` (or `Ctrl+C`) turns the hint row
+into `discard draft? esc again discards · any other key keeps editing`, a
+second one discards it, and any other key takes the question back and does
+what it does. A shorter draft closes at once.
 
 ## Mouse
 
