@@ -96,6 +96,25 @@ manual restarts and stale refusals are not recorded. There is no command for
 the metric yet; until there is, count `created` slugs and those events per
 week from the `worktree_events` table in the state database, read-only.
 
+The count is only half of it. An intervention is evidence, and what it is
+evidence of depends on its kind:
+
+- **Confusion** (the human asks what a row means or why it shows something):
+  the board or CLI was wrong, stale or unexplained. Fix what is shown.
+- **A nudge or a correction** (the human tells an agent to continue, or to do
+  it differently): the fix belongs in the CLI, an automation or a skill, in
+  that order, before the always-loaded protocol.
+- **A relay** (the human carries a fact between sessions or tools): state wt
+  should hold.
+- **A decision or new direction** (taste, product, a one-way door): this is
+  the human's work, and wt does not try to remove it. Its job is that the
+  decision arrives once, with what is needed to make it.
+
+So the number that should fall is the first three kinds. The repository's
+`interventions` skill (`.agents/skills/interventions`) reads the
+interventions from wt's record and the session transcripts, classifies them,
+and keeps a ledger of what was changed and whether the pattern came back.
+
 ## Review every few releases
 
 1. Always-loaded size: lines and bytes of `skills/instructions.md` and
@@ -103,7 +122,8 @@ week from the `worktree_events` table in the state database, read-only.
    (`crates/wt-skills/src/bundle.rs`, `crates/wt-harness/src/protocol.rs`)
    are ceilings, not targets.
 2. Bundled skill sizes: `wc -c skills/*/SKILL.md`, and which grew.
-3. Interventions per worktree over the last 30 days, as above.
+3. Interventions per worktree over the last 30 days, as above, read with the
+   `interventions` skill.
 4. Each row of the duplicates table: can every supported harness do it
    natively now? If so, delete wt's copy and the docs and instructions that
    explain it in one change.
