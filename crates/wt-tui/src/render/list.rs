@@ -518,7 +518,11 @@ impl RowContext<'_> {
                 style(marker.color),
                 row.id,
                 self.ids,
-                style(theme::FG_DIM),
+                if being_removed(row) {
+                    style(theme::FG_DIM)
+                } else {
+                    theme::id(style(theme::ID))
+                },
             ));
             if self.host_column {
                 spans.push(Span::styled(" ".repeat(badges::ID_CELLS), style(theme::FG)));

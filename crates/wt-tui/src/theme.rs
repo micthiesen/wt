@@ -25,6 +25,10 @@ pub(crate) const FG_DIM: Color = rgb(0x747b8a);
 /// metadata gray (the work-status note is the tenant).
 pub(crate) const FG_MID: Color = rgb(0xa6acb9);
 pub(crate) const FG_BRIGHT: Color = rgb(0xeceff4);
+/// Worktree IDs (`B4`): halfway from body text to bright, so an ID is the
+/// first thing a row is scanned by without competing with the selected
+/// title. Neutral on purpose: hue belongs to status glyphs and badges.
+pub(crate) const ID: Color = rgb(0xe2e6ee);
 pub(crate) const ACCENT: Color = rgb(0x88c0d0);
 pub(crate) const ACCENT_ALT: Color = rgb(0x81a1c1);
 /// "Working, but backgrounded": same cool family as accent, quieter.
@@ -72,6 +76,13 @@ pub(crate) fn dim() -> Style {
 
 pub(crate) fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
+}
+
+/// A worktree ID drawn over `base`, keeping its background. A line that is
+/// dimmed on purpose (being removed, seen, kept by cleanup) passes its dim
+/// style to the ID instead.
+pub(crate) fn id(base: Style) -> Style {
+    base.fg(ID).add_modifier(Modifier::BOLD)
 }
 
 /// Connector color for a stack lane. Lane 0 (the spine, and every linear

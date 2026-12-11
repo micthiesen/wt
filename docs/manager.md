@@ -48,7 +48,7 @@ They also never fire on the manager's *own* status writes. Triage ends by sharpe
 | `N` | Fresh conversation |
 | `R` | Back to the conversation before the last fresh start |
 | `D` | Close the highlighted other live session gracefully, else the manager's |
-| `K` | Kill the highlighted other live session, else the manager's |
+| `X` | Kill the highlighted other live session, else the manager's |
 | `P` | Full or normal permissions for the manager's sessions (Claude Code and Codex); restarts a live one on the same conversation ([full permissions](tui.md#full-permissions)) |
 
 Then the plays. Builtins, in order:

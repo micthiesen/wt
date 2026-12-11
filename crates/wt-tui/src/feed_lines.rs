@@ -941,7 +941,7 @@ impl FeedLayout {
             theme::fg(glyph.color),
             id,
             self.ids,
-            theme::fg(theme::FG_DIM),
+            theme::id(Style::new()),
         ));
         spans
     }
@@ -1279,7 +1279,7 @@ mod tests {
         // The ID as the list draws it, the ready dot and its headline in
         // one green, risk in its colour, the gate in yellow, the owed stage
         // dim, the note in body gray.
-        assert_eq!(style_of("B2"), Some(theme::FG_DIM));
+        assert_eq!(style_of("B2"), Some(theme::ID));
         assert_eq!(style_of(glyphs::MERGE), Some(theme::OK));
         assert_eq!(style_of("ready to merge"), Some(theme::OK));
         assert_eq!(style_of(glyphs::RISK_MEDIUM), Some(theme::WARN));

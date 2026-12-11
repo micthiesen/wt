@@ -1100,12 +1100,12 @@ armed or the unconfirmed attempt expires.
 | `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
 | `C` | Close idle agent sessions, without a confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
 | `Shift+F12` | Enter one harness's session on the row, starting it when it is not running, and make it the row's harness: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
-| `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `p` switches the row between [full and normal permissions](#full-permissions) (Claude Code and Codex only); `d` closes gracefully and `k` kills the highlighted other session, else the row's own; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
+| `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `p` switches the row between [full and normal permissions](#full-permissions) (Claude Code and Codex only); `d` closes gracefully and `x` kills the highlighted other session, else the row's own; `j`/`k` move as in every picker; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
 | `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
 | `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server (`s` and `l` read unavailable while none runs), `l` dev logs, `c` custom prompt, and configured actions; `! <letter>` runs one by its letter |
-| `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `K` kill, `P` full or normal permissions), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
+| `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `X` kill, `P` full or normal permissions), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
 | `,` / `.` | Enter the wt repo session when `paths.wt_source` is configured / the dotfiles session when the `paths.dotfiles` checkout exists |
-| `<` / `>` | Open the wt / dotfiles session's palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `k` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d k p` |
+| `<` / `>` | Open the wt / dotfiles session's palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `x` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d x p` or the movement keys `j k` |
 | `O` | Open the main clone in the editor |
 
 #### Full permissions
@@ -1628,7 +1628,7 @@ Several behaviors are intentional rather than incidental:
 - The git line leaves out a sync group it has no counts for (a branch with
   no upstream, a base not read yet) instead of drawing an empty pair of brackets.
 
-Session ops (`; n`, `; r`, `; p`, `; d`, `; k`) act immediately, without
+Session ops (`; n`, `; r`, `; p`, `; d`, `; x`) act immediately, without
 confirmation (`; d` on an idle Claude Code session worth it closes it after
 its [compaction](#compacting-before-a-close)); the review-requests fold is
 not persisted.

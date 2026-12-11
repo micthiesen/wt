@@ -497,10 +497,7 @@ fn picker(
         PickerAction::Notify { .. } => Some("W"),
         _ => None,
     };
-    // The session palette's `k` kills, so it does not move there.
-    let kills = matches!(&picker.action, PickerAction::Actions { surface, sessions: Some(_) }
-        if crate::menus::sessions::op_keys(surface).contains(&'k'));
-    let mut hints = vec![hint(if kills { "j/↑↓" } else { "j/k" }, "move")];
+    let mut hints = vec![hint("j/k", "move")];
     match (chords, digits) {
         (true, true) => hints.push(hint("letter / 1-9", "quick pick")),
         (true, false) => hints.push(hint("letter", "quick pick")),

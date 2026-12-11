@@ -710,7 +710,7 @@ pub fn reserved_keys(surface: &ActionSurface) -> &'static [char] {
     match surface {
         ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l'],
         ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q'],
-        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd', 'p'],
+        ActionSurface::Slot { .. } => &['c', 'j', 'k', 'q', 'z', 'n', 'r', 'd', 'x', 'p'],
     }
 }
 
@@ -1337,6 +1337,8 @@ mod tests {
             target: SessionTarget::WtSource,
         });
         assert!(slot.contains(&'z'));
+        // The kill op's letter, and movement both ways.
+        assert!(['x', 'j', 'k'].iter().all(|key| slot.contains(key)));
     }
 
     /// The cost of opening a palette: one pure build, with no request, no

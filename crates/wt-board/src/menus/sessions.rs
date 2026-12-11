@@ -247,11 +247,13 @@ fn ops(
 
 /// The keys of the fresh, back, close, kill and permissions ops on a
 /// surface. `M` keeps its lowercase letters for its fleet plays (`d`
-/// digest, `r` ask about the row), so its ops take the capitals.
+/// digest, `r` ask about the row), so its ops take the capitals. Kill is
+/// `x`, never `k`: a palette letter beats movement, so `k` would turn a
+/// mistyped move up into a forced kill.
 pub fn op_keys(surface: &ActionSurface) -> [char; 5] {
     match surface {
-        ActionSurface::Manager { .. } => ['N', 'R', 'D', 'K', 'P'],
-        _ => ['n', 'r', 'd', 'k', 'p'],
+        ActionSurface::Manager { .. } => ['N', 'R', 'D', 'X', 'P'],
+        _ => ['n', 'r', 'd', 'x', 'p'],
     }
 }
 
@@ -789,7 +791,7 @@ mod tests {
             "other sessions: Claude Code / named · working"
         );
         let chords: Vec<_> = options.iter().filter_map(|option| option.chord).collect();
-        assert_eq!(chords, ['n', 'r', 'd', 'k', 'p', 'z']);
+        assert_eq!(chords, ['n', 'r', 'd', 'x', 'p', 'z']);
         let ops = ops(&modal);
         assert_eq!(ops.harness, HarnessId::Claude);
         assert_eq!(ops.next, Some(HarnessId::Codex));
@@ -1071,7 +1073,7 @@ mod tests {
         assert_eq!(ops.target, SessionTarget::WtSource);
         assert!(ops.own.is_some());
         let letters: String = keys.iter().map(|(chord, _)| *chord).collect();
-        assert_eq!(letters, "nrdkpgmzc");
+        assert_eq!(letters, "nrdxpgmzc");
         let (title, keys, ops) = chords(&manager);
         assert_eq!(title, "Manager commands · Claude Code · working");
         assert_eq!(ops.target, SessionTarget::Manager);
@@ -1080,7 +1082,7 @@ mod tests {
         assert_eq!(find(OP_FRESH), Some('N'));
         assert_eq!(find(OP_BACK), Some('R'));
         assert_eq!(find(OP_CLOSE), Some('D'));
-        assert_eq!(find(OP_KILL), Some('K'));
+        assert_eq!(find(OP_KILL), Some('X'));
         assert_eq!(find(OP_PERMISSIONS), Some('P'));
         assert_eq!(find("manager-digest"), Some('d'));
         assert_eq!(find("manager-ask-row"), Some('r'));

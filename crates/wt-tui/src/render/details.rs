@@ -82,14 +82,14 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             None => badges::id_lead(
                 row.id.map(|id| id.to_string()),
                 false,
-                theme::fg(theme::FG_DIM),
+                theme::id(ratatui::style::Style::new()),
             ),
             Some(_) => badges::id_lead(
                 row.hosted_id
                     .as_ref()
                     .map(wt_core::HostedWorktreeId::on_host),
                 true,
-                theme::fg(theme::FG_DIM),
+                theme::id(ratatui::style::Style::new()),
             ),
         })
         .unwrap_or_default();

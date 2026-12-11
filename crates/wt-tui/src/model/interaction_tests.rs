@@ -1316,6 +1316,24 @@ fn palette_key(prepared: &Board, on: Option<&str>, code: KeyCode) -> (InputResul
     (press(&mut model, code), model)
 }
 
+/// `k` moves up in the session palette, as `j` moves down: kill is `x`,
+/// so a mistyped move never kills.
+#[test]
+fn k_and_j_move_in_the_session_palette_and_never_act() {
+    use wt_core::HarnessId::*;
+    let prepared = session_board(vec![menu_entry(Claude, "own", true, Some("$1"), true)]);
+    let mut model = open_session_palette(&prepared);
+    let selected = |model: &Model| match &model.interaction {
+        Interaction::Picker(picker) => picker.selected,
+        _ => panic!("the palette closed"),
+    };
+    assert_eq!(press(&mut model, KeyCode::Char('j')), InputResult::Draw);
+    assert_eq!(press(&mut model, KeyCode::Char('j')), InputResult::Draw);
+    assert_eq!(selected(&model), 2);
+    assert_eq!(press(&mut model, KeyCode::Char('k')), InputResult::Draw);
+    assert_eq!(selected(&model), 1);
+}
+
 #[test]
 fn a_live_slots_ops_commit_its_own_selection_and_witness() {
     use wt_core::HarnessId::*;
@@ -1355,7 +1373,7 @@ fn a_live_slots_ops_commit_its_own_selection_and_witness() {
             },
         ),
         (
-            KeyCode::Char('k'),
+            KeyCode::Char('x'),
             UiAction::KillSession {
                 selection: mine.clone(),
             },
@@ -1389,7 +1407,7 @@ fn a_live_slots_ops_commit_its_own_selection_and_witness() {
             },
         ),
         (
-            KeyCode::Char('k'),
+            KeyCode::Char('x'),
             UiAction::KillSession {
                 selection: named.selection.clone(),
             },
@@ -1452,7 +1470,7 @@ fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
         // No name prompt: one session per harness.
         assert!(matches!(model.interaction, Interaction::None), "{code:?}");
     }
-    for close in ['d', 'k'] {
+    for close in ['d', 'x'] {
         let (result, model) = palette_key(&prepared, None, KeyCode::Char(close));
         assert_eq!(result, InputResult::Draw);
         assert_eq!(toast(&model), Some("session isn't live, nothing to close"));
@@ -1591,7 +1609,7 @@ fn a_vanished_picker_option_drops_the_next_commit_key() {
         "session:{}",
         crate::session_value(&named("s2", "$2").selection)
     );
-    for commit in [KeyCode::Char('k'), KeyCode::Enter] {
+    for commit in [KeyCode::Char('x'), KeyCode::Enter] {
         let (_, mut model) = palette_key(&before, Some(&s2), KeyCode::Null);
         // s2 exits; s3 now sits where the cursor was.
         model.apply(ready(after.clone()));
@@ -1676,7 +1694,7 @@ fn m_keeps_its_fleet_plays_beside_capital_session_ops() {
             },
         ),
         (
-            'K',
+            'X',
             UiAction::KillSession {
                 selection: own.selection.clone(),
             },

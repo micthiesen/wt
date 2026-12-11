@@ -305,7 +305,11 @@ fn row_lines(
         theme::fg(crate::render::list::mark_color(row.mark)),
         row.id,
         ids,
-        theme::fg(theme::FG_DIM),
+        if remove {
+            theme::id(ratatui::style::Style::new())
+        } else {
+            theme::dim()
+        },
     )
     .to_vec();
     spans.push(Span::styled(title, title_style));

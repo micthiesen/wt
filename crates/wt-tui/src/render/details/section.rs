@@ -411,7 +411,11 @@ fn member_line(
         theme::fg(marker.color),
         row.id,
         ids,
-        theme::fg(theme::FG_DIM),
+        if super::list::being_removed(row) {
+            theme::dim()
+        } else {
+            theme::id(ratatui::style::Style::new())
+        },
     )
     .to_vec();
     spans.extend([Span::styled(label, title), Span::raw(" ".repeat(pad))]);

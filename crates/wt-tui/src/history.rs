@@ -424,7 +424,7 @@ fn history_row(
             style(marker.color),
             row.hosted_id.as_ref(),
             ids,
-            style(theme::FG_DIM),
+            theme::id(style(theme::ID)),
         ));
         spans.push(host);
     } else {
@@ -433,7 +433,7 @@ fn history_row(
             style(marker.color),
             row.id,
             ids,
-            style(theme::FG_DIM),
+            theme::id(style(theme::ID)),
         ));
         if host_column {
             spans.push(Span::styled(" ".repeat(badges::ID_CELLS), style(theme::FG)));
@@ -574,14 +574,14 @@ fn record_lines(
         None => badges::id_lead(
             row.id.map(|id| id.to_string()),
             false,
-            theme::fg(theme::FG_DIM),
+            theme::id(ratatui::style::Style::new()),
         ),
         Some(_) => badges::id_lead(
             row.hosted_id
                 .as_ref()
                 .map(wt_core::HostedWorktreeId::on_host),
             true,
-            theme::fg(theme::FG_DIM),
+            theme::id(ratatui::style::Style::new()),
         ),
     };
     let lead_cells: usize = lead.iter().map(|span| span.content.width()).sum();

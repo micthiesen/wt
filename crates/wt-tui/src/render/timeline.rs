@@ -989,7 +989,7 @@ fn header(
     width: Option<usize>,
 ) -> Vec<Line<'static>> {
     let named_by = |id: Option<wt_core::WorktreeId>| {
-        badges::id_lead(id.map(|id| id.to_string()), false, theme::fg(theme::FG_DIM))
+        badges::id_lead(id.map(|id| id.to_string()), false, theme::id(Style::new()))
     };
     let mut lead = Vec::new();
     let mut phase = None;
