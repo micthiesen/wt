@@ -4702,9 +4702,11 @@ inbox=$WT_CLAUDE_INBOX
             .join(super::super::identity::project_slug(&cwd))
             .join(format!("{}.jsonl", entry.session_id));
         let mut text = fs::read_to_string(&transcript).unwrap();
-        text.push_str(
-            "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"user\"}\n",
-        );
+        text.push_str(&reply_at(compacted_at, 0).replace(
+            "\"type\":\"assistant\"",
+            "\"type\":\"system\",\"subtype\":\"compact_boundary\"",
+        ));
+        text.push_str("{\"type\":\"user\"}\n");
         text.push_str(&reply_at(compacted_at + 2_000, 20_000));
         fs::write(&transcript, text).unwrap();
         let replied = progress().await;

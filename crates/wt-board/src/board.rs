@@ -1458,12 +1458,9 @@ pub struct BoardRow {
     pub github_issue_url: Option<String>,
     pub pr_url: Option<String>,
     pub dev_url: Option<String>,
-    /// Stack rail, one character per column (`┌`, `├`, `│└`), empty for
-    /// rows that draw no rail.
+    /// Stack rail, one character per column (`├`, `│└`), empty for a row
+    /// that tops its spine or draws no rail.
     pub stack_prefix: String,
-    /// Parallel-lane index of the row's stack position; tints the rail.
-    #[serde(default)]
-    pub stack_lane: u8,
     /// The section holding this stacked row's parent when it differs from
     /// the row's own, so a split stack can still be followed.
     #[serde(default)]

@@ -21,6 +21,15 @@ pub struct SessionTail {
     pub has_jsonl: bool,
     pub last_entry_ms: Option<i64>,
     pub last_entry_kind: Option<LastEntryKind>,
+    /// When the main conversation last handed the model something (a
+    /// prompt or a tool's result) that it has not answered: the time of its
+    /// last entry when that is the user's side.
+    pub asked_ms: Option<i64>,
+    /// The oldest and the newest dated entry this read reached.
+    pub first_entry_ms: Option<i64>,
+    pub newest_entry_ms: Option<i64>,
+    /// When the main conversation last compacted, among the entries read.
+    pub compacted_ms: Option<i64>,
     /// When the main conversation last wrote a reply.
     pub last_assistant_ms: Option<i64>,
     /// When Claude Code last finished preparing a compaction summary in the
@@ -76,13 +85,55 @@ impl SessionContextUsage {
     }
 }
 
+/// How long after the main conversation hands the model something its
+/// own compaction can start: Claude Code compacts on the way to that
+/// request (30 ms measured), and the rest is the hook's own start.
+const COMPACTION_FOLLOWS_WITHIN_MS: i64 = 1_500;
+/// How far a compaction's hook and its transcript boundary sit apart
+/// (the boundary is written about 10 ms after the hook runs).
+const BOUNDARY_SLACK_MS: i64 = 5_000;
+
 impl SessionTail {
+    /// Whether a compaction Claude Code started at `since` can be the main
+    /// conversation's. A subagent's compaction can reach the hooks looking
+    /// like the main one's, so one is the main conversation's only when it
+    /// starts right after that conversation handed the model something.
+    /// A transcript not read refutes nothing.
+    pub fn could_start_compacting(&self, since: i64) -> bool {
+        match (self.last_entry_ms, self.asked_ms) {
+            (None, _) => true,
+            (Some(_), Some(asked)) => since.saturating_sub(asked) <= COMPACTION_FOLLOWS_WITHIN_MS,
+            (Some(_), None) => false,
+        }
+    }
+
+    /// When the main conversation finished the compaction the hooks dated
+    /// `at`. A read that spans `at`, with entries on both sides of it and
+    /// no boundary there, saw a subagent's: the answer is then the last
+    /// boundary it does hold. The boundary is the first thing written
+    /// after the hook runs, so a read with nothing newer refutes nothing.
+    pub fn compaction_finished(&self, at: i64) -> Option<i64> {
+        let near = |boundary: i64| (boundary - at).abs() <= BOUNDARY_SLACK_MS;
+        let spans = self
+            .first_entry_ms
+            .is_some_and(|first| first < at - BOUNDARY_SLACK_MS)
+            && self.newest_entry_ms.is_some_and(|newest| newest > at);
+        if spans && !self.compacted_ms.is_some_and(near) {
+            return self.compacted_ms;
+        }
+        Some(at)
+    }
+
     pub fn empty(name: Option<String>) -> Self {
         Self {
             name,
             has_jsonl: false,
             last_entry_ms: None,
             last_entry_kind: None,
+            asked_ms: None,
+            first_entry_ms: None,
+            newest_entry_ms: None,
+            compacted_ms: None,
             last_assistant_ms: None,
             precomputed_ms: None,
             queued: 0,
@@ -221,6 +272,33 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
     }
     tail.queued = (enqueued - dequeued).max(0) as u32;
     tail.last_entry_kind = classify(&entries, &mut tail.last_entry_ms);
+    let dated = |entry: &Value| {
+        entry
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_timestamp_ms)
+    };
+    let main = |entry: &&Value| entry.get("isSidechain").and_then(Value::as_bool) != Some(true);
+    tail.asked_ms = entries
+        .iter()
+        .rev()
+        .filter(main)
+        .find(|entry| {
+            matches!(
+                entry.get("type").and_then(Value::as_str),
+                Some("user" | "assistant")
+            )
+        })
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("user"))
+        .and_then(dated);
+    tail.first_entry_ms = entries.iter().find_map(dated);
+    tail.newest_entry_ms = entries.iter().rev().find_map(dated);
+    tail.compacted_ms = entries
+        .iter()
+        .rev()
+        .filter(main)
+        .filter(|entry| entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary"))
+        .find_map(dated);
     tail.last_assistant_ms = entries
         .iter()
         .rev()
@@ -909,6 +987,52 @@ mod tests {
         let compacted = read_session_tail(&path, None);
         assert!(compacted.context_usage.is_none());
         assert!(compacted.compacted, "compacted since its last reply");
+    }
+
+    /// A subagent's compaction can reach the hooks as the main
+    /// conversation's; the main transcript says whose it was.
+    #[test]
+    fn the_transcript_says_whether_a_compaction_was_the_main_conversations() {
+        let at = parse_timestamp_ms("2026-12-11T23:29:48.182Z").unwrap();
+        let read = |lines: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.jsonl");
+            std::fs::write(&path, lines).unwrap();
+            read_session_tail(&path, None)
+        };
+        let asked = "{\"type\":\"user\",\"timestamp\":\"2026-12-11T23:28:57.850Z\",\"message\":{\"content\":[{\"type\":\"tool_result\"}]}}\n";
+        let waiting = read(asked);
+        assert_eq!(
+            waiting.compaction_finished(at),
+            Some(at),
+            "nothing written since: the boundary may not be yet"
+        );
+        let later = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-11T23:29:50.000Z\"}\n";
+        assert_eq!(
+            read(&format!("{asked}{later}")).compaction_finished(at),
+            None,
+            "it went on with no boundary there"
+        );
+        assert!(waiting.could_start_compacting(waiting.asked_ms.unwrap() + 30));
+        assert!(!waiting.could_start_compacting(waiting.asked_ms.unwrap() + 3_700));
+        let boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"timestamp\":\"2026-12-11T23:29:48.193Z\"}\n";
+        assert_eq!(
+            read(&format!("{asked}{boundary}{later}")).compaction_finished(at),
+            Some(at)
+        );
+        let earlier = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"timestamp\":\"2026-12-11T23:27:21.717Z\"}\n";
+        assert_eq!(
+            read(&format!("{earlier}{asked}{later}")).compaction_finished(at),
+            parse_timestamp_ms("2026-12-11T23:27:21.717Z"),
+            "the main conversation's own, earlier one"
+        );
+        assert_eq!(
+            read(boundary).compaction_finished(at - 60_000),
+            Some(at - 60_000),
+            "a read that starts after the moment refutes nothing"
+        );
+        assert_eq!(SessionTail::empty(None).compaction_finished(at), Some(at));
+        assert!(SessionTail::empty(None).could_start_compacting(at));
     }
 
     #[test]

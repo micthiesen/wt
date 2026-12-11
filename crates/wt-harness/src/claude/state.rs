@@ -276,11 +276,7 @@ pub fn classify(
         },
         RegistryStatus::Busy => Activity::Working {
             work: match hooks {
-                Some(hooks)
-                    if hooks.compacting_now(tail.last_assistant_ms, tail.precomputed_ms) =>
-                {
-                    WorkKind::Compacting
-                }
+                Some(hooks) if hooks.compacting_now(tail) => WorkKind::Compacting,
                 Some(hooks) if hooks.tool.is_some() => WorkKind::Command {
                     tool: hooks.tool.clone(),
                 },

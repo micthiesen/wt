@@ -45,7 +45,7 @@ const LANDED_TITLE_MIN_CELLS: usize = 8;
 const LABEL_GAP: &str = "  ";
 const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
-const MAX_GUTTER: usize = 3;
+const MAX_RAIL: usize = 5;
 /// The ID's cells beyond the marker slot (see [`badges::prefix`]).
 /// Narrowest pane that draws the ID column; below it the title keeps
 /// the room, and the details pane still names the ID.
@@ -238,20 +238,13 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
     let positions: std::collections::HashMap<VisualItem, usize> = (0..model.item_count())
         .filter_map(|position| model.item(position).map(|item| (item, position)))
         .collect();
-    let gutter = board
-        .rows
-        .iter()
-        .map(|row| row.stack_prefix.chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(MAX_GUTTER);
     let context = RowContext {
         model,
         width,
-        gutter,
         ids: shows_ids(width) && board.rows.iter().any(|row| row.id.is_some()),
         host_column: host_column(width, &board.rows),
         cleanup: model.cleanup_preview(),
+        rails: true,
         margin: 1,
         tail: badges::TailColumns::of(&board.rows, &board.display),
     };
@@ -304,9 +297,10 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
 }
 
 struct RowContext<'a> {
+    /// Whether rows draw their stack rail.
+    rails: bool,
     model: &'a Model,
     width: usize,
-    gutter: usize,
     /// Whether rows draw the ID column; a row with no ID leaves it
     /// blank so the titles stay aligned.
     ids: bool,
@@ -437,9 +431,18 @@ impl RowContext<'_> {
         } else {
             0
         };
-        // The padding on each side, the rail gutter, the three-cell marker
+        let rail = if self.rails {
+            rail(&row.stack_prefix)
+        } else {
+            String::new()
+        };
+        // The padding on each side, the row's rail, the three-cell marker
         // slot and the ID column (a remote row's host glyph without IDs).
-        let fixed = 2 * self.margin + self.gutter + badges::MARKER_CELLS + id_cells + pending_width;
+        let fixed = 2 * self.margin
+            + rail.chars().count()
+            + badges::MARKER_CELLS
+            + id_cells
+            + pending_width;
         let waits = landed
             .is_some()
             .then(|| waits_for(row, &self.model.board))
@@ -489,11 +492,8 @@ impl RowContext<'_> {
 
         let pad = " ".repeat(self.margin);
         let mut spans = vec![Span::styled(pad.clone(), style(theme::FG))];
-        if self.gutter > 0 {
-            spans.push(Span::styled(
-                rail(&row.stack_prefix, self.gutter),
-                style(theme::lane_color(row.stack_lane)),
-            ));
+        if !rail.is_empty() {
+            spans.push(Span::styled(rail, style(theme::FG_DIM)));
         }
         let marker = badges::marker(row, policy);
         if remote {
@@ -591,10 +591,10 @@ pub(crate) fn landed_row_lines(
     let context = RowContext {
         model,
         width,
-        gutter: 0,
         ids: shows_ids(width) && model.board.rows.iter().any(|row| row.id.is_some()),
         host_column: host_column(width, &model.board.rows),
         cleanup: model.cleanup_preview(),
+        rails: false,
         margin: 0,
         tail: badges::TailColumns::of(&model.board.rows, &model.board.display),
     };
@@ -796,19 +796,21 @@ fn landed_labels(title: &str, rows: &[&BoardRow]) -> Vec<LandedLabel> {
     labels
 }
 
-/// The rail in the shared gutter: its trailing (deepest) columns when it
-/// is wider, and when narrower a branch carried on to the marker, so every
-/// connector meets its row.
-fn rail(prefix: &str, gutter: usize) -> String {
+/// The row's rail, two cells a level: its connector starts in its parent's
+/// marker column, so the row's own marker, ID and title sit one level
+/// right of its parent's. A rail deeper than [`MAX_RAIL`] levels keeps its
+/// trailing (deepest) ones.
+fn rail(prefix: &str) -> String {
     let chars: Vec<char> = prefix.chars().collect();
-    let mut rail: String = chars[chars.len().saturating_sub(gutter)..].iter().collect();
-    let fill = if matches!(chars.last(), Some('┌' | '├' | '└')) {
-        "─"
-    } else {
-        " "
-    };
-    rail.push_str(&fill.repeat(gutter.saturating_sub(rail.chars().count())));
-    rail
+    chars[chars.len().saturating_sub(MAX_RAIL)..]
+        .iter()
+        .map(|&glyph| match glyph {
+            '└' => "╰─",
+            '├' => "├─",
+            '│' => "│ ",
+            _ => "  ",
+        })
+        .collect()
 }
 
 fn blank() -> ListLine {
@@ -1154,10 +1156,10 @@ mod tests {
         let context = RowContext {
             model: &model,
             width: 60,
-            gutter: 0,
             ids: false,
             host_column: false,
             cleanup: None,
+            rails: true,
             margin: 1,
             tail: Default::default(),
         };
@@ -1180,10 +1182,10 @@ mod tests {
         let context = RowContext {
             model: &model,
             width: 60,
-            gutter: 0,
             ids: false,
             host_column: false,
             cleanup: None,
+            rails: true,
             margin: 1,
             tail: Default::default(),
         };
@@ -1223,10 +1225,10 @@ mod tests {
         let context = RowContext {
             model: &model,
             width: 60,
-            gutter: 0,
             ids: false,
             host_column: false,
             cleanup: None,
+            rails: true,
             margin: 1,
             tail: Default::default(),
         };
@@ -1306,10 +1308,10 @@ mod tests {
         let context = RowContext {
             model: &model,
             width: 60,
-            gutter: 0,
             ids: false,
             host_column: false,
             cleanup: Some(preview),
+            rails: true,
             margin: 1,
             tail: Default::default(),
         };
@@ -1335,10 +1337,10 @@ mod tests {
         let plain = RowContext {
             model: &model,
             width: 60,
-            gutter: 0,
             ids: false,
             host_column: false,
             cleanup: None,
+            rails: true,
             margin: 1,
             tail: Default::default(),
         };
@@ -1455,10 +1457,10 @@ mod tests {
                 let context = RowContext {
                     model: &model,
                     width,
-                    gutter: 0,
                     ids: false,
                     host_column: false,
                     cleanup: None,
+                    rails: true,
                     margin: 1,
                     tail: Default::default(),
                 };
@@ -2005,12 +2007,11 @@ mod tests {
 
     #[test]
     fn deep_rails_keep_their_trailing_columns() {
-        assert_eq!(rail("││└", 2), "│└");
-        // A shallower branch is carried on to the marker.
-        assert_eq!(rail("┌", 3), "┌──");
-        assert_eq!(rail("│└", 3), "│└─");
-        assert_eq!(rail("│", 2), "│ ");
-        assert_eq!(rail("", 2), "  ");
+        assert_eq!(rail("│ ├"), "│   ├─");
+        assert_eq!(rail("│└"), "│ ╰─");
+        assert_eq!(rail(""), "");
+        let deep = format!("{}└", "│".repeat(MAX_RAIL + 2));
+        assert_eq!(rail(&deep), format!("{}╰─", "│ ".repeat(MAX_RAIL - 1)));
     }
 
     /// PR and checks glyphs stand in one column each on rows with room to

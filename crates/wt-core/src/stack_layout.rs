@@ -228,7 +228,6 @@ impl StackBuilder<'_> {
     }
 }
 
-pub const STACK_CONNECTOR_ROOT: char = '┌';
 pub const STACK_CONNECTOR_MORE: char = '├';
 pub const STACK_CONNECTOR_LAST: char = '└';
 pub const STACK_CONNECTOR_TRAIL: char = '│';
@@ -296,18 +295,9 @@ pub fn spine_layout(group: &[SpineMember]) -> BTreeMap<String, SpineCell> {
     let mut output = BTreeMap::new();
     for (i, member) in group.iter().enumerate() {
         let depth = depth_of[i];
-        if depth == 0 && !last_child_of.contains_key(&i) {
-            continue;
-        }
+        // The row that tops a spine draws no connector: its children hang
+        // from its own marker.
         if depth == 0 {
-            output.insert(
-                member.key.clone(),
-                SpineCell {
-                    col: 0,
-                    glyph: STACK_CONNECTOR_ROOT,
-                    trail: Vec::new(),
-                },
-            );
             continue;
         }
         let mut trail = Vec::new();
@@ -487,11 +477,11 @@ mod tests {
                 ("d", "D", Some("B")),
                 ("c", "C", Some("A"))
             ]),
-            ["┌", "├", "│└", "└"]
+            ["", "├", "│└", "└"]
         );
         assert_eq!(
             sp(&[("b", "B", Some("A")), ("c", "C", Some("B"))]),
-            ["┌", "└"]
+            ["", "└"]
         );
         assert_eq!(sp(&[("a", "A", None), ("z", "Z", None)]), ["", ""]);
     }

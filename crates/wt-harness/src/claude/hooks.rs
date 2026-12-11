@@ -21,6 +21,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::transcript::SessionTail;
+
 /// The largest hook input parsed. A `PostToolUse` carries the tool's whole
 /// response, so this is generous; a larger input is drained and records
 /// nothing (the snapshot keeps its last state, and the next `Stop` resets
@@ -504,11 +506,14 @@ impl HookSnapshot {
     /// the background has been written since: both mean the PreCompact was
     /// for that summary, which ends with no hook. A compaction somebody
     /// asked for (`/compact`) is always believed until its hook ends it.
-    pub fn compacting_now(&self, replied_ms: Option<i64>, precomputed_ms: Option<i64>) -> bool {
+    /// Nor is one that did not start where the main conversation's can
+    /// ([`SessionTail::could_start_compacting`]): a subagent's.
+    pub fn compacting_now(&self, tail: &SessionTail) -> bool {
         self.compacting
             && self.auto_compacting_since.is_none_or(|since| {
-                replied_ms.is_none_or(|at| at <= since)
-                    && precomputed_ms.is_none_or(|at| at < since)
+                tail.last_assistant_ms.is_none_or(|at| at <= since)
+                    && tail.precomputed_ms.is_none_or(|at| at < since)
+                    && tail.could_start_compacting(since)
             })
     }
 }
@@ -1135,19 +1140,46 @@ mod tests {
             &[event("PreCompact", json!({"trigger": "auto"}))],
         );
         let since = auto.auto_compacting_since.unwrap();
-        assert!(auto.compacting_now(None, None));
-        assert!(auto.compacting_now(Some(since - 1), Some(since - 1)));
-        assert!(!auto.compacting_now(Some(since + 1), None), "it replied");
+        let tail = |replied: Option<i64>, precomputed: Option<i64>| SessionTail {
+            last_assistant_ms: replied,
+            precomputed_ms: precomputed,
+            ..SessionTail::empty(None)
+        };
+        assert!(auto.compacting_now(&tail(None, None)));
+        assert!(auto.compacting_now(&tail(Some(since - 1), Some(since - 1))));
         assert!(
-            !auto.compacting_now(None, Some(since)),
+            !auto.compacting_now(&tail(Some(since + 1), None)),
+            "it replied"
+        );
+        assert!(
+            !auto.compacting_now(&tail(None, Some(since))),
             "the summary is ready"
+        );
+        // Claude Code 2.1.346 runs the compaction hooks of a subagent
+        // started from a script with no `agent_id`. The main conversation
+        // compacts on its way to a request, right after its own prompt or
+        // tool result.
+        let asked = |asked_ms: Option<i64>| SessionTail {
+            last_entry_ms: Some(since - 4_000),
+            asked_ms,
+            ..SessionTail::empty(None)
+        };
+        assert!(auto.compacting_now(&asked(Some(since - 30))));
+        assert!(
+            !auto.compacting_now(&asked(Some(since - 4_000))),
+            "the main conversation had been waiting on the model for seconds"
+        );
+        assert!(
+            !auto.compacting_now(&asked(None)),
+            "the main conversation is running a tool or has ended its turn"
         );
         let manual = feed(
             dir.path(),
             &[event("PreCompact", json!({"trigger": "manual"}))],
         );
         assert_eq!(manual.auto_compacting_since, None);
-        assert!(manual.compacting_now(Some(i64::MAX), Some(i64::MAX)));
+        assert!(manual.compacting_now(&tail(Some(i64::MAX), Some(i64::MAX))));
+        assert!(manual.compacting_now(&asked(None)));
     }
 
     /// Garbage, an unsafe id or an oversized input records nothing and

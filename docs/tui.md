@@ -16,10 +16,9 @@ rows show a resize prompt. The UI uses a Nord-derived palette and Nerd Font
 glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 
 Each section starts with a dim rule naming it, separated from the previous
-section by a blank line. A row shows, left to right: the stack rail (tinted per
-stack lane, each branch carried on to the row's marker), the work-status marker, one blank, the worktree's two-character ID,
-dim, and one space before the title (`◆ B4 Title`), so every
-title starts in the same column ([Worktree IDs](cli.md#worktree-ids); the ID
+section by a blank line. A row shows, left to right: the stack rail (dim, two cells a level, drawn only on a row stacked under another row of its section: [the rail](stacked-prs.md#the-rail)), the work-status marker, one blank, the worktree's two-character ID,
+dim, and one space before the title (`◆ B4 Title`), so outside a stack every
+title starts in the same column, and a stacked row's starts one level right of its parent's ([Worktree IDs](cli.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
 its place, and its host's own ID shows in its details border, `B4 ▣ slug`,
 and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every

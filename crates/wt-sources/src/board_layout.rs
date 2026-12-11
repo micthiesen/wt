@@ -508,13 +508,11 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             .collect::<Vec<_>>();
         let spine = spine_layout(&members);
         for &index in &section.rows {
-            let lane = node_of(index).map_or(0, |entry| entry.node.lane.min(255) as u8);
             let split = parent_of(index)
                 .filter(|&parent| section_keys[parent] != section_keys[index])
                 .map(|parent| section_title(&section_keys[parent]));
             let parent = parent_of(index).map(|parent| board.rows[parent].key.clone());
             let row = &mut board.rows[index];
-            row.stack_lane = lane;
             row.split_parent_section = split;
             row.stack_parent = parent;
             row.stack_index = node_of(index).map_or(0, |entry| entry.node.index);
@@ -829,7 +827,7 @@ mod tests {
         // `other` sorts first by order; the stack follows as one unit, root
         // before child.
         assert_eq!(batch.rows, [2, 1, 0]);
-        assert_eq!(board.rows[1].stack_prefix, "┌");
+        assert_eq!(board.rows[1].stack_prefix, "");
         assert_eq!(board.rows[0].stack_prefix, "└");
         assert_eq!(section_for(&board, "child").as_deref(), Some("Batch"));
         // A member filed apart from its parent stays where it was put, draws
@@ -1283,7 +1281,7 @@ mod tests {
             section_rows(&board, "Batch"),
             ["other", "head", "child", "grandchild"]
         );
-        assert_eq!(board.rows[2].stack_prefix, "┌");
+        assert_eq!(board.rows[2].stack_prefix, "");
         // Landed: the head sorts by its own order with no rail; its
         // children are a stack of their own, at their own position.
         board.rows[2].git.landed_on = Some(wt_board::LandingKind::Base);
@@ -1293,7 +1291,7 @@ mod tests {
             ["child", "grandchild", "other", "head"]
         );
         assert_eq!(board.rows[2].stack_prefix, "");
-        assert_eq!(board.rows[1].stack_prefix, "┌");
+        assert_eq!(board.rows[1].stack_prefix, "");
         assert_eq!(board.rows[0].stack_prefix, "└");
         assert_eq!(board.rows[1].split_parent_section, None);
         // With the Landed block, only the landed head leaves the section.

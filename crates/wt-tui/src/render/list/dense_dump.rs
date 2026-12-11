@@ -218,13 +218,12 @@ pub(crate) fn board() -> Board {
         )),
     );
     // A deep chain and a fan, drawn leaf first as the layout draws them.
-    for (key, id, title, prefix, lane, s) in [
+    for (key, id, title, prefix, s) in [
         (
             "c1",
             "C1",
             "Chain root lays the schema",
-            "┌",
-            0u8,
+            "",
             WorkState::Ready,
         ),
         (
@@ -232,7 +231,6 @@ pub(crate) fn board() -> Board {
             "C2",
             "Chain middle adds the reader with a longer title than most",
             "├",
-            0,
             WorkState::Ready,
         ),
         (
@@ -240,7 +238,6 @@ pub(crate) fn board() -> Board {
             "C3",
             "Chain third adds the writer",
             "│└",
-            0,
             WorkState::Review,
         ),
         (
@@ -248,15 +245,13 @@ pub(crate) fn board() -> Board {
             "C4",
             "Chain sibling wires the cache",
             "└",
-            0,
             WorkState::Working,
         ),
         (
             "f1",
             "F1",
             "Fan root extracts the client",
-            "┌",
-            0,
+            "",
             WorkState::Ready,
         ),
         (
@@ -264,16 +259,14 @@ pub(crate) fn board() -> Board {
             "F2",
             "Fan left adds the writer",
             "├",
-            1,
             WorkState::Review,
         ),
-        ("f4", "F4", "Fan left child", "││└", 1, WorkState::Todo),
+        ("f4", "F4", "Fan left child", "││└", WorkState::Todo),
         (
             "f5",
             "F5",
             "Fan left grandchild goes deep",
             "│ └",
-            1,
             WorkState::Todo,
         ),
         (
@@ -281,7 +274,6 @@ pub(crate) fn board() -> Board {
             "F3",
             "Fan right adds the reporter",
             "└",
-            2,
             WorkState::Working,
         ),
     ] {
@@ -292,7 +284,6 @@ pub(crate) fn board() -> Board {
             false,
         );
         r.stack_prefix = prefix.into();
-        r.stack_lane = lane;
         push(&mut active, r);
     }
     sections.push(BoardSection {

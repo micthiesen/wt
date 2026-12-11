@@ -589,7 +589,8 @@ fn live_read_with(
         compacted_at: hooks
             .as_ref()
             .filter(|_| hooked)
-            .and_then(|hooks| hooks.compacted_at),
+            .and_then(|hooks| hooks.compacted_at)
+            .and_then(|at| tail.compaction_finished(at)),
         transcript_compacted: tail.compacted,
     };
     LiveRead {

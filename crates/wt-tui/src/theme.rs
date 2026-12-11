@@ -85,15 +85,3 @@ pub(crate) fn bold(color: Color) -> Style {
 pub(crate) fn id(base: Style) -> Style {
     base.fg(ID).add_modifier(Modifier::BOLD)
 }
-
-/// Connector color for a stack lane. Lane 0 (the spine, and every linear
-/// stack) stays dim; forked sibling lanes take distinct hues that avoid the
-/// ok/err status colors so a rail tint never reads as a state.
-pub(crate) fn lane_color(lane: u8) -> Color {
-    const PALETTE: [Color; 4] = [INFO, TEAL, ACCENT_ALT, WARN];
-    if lane == 0 {
-        FG_DIM
-    } else {
-        PALETTE[usize::from(lane - 1) % PALETTE.len()]
-    }
-}
