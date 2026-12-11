@@ -321,6 +321,45 @@ impl Store {
         })
     }
 
+    /// Give a worktree restored from history the ID it held last, when the
+    /// hold kept it and no live worktree has it; otherwise as
+    /// [`Store::ensure_worktree_id`]. It is the same worktree, so the ID
+    /// someone wrote down still names it.
+    pub fn restore_worktree_id(
+        &mut self,
+        slug: &str,
+        now_ms: i64,
+    ) -> Result<Option<WorktreeId>, StoreError> {
+        self.mutate_wt_state(|state| {
+            if let Some(id) = stored_worktree_id(state, slug) {
+                stamp_issued(ids_mut(state), slug, now_ms);
+                return Ok((Some(id), true));
+            }
+            let live: BTreeSet<WorktreeId> = stored_worktree_ids(state).into_values().collect();
+            let ids = ids_mut(state);
+            let held_by_slug = ids["retired"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["slug"].as_str() == Some(slug))
+                .max_by_key(|entry| entry["at"].as_i64().unwrap_or(0))
+                .and_then(|entry| as_id(&entry["id"]))
+                .filter(|id| !live.contains(id) && held(ids, now_ms).contains_key(id));
+            let Some(id) = held_by_slug else {
+                let id = issue(state, slug, now_ms);
+                return Ok((id, id.is_some()));
+            };
+            if let Some(retired) = ids.get_mut("retired").and_then(Value::as_array_mut) {
+                retired.retain(|entry| as_id(&entry["id"]) != Some(id));
+            }
+            if let Some(by_slug) = ids.get_mut("bySlug").and_then(Value::as_object_mut) {
+                by_slug.insert(slug.to_owned(), json!(id));
+            }
+            stamp_issued(ids, slug, now_ms);
+            Ok((Some(id), true))
+        })
+    }
+
     /// Take back `slug`'s ID and hold it: its worktree was removed, or
     /// a new worktree is about to reuse the slug and must not inherit it.
     pub fn retire_worktree_id(
@@ -770,6 +809,38 @@ mod tests {
         let ids = stored_worktree_ids(&read_only.read_wt_state().unwrap());
         assert_eq!(ids.get("a"), Some(&nth(4)));
         assert_eq!(ids.get("b"), Some(&nth(2)));
+    }
+
+    #[test]
+    fn a_restored_worktree_takes_back_the_id_it_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wt.sqlite");
+        let mut store =
+            Store::open(&path, crate::RepositoryIdentity::new("repo", "/repo")).unwrap();
+        store
+            .backfill_worktree_ids(&live(&["a", "b"]), NOW)
+            .unwrap();
+        // The slug is retired again as its creation starts.
+        store.retire_worktree_id("a", NOW).unwrap();
+        store.retire_worktree_id("a", NOW + 1).unwrap();
+        assert_eq!(
+            store.ensure_worktree_id("c", NOW + 2).unwrap(),
+            Some(nth(3))
+        );
+        assert_eq!(
+            store.restore_worktree_id("a", NOW + 3).unwrap(),
+            Some(nth(1))
+        );
+        assert_eq!(
+            store.ensure_worktree_id("d", NOW + 4).unwrap(),
+            Some(nth(4))
+        );
+        // Past the hold nothing says the ID was this worktree's.
+        store.retire_worktree_id("b", NOW).unwrap();
+        assert_eq!(
+            store.restore_worktree_id("b", NOW + 31 * DAY).unwrap(),
+            Some(nth(5))
+        );
     }
 
     #[test]

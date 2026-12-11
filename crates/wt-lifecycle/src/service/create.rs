@@ -706,7 +706,11 @@ impl LifecycleService {
             let slug = slug.to_owned();
             move |store| {
                 store.record_slug_created_since(&slug, &created_at, began)?;
-                store.ensure_worktree_id(&slug, now_ms())?;
+                if restoring {
+                    store.restore_worktree_id(&slug, now_ms())?;
+                } else {
+                    store.ensure_worktree_id(&slug, now_ms())?;
+                }
                 if store.restore_owed(&slug, &owed_steps)? {
                     // They are the worktree's own now: the removal record
                     // kept for them is spent.
