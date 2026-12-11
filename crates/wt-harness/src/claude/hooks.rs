@@ -282,7 +282,30 @@ pub fn apply(
 ) {
     snapshot.seq = snapshot.seq.saturating_add(1);
     snapshot.at = now;
-    match str_field(event, "hook_event_name").unwrap_or_default() {
+    let name = str_field(event, "hook_event_name").unwrap_or_default();
+    let in_subagent = event.get("agent_id").is_some_and(|id| !id.is_null());
+    // A subagent compacts its own context under the parent's session id.
+    if in_subagent && matches!(name, "PreCompact" | "PostCompact") {
+        return;
+    }
+    // Claude Code also runs PreCompact when it prepares a summary in the
+    // background, long before the swap that ends with PostCompact, and may
+    // never use it. The main conversation does nothing else while it really
+    // compacts, so any of its own turn events means it is not compacting.
+    if !in_subagent
+        && matches!(
+            name,
+            "UserPromptSubmit"
+                | "PreToolUse"
+                | "PostToolUse"
+                | "PostToolUseFailure"
+                | "Stop"
+                | "StopFailure"
+        )
+    {
+        snapshot.compacting = false;
+    }
+    match name {
         "SessionStart" => {
             let source = str_field(event, "source").unwrap_or_default();
             snapshot.ended = None;
@@ -1038,6 +1061,39 @@ mod tests {
             snapshot.compacted_at.is_some(),
             "a finished compaction is dated"
         );
+    }
+
+    /// A summary prepared in the background and a subagent's compaction
+    /// both run PreCompact with no PostCompact for the main conversation.
+    #[test]
+    fn compacting_ends_at_the_next_turn_event_and_ignores_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = feed(
+            dir.path(),
+            &[
+                event("UserPromptSubmit", json!({})),
+                event("PreCompact", json!({"agent_id": "a1"})),
+            ],
+        );
+        assert!(!snapshot.compacting, "a subagent's compaction");
+        let snapshot = feed(dir.path(), &[event("PreCompact", json!({}))]);
+        assert!(snapshot.compacting);
+        let snapshot = feed(
+            dir.path(),
+            &[event(
+                "PreToolUse",
+                json!({"tool_name": "Bash", "agent_id": "a1"}),
+            )],
+        );
+        assert!(snapshot.compacting, "a subagent's tool says nothing");
+        let snapshot = feed(
+            dir.path(),
+            &[
+                event("PostCompact", json!({"agent_id": "a1"})),
+                event("PreToolUse", json!({"tool_name": "Bash"})),
+            ],
+        );
+        assert!(!snapshot.compacting && snapshot.compacted_at.is_none());
     }
 
     /// Garbage, an unsafe id or an oversized input records nothing and
