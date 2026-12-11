@@ -252,9 +252,13 @@ A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
    dispatches the Discord post and Release check.
 5. Release check installs the published release on a clean hosted Mac with
    its own installer and repeats the recovery exercise on the published
-   binaries. Nothing waits on it. If it fails, it marks the release a
-   prerelease and makes the previous stable release latest again, so `wt
-   update` and the installer stop offering it; GitHub reports the failed run.
+   binaries. Nothing waits on it. If the checksums, the installed build's
+   identity or the exercise fail, it marks the release a prerelease and makes
+   the previous stable release latest again, so `wt update` and the
+   installer stop offering it; GitHub reports the failed run. An installer
+   that could not reach GitHub fails the run and withdraws nothing. To put a
+   wrongly withdrawn release back: `gh release edit <tag> --prerelease=false
+   --latest`.
 
 A failure before the push leaves nothing behind: the version files are put
 back and the release commit is never on a branch. A failed push deletes the

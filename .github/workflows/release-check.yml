@@ -28,6 +28,10 @@ jobs:
       RELEASE_VERSION: ${{ github.ref_name }}
       # Not WT_BUILD_ID: the wt processes below would inherit it.
       RELEASE_SHA: ${{ github.sha }}
+      # Hosted runners share addresses whose unauthenticated API allowance is
+      # usually spent: v0.2.20 was withdrawn over a 403 that said nothing
+      # about its assets.
+      WT_UPDATE_GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download the published release
@@ -42,6 +46,10 @@ jobs:
           home="$RUNNER_TEMP/home"
           mkdir -p "$home"
           HOME="$home" sh "$RUNNER_TEMP/release/install.sh" --release "$RELEASE_VERSION" --root "$home/.local/share/wt"
+      - id: identity
+        name: The installed wt is this release
+        run: |
+          home="$RUNNER_TEMP/home"
           version=$(HOME="$home" "$home/.local/share/wt/bin/wt" version)
           echo "$version"
           case $version in *"$RELEASE_SHA"*aarch64-apple-darwin*) ;; *) echo "installed wt is not $RELEASE_SHA" >&2; exit 1 ;; esac
@@ -54,7 +62,7 @@ jobs:
       - name: Withdraw the release from stable
         if: >-
           failure() && (steps.checksums.outcome == 'failure' ||
-          steps.install.outcome == 'failure' || steps.exercise.outcome == 'failure')
+          steps.identity.outcome == 'failure' || steps.exercise.outcome == 'failure')
         run: |
           gh release edit "$RELEASE_VERSION" --prerelease --latest=false
           previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')

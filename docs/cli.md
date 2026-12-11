@@ -832,7 +832,7 @@ Update to the latest verified native release; this does not modify a source chec
 - `--check` — only report whether an update is available; don't apply.
 - `--head` — legacy source-updater option; rejected because native updates require a published release.
 
-The TUI can offer the same update at startup. `[update] startup_check = false` disables the offer; `WT_UPDATE=off` disables update checks and activation for that run. Update state is kept under the native install root.
+The TUI can offer the same update at startup. `[update] startup_check = false` disables the offer; `WT_UPDATE=off` disables update checks and activation for that run. `WT_UPDATE_GITHUB_TOKEN` is sent to `api.github.com` (and nowhere else) with release lookups, for a network whose shared address has spent GitHub's unauthenticated allowance (`GitHub returned HTTP status 403`). Update state is kept under the native install root.
 
 ### `wt install [--release TAG] [--path]`
 

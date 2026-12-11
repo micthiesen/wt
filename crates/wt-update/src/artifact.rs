@@ -122,6 +122,16 @@ impl VerifiedRelease {
     }
 }
 
+/// GitHub allows an address 60 unauthenticated API reads an hour, which a
+/// shared address (a hosted CI runner, an office NAT) spends for everyone
+/// behind it. A token named here is sent to `api.github.com` only.
+pub const API_TOKEN_ENV: &str = "WT_UPDATE_GITHUB_TOKEN";
+
+fn api_token(url: &Url, token: Option<String>) -> Option<String> {
+    let token = token.filter(|token| !token.trim().is_empty())?;
+    (url.scheme() == "https" && url.host_str() == Some("api.github.com")).then_some(token)
+}
+
 #[derive(Clone)]
 pub struct ReleaseSource {
     repository: ReleaseRepository,
@@ -373,9 +383,14 @@ impl ReleaseSource {
         self.validate_url(&url)?;
         let response = self
             .client
-            .get(url)
+            .get(url.clone())
             .header(header::ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        let response = match api_token(&url, std::env::var(API_TOKEN_ENV).ok()) {
+            Some(token) => response.bearer_auth(token),
+            None => response,
+        };
+        let response = response
             .send()
             .await
             .map_err(|error| ArtifactError::Transport(error.to_string()))?;
@@ -728,6 +743,31 @@ pub enum ArtifactError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_api_token_goes_to_github_api_alone() {
+        let token = || Some("t".to_owned());
+        let url = |text: &str| Url::parse(text).unwrap();
+        assert_eq!(
+            api_token(
+                &url("https://api.github.com/repos/o/r/releases/latest"),
+                token()
+            ),
+            token()
+        );
+        for other in [
+            "https://github.com/o/r/releases/download/v1/wt.tar.gz",
+            "https://release-assets.githubusercontent.com/x",
+            "http://api.github.com/repos/o/r/releases/latest",
+            "http://127.0.0.1:9/repos/o/r/releases/latest",
+        ] {
+            assert_eq!(api_token(&url(other), token()), None, "{other}");
+        }
+        assert_eq!(
+            api_token(&url("https://api.github.com/x"), Some(" ".into())),
+            None
+        );
+    }
     use flate2::{Compression, write::GzEncoder};
     use std::io;
     use tar::{Builder, Header};
