@@ -21,6 +21,11 @@ pub struct SessionTail {
     pub has_jsonl: bool,
     pub last_entry_ms: Option<i64>,
     pub last_entry_kind: Option<LastEntryKind>,
+    /// When the main conversation last wrote a reply.
+    pub last_assistant_ms: Option<i64>,
+    /// When Claude Code last finished preparing a compaction summary in the
+    /// background (`<session>/precompact.json`).
+    pub precomputed_ms: Option<i64>,
     pub queued: u32,
     pub pending_ask: Option<String>,
     pub last_assistant_text: Option<String>,
@@ -78,6 +83,8 @@ impl SessionTail {
             has_jsonl: false,
             last_entry_ms: None,
             last_entry_kind: None,
+            last_assistant_ms: None,
+            precomputed_ms: None,
             queued: 0,
             pending_ask: None,
             last_assistant_text: None,
@@ -214,6 +221,24 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
     }
     tail.queued = (enqueued - dequeued).max(0) as u32;
     tail.last_entry_kind = classify(&entries, &mut tail.last_entry_ms);
+    tail.last_assistant_ms = entries
+        .iter()
+        .rev()
+        .filter(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("assistant")
+                && entry.get("isSidechain").and_then(Value::as_bool) != Some(true)
+        })
+        .find_map(|entry| {
+            entry
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp_ms)
+        });
+    tail.precomputed_ms = std::fs::metadata(path.with_extension("").join("precompact.json"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis().min(i64::MAX as u128) as i64);
     tail.pending_ask = pending_ask(&entries);
     tail.last_assistant_text = last_assistant_text(&entries);
     tail.session_summary = current_summary(&entries);

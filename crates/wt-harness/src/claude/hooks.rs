@@ -99,6 +99,12 @@ pub struct HookSnapshot {
     pub tool: Option<String>,
     #[serde(default)]
     pub compacting: bool,
+    /// When a compaction Claude Code started by itself began, epoch ms.
+    /// It runs PreCompact for a summary prepared in the background too, so
+    /// such a compaction is believed only while nothing contradicts it
+    /// ([`HookSnapshot::compacting_now`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compacting_since: Option<i64>,
     /// When the last compaction finished, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_at: Option<i64>,
@@ -463,7 +469,11 @@ pub fn apply(
             }
             snapshot.turn_changes = TurnChanges::default();
         }
-        "PreCompact" => snapshot.compacting = true,
+        "PreCompact" => {
+            snapshot.compacting = true;
+            snapshot.auto_compacting_since =
+                (str_field(event, "trigger") != Some("manual")).then_some(now);
+        }
         "PostCompact" => {
             snapshot.compacting = false;
             snapshot.compacted_at = Some(now);
@@ -482,6 +492,24 @@ pub fn apply(
             snapshot.compacting = false;
         }
         _ => {}
+    }
+    if !snapshot.compacting {
+        snapshot.auto_compacting_since = None;
+    }
+}
+
+impl HookSnapshot {
+    /// Whether the conversation is compacting. One Claude Code started is
+    /// not when the conversation has replied since, or a summary prepared in
+    /// the background has been written since: both mean the PreCompact was
+    /// for that summary, which ends with no hook. A compaction somebody
+    /// asked for (`/compact`) is always believed until its hook ends it.
+    pub fn compacting_now(&self, replied_ms: Option<i64>, precomputed_ms: Option<i64>) -> bool {
+        self.compacting
+            && self.auto_compacting_since.is_none_or(|since| {
+                replied_ms.is_none_or(|at| at <= since)
+                    && precomputed_ms.is_none_or(|at| at < since)
+            })
     }
 }
 
@@ -1094,6 +1122,32 @@ mod tests {
             ],
         );
         assert!(!snapshot.compacting && snapshot.compacted_at.is_none());
+        assert_eq!(snapshot.auto_compacting_since, None);
+    }
+
+    /// A summary prepared in the background ends with no hook: a reply or
+    /// the written summary after its PreCompact says nothing is compacting.
+    #[test]
+    fn a_compaction_claude_started_is_believed_until_contradicted() {
+        let dir = tempfile::tempdir().unwrap();
+        let auto = feed(
+            dir.path(),
+            &[event("PreCompact", json!({"trigger": "auto"}))],
+        );
+        let since = auto.auto_compacting_since.unwrap();
+        assert!(auto.compacting_now(None, None));
+        assert!(auto.compacting_now(Some(since - 1), Some(since - 1)));
+        assert!(!auto.compacting_now(Some(since + 1), None), "it replied");
+        assert!(
+            !auto.compacting_now(None, Some(since)),
+            "the summary is ready"
+        );
+        let manual = feed(
+            dir.path(),
+            &[event("PreCompact", json!({"trigger": "manual"}))],
+        );
+        assert_eq!(manual.auto_compacting_since, None);
+        assert!(manual.compacting_now(Some(i64::MAX), Some(i64::MAX)));
     }
 
     /// Garbage, an unsafe id or an oversized input records nothing and
