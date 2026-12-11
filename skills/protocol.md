@@ -88,6 +88,8 @@ refuses what it can check and says what to do instead; bare `wt status` and
 - `wt manager send` is only for a concrete cross-owner decision, a
   shared-resource conflict, or releasing a slot another owner needs; never
   progress, acknowledgments or peer messages.
+- Name a worktree, yours included, by its wt ID first (`B4`); add the slug,
+  PR number or task id only when the reader needs it to act.
 - Honor a hold only while `wt hold check <id>` returns `active: true`.
 - Broken tooling never blocks its own repair: `wt mark --problem "<command,
   what it did>"`, record the owed check, run it once repaired.
