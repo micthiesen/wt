@@ -160,6 +160,32 @@ pub fn decide(facts: &CloseFacts) -> CloseMode {
     }
 }
 
+/// How long after a conversation's last request Claude Code may still
+/// compact it while idle: it does so about 54 minutes after that request,
+/// before the hour-long prompt cache expires.
+pub const IDLE_COMPACT_MS: i64 = 60 * 60_000;
+
+/// Whether a restart onto an update (`restart_idle_on_update`) waits
+/// because the harness may still compact the session while idle: a
+/// conversation of at least `COMPACT_MIN_TOKENS`, not compacted since its
+/// last reply, which is under `IDLE_COMPACT_MS` old. Measured on Claude
+/// Code 2.1.345 with two sessions of about 155K tokens: the one left alone
+/// was compacted 54 minutes after its last request; the one ended after 5.5
+/// minutes idle and resumed on the same conversation (what a restart does)
+/// was never compacted, neither 54 minutes after that request nor after the
+/// restart, so its next message after the hour re-sent everything. An
+/// unknown size or reply time restarts as before.
+pub fn awaits_idle_compaction(facts: &CloseFacts) -> bool {
+    facts.harness == HarnessId::Claude
+        && !facts.compacted
+        && facts
+            .context_tokens
+            .is_some_and(|tokens| tokens >= COMPACT_MIN_TOKENS)
+        && facts
+            .cache_age_ms()
+            .is_some_and(|age| age < IDLE_COMPACT_MS)
+}
+
 /// What the host sees of a session it waits on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
@@ -311,6 +337,38 @@ mod tests {
         edge.last_request_ms = Some(NOW + MINUTE);
         assert_eq!(edge.cache_age_ms(), Some(0));
         assert_eq!(decide(&edge), CloseMode::CompactFirst);
+    }
+
+    /// A restart waits while the harness may still compact the session
+    /// itself; anything unknown, small, compacted or past the hour restarts.
+    #[test]
+    fn a_restart_waits_only_for_an_idle_compaction_still_to_come() {
+        assert!(awaits_idle_compaction(&warm()));
+        let waits = |change: fn(&mut CloseFacts)| {
+            let mut facts = warm();
+            change(&mut facts);
+            awaits_idle_compaction(&facts)
+        };
+        // Neither the setting, the hooks nor a cold cache for wt's own
+        // compaction matter: only whether the harness will compact it.
+        assert!(waits(|facts| facts.enabled = false));
+        assert!(waits(|facts| facts.hooked = false));
+        assert!(waits(
+            |facts| facts.last_request_ms = Some(NOW - 55 * MINUTE)
+        ));
+        assert!(waits(
+            |facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS)
+        ));
+        assert!(!waits(
+            |facts| facts.last_request_ms = Some(NOW - 60 * MINUTE)
+        ));
+        assert!(!waits(|facts| facts.last_request_ms = None));
+        assert!(!waits(|facts| facts.context_tokens = None));
+        assert!(!waits(
+            |facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS - 1)
+        ));
+        assert!(!waits(|facts| facts.compacted = true));
+        assert!(!waits(|facts| facts.harness = HarnessId::Codex));
     }
 
     #[test]

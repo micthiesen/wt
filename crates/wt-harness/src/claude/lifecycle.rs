@@ -778,16 +778,7 @@ impl ClaudeSessionManager {
             Ok(decided) => decided,
             Err(why) => return Ok(Outcome::Kept(why)),
         };
-        let facts = wt_core::compact_close::CloseFacts {
-            enabled: request.compact.is_some(),
-            harness: wt_core::HarnessId::Claude,
-            hooked: decided.hooked,
-            idle: true,
-            context_tokens: decided.compaction.context_tokens,
-            compacted: decided.compaction.since_last_reply(),
-            last_request_ms: decided.compaction.last_request_ms,
-            now_ms: now,
-        };
+        let facts = decided.close_facts(request.compact.is_some(), now);
         // A reply written after its compaction is a turn someone started
         // since: the close it waited for no longer applies.
         if request.after_compaction.is_some() && !facts.compacted {
@@ -1146,7 +1137,7 @@ impl ClaudeSessionManager {
             Err(ModRead::Unsupported(why)) => return settled(why),
             Err(ModRead::Failed(why)) => return Ok(Outcome::Kept(why)),
         };
-        if let Err(why) = self
+        let decided = match self
             .live_decision(
                 target,
                 &live,
@@ -1157,7 +1148,13 @@ impl ClaudeSessionManager {
             )
             .await?
         {
-            return Ok(Outcome::Kept(why));
+            Ok(decided) => decided,
+            Err(why) => return Ok(Outcome::Kept(why)),
+        };
+        if wt_core::compact_close::awaits_idle_compaction(
+            &decided.close_facts(false, super::plugin::now_ms()),
+        ) {
+            return kept("waiting for its idle compaction");
         }
         let (Some(mode), Some(model), Some(grants)) =
             (&settings.mode, &settings.model, settings.session_grants)
@@ -2363,6 +2360,22 @@ struct Decided {
     /// The process's current conversation.
     conversation: String,
     started_at: i64,
+}
+
+impl Decided {
+    /// What `wt_core::compact_close` decides on, for an idle session.
+    fn close_facts(&self, enabled: bool, now_ms: i64) -> wt_core::compact_close::CloseFacts {
+        wt_core::compact_close::CloseFacts {
+            enabled,
+            harness: wt_core::HarnessId::Claude,
+            hooked: self.hooked,
+            idle: true,
+            context_tokens: self.compaction.context_tokens,
+            compacted: self.compaction.since_last_reply(),
+            last_request_ms: self.compaction.last_request_ms,
+            now_ms,
+        }
+    }
 }
 
 /// Why a session's mod did not report its settings.
@@ -4111,6 +4124,89 @@ done
         assert_eq!(
             (entry.session_id.as_str(), entry.version()),
             (id.as_str(), Some("2.1.2"))
+        );
+    }
+
+    /// A large conversation the harness may still compact while idle waits
+    /// for that compaction: it restarts once the hour since its last reply
+    /// has passed, or once something has compacted it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_waits_for_the_harness_idle_compaction() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(
+            tmp.path(),
+            &[("2.1.1", "2.1.1"), ("2.1.2", "2.1.2"), ("2.1.3", "2.1.3")],
+        );
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        tmux.create_session(
+            &CreateSession {
+                name: "other".into(),
+                cwd: cwd.clone(),
+                command: vec!["/bin/sleep".into(), "30".into()],
+                width: None,
+                height: None,
+            },
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 10 * 60_000).await;
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(&cwd))
+            .join(format!("{}.jsonl", entry.session_id));
+        let reply = |age_ms: i64| {
+            fs::write(
+                &transcript,
+                format!(
+                    "{{\"type\":\"user\"}}\n{}",
+                    reply_at(super::super::plugin::now_ms() - age_ms, 150_000)
+                ),
+            )
+            .unwrap();
+        };
+        install(tmp.path(), "2.1.2");
+        let first = witness_of(&tmux, "repo").await;
+        let warm = manager
+            .restart_if_outdated(&target, &first, "2.1.2", &runner, &cancel)
+            .await;
+        reply(61 * 60_000);
+        let past_the_hour = manager
+            .restart_if_outdated(&target, &first, "2.1.2", &runner, &cancel)
+            .await;
+        // The new process, on a warm conversation its harness has compacted.
+        let entry = manager.live_entry(&target).unwrap();
+        reply(10 * 60_000);
+        write_hooks(&paths, &entry, |hooks| {
+            hooks.compacted_at = Some(super::super::plugin::now_ms());
+        });
+        install(tmp.path(), "2.1.3");
+        let second = witness_of(&tmux, "repo").await;
+        let compacted = manager
+            .restart_if_outdated(&target, &second, "2.1.3", &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            warm.unwrap(),
+            crate::UpdateRestart::Kept("waiting for its idle compaction".into())
+        );
+        assert_eq!(
+            past_the_hour.unwrap(),
+            crate::UpdateRestart::Restarted {
+                from: "2.1.1".into(),
+                to: "2.1.2".into()
+            }
+        );
+        assert_eq!(
+            compacted.unwrap(),
+            crate::UpdateRestart::Restarted {
+                from: "2.1.2".into(),
+                to: "2.1.3".into()
+            }
         );
     }
 

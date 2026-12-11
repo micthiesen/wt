@@ -1363,7 +1363,10 @@ the Landed close above all go through this; `; d` on a session that is not
 idle stops it at once as before, and `; d` again on a session waiting for
 its compaction closes it at once. Removal, cleanup and
 `restart_idle_on_update` never compact, and no wt command line stops a
-session. The notice says what waits: `Compacting 2 sessions before closing
+session. `restart_idle_on_update` instead leaves a session alone while
+Claude Code may still compact it while idle (the hour after its last reply,
+at least 100K tokens, not compacted since), because a restarted session
+loses that compaction. The notice says what waits: `Compacting 2 sessions before closing
 them. Closed 3 idle sessions`, or for `; d` `Compacting the Claude Code
 session before closing it. ; d again closes it now`.
 

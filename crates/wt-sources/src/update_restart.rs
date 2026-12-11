@@ -7,7 +7,11 @@
 //! nothing pending, queued or running) without a break for `SETTLE_MS`, on a
 //! row no automation, action, restack or removal is about and that is not in
 //! the Landed block: those are left to `close_idle_landed_after` or the
-//! person. The manager, `wt` and `dotfiles` sessions are covered too. One
+//! person. The manager, `wt` and `dotfiles` sessions are covered too. A
+//! session Claude Code may still compact while idle is kept until it can no
+//! longer (`wt_core::compact_close::awaits_idle_compaction`, checked by the
+//! host): a restart would take that compaction away. Kept, it is tried
+//! again after another settle time. One
 //! session is tried at a time, at most one a minute, and the host checks
 //! everything again under the session's locks before it ends the process. A
 //! session whose restart did not come back verified is not tried again until
