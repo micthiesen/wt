@@ -315,10 +315,13 @@ fn shim_body(command: &str, real: &str, shim_dir: &Path) -> String {
 /// every [`WATCH_INTERVAL_SECS`]. Neither can stop `gh` from running.
 ///
 /// Concurrent calls that all find the log over its cap rotate it once: the
-/// one that makes `<log>.lock` measures again before it renames, so a
-/// second rename cannot put the fresh log over the rotated one. A call that
-/// died holding the lock would end rotation for good, so a log that has
-/// reached twice the cap takes the lock away for the next call. A pull request aimed at another
+/// one that creates `<log>.lock` measures again before it renames, so a
+/// second rename cannot put the fresh log over the rotated one. The lock is
+/// the shell's exclusive create (`set -C`), not mkdir: uutils mkdir 0.10,
+/// Ubuntu 26.04's, lets two concurrent runs of `mkdir x` both succeed. A
+/// call that died holding the lock would end rotation for good, so a log
+/// that has reached twice the cap takes the lock away for the next call,
+/// including a directory lock an older shim left. A pull request aimed at another
 /// repository (`--repo`, `-R`, `GH_REPO`) is not this worktree's and is
 /// not asked about. The guard never sees stdin, which belongs to `gh`
 /// (`--body-file -`).
@@ -387,11 +390,11 @@ if [ -n "$log" ]; then
         ;;
     esac
     size=$(wc -c <"$log") && [ "$size" -gt {cap} ] && {{
-      if mkdir "$log.lock"; then
+      if (set -C; : >"$log.lock"); then
         size=$(wc -c <"$log") && [ "$size" -gt {cap} ] && mv -f "$log" "$log.1"
-        rmdir "$log.lock"
+        rm -f "$log.lock"
       elif [ "$size" -gt {abandoned} ]; then
-        rmdir "$log.lock"
+        rm -f "$log.lock" || rmdir "$log.lock"
       fi
     }}
     printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{WT_AGENT:-$PWD}}" "${{words:--}}" >>"$log"
@@ -969,7 +972,7 @@ mod tests {
         // lock left behind by a call that died is taken away once the log
         // has reached twice the cap, and the call after that rotates.
         let lock = log.with_extension("log.lock");
-        fs::create_dir(&lock).unwrap();
+        fs::write(&lock, "").unwrap();
         fs::write(&log, vec![b'y'; GH_CALL_LOG_CAP_BYTES as usize + 1]).unwrap();
         call(&["pr", "list"]);
         assert!(lock.exists());
@@ -982,6 +985,13 @@ mod tests {
         assert!(!lock.exists());
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
         assert_eq!(fs::read(log.with_extension("log.1")).unwrap()[0], b'z');
+        // An older shim's lock was a directory: it is taken away the same way.
+        fs::create_dir(&lock).unwrap();
+        fs::write(&log, vec![b'w'; 2 * GH_CALL_LOG_CAP_BYTES as usize + 1]).unwrap();
+        call(&["pr", "list"]);
+        assert!(!lock.exists());
+        call(&["pr", "list"]);
+        assert_eq!(fs::read(log.with_extension("log.1")).unwrap()[0], b'w');
 
         // A log that cannot be written changes nothing about the call.
         fs::remove_file(&log).unwrap();
