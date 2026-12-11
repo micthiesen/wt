@@ -4200,14 +4200,14 @@ mod transport_tests {
     async fn budget_probes_report_each_window_once() {
         let dir = tempdir().unwrap();
         // Only a probe takes a number: what else the client asks gh (the
-        // repository, a token) runs beside the probes in any order. Each run
-        // appends a line to probe-gh.log so a failure shows which process
-        // took which number: this has failed on Linux CI alone, with the
-        // 13:00 window at 4000, as if two probes both took 0.
-        let body = r#"argv=$(printf %s "$*" | cksum)
-case "$*" in *viewer*|*repository*) echo "pid=$$ ppid=$PPID argv=$argv exit 9" >> "$0.log"; exit 9;; *rateLimit*) ;; *) echo "pid=$$ ppid=$PPID argv=$argv exit 9" >> "$0.log"; exit 9;; esac
-n=0; tries=""; until mkdir "$0.$n" 2>/dev/null; do tries="$tries $n:$?"; n=$((n + 1)); done
-echo "pid=$$ ppid=$PPID t=$(date +%s%N) n=$n failed=[$tries] argv=$argv zero=$0" >> "$0.log"
+        // repository, a token) runs beside the probes in any order. A number
+        // is claimed by the shell's own exclusive create (`set -C`), not by
+        // mkdir: uutils mkdir 0.10, Ubuntu 26.04's, lets two concurrent runs
+        // of `mkdir x` both succeed, so two probes could take 0.
+        let body = r#"case "$*" in *viewer*|*repository*) exit 9;; *rateLimit*) ;; *) exit 9;; esac
+set -C
+n=0; until true 2>/dev/null >"$0.$n"; do n=$((n + 1)); done
+echo "pid=$$ n=$n" >> "$0.log"
 if [ $((n % 2)) = 0 ]; then
   echo '{"data":{"rateLimit":{"cost":1,"remaining":'$((4000 - n))',"limit":5000,"resetAt":"2026-10-04T13:00:00Z"}}}'
 else
