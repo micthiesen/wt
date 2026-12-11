@@ -399,6 +399,24 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
     } else {
         trunk_tip.as_str()
     };
+    // The board sees the checkout change before the new branch is recorded
+    // below, and would tell the session it left its branch. Taking that
+    // notice's one claim first keeps it unsent.
+    let claim = (slug.clone(), branch.clone());
+    let claimed = ctx
+        .database
+        .call(move |store| Ok(store.claim_off_branch_notice(&claim.0, &claim.1)?))
+        .await
+        .unwrap_or(false);
+    let unclaim = || async {
+        if claimed {
+            let claim = (slug.clone(), branch.clone());
+            let _ = ctx
+                .database
+                .call(move |store| Ok(store.release_off_branch_notice(&claim.0, &claim.1)?))
+                .await;
+        }
+    };
     let switched = run_git(
         ctx,
         &path,
@@ -421,11 +439,13 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
         .await?
     {
         restore_base(ctx, &slug, &previous, &trunk, &trunk_tip).await;
+        unclaim().await;
         eprintln!("{refusal}");
         return Ok(1);
     }
     if !switched.status.success() {
         restore_base(ctx, &slug, &previous, &trunk, &trunk_tip).await;
+        unclaim().await;
         eprintln!(
             "could not create {branch} at origin/{trunk}: {}",
             switched.stderr_text().trim()
@@ -1041,6 +1061,16 @@ mod tests {
 
     /// What one row holds at a moment: branch, HEAD, tracked changes, the
     /// branches named like it and its recorded fork base.
+    /// The branch the off-branch notice is claimed for, if any.
+    async fn notice_claim(ctx: &AppContext) -> Option<String> {
+        ctx.database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap()["slugs"]["one"][wt_core::OFF_BRANCH_NOTICE]
+            .as_str()
+            .map(str::to_owned)
+    }
+
     async fn snapshot(ctx: &AppContext) -> (String, String, String, String, Option<String>) {
         let base = ctx
             .database
@@ -1154,6 +1184,9 @@ mod tests {
         let Merged { trunk, after, .. } = merged_then_committed(&fixture, false, true).await;
         let id = Inventory::read(ctx).await.unwrap().id("one").unwrap();
         assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 0);
+        // Claimed before the switch, so the board's read of the new
+        // checkout does not tell the session it left its branch.
+        assert_eq!(notice_claim(ctx).await.as_deref(), Some("feature/one-2"));
         assert_eq!(
             out(ctx, &["symbolic-ref", "--short", "HEAD"]).await,
             "feature/one-2"
@@ -1199,6 +1232,7 @@ mod tests {
         assert_eq!(before.1, after);
         assert_eq!(run_with(ctx, &titled(), false).await.unwrap(), 1);
         assert_eq!(snapshot(ctx).await, before);
+        assert_eq!(notice_claim(ctx).await, None, "the claim is given back");
         assert!(
             !git(ctx, &["rev-parse", "--verify", "--quiet", "REBASE_HEAD"])
                 .await
