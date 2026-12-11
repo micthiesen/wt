@@ -1142,8 +1142,12 @@ no confirmation.
 An agent session's glyph, in the list, the footer's slot sessions and the
 details pane, takes one colour per state, the same for every harness except
 the two that wear the harness's own pair: cyan (Codex amber, Pi pink,
-OpenCode green) while it works, on a turn, a command, a subagent or a
-compaction; purple when it needs you, at a question, an approval or a plan;
+OpenCode green) while it works, on a turn, a command or a subagent; blue
+while its harness compacts its conversation, whoever asked (Claude Code's
+hooks, Pi's control socket and OpenCode report it), and while a close waits
+for that compaction (`compacting, then closing`, then `closing after
+compaction` until it closes; see [Compacting before a
+close](#compacting-before-a-close)); purple when it needs you, at a question, an approval or a plan;
 teal when its turn is over but it will wake by itself, with background work
 running or a wake or loop scheduled; the harness's brand colour (Claude Code
 orange) when it finished with nothing pending and it is your turn; yellow when
@@ -1328,6 +1332,60 @@ it fires. The process that runs automations tries about once a minute,
 through the same recheck as `C`, and puts each close on the activity feed
 (`closed the Claude Code session after 30m idle in Landed`). A session the
 recheck keeps is tried again the next minute.
+
+##### Compacting before a close
+
+Claude Code compacts a conversation left idle for about 54 minutes, while
+its prompt cache (one hour) is still warm, so a later resume sends only the
+summary. Only a live process does that: a session closed sooner is resumed
+whole and uncached, and that one request can cost more than the work that
+wakes it. So when an idle close finds a Claude Code conversation worth it, wt
+asks the session to compact first (`/compact` through wt's mod, with the
+instructions `m` sends), and closes it once the compaction has finished.
+Worth it means all of these; any other close is immediate:
+
+- [`[harness] compact_before_close`](configuration.md#harness--coding-agent-default)
+  is on (the default).
+- The session was launched with wt's hooks, which report when a compaction
+  starts and ends.
+- It is idle by the rule above.
+- Its last reply put at least 100K tokens in context. Below that, compacting
+  costs more than the resume it saves unless the session is resumed more
+  than about 29% of the time (46% at 80K, 16% at 150K); about 72% of the
+  sessions wt closed on its own were resumed, mostly above 150K.
+- Its last reply is less than 50 minutes old. A cold cache makes the
+  compaction itself a full-price read of the conversation.
+- Nothing compacted it since its last reply (Claude Code's own idle
+  compaction, a person, or wt).
+
+Codex, Pi and OpenCode are never asked. `C`, `; d` on an idle session and
+the Landed close above all go through this; `; d` on a session that is not
+idle stops it at once as before, and `; d` again on a session waiting for
+its compaction closes it at once. Removal, cleanup and
+`restart_idle_on_update` never compact, and no wt command line stops a
+session. The notice says what waits: `Compacting 2 sessions before closing
+them. Closed 3 idle sessions`, or for `; d` `Compacting the Claude Code
+session before closing it. ; d again closes it now`.
+
+While it waits, the session reads `compacting, then closing`, then `closing
+after compaction` until it closes. `C` keeps it (`closing after
+compaction`), and the Landed close and `restart_idle_on_update` leave it
+alone. The host that asked reads the session every 2 seconds and, once the
+hooks report the compaction finished and the process idle, closes it through
+the same recheck as `C`. Anything else leaves it open, takes the close back
+and says why on the activity feed: a terminal attached, a message delivered
+or queued, a new turn, another conversation, a compaction that did not start
+within a minute or stopped without finishing, a session still working 30
+seconds after its compaction, or a compaction still running after 10
+minutes (wt never ends a session mid-compaction). A close that finishes is
+an activity line too (`closed the Claude Code session after compacting it`;
+on the Landed block `closed the Claude Code session after 30m idle in
+Landed, compacted first`). The wait lives in the process that asked, the
+wt service: if that restarts meanwhile, the session stays open, compacted,
+and its mark (a tmux option on the session) expires after about 10 minutes,
+when `C` offers it again and closes it without compacting. Every idle close
+writes one `idle close` line to the service log with its decision, and for
+Claude Code the context size and the cache's age.
 
 Each worktree (and each special slot) has one session per harness. F12
 enters the session of the row's harness: a configured pin, else the harness
@@ -1563,7 +1621,9 @@ Several behaviors are intentional rather than incidental:
   no upstream, a base not read yet) instead of drawing an empty pair of brackets.
 
 Session ops (`; n`, `; r`, `; p`, `; d`, `; k`) act immediately, without
-confirmation; the review-requests fold is not persisted.
+confirmation (`; d` on an idle Claude Code session worth it closes it after
+its [compaction](#compacting-before-a-close)); the review-requests fold is
+not persisted.
 
 The session palette is built from the board: the live tmux slots and the
 harness each target uses. Opening it sends a background read, so sessions

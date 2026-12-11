@@ -284,6 +284,7 @@ pub fn start(
                                 active.terminal.id,
                                 active.request_id,
                                 &active.name,
+                                active.target.as_deref(),
                                 &active.lane,
                                 RequestTimes {
                                     queued: active.admitted.saturating_duration_since(active.started),
@@ -324,6 +325,7 @@ pub fn start(
                                 active.terminal.id,
                                 active.request_id,
                                 &active.name,
+                                active.target.as_deref(),
                                 &active.lane,
                                 RequestTimes {
                                     queued: active.admitted.saturating_duration_since(active.started),
@@ -619,10 +621,12 @@ const NOT_STARTED_AT_SHUTDOWN: &str = "Not started: wt is shutting down";
 /// request is named by its terminal and that terminal's own id. The
 /// reads the terminal sends on its own (a prefetch per rested row, an overlay
 /// refresh per second) are recorded at debug unless one failed or was slow.
+#[allow(clippy::too_many_arguments)]
 fn log_request(
     terminal: TerminalId,
     id: u64,
     operation: &str,
+    target: Option<&str>,
     lane: &Lane,
     times: RequestTimes,
     outcome: &'static str,
@@ -653,6 +657,7 @@ fn log_request(
             terminal,
             operation_id = id,
             operation,
+            target = target.unwrap_or("-"),
             lane,
             host,
             queued_ms,
@@ -666,6 +671,7 @@ fn log_request(
             terminal,
             operation_id = id,
             operation,
+            target = target.unwrap_or("-"),
             lane,
             host,
             queued_ms,
@@ -683,6 +689,7 @@ fn log_unstarted(lane: &Lane, queued: &Queued, outcome: &'static str) {
         queued.terminal.id,
         queued.request.id,
         &action_name(&queued.request.action),
+        action_target(&queued.request.action).as_deref(),
         lane,
         RequestTimes {
             queued: queued.accepted_at.elapsed(),
@@ -867,10 +874,19 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
             return cleanup_target_summary(action);
         }
         A::CloseIdleSessions { sessions } => {
-            return match sessions.as_slice() {
-                [] => None,
-                [session] => session.selection.key.clone(),
-                sessions => Some(format!("{} sessions", sessions.len())),
+            let slugs = sessions
+                .iter()
+                .filter_map(|session| session.selection.key.as_deref())
+                .filter_map(wt_core::parse_worktree_ledger_key)
+                .map(|row| match row {
+                    wt_core::WorktreeRef::Local { slug }
+                    | wt_core::WorktreeRef::Remote { slug, .. } => slug,
+                })
+                .collect::<Vec<_>>();
+            return match (sessions.len(), slugs.len()) {
+                (0, _) => None,
+                (1..=3, named) if named == sessions.len() => Some(slugs.join(", ")),
+                (count, _) => Some(format!("{count} sessions")),
             };
         }
         A::RestackIdle { units } => {
@@ -2190,6 +2206,7 @@ pub(crate) mod tests {
             link.id,
             9,
             "open session",
+            Some("row"),
             &Lane::Terminal(None, Some("row".into()), 0),
             RequestTimes {
                 queued: Duration::ZERO,
@@ -2474,6 +2491,7 @@ pub(crate) mod tests {
             TerminalId::test(1),
             1,
             "remove worktree",
+            Some("row"),
             &Lane::Removal(Some("builder".into()), "row".into()),
             RequestTimes {
                 queued: Duration::from_millis(1500),
@@ -2487,6 +2505,7 @@ pub(crate) mod tests {
             TerminalId::test(1),
             2,
             "clean worktrees",
+            Some("a, b"),
             &cleanup([(None, "a"), (Some("builder".into()), "b")]),
             RequestTimes {
                 queued: Duration::ZERO,
@@ -2511,6 +2530,7 @@ pub(crate) mod tests {
                 TerminalId::test(1),
                 id,
                 "prefetch action palette",
+                None,
                 &prefetch,
                 RequestTimes {
                     queued: quick,
@@ -2538,6 +2558,8 @@ pub(crate) mod tests {
         let fields = &records[0]["fields"];
         assert_eq!(fields["host"], "builder");
         assert_eq!(fields["lane"], "removal");
+        assert_eq!(fields["target"], "row");
+        assert_eq!(records[1]["fields"]["target"], "a, b");
         assert_eq!(fields["queued_ms"], 1500);
         assert_eq!(fields["run_ms"], 20);
         assert!(fields.get("prepared_ms").is_none(), "{fields}");
@@ -3564,6 +3586,38 @@ pub(crate) mod tests {
         };
         assert_eq!(action_target(&action).as_deref(), Some("a, b"));
         assert_eq!(lane_host(&lane_for(&action).unwrap()), "local host");
+    }
+
+    /// Closing idle sessions names the rows it closes in, as slugs, up to
+    /// three; more are counted.
+    #[test]
+    fn closing_idle_sessions_names_its_slugs() {
+        let session = |key: String| wt_tui::IdleSession {
+            selection: wt_tui::SessionSelection {
+                key: Some(key),
+                target: wt_tui::SessionTarget::Harness,
+                harness: wt_core::HarnessId::Claude,
+                session_id: None,
+                live_slot: None,
+                managed_name: None,
+                mode: wt_tui::SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            },
+            seen: wt_tui::Seen(wt_tui::IdleKind::Finished),
+        };
+        let close = |keys: Vec<String>| UiAction::CloseIdleSessions {
+            sessions: keys.into_iter().map(session).collect(),
+        };
+        let remote = wt_core::remote_worktree_ledger_key("MaxBook", "far");
+        assert_eq!(
+            action_target(&close(vec!["one".into(), remote.clone()])).as_deref(),
+            Some("one, far")
+        );
+        assert_eq!(
+            action_target(&close(vec!["a".into(), "b".into(), "c".into(), remote])).as_deref(),
+            Some("4 sessions")
+        );
     }
 
     fn cleanup<const N: usize>(targets: [(Option<String>, &str); N]) -> Lane {

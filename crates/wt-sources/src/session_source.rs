@@ -318,6 +318,8 @@ pub struct SessionDescriptor {
     pub attached_clients: u32,
     pub window_count: u32,
     pub harness_session_id: Option<String>,
+    #[serde(default)]
+    pub close_requested_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -380,6 +382,7 @@ impl SessionInventory {
                 attached_clients: descriptor.attached_clients,
                 window_count: descriptor.window_count,
                 harness_session_id: descriptor.harness_session_id.clone(),
+                close_requested_at: descriptor.close_requested_at,
             })
             .collect()
     }
@@ -592,6 +595,7 @@ fn running_session_inventory(
                     attached_clients: session.attached_clients,
                     window_count: session.window_count,
                     harness_session_id: session.harness_session_id,
+                    close_requested_at: session.close_requested_at,
                 },
             )
         })
@@ -646,6 +650,7 @@ fn classify_sessions(sessions: Vec<SessionInfo>) -> SessionInventory {
                 attached_clients: session.attached_clients,
                 window_count: session.window_count,
                 harness_session_id: session.harness_session_id,
+                close_requested_at: session.close_requested_at,
             },
         );
         if let Some((slug, managed_name)) = name.rsplit_once('~')
@@ -1162,6 +1167,7 @@ mod tests {
             attached_clients: 0,
             window_count: 1,
             harness_session_id: uuid.map(str::to_owned),
+            close_requested_at: None,
         }
     }
 

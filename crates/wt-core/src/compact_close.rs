@@ -1,0 +1,389 @@
+//! Compact, then close: whether wt asks a harness to compact a session's
+//! conversation before it closes the session as idle, and how the host
+//! waits for that compaction before closing.
+//!
+//! Claude Code caches a conversation's prompt for an hour. A request after
+//! that re-sends the whole conversation as a cache write, at twice the input
+//! price; a request within it reads the cache at a twentieth (Opus) or a
+//! fortieth (Fable). Claude Code compacts a conversation left idle for about
+//! 54 minutes, but only in a live process: a session closed before that is
+//! resumed later in full. wt asks the harness to compact it first, while its
+//! cache is still warm, and closes it once the compaction has finished. The
+//! harness compacts; wt only types its own command and watches its hooks.
+
+use crate::HarnessId;
+
+/// The smallest conversation worth compacting before a close, in context
+/// tokens. Compacting a warm conversation of C tokens costs a cache read of
+/// 0.05 x C plus about 4.5K output tokens, and the next request then writes
+/// about 48K + 0.05 x C tokens instead of C. That pays off when the session
+/// is resumed with probability above about 46% at 80K, 29% at 100K, 16% at
+/// 150K and 11% at 200K. Of the idle sessions wt closed over five days, 72%
+/// were resumed (post-merge checks, wakes, manager messages), most re-sending
+/// over 150K tokens; 100K keeps a margin below that rate.
+pub const COMPACT_MIN_TOKENS: u64 = 100_000;
+
+/// How old the conversation's last request may be for its cache to count as
+/// warm. The cache lives an hour from that request; ten minutes are left
+/// for the compaction itself (a median of 36 seconds, a few minutes for the
+/// largest). A compaction of a cold cache re-sends the whole conversation at
+/// full price, which costs more than the resume it would save.
+pub const CACHE_WARM_MS: i64 = 50 * 60_000;
+
+/// How long after its command the compaction must have started. wt's mod
+/// runs a command within a second of taking it.
+pub const COMPACT_START_MS: i64 = 60_000;
+
+/// How long a compaction is waited for before wt stops waiting and leaves
+/// the session open. Never a reason to end a session mid-compaction.
+pub const COMPACT_WAIT_MS: i64 = 10 * 60_000;
+
+/// How long after its compaction a session may still read as working (its
+/// registry catching up) before wt takes that as a new turn.
+pub const CLOSE_SETTLE_MS: i64 = 30_000;
+
+/// Whether a close requested at `requested_ms` (the marker a pending
+/// compact-then-close leaves on the session) still stands at `now_ms`. A
+/// marker outlives the process that waits on it only when that process
+/// ended (a wt service restart); it expires instead of holding the session
+/// out of `C` forever.
+pub fn close_pending(requested_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(requested_ms) < COMPACT_WAIT_MS + CLOSE_SETTLE_MS
+}
+
+/// What the host read of a session it is about to close as idle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseFacts {
+    /// `[harness] compact_before_close`.
+    pub enabled: bool,
+    pub harness: HarnessId,
+    /// Launched with wt's hooks, which report a compaction's start and end.
+    pub hooked: bool,
+    /// Idle by the rule `C` closes on (`SessionState::close_kept`).
+    pub idle: bool,
+    /// Tokens in the conversation's context, from its last reply.
+    pub context_tokens: Option<u64>,
+    /// Something compacted the conversation after its last reply.
+    pub compacted: bool,
+    /// When the conversation's last reply was written, epoch ms.
+    pub last_request_ms: Option<i64>,
+    pub now_ms: i64,
+}
+
+impl CloseFacts {
+    /// How old the cache is, when the last request is known.
+    pub fn cache_age_ms(&self) -> Option<i64> {
+        self.last_request_ms
+            .map(|at| self.now_ms.saturating_sub(at).max(0))
+    }
+}
+
+/// How a close goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseMode {
+    /// Ask the harness to compact, wait for it, then close.
+    CompactFirst,
+    /// Close now, for this reason.
+    Plain(Plain),
+}
+
+/// Why a close does not compact first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plain {
+    /// `[harness] compact_before_close` is off.
+    Off,
+    /// Only Claude Code is asked to compact.
+    Harness,
+    /// Without wt's hooks wt cannot tell when the compaction ends.
+    NoHooks,
+    /// Not idle: a close of a busy session is a stop, never delayed.
+    NotIdle,
+    /// Already compacted since its last reply: by the harness's own idle
+    /// compaction, by a person, or by wt.
+    Compacted,
+    /// The context size is not known: an unknown size never compacts.
+    ContextUnknown,
+    /// Too small to pay for its compaction (`COMPACT_MIN_TOKENS`).
+    Small,
+    /// When the conversation last ran is not known.
+    CacheAgeUnknown,
+    /// The cache has expired, or will before a compaction could finish.
+    CacheCold,
+}
+
+impl Plain {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Off => "compact_before_close is off",
+            Self::Harness => "only Claude Code is compacted",
+            Self::NoHooks => "launched without wt's hooks",
+            Self::NotIdle => "not idle",
+            Self::Compacted => "already compacted",
+            Self::ContextUnknown => "context size not known",
+            Self::Small => "context under 100K tokens",
+            Self::CacheAgeUnknown => "last request time not known",
+            Self::CacheCold => "prompt cache cold",
+        }
+    }
+}
+
+/// Whether a close of an idle session compacts it first. Removal and
+/// cleanup never ask: they end a session nothing will resume.
+pub fn decide(facts: &CloseFacts) -> CloseMode {
+    let plain = |why| CloseMode::Plain(why);
+    if !facts.enabled {
+        return plain(Plain::Off);
+    }
+    if facts.harness != HarnessId::Claude {
+        return plain(Plain::Harness);
+    }
+    if !facts.hooked {
+        return plain(Plain::NoHooks);
+    }
+    if !facts.idle {
+        return plain(Plain::NotIdle);
+    }
+    if facts.compacted {
+        return plain(Plain::Compacted);
+    }
+    let Some(tokens) = facts.context_tokens else {
+        return plain(Plain::ContextUnknown);
+    };
+    if tokens < COMPACT_MIN_TOKENS {
+        return plain(Plain::Small);
+    }
+    match facts.cache_age_ms() {
+        None => plain(Plain::CacheAgeUnknown),
+        Some(age) if age >= CACHE_WARM_MS => plain(Plain::CacheCold),
+        Some(_) => CloseMode::CompactFirst,
+    }
+}
+
+/// What the host sees of a session it waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// It ended.
+    Gone,
+    /// It is no longer simply idle on the conversation wt asked to
+    /// compact: replaced, attached, another conversation.
+    Changed(String),
+    /// Its state could not be read this time.
+    Unknown,
+    /// Compacting now.
+    Compacting,
+    /// A compaction finished since the request; `settled` once the
+    /// harness reports no work in progress.
+    Compacted { settled: bool },
+    /// Neither compacting nor compacted since the request.
+    Waiting,
+}
+
+/// What the host does next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Wait,
+    /// Run the ordinary idle close, which checks everything again.
+    Close,
+    /// It ended on its own; nothing to do.
+    Gone,
+    /// Leave it open, for this reason.
+    Cancel(String),
+    /// The compaction did not finish in time: stop waiting, leave it open.
+    GiveUp,
+}
+
+/// One pending compact-then-close, as its host waits on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingClose {
+    pub requested_ms: i64,
+    started: bool,
+    compacted_ms: Option<i64>,
+}
+
+impl PendingClose {
+    pub fn new(requested_ms: i64) -> Self {
+        Self {
+            requested_ms,
+            started: false,
+            compacted_ms: None,
+        }
+    }
+
+    pub fn step(&mut self, seen: Seen, now_ms: i64) -> Step {
+        let waited = now_ms.saturating_sub(self.requested_ms);
+        match seen {
+            Seen::Gone => Step::Gone,
+            Seen::Changed(why) => Step::Cancel(why),
+            Seen::Compacted { settled: true } => Step::Close,
+            Seen::Compacted { settled: false } => {
+                let since = *self.compacted_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= CLOSE_SETTLE_MS {
+                    Step::Cancel("it started working again after its compaction".into())
+                } else {
+                    Step::Wait
+                }
+            }
+            Seen::Compacting => {
+                self.started = true;
+                if waited >= COMPACT_WAIT_MS {
+                    Step::GiveUp
+                } else {
+                    Step::Wait
+                }
+            }
+            Seen::Waiting if self.started => {
+                Step::Cancel("its compaction ended without finishing".into())
+            }
+            Seen::Waiting if waited >= COMPACT_START_MS => {
+                Step::Cancel("its compaction did not start".into())
+            }
+            Seen::Waiting => Step::Wait,
+            Seen::Unknown if waited >= COMPACT_WAIT_MS => Step::GiveUp,
+            Seen::Unknown => Step::Wait,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const MINUTE: i64 = 60_000;
+
+    fn warm() -> CloseFacts {
+        CloseFacts {
+            enabled: true,
+            harness: HarnessId::Claude,
+            hooked: true,
+            idle: true,
+            context_tokens: Some(150_000),
+            compacted: false,
+            last_request_ms: Some(NOW - 10 * MINUTE),
+            now_ms: NOW,
+        }
+    }
+
+    #[test]
+    fn only_a_warm_large_idle_hooked_claude_conversation_compacts_first() {
+        assert_eq!(decide(&warm()), CloseMode::CompactFirst);
+        let plain = |change: fn(&mut CloseFacts)| {
+            let mut facts = warm();
+            change(&mut facts);
+            match decide(&facts) {
+                CloseMode::Plain(why) => why,
+                CloseMode::CompactFirst => panic!("{facts:?} compacts"),
+            }
+        };
+        assert_eq!(plain(|facts| facts.enabled = false), Plain::Off);
+        for harness in [HarnessId::Codex, HarnessId::Pi, HarnessId::Opencode] {
+            let mut facts = warm();
+            facts.harness = harness;
+            assert_eq!(decide(&facts), CloseMode::Plain(Plain::Harness));
+        }
+        assert_eq!(plain(|facts| facts.hooked = false), Plain::NoHooks);
+        assert_eq!(plain(|facts| facts.idle = false), Plain::NotIdle);
+        assert_eq!(plain(|facts| facts.compacted = true), Plain::Compacted);
+        assert_eq!(
+            plain(|facts| facts.context_tokens = None),
+            Plain::ContextUnknown
+        );
+        assert_eq!(
+            plain(|facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS - 1)),
+            Plain::Small
+        );
+        assert_eq!(
+            plain(|facts| facts.last_request_ms = None),
+            Plain::CacheAgeUnknown
+        );
+        assert_eq!(
+            plain(|facts| facts.last_request_ms = Some(NOW - CACHE_WARM_MS)),
+            Plain::CacheCold
+        );
+        // The boundaries: exactly the minimum compacts, a minute short of
+        // cold compacts, and a clock that reads the reply as later than now
+        // counts as warm.
+        let mut edge = warm();
+        edge.context_tokens = Some(COMPACT_MIN_TOKENS);
+        edge.last_request_ms = Some(NOW - CACHE_WARM_MS + MINUTE);
+        assert_eq!(decide(&edge), CloseMode::CompactFirst);
+        edge.last_request_ms = Some(NOW + MINUTE);
+        assert_eq!(edge.cache_age_ms(), Some(0));
+        assert_eq!(decide(&edge), CloseMode::CompactFirst);
+    }
+
+    #[test]
+    fn a_pending_close_waits_for_the_compaction_then_closes() {
+        let mut pending = PendingClose::new(NOW);
+        assert_eq!(pending.step(Seen::Waiting, NOW + 1_000), Step::Wait);
+        assert_eq!(pending.step(Seen::Compacting, NOW + 2_000), Step::Wait);
+        assert_eq!(pending.step(Seen::Unknown, NOW + 3_000), Step::Wait);
+        // The registry catches up a moment after the compaction ends.
+        assert_eq!(
+            pending.step(Seen::Compacted { settled: false }, NOW + 40_000),
+            Step::Wait
+        );
+        assert_eq!(
+            pending.step(Seen::Compacted { settled: true }, NOW + 41_000),
+            Step::Close
+        );
+    }
+
+    #[test]
+    fn anything_but_a_compaction_cancels_or_gives_up() {
+        let started = || {
+            let mut pending = PendingClose::new(NOW);
+            assert_eq!(pending.step(Seen::Compacting, NOW + 1_000), Step::Wait);
+            pending
+        };
+        assert_eq!(started().step(Seen::Gone, NOW + 2_000), Step::Gone);
+        assert_eq!(
+            started().step(Seen::Changed("a terminal is attached".into()), NOW + 2_000),
+            Step::Cancel("a terminal is attached".into())
+        );
+        // It stopped compacting without finishing: a failed compaction.
+        assert_eq!(
+            started().step(Seen::Waiting, NOW + 2_000),
+            Step::Cancel("its compaction ended without finishing".into())
+        );
+        // Never started.
+        let mut idle = PendingClose::new(NOW);
+        assert_eq!(
+            idle.step(Seen::Waiting, NOW + COMPACT_START_MS - 1),
+            Step::Wait
+        );
+        assert_eq!(
+            idle.step(Seen::Waiting, NOW + COMPACT_START_MS),
+            Step::Cancel("its compaction did not start".into())
+        );
+        // Still compacting, or unreadable, at the bound: stop waiting.
+        assert_eq!(
+            started().step(Seen::Compacting, NOW + COMPACT_WAIT_MS),
+            Step::GiveUp
+        );
+        assert_eq!(
+            started().step(Seen::Unknown, NOW + COMPACT_WAIT_MS),
+            Step::GiveUp
+        );
+        // Busy too long after it compacted: a new turn.
+        let mut busy = started();
+        assert_eq!(
+            busy.step(Seen::Compacted { settled: false }, NOW + 5_000),
+            Step::Wait
+        );
+        assert_eq!(
+            busy.step(
+                Seen::Compacted { settled: false },
+                NOW + 5_000 + CLOSE_SETTLE_MS
+            ),
+            Step::Cancel("it started working again after its compaction".into())
+        );
+    }
+
+    #[test]
+    fn a_close_marker_expires_once_nothing_can_be_waiting_on_it() {
+        assert!(close_pending(NOW, NOW));
+        assert!(close_pending(NOW, NOW + COMPACT_WAIT_MS));
+        assert!(!close_pending(NOW, NOW + COMPACT_WAIT_MS + CLOSE_SETTLE_MS));
+    }
+}

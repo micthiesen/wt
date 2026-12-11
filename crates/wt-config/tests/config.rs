@@ -323,6 +323,15 @@ fn closing_idle_landed_sessions_is_an_optional_positive_duration() {
         Some(30 * 60 * 1000)
     );
 
+    assert!(unset.harness.compact_before_close, "on unless turned off");
+    let off = format!("{base}\n[harness]\ncompact_before_close = false\n");
+    assert!(
+        !Config::from_raw(toml_value(&off), &opts)
+            .unwrap()
+            .harness
+            .compact_before_close
+    );
+
     for invalid in ["'0m'", "'30'", "'soon'", "''", "'-5m'", "30"] {
         let raw = format!("{base}\n[harness]\nclose_idle_landed_after = {invalid}\n");
         let error = Config::from_raw(toml_value(&raw), &opts)

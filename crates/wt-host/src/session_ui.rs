@@ -37,17 +37,14 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
         }
         UiAction::StopSession { selection } => {
             let label = wt_tui::harness_label(selection.harness);
-            let closed = wt_app_core::harness::stop_managed_session(
-                context,
-                &selection,
-                wt_app_core::harness::SessionEnd::Graceful,
-            )
-            .await?;
+            let closed = wt_app_core::harness::stop_session(context, &selection).await?;
             Ok(UiReply {
-                message: if closed {
-                    format!("Closed {label} session")
-                } else {
-                    "Session isn't live, nothing to close".into()
+                message: match closed {
+                    Some(true) => format!("Closed {label} session"),
+                    Some(false) => "Session isn't live, nothing to close".into(),
+                    None => format!(
+                        "Compacting the {label} session before closing it. ; d again closes it now"
+                    ),
                 },
                 ..Default::default()
             })
@@ -90,10 +87,12 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
                     context,
                     &session.selection,
                     session.seen.0,
+                    wt_app_core::harness::CloseCause::Person,
                 )
                 .await
                 {
                     Ok(IdleClose::Closed(kind)) => report.closed.push(kind),
+                    Ok(IdleClose::Compacting) => report.compacting += 1,
                     Ok(IdleClose::Gone) => report.gone += 1,
                     Ok(IdleClose::Kept(why)) => report.kept.push(format!("{name}: {why}")),
                     Err(error) => report.failed.push(format!("{name}: {error:#}")),
@@ -178,6 +177,8 @@ fn bounded(items: &[String]) -> String {
 #[derive(Default)]
 struct IdleReport {
     closed: Vec<wt_tui::IdleKind>,
+    /// Asked to compact first; each closes once that finishes.
+    compacting: usize,
     gone: usize,
     kept: Vec<String>,
     failed: Vec<String>,
@@ -191,6 +192,14 @@ impl IdleReport {
         // One sentence per outcome, each leading with its count, so a
         // narrow footer cuts names before counts.
         let mut sentences = Vec::new();
+        if self.compacting > 0 {
+            sentences.push(format!(
+                "Compacting {} session{} before closing {}",
+                self.compacting,
+                if self.compacting == 1 { "" } else { "s" },
+                if self.compacting == 1 { "it" } else { "them" },
+            ));
+        }
         if !self.closed.is_empty() {
             sentences.push(format!(
                 "Closed {} idle session{}",
@@ -217,7 +226,7 @@ impl IdleReport {
             sentences.join(". ")
         };
         let partial = !self.kept.is_empty() || !self.failed.is_empty();
-        if self.closed.is_empty() {
+        if self.closed.is_empty() && self.compacting == 0 {
             if !self.failed.is_empty() {
                 return UiReply::failure(message);
             }
@@ -270,6 +279,7 @@ mod tests {
     fn the_notice_says_what_closed_and_why_the_rest_stayed() {
         let report = IdleReport {
             closed: vec![IdleKind::Finished, IdleKind::Finished, IdleKind::Finished],
+            compacting: 0,
             gone: 1,
             kept: vec!["two · Codex: working now".into()],
             failed: vec![],
@@ -280,6 +290,25 @@ mod tests {
             "Closed 3 idle sessions. 1 had already ended. Kept 1: two · Codex: working now"
         );
         assert!(!reply.failed && reply.notice && reply.outcome.is_none());
+        // A close that waits for its compaction is accepted work, said first.
+        let reply = IdleReport {
+            compacting: 2,
+            closed: vec![IdleKind::Finished, IdleKind::Finished, IdleKind::Finished],
+            ..IdleReport::default()
+        }
+        .reply();
+        assert_eq!(
+            reply.message,
+            "Compacting 2 sessions before closing them. Closed 3 idle sessions"
+        );
+        assert!(!reply.failed && !reply.notice && reply.outcome.is_none());
+        let reply = IdleReport {
+            compacting: 1,
+            ..IdleReport::default()
+        }
+        .reply();
+        assert_eq!(reply.message, "Compacting 1 session before closing it");
+        assert!(reply.outcome.is_none());
         // Nothing closed: nothing to confirm, but what stayed is said.
         let reply = IdleReport {
             kept: vec!["one · Claude Code: replaced since the board showed it".into()],

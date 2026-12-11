@@ -235,10 +235,37 @@ fn manager() -> Vec<ActionDef> {
     values
 }
 
+/// What `/compact` is told, by `m` and before an idle close
+/// (`wt_core::compact_close`).
+pub const COMPACT_ARGS: &str = "Today is {{today}}. State that date verbatim in the summary you produce, so nothing after this compaction has to guess it.";
+
 fn slot() -> Vec<ActionDef> {
     vec![
-        prompt("slot-continue", "Continue current work", "Pick your current work back up and continue. Recheck actual state first (tree, git status, your own conversation context) rather than assuming; then do the next real unit of work. If nothing is pending, reply with one line saying so and stop.", ActionTarget::Slot, "g", ""),
-        ActionDef { kind: ActionKind::Claude, id: "slot-compact".into(), name: "Compact context".into(), prompt: Some("/compact Today is {{today}}. State that date verbatim in the summary you produce, so nothing after this compaction has to guess it.".into()), shell: None, target: ActionTarget::Slot, affects: Some(Vec::new()), requires: Vec::new(), issue_status: None, key: Some("m".into()), group: None, external: false, retry_on_failure: false, arg_prompt: None, label_extract: None },
+        prompt(
+            "slot-continue",
+            "Continue current work",
+            "Pick your current work back up and continue. Recheck actual state first (tree, git status, your own conversation context) rather than assuming; then do the next real unit of work. If nothing is pending, reply with one line saying so and stop.",
+            ActionTarget::Slot,
+            "g",
+            "",
+        ),
+        ActionDef {
+            kind: ActionKind::Claude,
+            id: "slot-compact".into(),
+            name: "Compact context".into(),
+            prompt: Some(format!("/compact {COMPACT_ARGS}")),
+            shell: None,
+            target: ActionTarget::Slot,
+            affects: Some(Vec::new()),
+            requires: Vec::new(),
+            issue_status: None,
+            key: Some("m".into()),
+            group: None,
+            external: false,
+            retry_on_failure: false,
+            arg_prompt: None,
+            label_extract: None,
+        },
     ]
 }
 

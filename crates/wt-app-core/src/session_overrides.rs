@@ -22,6 +22,15 @@ pub struct SessionEvidence {
     /// The inventory is current and has the slot live.
     pub tmux_live: bool,
     pub attached: bool,
+    /// Its close waits for its compaction (`closing`).
+    pub closing: bool,
+}
+
+/// Whether a session whose tmux marker says a close was requested at
+/// `requested_at` is still waiting for its compaction now.
+pub fn closing(requested_at: Option<i64>) -> bool {
+    requested_at
+        .is_some_and(|at| wt_core::compact_close::close_pending(at, crate::credentials::now_ms()))
 }
 
 /// The harness's typed state for `session` with the overrides applied:
@@ -64,6 +73,7 @@ pub fn observed_state(
         state.pending = pending;
     }
     state.attention.attached = evidence.attached;
+    state.attention.closing = evidence.closing;
     state
 }
 
@@ -102,6 +112,7 @@ mod tests {
             attached_clients: 0,
             window_count: 1,
             harness_session_id: None,
+            close_requested_at: None,
         };
         let pane = |name: &str, dead: bool| wt_tmux::PaneInfo {
             title: String::new(),

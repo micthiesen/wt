@@ -91,6 +91,26 @@ pub enum IdleCloseOutcome {
     Gone,
     /// Left running, and why.
     Kept(String),
+    /// Asked to compact first (`wt_core::compact_close`): it is closed
+    /// once the compaction finishes. `requested_ms` names this close, as
+    /// the session's `wt_tmux::CLOSE_AFTER_COMPACT_OPTION` records it.
+    Compacting {
+        requested_ms: i64,
+        /// The conversation asked to compact.
+        conversation: String,
+    },
+}
+
+/// How an idle close goes beyond the ordinary checks.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IdleCloseRequest {
+    /// The `/compact` arguments to ask a session worth compacting with
+    /// before it closes; `None` closes without asking.
+    pub compact: Option<String>,
+    /// The close this call finishes: the one requested at this time, whose
+    /// compaction finished. A session marked for a pending close is closed
+    /// only by its own.
+    pub after_compaction: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

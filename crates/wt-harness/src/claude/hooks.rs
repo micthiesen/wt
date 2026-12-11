@@ -99,6 +99,9 @@ pub struct HookSnapshot {
     pub tool: Option<String>,
     #[serde(default)]
     pub compacting: bool,
+    /// When the last compaction finished, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_at: Option<i64>,
     /// The tool a permission request is open for (`AskUserQuestion` and
     /// `ExitPlanMode` are a question and a plan).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,6 +291,7 @@ pub fn apply(
             snapshot.awaiting = None;
             if source == "compact" {
                 snapshot.compacting = false;
+                snapshot.compacted_at = Some(now);
             }
             // A fresh start has nothing pending unless the project's durable
             // scheduled tasks may be restored. A resumed conversation may
@@ -437,7 +441,10 @@ pub fn apply(
             snapshot.turn_changes = TurnChanges::default();
         }
         "PreCompact" => snapshot.compacting = true,
-        "PostCompact" => snapshot.compacting = false,
+        "PostCompact" => {
+            snapshot.compacting = false;
+            snapshot.compacted_at = Some(now);
+        }
         "SessionEnd" => {
             snapshot.ended = Some(
                 str_field(event, "reason")
@@ -1021,12 +1028,16 @@ mod tests {
         assert_eq!(snapshot.last_error.as_deref(), Some("rate_limit"));
         assert!(!snapshot.turn_open && snapshot.awaiting.is_none());
         let snapshot = feed(dir.path(), &[event("PreCompact", json!({}))]);
-        assert!(snapshot.compacting);
+        assert!(snapshot.compacting && snapshot.compacted_at.is_none());
         let snapshot = feed(
             dir.path(),
             &[event("SessionStart", json!({"source": "compact"}))],
         );
         assert!(!snapshot.compacting);
+        assert!(
+            snapshot.compacted_at.is_some(),
+            "a finished compaction is dated"
+        );
     }
 
     /// Garbage, an unsafe id or an oversized input records nothing and

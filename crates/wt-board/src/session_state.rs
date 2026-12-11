@@ -61,6 +61,15 @@ pub fn legend() -> Vec<(SessionState, &'static str)> {
         ),
         (
             live(
+                Activity::Working {
+                    work: WorkKind::Compacting,
+                },
+                Pending::NONE,
+            ),
+            "compacting its conversation",
+        ),
+        (
+            live(
                 Activity::AwaitingUser {
                     ask: AskKind::Dialog,
                 },
@@ -250,6 +259,12 @@ fn error_words(error: ErrorKind) -> &'static str {
 /// menu, built from the board alone) times are left out.
 pub fn words(state: &SessionState, now_ms: Option<i64>) -> String {
     let mut text = match &state.activity {
+        Activity::Working {
+            work: WorkKind::Compacting,
+        } if state.attention.closing => "compacting, then closing".to_owned(),
+        Activity::Working { .. } | Activity::Finished if state.attention.closing => {
+            "closing after compaction".to_owned()
+        }
         Activity::Starting => "starting".to_owned(),
         Activity::Working { work } => match work {
             WorkKind::Turn => "working".to_owned(),
@@ -334,6 +349,11 @@ mod tests {
     #[test]
     fn every_state_has_words() {
         let work = |work| Activity::Working { work };
+        let closing = |activity| {
+            let mut state = state(activity, Pending::NONE);
+            state.attention.closing = true;
+            state
+        };
         let ask = |ask| Activity::AwaitingUser { ask };
         let cases = [
             (state(Activity::Starting, Pending::NONE), "starting"),
@@ -355,6 +375,11 @@ mod tests {
                 state(work(WorkKind::Compacting), Pending::NONE),
                 "compacting",
             ),
+            (
+                closing(work(WorkKind::Compacting)),
+                "compacting, then closing",
+            ),
+            (closing(Activity::Finished), "closing after compaction"),
             (
                 state(
                     ask(AskKind::Permission {

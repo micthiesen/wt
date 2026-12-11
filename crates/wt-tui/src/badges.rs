@@ -473,7 +473,7 @@ pub(crate) fn harness_color(harness: &str) -> Color {
 /// The colour of a session's state, one hue each, the same for every
 /// harness except the two brand states: a finished turn ("your turn")
 /// wears the harness's brand colour, working its complement. Cyan works,
-/// purple needs you, teal will wake by itself, yellow stopped on an error,
+/// blue compacts (its close waiting on it too), purple needs you, teal will wake by itself, yellow stopped on an error,
 /// steel-white is not known yet (starting, unknown, or a finished turn that
 /// may still have work pending), red or dim is not running.
 pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Color {
@@ -494,6 +494,7 @@ pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Col
             _ => theme::ACCENT,
         },
         PaletteKey::Brand => harness_color(&harness),
+        PaletteKey::Compacting => theme::SESSION_COMPACTING,
         PaletteKey::Info => theme::SESSION_NEEDS,
         PaletteKey::Teal => theme::SESSION_PENDING,
         PaletteKey::Warn => theme::SESSION_ERRORED,
@@ -2095,6 +2096,7 @@ mod tests {
             for (state, meaning) in crate::session_state::legend() {
                 let expected = match state.list_state() {
                     ListState::Working => active,
+                    ListState::Compacting => theme::SESSION_COMPACTING,
                     ListState::Finished => brand,
                     ListState::AwaitingUser => theme::SESSION_NEEDS,
                     ListState::Pending => theme::SESSION_PENDING,

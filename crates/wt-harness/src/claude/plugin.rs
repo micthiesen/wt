@@ -452,7 +452,7 @@ fn epoch_ms(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     epoch_ms(SystemTime::now())
 }
 

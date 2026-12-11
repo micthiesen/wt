@@ -1178,6 +1178,7 @@ mod tests {
                 attached_clients: 0,
                 window_count: 1,
                 harness_session_id: None,
+                close_requested_at: None,
             },
         );
         let histories = ["old", "current"]

@@ -86,6 +86,32 @@ pub struct LiveRead {
     /// wt's hook snapshot of this process's conversation was used.
     pub hooked: bool,
     pub transcript: super::identity::TranscriptLookup,
+    pub compaction: Compaction,
+}
+
+/// What a close that may compact first reads of the live conversation
+/// (`wt_core::compact_close`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compaction {
+    /// Tokens in context, from the last reply.
+    pub context_tokens: Option<u64>,
+    /// When the last reply was written.
+    pub last_request_ms: Option<i64>,
+    /// When wt's hooks saw the last compaction finish.
+    pub compacted_at: Option<i64>,
+    /// A compaction boundary follows the last reply in the transcript.
+    pub transcript_compacted: bool,
+}
+
+impl Compaction {
+    /// Compacted since the conversation last ran, by anyone.
+    pub fn since_last_reply(&self) -> bool {
+        self.transcript_compacted
+            || matches!(
+                (self.compacted_at, self.last_request_ms),
+                (Some(compacted), Some(reply)) if compacted >= reply
+            )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -545,10 +571,20 @@ fn live_read_with(
             why: wt_core::session_state::PendingUnknown::NotObserved,
         };
     }
+    let compaction = Compaction {
+        context_tokens: tail.context_usage.as_ref().map(|usage| usage.tokens),
+        last_request_ms: tail.context_usage.as_ref().and_then(|usage| usage.at_ms),
+        compacted_at: hooks
+            .as_ref()
+            .filter(|_| hooked)
+            .and_then(|hooks| hooks.compacted_at),
+        transcript_compacted: tail.compacted,
+    };
     LiveRead {
         state,
         hooked,
         transcript,
+        compaction,
     }
 }
 

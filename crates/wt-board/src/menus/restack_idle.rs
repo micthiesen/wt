@@ -118,6 +118,7 @@ fn blocking(kept: KeptReason) -> String {
         KeptReason::Queued => "has a queued message".into(),
         KeptReason::Errored => "stopped on an error".into(),
         KeptReason::Exited => "is not running".into(),
+        KeptReason::Closing => "is closing after compaction".into(),
         KeptReason::Unknown | KeptReason::Attached | KeptReason::Draft => {
             "is live, its state not known".into()
         }

@@ -60,8 +60,8 @@ pub use service::{HarnessMessageOutcome, HarnessService, HarnessServiceError, Ha
 pub use status::{DerivedState, derive_session_state, registry_status_to_state, session_state_of};
 pub use types::{
     DiscoveryRequest, HarnessExtras, HarnessSession, HarnessSpawnRequest, IdleCheck,
-    IdleCloseOutcome, LiveWitness, ReplaceOutcome, SessionSummary, SessionSummarySource,
-    SpawnCommand, UpdateRestart,
+    IdleCloseOutcome, IdleCloseRequest, LiveWitness, ReplaceOutcome, SessionSummary,
+    SessionSummarySource, SpawnCommand, UpdateRestart,
 };
 pub use worktree_ids::WorktreeIds;
 pub use wt_core::HarnessId;

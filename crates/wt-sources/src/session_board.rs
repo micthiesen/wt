@@ -244,6 +244,11 @@ fn compose(
                 attached: inventory_data
                     .and_then(|all| all.all.get(&session.tmux_session_name))
                     .is_some_and(|descriptor| descriptor.attached_clients > 0),
+                closing: wt_app_core::session_overrides::closing(
+                    inventory_data
+                        .and_then(|all| all.all.get(&session.tmux_session_name))
+                        .and_then(|descriptor| descriptor.close_requested_at),
+                ),
             },
         );
         let view = SessionView {
@@ -702,6 +707,7 @@ mod tests {
             attached_clients: 1,
             window_count: 1,
             harness_session_id: None,
+            close_requested_at: None,
         };
         let mut inventory = SessionInventory::default();
         inventory.all.insert("one".into(), descriptor);
@@ -822,6 +828,7 @@ mod tests {
                 attached_clients: 0,
                 window_count: 1,
                 harness_session_id: Some("ses_one".into()),
+                close_requested_at: None,
             },
         );
         inventory
@@ -911,6 +918,7 @@ mod tests {
                 attached_clients: 0,
                 window_count: 1,
                 harness_session_id: None,
+                close_requested_at: None,
             },
         );
         for state in ["working", "asking", "unknown"] {
@@ -1018,6 +1026,7 @@ mod tests {
                     attached_clients: 0,
                     window_count: 1,
                     harness_session_id: (name == "one-codex").then(|| "exact".into()),
+                    close_requested_at: None,
                 },
             );
         }
@@ -1243,6 +1252,7 @@ mod tests {
                 attached_clients: 0,
                 window_count: 1,
                 harness_session_id: None,
+                close_requested_at: None,
             },
         );
         let shown = |inventory: SessionInventory, state| {
@@ -1399,6 +1409,7 @@ mod tests {
                     attached_clients: 1,
                     window_count: 1,
                     harness_session_id: None,
+                    close_requested_at: None,
                 },
             );
             let inventory =

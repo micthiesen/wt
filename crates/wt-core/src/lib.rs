@@ -1,6 +1,7 @@
 //! Pure domain types and transforms shared by wt's Rust application.
 
 pub mod cleanup_review;
+pub mod compact_close;
 mod domain;
 pub mod feed;
 mod fork_base;

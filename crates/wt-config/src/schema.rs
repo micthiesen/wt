@@ -717,6 +717,10 @@ pub struct HarnessConfig {
     /// Restart an idle Claude Code session that runs an earlier build than
     /// the installed one, on the same conversation. Off by default.
     pub restart_idle_on_update: bool,
+    /// Ask a large, warm, idle Claude Code conversation to compact before
+    /// an idle close ends its session (`wt_core::compact_close`). On by
+    /// default.
+    pub compact_before_close: bool,
 }
 impl Default for HarnessConfig {
     fn default() -> Self {
@@ -730,6 +734,7 @@ impl Default for HarnessConfig {
             claude_env: BTreeMap::new(),
             close_idle_landed_after: None,
             restart_idle_on_update: false,
+            compact_before_close: true,
         }
     }
 }

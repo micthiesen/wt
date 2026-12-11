@@ -381,7 +381,14 @@ pub struct SessionInfo {
     pub attached_clients: u32,
     pub window_count: u32,
     pub harness_session_id: Option<String>,
+    /// When wt asked for this session's close after its compaction
+    /// (`CLOSE_AFTER_COMPACT_OPTION`), epoch ms.
+    pub close_requested_at: Option<i64>,
 }
+
+/// Set on a session whose close waits for its compaction, to the request's
+/// epoch ms. It ends with the session.
+pub const CLOSE_AFTER_COMPACT_OPTION: &str = "@wt-close-after-compact";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WindowInfo {
@@ -573,7 +580,7 @@ impl TmuxClient {
         cancellation: &CancellationToken,
     ) -> Result<Vec<SessionInfo>, TmuxError> {
         let format = format!(
-            "#{{session_name}}{FORMAT_SEPARATOR}#{{session_id}}{FORMAT_SEPARATOR}#{{session_created}}{FORMAT_SEPARATOR}#{{session_attached}}{FORMAT_SEPARATOR}#{{session_windows}}{FORMAT_SEPARATOR}#{{@wt-harness-session-id}}"
+            "#{{session_name}}{FORMAT_SEPARATOR}#{{session_id}}{FORMAT_SEPARATOR}#{{session_created}}{FORMAT_SEPARATOR}#{{session_attached}}{FORMAT_SEPARATOR}#{{session_windows}}{FORMAT_SEPARATOR}#{{@wt-harness-session-id}}{FORMAT_SEPARATOR}#{{@wt-close-after-compact}}"
         );
         let result = self
             .run(
@@ -1552,7 +1559,7 @@ pub fn parse_sessions(output: &str) -> Result<Vec<SessionInfo>, TmuxError> {
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| {
-            let fields = split_fields(line, 6, "list-sessions")?;
+            let fields = split_fields(line, 7, "list-sessions")?;
             Ok(SessionInfo {
                 name: fields[0].to_owned(),
                 id: fields[1].to_owned(),
@@ -1560,6 +1567,7 @@ pub fn parse_sessions(output: &str) -> Result<Vec<SessionInfo>, TmuxError> {
                 attached_clients: parse_number(fields[3], "list-sessions", line)?,
                 window_count: parse_number(fields[4], "list-sessions", line)?,
                 harness_session_id: (!fields[5].is_empty()).then(|| fields[5].to_owned()),
+                close_requested_at: fields[6].parse().ok(),
             })
         })
         .collect()

@@ -707,10 +707,18 @@ impl ClaudeSessionManager {
     /// and kill, and keeps the session while a sender holds its send lock,
     /// so a session is never ended while it starts or while a message is
     /// typed into it.
+    ///
+    /// A session worth compacting first (`wt_core::compact_close::decide`,
+    /// when `request.compact` asks) is not closed now: it is marked
+    /// (`wt_tmux::CLOSE_AFTER_COMPACT_OPTION`) and its mod is asked to run
+    /// `/compact`, and the caller closes it with `after_compaction` once
+    /// `compaction_progress` sees the compaction finish. While that close
+    /// is pending, no other idle close takes the session.
     pub async fn close_if_idle(
         &self,
         target: &ClaudeSessionTarget,
         witness: &crate::LiveWitness,
+        request: &crate::IdleCloseRequest,
         runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
     ) -> Result<crate::IdleCloseOutcome, ClaudeSessionManagerError> {
@@ -749,7 +757,14 @@ impl ClaudeSessionManager {
         if live.attached_clients > 0 {
             return kept("a terminal is attached");
         }
-        if let Err(why) = self
+        let now = super::plugin::now_ms();
+        let pending = live
+            .close_requested_at
+            .filter(|&at| wt_core::compact_close::close_pending(at, now));
+        if pending.is_some() && pending != request.after_compaction {
+            return kept(wt_core::session_state::KeptReason::Closing.text());
+        }
+        let decided = match self
             .live_decision(
                 target,
                 live,
@@ -760,13 +775,231 @@ impl ClaudeSessionManager {
             )
             .await?
         {
-            return Ok(Outcome::Kept(why));
+            Ok(decided) => decided,
+            Err(why) => return Ok(Outcome::Kept(why)),
+        };
+        let facts = wt_core::compact_close::CloseFacts {
+            enabled: request.compact.is_some(),
+            harness: wt_core::HarnessId::Claude,
+            hooked: decided.hooked,
+            idle: true,
+            context_tokens: decided.compaction.context_tokens,
+            // Its own compaction just finished, whatever the files say yet.
+            compacted: request.after_compaction.is_some() || decided.compaction.since_last_reply(),
+            last_request_ms: decided.compaction.last_request_ms,
+            now_ms: now,
+        };
+        let mode = wt_core::compact_close::decide(&facts);
+        let close = |how: &str| {
+            tracing::info!(
+                slug = %target.slug,
+                decision = how,
+                context_tokens = facts.context_tokens,
+                cache_age_s = facts.cache_age_ms().map(|age| age / 1000),
+                "idle close"
+            );
+        };
+        if let (wt_core::compact_close::CloseMode::CompactFirst, Some(args)) =
+            (mode, request.compact.as_deref())
+        {
+            let scope = OptionScope::Session(name.clone());
+            let stamp = now.to_string();
+            self.tmux
+                .set_option(
+                    &scope,
+                    wt_tmux::CLOSE_AFTER_COMPACT_OPTION,
+                    Some(&stamp),
+                    cancel,
+                )
+                .await?;
+            match self
+                .ask_compact(&name, decided.started_at, args, cancel)
+                .await
+            {
+                Ok(()) => {
+                    close("compact first");
+                    return Ok(Outcome::Compacting {
+                        requested_ms: now,
+                        conversation: decided.conversation,
+                    });
+                }
+                Err(why) => {
+                    self.tmux
+                        .set_option(&scope, wt_tmux::CLOSE_AFTER_COMPACT_OPTION, None, cancel)
+                        .await?;
+                    close(&format!("close: compaction not taken: {why}"));
+                }
+            }
+        } else {
+            match mode {
+                wt_core::compact_close::CloseMode::Plain(why) => {
+                    close(&format!("close: {}", why.text()));
+                }
+                wt_core::compact_close::CloseMode::CompactFirst => close("close"),
+            }
         }
         Ok(if self.tmux.kill_session_id(&live.id, cancel).await? {
             Outcome::Closed { asking: false }
         } else {
             Outcome::Gone
         })
+    }
+
+    /// Ask the slot's mod to run `/compact args` in the process that
+    /// registered at `started_at_ms`. `Ok` once the mod has taken the
+    /// command, or may have: a command it took is never asked again, and
+    /// the compaction it runs is what `compaction_progress` watches. `Err`
+    /// only when the mod will not run it.
+    async fn ask_compact(
+        &self,
+        name: &str,
+        started_at_ms: i64,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        use super::plugin::{InboxLiveness, InboxMessage, InboxResult};
+        let dir = super::plugin::inbox_dir(&self.paths.cache_dir, name);
+        match super::plugin::inbox_liveness(&dir, started_at_ms, super::plugin::now_ms()) {
+            InboxLiveness::Live => {}
+            InboxLiveness::Disabled(why) | InboxLiveness::NotLoaded(why) => return Err(why),
+        }
+        let posted = super::plugin::post(
+            &dir,
+            &InboxMessage::Command {
+                name: "compact".to_owned(),
+                args: args.to_owned(),
+            },
+        )
+        .map_err(|error| format!("asking wt's mod failed: {error}"))?;
+        let end = tokio::time::Instant::now() + MOD_SETTINGS_WAIT;
+        loop {
+            // The mod answers a command once it has run, which for a
+            // compaction is when it ends; refused and dropped answer at once.
+            match posted.result() {
+                Some(InboxResult::Refused(why) | InboxResult::Dropped(why)) => {
+                    posted.finish();
+                    return Err(why);
+                }
+                Some(_) => return Ok(()),
+                None if posted.claimed() => return Ok(()),
+                None => {}
+            }
+            if tokio::time::Instant::now() >= end || cancel.is_cancelled() {
+                return match posted.withdraw() {
+                    Ok(true) => Err("wt's mod did not take the command".to_owned()),
+                    Ok(false) | Err(_) => Ok(()),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// How the compaction a close waits on (`close_if_idle`'s
+    /// `Compacting`) is going: the session must still be the one the
+    /// close named (`witness`), marked for that close, unattached, on
+    /// `conversation`, with nothing delivered or queued to it.
+    pub async fn compaction_progress(
+        &self,
+        target: &ClaudeSessionTarget,
+        witness: &crate::LiveWitness,
+        requested_ms: i64,
+        conversation: &str,
+        cancel: &CancellationToken,
+    ) -> Result<wt_core::compact_close::Seen, ClaudeSessionManagerError> {
+        use wt_core::compact_close::Seen;
+        use wt_core::session_state::{Activity, WorkKind};
+        let name = self.tmux_name(target);
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let Some(live) = sessions.iter().find(|session| session.name == name) else {
+            return Ok(Seen::Gone);
+        };
+        if live.id != witness.tmux_id || live.created_at != witness.created_at {
+            return Ok(Seen::Changed("it was replaced".to_owned()));
+        }
+        if live.close_requested_at != Some(requested_ms) {
+            return Ok(Seen::Changed("its close was taken back".to_owned()));
+        }
+        if live.attached_clients > 0 {
+            return Ok(Seen::Changed("a terminal attached".to_owned()));
+        }
+        if SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &crate::locks::claude_send_lock_key(&name),
+            Duration::ZERO,
+            cancel,
+        )
+        .await?
+        .is_none()
+        {
+            return Ok(Seen::Changed("a message is being delivered".to_owned()));
+        }
+        let (read, entry) = match self.read_live(target).await? {
+            Ok(read) => read,
+            Err(_) => return Ok(Seen::Unknown),
+        };
+        if entry.session_id != conversation {
+            return Ok(Seen::Changed("it moved to another conversation".to_owned()));
+        }
+        if read.state.attention.queued > 0 {
+            return Ok(Seen::Changed("a message is queued".to_owned()));
+        }
+        let compacted = read
+            .compaction
+            .compacted_at
+            .is_some_and(|at| at >= requested_ms);
+        Ok(match read.state.activity {
+            Activity::Working {
+                work: WorkKind::Compacting,
+            } => Seen::Compacting,
+            _ if compacted => Seen::Compacted {
+                settled: !matches!(
+                    read.state.activity,
+                    Activity::Working { .. } | Activity::Starting
+                ),
+            },
+            Activity::Finished => Seen::Waiting,
+            Activity::Working { .. } => Seen::Changed("it started another turn".to_owned()),
+            Activity::Starting | Activity::Unknown { .. } => Seen::Unknown,
+            _ => Seen::Changed(
+                read.state
+                    .close_kept()
+                    .map_or(
+                        "it is no longer idle",
+                        wt_core::session_state::KeptReason::text,
+                    )
+                    .to_owned(),
+            ),
+        })
+    }
+
+    /// Take back the pending close requested at `requested_ms`, when the
+    /// session still carries it: it stays open and may be closed again.
+    pub async fn forget_close(
+        &self,
+        target: &ClaudeSessionTarget,
+        witness: &crate::LiveWitness,
+        requested_ms: i64,
+        cancel: &CancellationToken,
+    ) -> Result<(), ClaudeSessionManagerError> {
+        let name = self.tmux_name(target);
+        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let ours = sessions.iter().any(|session| {
+            session.name == name
+                && session.id == witness.tmux_id
+                && session.created_at == witness.created_at
+                && session.close_requested_at == Some(requested_ms)
+        });
+        if ours {
+            self.tmux
+                .set_option(
+                    &OptionScope::Session(name),
+                    wt_tmux::CLOSE_AFTER_COMPACT_OPTION,
+                    None,
+                    cancel,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// How many live Claude slots run a process whose wt mod cannot report
@@ -871,6 +1104,12 @@ impl ClaudeSessionManager {
             Ok(None) => return Ok(Outcome::Gone),
             Err(why) => return Ok(Outcome::Kept(why)),
         };
+        if live
+            .close_requested_at
+            .is_some_and(|at| wt_core::compact_close::close_pending(at, super::plugin::now_ms()))
+        {
+            return kept(wt_core::session_state::KeptReason::Closing.text());
+        }
         if self.slot_is_own(target, cancel).await? == Some(false) {
             return settled("its tmux name belongs to another slot".to_owned());
         }
@@ -1164,7 +1403,7 @@ impl ClaudeSessionManager {
         draft: Option<bool>,
         runner: &wt_platform::process::ProcessRunner,
         cancel: &CancellationToken,
-    ) -> Result<Result<(), String>, ClaudeSessionManagerError> {
+    ) -> Result<Result<Decided, String>, ClaudeSessionManagerError> {
         if self.slot_is_own(target, cancel).await? == Some(false) {
             return Ok(Err("its tmux name belongs to another slot".to_owned()));
         }
@@ -1173,6 +1412,7 @@ impl ClaudeSessionManager {
                 mut state,
                 hooked,
                 transcript,
+                compaction,
             },
             entry,
         ) = match self.read_live(target).await? {
@@ -1256,7 +1496,12 @@ impl ClaudeSessionManager {
                 }
             }
         }
-        Ok(Ok(()))
+        Ok(Ok(Decided {
+            hooked,
+            compaction,
+            conversation: entry.session_id,
+            started_at: entry.started_at,
+        }))
     }
 
     /// For a restack of this slot's checkout: what its live session is
@@ -1299,7 +1544,7 @@ impl ClaudeSessionManager {
                     )
                     .await?
                 {
-                    Ok(()) => crate::IdleCheck {
+                    Ok(_) => crate::IdleCheck {
                         asking: false,
                         attached: live.attached_clients > 0,
                     },
@@ -2092,6 +2337,15 @@ fn background_agent_running(project: &Path, session_id: &str) -> bool {
 
 /// How long a session's mod has to answer a settings read.
 const MOD_SETTINGS_WAIT: Duration = Duration::from_secs(5);
+
+/// What `live_decision` read of a session it found idle.
+struct Decided {
+    hooked: bool,
+    compaction: super::sessions::Compaction,
+    /// The process's current conversation.
+    conversation: String,
+    started_at: i64,
+}
 
 /// Why a session's mod did not report its settings.
 enum ModRead {
@@ -3987,6 +4241,11 @@ inbox=$WT_CLAUDE_INBOX
       { [ -e "$HOME/old-mod" ] || [ -e "$HOME/mute" ]; } && continue
       b=${f##*/}; b=${b%.json}
       mv "$f" "$inbox/cur/$b.json" 2>/dev/null || continue
+      if grep -q '"command"' "$inbox/cur/$b.json"; then
+        cat "$inbox/cur/$b.json" >> "$HOME/commands"; echo >> "$HOME/commands"
+        [ -e "$HOME/refuse-commands" ] && printf '{"refused":"this session has no /compact command"}' > "$inbox/cur/$b.result"
+        continue
+      fi
       m=${mode:-$(cat "$HOME/mode" 2>/dev/null || echo default)}
       [ -n "$build" ] && grep -qx "$build" "$HOME/ignores-flags" 2>/dev/null && m=default
       printf '{"settings":{"draftChars":%s,"mode":"%s","model":"%s","sessionGrants":%s}}' "$(cat "$HOME/draft" 2>/dev/null || echo 0)" "$m" "${model:-fake-model}" "$(cat "$HOME/grants" 2>/dev/null || echo 0)" > "$inbox/cur/$b.tmp" && mv "$inbox/cur/$b.tmp" "$inbox/cur/$b.result"
@@ -3995,6 +4254,286 @@ inbox=$WT_CLAUDE_INBOX
   done
 ) & ) >/dev/null 2>&1
 "#;
+
+    /// A started slot as `started_slot` makes it, launched with wt's hooks
+    /// (nothing pending at its last stop) on a conversation of `tokens`
+    /// whose last reply was `age_ms` ago.
+    #[cfg(unix)]
+    async fn hooked_slot(
+        manager: &ClaudeSessionManager,
+        paths: &ClaudePaths,
+        cwd: &Path,
+        tokens: u64,
+        age_ms: i64,
+    ) -> (ClaudeSessionTarget, super::super::RegistrySession) {
+        let target = started_slot(manager, paths, cwd).await;
+        let entry = manager.live_entry(&target).unwrap();
+        let at = time::OffsetDateTime::from_unix_timestamp(
+            (super::super::plugin::now_ms() - age_ms) / 1000,
+        )
+        .unwrap();
+        let stamp = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second()
+        );
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(cwd))
+            .join(format!("{}.jsonl", entry.session_id));
+        fs::write(
+            &transcript,
+            format!(
+                "{{\"type\":\"user\"}}\n{{\"type\":\"assistant\",\"timestamp\":\"{stamp}\",\"message\":{{\"model\":\"claude-opus\",\"usage\":{{\"input_tokens\":10,\"cache_read_input_tokens\":{tokens}}}}}}}\n"
+            ),
+        )
+        .unwrap();
+        write_hooks(paths, &entry, |_| {});
+        (target, entry)
+    }
+
+    /// wt's hook snapshot for `entry`'s process, nothing pending, as
+    /// `change` leaves it.
+    #[cfg(unix)]
+    fn write_hooks(
+        paths: &ClaudePaths,
+        entry: &super::super::RegistrySession,
+        change: impl FnOnce(&mut super::super::hooks::HookSnapshot),
+    ) {
+        let mut snapshot = super::super::hooks::HookSnapshot {
+            session_id: entry.session_id.clone(),
+            pid: entry.pid,
+            at: super::super::plugin::now_ms(),
+            pending: Some(super::super::hooks::HookPending::default()),
+            ..Default::default()
+        };
+        change(&mut snapshot);
+        let dir = super::super::hooks::hook_state_dir(&paths.cache_dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{}.json", entry.session_id)),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Set the fake's registry status, as Claude Code does around a turn.
+    #[cfg(unix)]
+    fn set_status(paths: &ClaudePaths, entry: &super::super::RegistrySession, status: &str) {
+        let path = paths.sessions_dir().join(format!("{}.json", entry.pid));
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text
+            .replace("\"status\":\"idle\"", &format!("\"status\":\"{status}\""))
+            .replace("\"status\":\"busy\"", &format!("\"status\":\"{status}\""));
+        fs::write(&path, text).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn compact_first() -> crate::IdleCloseRequest {
+        crate::IdleCloseRequest {
+            compact: Some("Today is a test.".into()),
+            after_compaction: None,
+        }
+    }
+
+    /// A large, warm, hooked idle conversation is asked to compact rather
+    /// than closed; while that close waits, nothing else closes it; the
+    /// wait follows the compaction through its hooks and registry; and the
+    /// close it was waiting for then closes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_large_warm_conversation_compacts_before_it_closes() {
+        use wt_core::compact_close::Seen;
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 5 * 60_000).await;
+        let witness = witness_of(&tmux, "repo").await;
+        let asked = manager
+            .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+            .await;
+        let marked = tmux.list_sessions(&cancel).await;
+        let again = manager
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
+            .await;
+        let restart = manager
+            .restart_if_outdated(&target, &witness, "2.1.9", &runner, &cancel)
+            .await;
+        let requested_ms = match &asked {
+            Ok(crate::IdleCloseOutcome::Compacting { requested_ms, .. }) => *requested_ms,
+            _ => 0,
+        };
+        let progress = async || {
+            manager
+                .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+                .await
+                .unwrap()
+        };
+        let before = progress().await;
+        set_status(&paths, &entry, "busy");
+        write_hooks(&paths, &entry, |hooks| hooks.compacting = true);
+        let during = progress().await;
+        write_hooks(&paths, &entry, |hooks| {
+            hooks.compacted_at = Some(super::super::plugin::now_ms());
+        });
+        let catching_up = progress().await;
+        set_status(&paths, &entry, "idle");
+        let after = progress().await;
+        let closed = manager
+            .close_if_idle(
+                &target,
+                &witness,
+                &crate::IdleCloseRequest {
+                    after_compaction: Some(requested_ms),
+                    ..compact_first()
+                },
+                &runner,
+                &cancel,
+            )
+            .await;
+        let gone = progress().await;
+        let commands = fs::read_to_string(paths.home.join("commands")).unwrap_or_default();
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(
+            asked.unwrap(),
+            crate::IdleCloseOutcome::Compacting {
+                requested_ms,
+                conversation: entry.session_id.clone(),
+            }
+        );
+        assert!(
+            commands.contains(r#""command":"compact""#)
+                && commands.contains("Today is a test.")
+                && commands.lines().count() == 1,
+            "{commands}"
+        );
+        let marked = marked.unwrap();
+        let repo = marked
+            .iter()
+            .find(|session| session.name == "repo")
+            .unwrap();
+        assert_eq!(repo.close_requested_at, Some(requested_ms));
+        assert_eq!(
+            again.unwrap(),
+            crate::IdleCloseOutcome::Kept("closing after compaction".into())
+        );
+        assert_eq!(
+            restart.unwrap(),
+            crate::UpdateRestart::Kept("closing after compaction".into())
+        );
+        assert_eq!(before, Seen::Waiting);
+        assert_eq!(during, Seen::Compacting);
+        assert_eq!(catching_up, Seen::Compacted { settled: false });
+        assert_eq!(after, Seen::Compacted { settled: true });
+        assert_eq!(
+            closed.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+        assert_eq!(gone, Seen::Gone);
+    }
+
+    /// A small or cold conversation, and one whose mod will not run
+    /// `/compact`, closes at once; a close request taken back leaves the
+    /// session open and closable again; anything but idleness cancels.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_close_not_worth_compacting_closes_at_once() {
+        use wt_core::compact_close::Seen;
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let mut outcomes = Vec::new();
+        for (tokens, age_ms, refuse) in [
+            (50_000, 60_000, false),
+            (150_000, 55 * 60_000, false),
+            (150_000, 60_000, true),
+        ] {
+            let _ = fs::remove_file(paths.home.join("refuse-commands"));
+            if refuse {
+                fs::write(paths.home.join("refuse-commands"), "").unwrap();
+            }
+            let (target, _) = hooked_slot(&manager, &paths, &cwd, tokens, age_ms).await;
+            let witness = witness_of(&tmux, "repo").await;
+            outcomes.push(
+                manager
+                    .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+                    .await,
+            );
+            until("the slot to end", async || {
+                !tmux.session_exists("repo", &cancel).await.unwrap_or(true)
+            })
+            .await;
+        }
+        let _ = fs::remove_file(paths.home.join("refuse-commands"));
+        let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 60_000).await;
+        let witness = witness_of(&tmux, "repo").await;
+        let asked = manager
+            .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+            .await;
+        let requested_ms = match &asked {
+            Ok(crate::IdleCloseOutcome::Compacting { requested_ms, .. }) => *requested_ms,
+            _ => 0,
+        };
+        // A new turn instead of the compaction.
+        set_status(&paths, &entry, "busy");
+        write_hooks(&paths, &entry, |hooks| hooks.turn_open = true);
+        let turned = manager
+            .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+            .await;
+        let other = manager
+            .compaction_progress(&target, &witness, requested_ms, "another", &cancel)
+            .await;
+        set_status(&paths, &entry, "idle");
+        write_hooks(&paths, &entry, |_| {});
+        let forgot = manager
+            .forget_close(&target, &witness, requested_ms, &cancel)
+            .await;
+        let taken_back = manager
+            .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+            .await;
+        let commands = fs::read_to_string(paths.home.join("commands")).unwrap_or_default();
+        let plain = manager
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        for outcome in outcomes {
+            assert_eq!(
+                outcome.unwrap(),
+                crate::IdleCloseOutcome::Closed { asking: false }
+            );
+        }
+        assert_eq!(commands.lines().count(), 2, "{commands}");
+        assert!(matches!(
+            asked.unwrap(),
+            crate::IdleCloseOutcome::Compacting { .. }
+        ));
+        assert_eq!(
+            turned.unwrap(),
+            Seen::Changed("it started another turn".into())
+        );
+        assert_eq!(
+            other.unwrap(),
+            Seen::Changed("it moved to another conversation".into())
+        );
+        forgot.unwrap();
+        assert_eq!(
+            taken_back.unwrap(),
+            Seen::Changed("its close was taken back".into())
+        );
+        assert_eq!(
+            plain.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+    }
 
     /// The restart's kill refuses, in the tmux server, a session a client
     /// attached to after wt last looked: the attach and the kill cannot
@@ -4071,11 +4610,11 @@ inbox=$WT_CLAUDE_INBOX
         let witness = witness_of(&tmux, "repo").await;
         fs::write(paths.home.join("draft"), "12").unwrap();
         let drafted = manager
-            .close_if_idle(&target, &witness, &runner, &cancel)
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await;
         fs::remove_file(paths.home.join("draft")).unwrap();
         let empty = manager
-            .close_if_idle(&target, &witness, &runner, &cancel)
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await;
         let _ = tmux.kill_server(&cancel).await;
         assert_eq!(
@@ -4123,7 +4662,7 @@ inbox=$WT_CLAUDE_INBOX
         let witness = witness_of(&tmux, "repo").await;
         fs::write(paths.home.join("mute"), "").unwrap();
         let muted = manager
-            .close_if_idle(&target, &witness, &runner, &cancel)
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await;
         fs::remove_file(paths.home.join("mute")).unwrap();
         fs::write(paths.home.join("old-mod"), "").unwrap();
@@ -4138,7 +4677,7 @@ inbox=$WT_CLAUDE_INBOX
             .restart_if_outdated(&target, &witness, "2.1.2", &runner, &cancel)
             .await;
         let closed = manager
-            .close_if_idle(&target, &witness, &runner, &cancel)
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await;
         let _ = tmux.kill_server(&cancel).await;
         assert_eq!(capable.unwrap(), 0);
@@ -4590,7 +5129,7 @@ exec /bin/sleep 30
         };
         let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
         let closed = manager
-            .close_if_idle(&target, &witness, &runner, &cancel)
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await
             .unwrap();
         assert!(

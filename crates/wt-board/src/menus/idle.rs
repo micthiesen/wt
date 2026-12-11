@@ -604,6 +604,27 @@ mod tests {
             ..typed(Activity::Finished, Pending::NONE)
         };
         assert_eq!(kept(attached), "a terminal is attached");
+        // A close waiting for its compaction is never offered again, in
+        // the gap after the compaction ends too, and the Landed sweep
+        // (`idle_sessions`) skips it.
+        for activity in [
+            Activity::Working {
+                work: wt_core::session_state::WorkKind::Compacting,
+            },
+            Activity::Finished,
+        ] {
+            let mut closing = typed(activity, Pending::NONE);
+            if let Some(state) = closing.session_state.as_mut() {
+                state.attention.closing = true;
+            }
+            assert_eq!(kept(closing.clone()), "closing after compaction");
+            let board = Board {
+                rows: vec![row("one")],
+                session_menus: [("one".to_owned(), vec![closing])].into_iter().collect(),
+                ..Board::default()
+            };
+            assert!(idle_sessions(&board, &board.rows).is_empty());
+        }
     }
 
     /// Kept counts read as phrases after their number.

@@ -52,6 +52,8 @@ impl SessionKey {
 pub(crate) struct Due {
     pub slug: String,
     pub session: IdleSession,
+    /// How long it has been idle, for the line its close writes.
+    pub after: Delay,
 }
 
 /// What became of one close.
@@ -130,6 +132,7 @@ impl LandedIdleClose {
             .map(|(row, session)| Due {
                 slug: row.slug.clone(),
                 session,
+                after: self.after,
             })
             .collect()
     }
@@ -162,6 +165,13 @@ impl LandedIdleClose {
                 Ok(IdleClose::Gone) => {
                     self.idle_since.remove(&key);
                 }
+                // Its close writes the feed line when the compaction ends;
+                // until then the board keeps it out of the next pass.
+                Ok(IdleClose::Compacting) => {
+                    self.idle_since.remove(&key);
+                    self.failing.remove(&key);
+                    tracing::debug!(%slug, "compacting an idle Landed session before closing it");
+                }
                 Ok(IdleClose::Kept(why)) => {
                     tracing::debug!(%slug, %why, "kept an idle Landed session");
                 }
@@ -191,14 +201,23 @@ fn wakes_before(row: &BoardRow, horizon: i64) -> bool {
 /// Close each session through the host's idle close, one at a time.
 pub(crate) async fn close(context: AppContext, due: Vec<Due>) -> Vec<Closed> {
     let mut closed = Vec::with_capacity(due.len());
-    for Due { slug, session } in due {
+    for Due {
+        slug,
+        session,
+        after,
+    } in due
+    {
         if context.cancellation.is_cancelled() {
             break;
         }
-        let outcome =
-            wt_app_core::harness::close_idle_session(&context, &session.selection, session.seen.0)
-                .await
-                .map_err(|error| format!("{error:#}"));
+        let outcome = wt_app_core::harness::close_idle_session(
+            &context,
+            &session.selection,
+            session.seen.0,
+            wt_app_core::harness::CloseCause::Landed(after.to_string()),
+        )
+        .await
+        .map_err(|error| format!("{error:#}"));
         closed.push(Closed {
             key: SessionKey::of(&session),
             slug,
@@ -308,6 +327,7 @@ mod tests {
                     .pop()
                     .unwrap()
                     .1,
+                after: Delay::parse("30m").unwrap(),
             }]
         );
         // Tried within the minute: nothing more until it has passed.

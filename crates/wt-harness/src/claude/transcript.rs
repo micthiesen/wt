@@ -26,6 +26,9 @@ pub struct SessionTail {
     pub last_assistant_text: Option<String>,
     pub session_summary: Option<String>,
     pub context_usage: Option<SessionContextUsage>,
+    /// A compaction boundary follows the conversation's last reply: it was
+    /// compacted since it last ran.
+    pub compacted: bool,
     /// The last turn ended on an API error (`isApiErrorMessage`): its type
     /// (`rate_limit_error`, `invalid_request_error`) or error text. For
     /// display; the hook's `StopFailure` is the live signal.
@@ -51,6 +54,9 @@ pub struct SessionContextUsage {
     /// Prompt tokens currently occupying the conversation window.
     pub tokens: u64,
     pub model: Option<String>,
+    /// When the reply that reported it was written, epoch ms: the last
+    /// request, which the prompt cache's lifetime counts from.
+    pub at_ms: Option<i64>,
 }
 
 impl SessionContextUsage {
@@ -77,6 +83,7 @@ impl SessionTail {
             last_assistant_text: None,
             session_summary: None,
             context_usage: None,
+            compacted: false,
             api_error: None,
             scheduling: None,
         }
@@ -210,7 +217,7 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
     tail.pending_ask = pending_ask(&entries);
     tail.last_assistant_text = last_assistant_text(&entries);
     tail.session_summary = current_summary(&entries);
-    tail.context_usage = context_usage(&entries);
+    (tail.context_usage, tail.compacted) = context_usage(&entries);
     tail.api_error = api_error(&entries);
     tail
 }
@@ -428,13 +435,17 @@ pub fn scheduling_in(bytes: &[u8]) -> SchedulingScan {
     }
 }
 
-fn context_usage(entries: &[Value]) -> Option<SessionContextUsage> {
+/// The context the last reply reported, and whether a compaction followed
+/// it.
+fn context_usage(entries: &[Value]) -> (Option<SessionContextUsage>, bool) {
     let mut latest = None;
+    let mut compacted = false;
     for entry in entries {
         if entry.get("type").and_then(Value::as_str) == Some("system")
             && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
         {
             latest = None;
+            compacted = true;
             continue;
         }
         if entry.get("type").and_then(Value::as_str) != Some("assistant")
@@ -467,9 +478,14 @@ fn context_usage(entries: &[Value]) -> Option<SessionContextUsage> {
                 .get("model")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            at_ms: entry
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp_ms),
         });
+        compacted = false;
     }
-    latest
+    (latest, compacted)
 }
 
 fn classify(entries: &[Value], timestamp: &mut Option<i64>) -> Option<LastEntryKind> {
@@ -845,7 +861,7 @@ mod tests {
             concat!(
                 "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":400000,\"cache_read_input_tokens\":100000,\"cache_creation_input_tokens\":200000}}}\n",
                 "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"model\":\"claude-haiku\",\"usage\":{\"input_tokens\":1}}}\n",
-                "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-haiku\",\"usage\":{\"input_tokens\":100000,\"cache_read_input_tokens\":20000}}}\n"
+                "{\"type\":\"assistant\",\"timestamp\":\"2026-08-08T00:00:00.000Z\",\"message\":{\"model\":\"claude-haiku\",\"usage\":{\"input_tokens\":100000,\"cache_read_input_tokens\":20000}}}\n"
             ),
         )
         .unwrap();
@@ -854,6 +870,8 @@ mod tests {
         assert_eq!(usage.tokens, 120_000);
         assert_eq!(usage.model.as_deref(), Some("claude-haiku"));
         assert_eq!(usage.percent(), 60);
+        assert_eq!(usage.at_ms, parse_timestamp_ms("2026-08-08T00:00:00.000Z"));
+        assert!(!tail.compacted);
 
         fs::write(
             &path,
@@ -863,7 +881,9 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(read_session_tail(&path, None).context_usage.is_none());
+        let compacted = read_session_tail(&path, None);
+        assert!(compacted.context_usage.is_none());
+        assert!(compacted.compacted, "compacted since its last reply");
     }
 
     #[test]

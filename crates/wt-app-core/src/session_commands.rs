@@ -652,6 +652,30 @@ pub enum IdleClose {
     Gone,
     /// Left running: what changed since the board showed it.
     Kept(String),
+    /// Asked to compact first; it closes once that finishes
+    /// (`close_after_compaction`).
+    Compacting,
+}
+
+/// What asked for an idle close, for the lines a close that compacts
+/// first writes when it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseCause {
+    /// `C` or `; d`.
+    Person,
+    /// `[harness] close_idle_landed_after`, after this long idle.
+    Landed(String),
+}
+
+impl CloseCause {
+    fn closed(&self, label: &str) -> String {
+        match self {
+            Self::Person => format!("closed the {label} session after compacting it"),
+            Self::Landed(after) => {
+                format!("closed the {label} session after {after} idle in Landed, compacted first")
+            }
+        }
+    }
 }
 
 /// Whether a session in this state has no turn in progress, and why. The
@@ -794,12 +818,67 @@ async fn background_work(
 /// `ClaudeSessionManager::close_if_idle`); the other harnesses under the
 /// slot's start lock with their send lock tried, and Ctrl+D counts as a
 /// close only once the pane has exited.
+///
+/// A Claude Code session worth compacting first (`wt_core::compact_close`,
+/// with `[harness] compact_before_close` on) is asked to compact instead,
+/// and closed by a task of this process once that finishes
+/// (`close_after_compaction`).
 pub async fn close_idle_session(
     context: &AppContext,
     selection: &SessionSelection,
     seen: wt_board::IdleKind,
+    cause: CloseCause,
 ) -> Result<IdleClose> {
-    close_idle_session_with(context, &AppHarness::new(context), selection, seen).await
+    close_idle_session_with(context, &AppHarness::new(context), selection, seen, cause).await
+}
+
+/// `; d` on a live session: a Claude Code session idle by `C`'s rule and
+/// worth compacting first closes as `C` would close it, after its
+/// compaction; anything else, and a second `; d` on a session waiting for
+/// its compaction, stops at once (`stop_managed_session`). Whether a
+/// session was ended now, or `None` while it compacts first.
+pub async fn stop_session(
+    context: &AppContext,
+    selection: &SessionSelection,
+) -> Result<Option<bool>> {
+    let app = AppHarness::new(context);
+    if context.config.harness.compact_before_close
+        && selection.harness == HarnessId::Claude
+        && selection.target == SessionTarget::Harness
+        && selection.mode == SessionMode::Resume
+        && selection.managed_name.as_deref() != Some(wt_board::IDLE_MANAGER_NAME)
+        && let Some(witness) = &selection.live_slot
+    {
+        let inventory = app.session_inventory(context).await?;
+        let pending = inventory.iter().any(|live| {
+            live.id == witness.id && crate::session_overrides::closing(live.close_requested_at)
+        });
+        if !pending {
+            match close_idle_session_with(
+                context,
+                &app,
+                selection,
+                wt_board::IdleKind::Finished,
+                CloseCause::Person,
+            )
+            .await
+            {
+                Ok(IdleClose::Closed(_)) => return Ok(Some(true)),
+                Ok(IdleClose::Gone) => return Ok(Some(false)),
+                Ok(IdleClose::Compacting) => return Ok(None),
+                // Not idle: `; d` ends it now, as it always has.
+                Ok(IdleClose::Kept(why)) => {
+                    tracing::debug!(%why, "stopping a session that is not idle");
+                }
+                Err(error) => {
+                    tracing::debug!(error = %format!("{error:#}"), "idle close refused; stopping");
+                }
+            }
+        }
+    }
+    stop_managed_session(context, selection, SessionEnd::Graceful)
+        .await
+        .map(Some)
 }
 
 /// The Claude Code build a session wt starts now would run, when the
@@ -880,6 +959,7 @@ async fn close_idle_session_with(
     app: &AppHarness,
     selection: &SessionSelection,
     seen: wt_board::IdleKind,
+    cause: CloseCause,
 ) -> Result<IdleClose> {
     if selection.target != SessionTarget::Harness || selection.mode != SessionMode::Resume {
         bail!("only a worktree's live agent session closes as idle");
@@ -909,20 +989,29 @@ async fn close_idle_session_with(
         ))
     };
     if selection.harness == HarnessId::Claude {
+        let target = wt_harness::ClaudeSessionTarget {
+            generation: agent.claude_generation(),
+            slug: agent.slug.clone(),
+            cwd: agent.cwd.clone(),
+            managed_name: agent.managed_name.clone(),
+            full_permissions: agent.sessions.full_permissions(),
+        };
+        let witness = wt_harness::LiveWitness {
+            tmux_id: witness.id.clone(),
+            created_at: witness.created_at,
+        };
+        let request = wt_harness::IdleCloseRequest {
+            compact: context.config.harness.compact_before_close.then(|| {
+                wt_actions::apply_vars(crate::action_builtins::COMPACT_ARGS, &Default::default())
+            }),
+            after_compaction: None,
+        };
         let outcome = app
             .claude_sessions
             .close_if_idle(
-                &wt_harness::ClaudeSessionTarget {
-                    generation: agent.claude_generation(),
-                    slug: agent.slug.clone(),
-                    cwd: agent.cwd.clone(),
-                    managed_name: agent.managed_name.clone(),
-                    full_permissions: agent.sessions.full_permissions(),
-                },
-                &wt_harness::LiveWitness {
-                    tmux_id: witness.id.clone(),
-                    created_at: witness.created_at,
-                },
+                &target,
+                &witness,
+                &request,
                 &context.processes,
                 &context.cancellation,
             )
@@ -936,6 +1025,26 @@ async fn close_idle_session_with(
             }),
             wt_harness::IdleCloseOutcome::Gone => IdleClose::Gone,
             wt_harness::IdleCloseOutcome::Kept(why) => IdleClose::Kept(why),
+            wt_harness::IdleCloseOutcome::Compacting {
+                requested_ms,
+                conversation,
+            } => {
+                let context = context.clone();
+                tokio::spawn(async move {
+                    close_after_compaction(
+                        context,
+                        PendingCompaction {
+                            target,
+                            witness,
+                            requested_ms,
+                            conversation,
+                            cause,
+                        },
+                    )
+                    .await;
+                });
+                IdleClose::Compacting
+            }
         });
     }
     let name = session_name(&agent, selection.harness);
@@ -996,7 +1105,118 @@ async fn close_idle_session_with(
     if now != seen {
         return Ok(changed(now));
     }
+    tracing::info!(
+        slug = %agent.slug,
+        decision = %format!("close: {}", wt_core::compact_close::Plain::Harness.text()),
+        "idle close"
+    );
     close_by_eof(context, app, &agent, selection, live, now).await
+}
+
+/// A close waiting for its session's compaction
+/// (`IdleCloseOutcome::Compacting`).
+struct PendingCompaction {
+    target: wt_harness::ClaudeSessionTarget,
+    witness: wt_harness::LiveWitness,
+    requested_ms: i64,
+    conversation: String,
+    cause: CloseCause,
+}
+
+/// How often a close waiting for a compaction reads the session.
+const COMPACTION_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wait for the compaction `pending` asked for, then close the session
+/// through the ordinary idle close, which reads everything again under the
+/// session's locks (`wt_core::compact_close::PendingClose`). A session that
+/// does anything but compact and settle is left open, its close taken
+/// back. This runs in the process that asked; if it ends first (a wt
+/// service restart), the session stays open, compacted, and its mark
+/// expires (`wt_core::compact_close::close_pending`).
+async fn close_after_compaction(context: AppContext, pending: PendingCompaction) {
+    use wt_core::compact_close::{PendingClose, Seen, Step};
+    let sessions = &AppHarness::new(&context).claude_sessions;
+    let slug = pending.target.slug.clone();
+    let label = wt_board::harness_label(HarnessId::Claude);
+    let feed = |text: String| {
+        tracing::info!(
+            event_channel = "activity",
+            event_source = %slug,
+            event_text = %text,
+            "close after compaction"
+        );
+    };
+    let mut machine = PendingClose::new(pending.requested_ms);
+    let step = loop {
+        tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return,
+            _ = tokio::time::sleep(COMPACTION_POLL) => {}
+        }
+        let seen = sessions
+            .compaction_progress(
+                &pending.target,
+                &pending.witness,
+                pending.requested_ms,
+                &pending.conversation,
+                &context.cancellation,
+            )
+            .await
+            .unwrap_or(Seen::Unknown);
+        match machine.step(seen, crate::credentials::now_ms()) {
+            Step::Wait => {}
+            step => break step,
+        }
+    };
+    let why = match step {
+        Step::Wait | Step::Gone => return,
+        Step::Close => {
+            let request = wt_harness::IdleCloseRequest {
+                compact: None,
+                after_compaction: Some(pending.requested_ms),
+            };
+            match sessions
+                .close_if_idle(
+                    &pending.target,
+                    &pending.witness,
+                    &request,
+                    &context.processes,
+                    &context.cancellation,
+                )
+                .await
+            {
+                Ok(wt_harness::IdleCloseOutcome::Closed { .. }) => {
+                    feed(pending.cause.closed(label));
+                    return;
+                }
+                Ok(wt_harness::IdleCloseOutcome::Gone) => return,
+                Ok(wt_harness::IdleCloseOutcome::Kept(why)) => {
+                    format!("after compacting it: {why}")
+                }
+                Ok(wt_harness::IdleCloseOutcome::Compacting { .. }) => {
+                    "after compacting it: it was asked to compact again".to_owned()
+                }
+                Err(error) => format!("after compacting it: {error:#}"),
+            }
+        }
+        Step::Cancel(why) => why,
+        Step::GiveUp => format!(
+            "its compaction had not finished after {} minutes",
+            wt_core::compact_close::COMPACT_WAIT_MS / 60_000
+        ),
+    };
+    if let Err(error) = sessions
+        .forget_close(
+            &pending.target,
+            &pending.witness,
+            pending.requested_ms,
+            &context.cancellation,
+        )
+        .await
+    {
+        tracing::warn!(%slug, error = %error, "could not take back a close after compaction");
+    }
+    feed(format!("kept the {label} session open: {why}"));
 }
 
 /// Whether a live Codex or Pi session has no turn in progress: a fresh read
@@ -1384,6 +1604,9 @@ fn option_for(
             tmux_gone: !is_live,
             tmux_live: is_live,
             attached: live.is_some_and(|slot| slot.attached_clients > 0),
+            closing: crate::session_overrides::closing(
+                live.and_then(|slot| slot.close_requested_at),
+            ),
         },
     );
     SessionMenuEntry {
@@ -1850,7 +2073,7 @@ mod tests {
         };
         let kept = |why: &str| IdleClose::Kept(why.into());
         let close = async |selection: &SessionSelection, seen| {
-            close_idle_session_with(&fixture.ctx, &app, selection, seen)
+            close_idle_session_with(&fixture.ctx, &app, selection, seen, CloseCause::Person)
                 .await
                 .unwrap()
         };
@@ -2058,14 +2281,14 @@ mod tests {
         let mut manager = shown.clone();
         manager.managed_name = Some(wt_board::IDLE_MANAGER_NAME.into());
         assert!(
-            close_idle_session_with(&fixture.ctx, &app, &manager, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &manager, Finished, CloseCause::Person)
                 .await
                 .is_err()
         );
         let mut slot = shown.clone();
         slot.target = SessionTarget::WtSource;
         assert!(
-            close_idle_session_with(&fixture.ctx, &app, &slot, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &slot, Finished, CloseCause::Person)
                 .await
                 .is_err()
         );
@@ -2245,9 +2468,15 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                close_idle_session_with(&fixture.ctx, &app, selection, Finished)
-                    .await
-                    .unwrap(),
+                close_idle_session_with(
+                    &fixture.ctx,
+                    &app,
+                    selection,
+                    Finished,
+                    CloseCause::Person
+                )
+                .await
+                .unwrap(),
                 IdleClose::Kept("a message is being delivered".into()),
                 "{key}"
             );
@@ -2256,7 +2485,7 @@ mod tests {
         // No app-server holds the Codex thread here, so nothing says what
         // its live TUI is doing.
         assert_eq!(
-            close_idle_session_with(&fixture.ctx, &app, &codex, Finished)
+            close_idle_session_with(&fixture.ctx, &app, &codex, Finished, CloseCause::Person)
                 .await
                 .unwrap(),
             IdleClose::Kept("state unknown: no live status from its process".into())
@@ -2624,6 +2853,7 @@ mod tests {
             attached_clients: 0,
             window_count: 1,
             harness_session_id: session_id.map(str::to_owned),
+            close_requested_at: None,
         }
     }
 

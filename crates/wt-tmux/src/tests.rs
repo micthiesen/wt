@@ -50,10 +50,15 @@ fn parsers_accept_empty_output_and_keep_unusual_names() {
     assert!(parse_panes("").unwrap().is_empty());
 
     let sep = ':';
-    let session = format!("space ; '$ Ω{sep}$7{sep}123{sep}0{sep}1{sep}thread-1\n");
+    let session = format!(
+        "space ; '$ Ω{sep}$7{sep}123{sep}0{sep}1{sep}thread-1{sep}\nother{sep}$8{sep}124{sep}0{sep}1{sep}{sep}1800000000000\n"
+    );
     let parsed = parse_sessions(&session).unwrap();
     assert_eq!(parsed[0].name, "space ; '$ Ω");
     assert_eq!(parsed[0].harness_session_id.as_deref(), Some("thread-1"));
+    assert_eq!(parsed[0].close_requested_at, None);
+    assert_eq!(parsed[1].harness_session_id, None);
+    assert_eq!(parsed[1].close_requested_at, Some(1_800_000_000_000));
 
     let window = format!("@4{sep}0{sep}1{sep}2{sep}window: Ω\n");
     assert_eq!(parse_windows(&window).unwrap()[0].name, "window: Ω");
@@ -1233,6 +1238,7 @@ async fn listing_panes_on_a_server_with_no_sessions_is_an_empty_list() {
         attached_clients: 0,
         window_count: 1,
         harness_session_id: None,
+        close_requested_at: None,
     };
     assert!(
         crate::server_without_sessions(&probe_output(1, "no current target\n"), async {
@@ -1327,6 +1333,7 @@ async fn missing_current_target_requires_inventory_and_keeps_exact_identity() {
                         attached_clients: 0,
                         window_count: 1,
                         harness_session_id: None,
+                        close_requested_at: None,
                     })
                     .collect())
             },

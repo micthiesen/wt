@@ -75,6 +75,7 @@ binary; the global instructions files carry a short pointer to it
 | idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate ([automations.md](automations.md)) | turn-state events the harness publishes |
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
 | restart onto updates | `[harness] restart_idle_on_update` ([configuration.md](configuration.md)) | harnesses that update in place between turns |
+| compacting before a close | `[harness] compact_before_close`: wt asks Claude Code to run its own `/compact` and reads its hooks for the end; wt summarizes nothing itself ([tui.md](tui.md#compacting-before-a-close)) | a harness that compacts a conversation as its session ends, or resumes a large one cheaply on its own |
 | skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch ([skills.md](skills.md)) | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
 
 What stays wt's even then: which session belongs to which worktree, and the

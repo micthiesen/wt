@@ -265,6 +265,10 @@ pub struct Attention {
     /// recheck decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
+    /// A close waits for its compaction (`compact_close`): wt closes it
+    /// once the harness has compacted it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closing: bool,
 }
 
 /// How `activity` was learned.
@@ -312,6 +316,8 @@ pub enum KeptReason {
     PendingUnknown(PendingUnknown),
     Queued,
     Draft,
+    /// A close waits for its compaction.
+    Closing,
     /// The state is not known, or rests on a transcript or a saved
     /// snapshot rather than the live process.
     Unknown,
@@ -343,6 +349,7 @@ impl KeptReason {
             Self::PendingUnknown(why) => why.words(),
             Self::Queued => "has a queued message",
             Self::Draft => "has an unsent draft",
+            Self::Closing => "closing after compaction",
             Self::Unknown => "state unknown",
             Self::Exited => "not running",
         }
@@ -388,6 +395,9 @@ impl SessionState {
     /// status, with no terminal attached, nothing queued and no draft
     /// found. A question, approval or plan prompt and an error are kept.
     pub fn close_kept(&self) -> Option<KeptReason> {
+        if self.attention.closing && !matches!(self.activity, Activity::Exited { .. }) {
+            return Some(KeptReason::Closing);
+        }
         if self.attention.attached && !matches!(self.activity, Activity::Exited { .. }) {
             return Some(KeptReason::Attached);
         }
@@ -637,6 +647,13 @@ impl SessionState {
     pub fn list_state(&self) -> ListState {
         match &self.activity {
             Activity::Starting => ListState::Starting,
+            Activity::Working {
+                work: WorkKind::Compacting,
+            } => ListState::Compacting,
+            // Its close waits for the compaction that just ended.
+            Activity::Working { .. } | Activity::Finished if self.attention.closing => {
+                ListState::Compacting
+            }
             Activity::Working { .. } => ListState::Working,
             Activity::AwaitingUser { .. } => ListState::AwaitingUser,
             Activity::Errored { .. } => ListState::Errored,
@@ -661,6 +678,8 @@ impl SessionState {
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum ListState {
     Working,
+    /// Its harness compacts its conversation, however that started.
+    Compacting,
     AwaitingUser,
     /// Its turn is over, and background work runs or a wake is scheduled.
     Pending,
@@ -679,6 +698,7 @@ impl ListState {
     pub fn word(self) -> &'static str {
         match self {
             Self::Working => "working",
+            Self::Compacting => "compacting",
             Self::AwaitingUser => "awaiting-user",
             Self::Pending => "pending",
             Self::Finished => "finished",
@@ -696,6 +716,8 @@ impl ListState {
 pub enum PaletteKey {
     /// Working: `ACCENT` for Claude, the brand's `_ALT` hue for others.
     Active,
+    /// Compacting: `SESSION_COMPACTING`.
+    Compacting,
     /// Waiting on you: `INFO`.
     Info,
     /// Background or scheduled work: `TEAL`.
@@ -718,6 +740,7 @@ impl ListState {
     pub fn palette(self) -> PaletteKey {
         match self {
             Self::Working => PaletteKey::Active,
+            Self::Compacting => PaletteKey::Compacting,
             Self::AwaitingUser => PaletteKey::Info,
             Self::Pending => PaletteKey::Teal,
             Self::Finished => PaletteKey::Brand,
@@ -1032,6 +1055,7 @@ mod tests {
                         attached,
                         queued,
                         draft,
+                        closing: false,
                     });
                 }
             }
@@ -1219,6 +1243,37 @@ mod tests {
         assert_eq!(starting.close_kept(), Some(KeptReason::Starting));
     }
 
+    /// A session whose close waits for its compaction is never offered for
+    /// closing again, and reads as compacting until it closes, the gap
+    /// after the compaction ends included.
+    #[test]
+    fn a_session_closing_after_compaction_is_kept_and_reads_as_compacting() {
+        let closing = |activity| SessionState {
+            activity,
+            pending: Pending::NONE,
+            attention: Attention {
+                closing: true,
+                ..Attention::default()
+            },
+            source: StateSource::Live,
+            as_of: None,
+        };
+        let compacting = closing(Activity::Working {
+            work: WorkKind::Compacting,
+        });
+        assert_eq!(compacting.close_kept(), Some(KeptReason::Closing));
+        assert_eq!(compacting.list_state(), ListState::Compacting);
+        let compacted = closing(Activity::Finished);
+        assert_eq!(compacted.close_kept(), Some(KeptReason::Closing));
+        assert_eq!(compacted.list_state(), ListState::Compacting);
+        assert_eq!(KeptReason::Closing.text(), "closing after compaction");
+        // Restack and delivery read the activity alone.
+        assert!(compacted.restackable());
+        assert!(compacted.deliverable());
+        let gone = closing(Activity::Exited { mid_turn: false });
+        assert_eq!(gone.close_kept(), Some(KeptReason::Exited));
+    }
+
     #[test]
     fn list_state_and_palette() {
         let state = |activity, pending| {
@@ -1249,6 +1304,13 @@ mod tests {
                     work: WorkKind::Compacting,
                 },
                 shells.clone(),
+                ListState::Compacting,
+            ),
+            (
+                Activity::Working {
+                    work: WorkKind::Turn,
+                },
+                Pending::NONE,
                 ListState::Working,
             ),
             (
@@ -1291,6 +1353,7 @@ mod tests {
         }
         let palette = [
             (ListState::Working, PaletteKey::Active),
+            (ListState::Compacting, PaletteKey::Compacting),
             (ListState::AwaitingUser, PaletteKey::Info),
             (ListState::Pending, PaletteKey::Teal),
             (ListState::Finished, PaletteKey::Brand),
@@ -1326,6 +1389,7 @@ mod tests {
                 attached: true,
                 queued: 2,
                 draft: None,
+                closing: false,
             },
             source: StateSource::Live,
             as_of: Some(3),
