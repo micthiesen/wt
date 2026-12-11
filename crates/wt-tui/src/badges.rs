@@ -989,6 +989,9 @@ pub(crate) struct ClusterSlot {
     text: String,
     color: Color,
     width: usize,
+    /// Leading cells drawn as a rule: a list fills the empty cells between
+    /// a row's glyphs ([`TailColumns::align`]).
+    rule: usize,
 }
 
 /// The right-aligned badge cluster for a worktree row, in a fixed slot
@@ -1004,6 +1007,7 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
             text: glyph.to_owned(),
             color,
             width,
+            rule: 0,
         });
     };
     let session = row_session_activity(row, policy);
@@ -1176,6 +1180,7 @@ impl TailColumns {
                     text: String::new(),
                     color: theme::FG,
                     width,
+                    rule: 0,
                 },
                 // Padded on the left, so a PR glyph stands beside its
                 // checks however wide a merge-queue position makes the column.
@@ -1189,6 +1194,28 @@ impl TailColumns {
                     ..slot.clone()
                 },
             ));
+        }
+        // Empty cells right of the row's first glyph are ruled, so the row
+        // reads as one group instead of glyphs either side of a gap. The
+        // cell before a glyph stays blank, and nothing is drawn left of the
+        // first glyph.
+        let mut seen = false;
+        for index in 0..aligned.len() {
+            let lead = aligned[index].text.len() - aligned[index].text.trim_start().len();
+            let held = aligned[index].text.trim().is_empty();
+            if seen && held {
+                let glyph_next = aligned
+                    .get(index + 1)
+                    .is_some_and(|next| !next.text.is_empty() && !next.text.starts_with(' '));
+                let slot = &mut aligned[index];
+                slot.rule = slot.width.saturating_sub(usize::from(glyph_next));
+                slot.text = String::new();
+            } else if seen && lead > 1 {
+                let slot = &mut aligned[index];
+                slot.rule = lead - 1;
+                slot.text.drain(..lead - 1);
+            }
+            seen |= !held;
         }
         aligned
     }
@@ -1217,7 +1244,10 @@ pub(crate) fn cluster_spans(
     };
     let mut spans = vec![Span::styled("  ", style(theme::FG))];
     for slot in slots {
-        let pad = slot.width.saturating_sub(slot.text.width());
+        if slot.rule > 0 {
+            spans.push(Span::styled("─".repeat(slot.rule), style(theme::BORDER)));
+        }
+        let pad = slot.width.saturating_sub(slot.rule + slot.text.width());
         spans.push(Span::styled(
             format!("{}{}", slot.text, " ".repeat(pad)),
             style(slot.color),
@@ -1377,6 +1407,48 @@ mod tests {
         assert_eq!(glyph_color("Blocked"), (glyphs::SLASH, theme::ERR));
         assert_eq!(glyph_color("Backlog"), (glyphs::DOT_OUTLINE, theme::FG_DIM));
         assert_eq!(glyph_color(""), (glyphs::DOT_OUTLINE, theme::FG_DIM));
+    }
+
+    /// Empty cells right of a row's first glyph are ruled, with a blank
+    /// before the next glyph; cells left of the first glyph stay empty.
+    #[test]
+    fn held_columns_right_of_the_first_glyph_are_ruled() {
+        let slot = |kind: u8| ClusterSlot {
+            kind,
+            text: "x".into(),
+            color: theme::FG,
+            width: 2,
+            rule: 0,
+        };
+        let columns = TailColumns { pr: 4, checks: 2 };
+        let shape = |slots: &[ClusterSlot]| -> Vec<(usize, String)> {
+            columns
+                .align(slots)
+                .into_iter()
+                .map(|slot| (slot.rule, slot.text))
+                .collect()
+        };
+        let text = |text: &str| text.to_owned();
+        assert_eq!(
+            shape(&[slot(2)]),
+            [(0, text("x")), (4, text("")), (2, text(""))],
+            "ruled to the edge"
+        );
+        assert_eq!(
+            shape(&[slot(2), slot(9)]),
+            [(0, text("x")), (1, text(" x")), (2, text(""))]
+        );
+        assert_eq!(
+            shape(&[slot(2), slot(10)]),
+            [(0, text("x")), (3, text("")), (0, text("x"))],
+            "a blank before the checks glyph"
+        );
+        assert_eq!(
+            shape(&[slot(10)]),
+            [(0, text("")), (0, text("x"))],
+            "nothing left of the first glyph"
+        );
+        assert_eq!(shape(&[slot(9)]), [(0, text("  x")), (2, text(""))]);
     }
 
     fn row() -> BoardRow {
