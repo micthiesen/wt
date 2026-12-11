@@ -157,7 +157,7 @@ def main():
         wait_for(lambda data: returned in expect.compact(data))
         os.write(terminal, b";")
         wait_for(lambda data: codex_palette in expect.compact(data))
-        os.write(terminal, b"k")  # Kill only the palette's witnessed live slot.
+        os.write(terminal, b"x")  # Kill only the palette's witnessed live slot.
         wait_for(lambda _: tmux("has-session", "-t", "=bench-000-codex").returncode != 0)
         assert session_id("picker-unrelated") == unrelated_id
         assert tmux("has-session", "-t", "=bench-000-shell").returncode == 0
