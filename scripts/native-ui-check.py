@@ -618,7 +618,7 @@ def main():
         if args.sections:
             os.write(master, b"l")
             wait_for(lambda data: expect.move_to_section(names["bench-001"]).encode() in data)
-            os.write(master, b"Release\r")
+            os.write(master, b"/Release\r")
             wait_for(lambda _: stored_slug("bench-001").get("section") == "Release")
             drain_for(0.2)
             # Filing holds the cursor's place, so the next edit belongs to the
