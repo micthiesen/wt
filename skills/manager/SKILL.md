@@ -103,8 +103,9 @@ your whole mandate until they change it; with none, the fleet is.
   is starting, has background work or a scheduled wake, may have one
   (launched without wt's hooks), or its state is unknown; `session.state`
   says which (`working`, `awaiting-user`, `pending`, `finished`,
-  `errored`, `starting`, `unknown`, `exited`) and `session.pending` what
-  will start a turn by itself. Only `busy: false` is idle; `null` is not
+  `errored`, `starting`, `unknown`, `exited`, `compacting`; with
+  `busy: false` it is closing after its compaction) and `session.pending`
+  what will start a turn by itself. Only `busy: false` is idle; `null` is not
   known.
 
 - Rows with `kind` `"merged"`/`"removed"` are the last 48h of history (also in

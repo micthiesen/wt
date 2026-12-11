@@ -747,7 +747,7 @@ impl ClaudeSessionManager {
         };
         // A slot whose every pane is dead runs nothing: gone, as the board
         // and `wt fleet` read it.
-        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let sessions = self.marked_sessions(cancel).await?;
         let Some(live) = sessions.iter().find(|session| session.name == name) else {
             return Ok(Outcome::Gone);
         };
@@ -784,11 +784,15 @@ impl ClaudeSessionManager {
             hooked: decided.hooked,
             idle: true,
             context_tokens: decided.compaction.context_tokens,
-            // Its own compaction just finished, whatever the files say yet.
-            compacted: request.after_compaction.is_some() || decided.compaction.since_last_reply(),
+            compacted: decided.compaction.since_last_reply(),
             last_request_ms: decided.compaction.last_request_ms,
             now_ms: now,
         };
+        // A reply written after its compaction is a turn someone started
+        // since: the close it waited for no longer applies.
+        if request.after_compaction.is_some() && !facts.compacted {
+            return kept(AFTER_COMPACTION_TURN);
+        }
         let mode = wt_core::compact_close::decide(&facts);
         let close = |how: &str| {
             tracing::info!(
@@ -799,11 +803,11 @@ impl ClaudeSessionManager {
                 "idle close"
             );
         };
-        if let (wt_core::compact_close::CloseMode::CompactFirst, Some(args)) =
-            (mode, request.compact.as_deref())
+        if let (wt_core::compact_close::CloseMode::CompactFirst, Some(args), Some(owner)) =
+            (mode, request.compact.as_deref(), request.owner.as_deref())
         {
             let scope = OptionScope::Session(name.clone());
-            let stamp = now.to_string();
+            let stamp = crate::close_marker::marker(now, owner);
             self.tmux
                 .set_option(
                     &scope,
@@ -909,7 +913,7 @@ impl ClaudeSessionManager {
         use wt_core::compact_close::Seen;
         use wt_core::session_state::{Activity, WorkKind};
         let name = self.tmux_name(target);
-        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let sessions = self.marked_sessions(cancel).await?;
         let Some(live) = sessions.iter().find(|session| session.name == name) else {
             return Ok(Seen::Gone);
         };
@@ -947,6 +951,9 @@ impl ClaudeSessionManager {
             .compaction
             .compacted_at
             .is_some_and(|at| at >= requested_ms);
+        if compacted && !read.compaction.since_last_reply() {
+            return Ok(Seen::Changed(AFTER_COMPACTION_TURN.to_owned()));
+        }
         Ok(match read.state.activity {
             Activity::Working {
                 work: WorkKind::Compacting,
@@ -982,7 +989,7 @@ impl ClaudeSessionManager {
         cancel: &CancellationToken,
     ) -> Result<(), ClaudeSessionManagerError> {
         let name = self.tmux_name(target);
-        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let sessions = self.marked_sessions(cancel).await?;
         let ours = sessions.iter().any(|session| {
             session.name == name
                 && session.id == witness.tmux_id
@@ -1264,13 +1271,24 @@ impl ClaudeSessionManager {
 
     /// The live session `name` when it is still the one `witness` names and
     /// no terminal is attached; `Ok(None)` when none runs.
+    /// The running slots, with each close marker nobody waits on dropped
+    /// (`crate::close_marker::resolve`).
+    async fn marked_sessions(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<wt_tmux::SessionInfo>, ClaudeSessionManagerError> {
+        let mut sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        crate::close_marker::resolve(&mut sessions, &self.paths.lock_dir);
+        Ok(sessions)
+    }
+
     async fn unattended(
         &self,
         name: &str,
         witness: &crate::LiveWitness,
         cancel: &CancellationToken,
     ) -> Result<Result<Option<wt_tmux::SessionInfo>, String>, ClaudeSessionManagerError> {
-        let sessions = crate::slots::list_running_sessions(&self.tmux, cancel).await?;
+        let sessions = self.marked_sessions(cancel).await?;
         let Some(live) = sessions.into_iter().find(|session| session.name == name) else {
             return Ok(Ok(None));
         };
@@ -2358,6 +2376,9 @@ enum ModRead {
 /// How long closing an idle session waits for a start or stop of the same
 /// slot to finish before it leaves the session running.
 const IDLE_CLOSE_LOCK_WAIT: Duration = Duration::from_secs(5);
+/// Why a close that waited on a compaction is not finished: a reply newer
+/// than the compaction is a turn started since.
+const AFTER_COMPACTION_TURN: &str = "it ran another turn after its compaction";
 
 pub(super) struct SessionLock {
     file: fs::File,
@@ -4268,19 +4289,6 @@ inbox=$WT_CLAUDE_INBOX
     ) -> (ClaudeSessionTarget, super::super::RegistrySession) {
         let target = started_slot(manager, paths, cwd).await;
         let entry = manager.live_entry(&target).unwrap();
-        let at = time::OffsetDateTime::from_unix_timestamp(
-            (super::super::plugin::now_ms() - age_ms) / 1000,
-        )
-        .unwrap();
-        let stamp = format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
-            at.year(),
-            u8::from(at.month()),
-            at.day(),
-            at.hour(),
-            at.minute(),
-            at.second()
-        );
         let transcript = paths
             .config_dir
             .join("projects")
@@ -4289,7 +4297,8 @@ inbox=$WT_CLAUDE_INBOX
         fs::write(
             &transcript,
             format!(
-                "{{\"type\":\"user\"}}\n{{\"type\":\"assistant\",\"timestamp\":\"{stamp}\",\"message\":{{\"model\":\"claude-opus\",\"usage\":{{\"input_tokens\":10,\"cache_read_input_tokens\":{tokens}}}}}}}\n"
+                "{{\"type\":\"user\"}}\n{}",
+                reply_at(super::super::plugin::now_ms() - age_ms, tokens)
             ),
         )
         .unwrap();
@@ -4334,11 +4343,28 @@ inbox=$WT_CLAUDE_INBOX
     }
 
     #[cfg(unix)]
-    fn compact_first() -> crate::IdleCloseRequest {
+    fn compact_first(owner: &crate::close_marker::CloseOwner) -> crate::IdleCloseRequest {
         crate::IdleCloseRequest {
             compact: Some("Today is a test.".into()),
+            owner: Some(owner.id().to_owned()),
             after_compaction: None,
         }
+    }
+
+    /// The transcript line of a main-chain reply written at `at_ms` on a
+    /// conversation of `tokens`.
+    #[cfg(unix)]
+    fn reply_at(at_ms: i64, tokens: u64) -> String {
+        let at = time::OffsetDateTime::from_unix_timestamp(at_ms / 1000).unwrap();
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z\",\"message\":{{\"model\":\"claude-opus\",\"usage\":{{\"input_tokens\":10,\"cache_read_input_tokens\":{tokens}}}}}}}\n",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second()
+        )
     }
 
     /// A large, warm, hooked idle conversation is asked to compact rather
@@ -4354,10 +4380,11 @@ inbox=$WT_CLAUDE_INBOX
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
         let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 5 * 60_000).await;
         let witness = witness_of(&tmux, "repo").await;
         let asked = manager
-            .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+            .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
             .await;
         let marked = tmux.list_sessions(&cancel).await;
         let again = manager
@@ -4392,7 +4419,7 @@ inbox=$WT_CLAUDE_INBOX
                 &witness,
                 &crate::IdleCloseRequest {
                     after_compaction: Some(requested_ms),
-                    ..compact_first()
+                    ..compact_first(&owner)
                 },
                 &runner,
                 &cancel,
@@ -4451,6 +4478,7 @@ inbox=$WT_CLAUDE_INBOX
         let cwd = fs::canonicalize(tmp.path()).unwrap();
         let cancel = CancellationToken::new();
         let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
         let mut outcomes = Vec::new();
         for (tokens, age_ms, refuse) in [
             (50_000, 60_000, false),
@@ -4465,7 +4493,7 @@ inbox=$WT_CLAUDE_INBOX
             let witness = witness_of(&tmux, "repo").await;
             outcomes.push(
                 manager
-                    .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+                    .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
                     .await,
             );
             until("the slot to end", async || {
@@ -4477,7 +4505,7 @@ inbox=$WT_CLAUDE_INBOX
         let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 60_000).await;
         let witness = witness_of(&tmux, "repo").await;
         let asked = manager
-            .close_if_idle(&target, &witness, &compact_first(), &runner, &cancel)
+            .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
             .await;
         let requested_ms = match &asked {
             Ok(crate::IdleCloseOutcome::Compacting { requested_ms, .. }) => *requested_ms,
@@ -4531,6 +4559,128 @@ inbox=$WT_CLAUDE_INBOX
         );
         assert_eq!(
             plain.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+    }
+
+    /// A short turn someone starts after the compaction, written before the
+    /// wait sees the registry settle, cancels the close: the wait sees a
+    /// reply newer than the compaction, and so does the final close.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_after_the_compaction_cancels_the_close() {
+        use wt_core::compact_close::Seen;
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
+        let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 5 * 60_000).await;
+        let witness = witness_of(&tmux, "repo").await;
+        let requested_ms = match manager
+            .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
+            .await
+            .unwrap()
+        {
+            crate::IdleCloseOutcome::Compacting { requested_ms, .. } => requested_ms,
+            other => panic!("{other:?}"),
+        };
+        let progress = async || {
+            manager
+                .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+                .await
+                .unwrap()
+        };
+        set_status(&paths, &entry, "busy");
+        let compacted_at = super::super::plugin::now_ms();
+        write_hooks(&paths, &entry, |hooks| {
+            hooks.compacted_at = Some(compacted_at)
+        });
+        let catching_up = progress().await;
+        // The compaction's boundary, then a reply to a new prompt, while
+        // the registry still says busy.
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(&cwd))
+            .join(format!("{}.jsonl", entry.session_id));
+        let mut text = fs::read_to_string(&transcript).unwrap();
+        text.push_str(
+            "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"user\"}\n",
+        );
+        text.push_str(&reply_at(compacted_at + 2_000, 20_000));
+        fs::write(&transcript, text).unwrap();
+        let replied = progress().await;
+        set_status(&paths, &entry, "idle");
+        let settled = progress().await;
+        let closed = manager
+            .close_if_idle(
+                &target,
+                &witness,
+                &crate::IdleCloseRequest {
+                    after_compaction: Some(requested_ms),
+                    ..compact_first(&owner)
+                },
+                &runner,
+                &cancel,
+            )
+            .await;
+        let running = tmux.session_exists("repo", &cancel).await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(catching_up, Seen::Compacted { settled: false });
+        let turned = Seen::Changed("it ran another turn after its compaction".into());
+        assert_eq!(replied, turned);
+        assert_eq!(settled, turned);
+        assert_eq!(
+            closed.unwrap(),
+            crate::IdleCloseOutcome::Kept("it ran another turn after its compaction".into())
+        );
+        assert!(running.unwrap(), "a session with a new turn was closed");
+    }
+
+    /// A close marker whose owner is gone (a restarted service, a quit
+    /// board, a dropped remote connection) holds nothing: the session
+    /// closes at once, and the board's readers see no pending close.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_close_whose_owner_is_gone_is_ignored_at_once() {
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
+        let (target, _) = hooked_slot(&manager, &paths, &cwd, 150_000, 5 * 60_000).await;
+        let witness = witness_of(&tmux, "repo").await;
+        let asked = manager
+            .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
+            .await;
+        drop(owner);
+        let mut listed = tmux.list_sessions(&cancel).await.unwrap();
+        let raw = listed
+            .iter()
+            .find(|session| session.name == "repo")
+            .unwrap()
+            .close_requested_at;
+        crate::close_marker::resolve(&mut listed, &paths.lock_dir);
+        let resolved = listed
+            .iter()
+            .find(|session| session.name == "repo")
+            .unwrap()
+            .close_requested_at;
+        let closed = manager
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert!(matches!(
+            asked.unwrap(),
+            crate::IdleCloseOutcome::Compacting { .. }
+        ));
+        assert!(raw.is_some());
+        assert_eq!(resolved, None);
+        assert_eq!(
+            closed.unwrap(),
             crate::IdleCloseOutcome::Closed { asking: false }
         );
     }

@@ -395,11 +395,11 @@ impl SessionState {
     /// status, with no terminal attached, nothing queued and no draft
     /// found. A question, approval or plan prompt and an error are kept.
     pub fn close_kept(&self) -> Option<KeptReason> {
-        if self.attention.closing && !matches!(self.activity, Activity::Exited { .. }) {
-            return Some(KeptReason::Closing);
-        }
         if self.attention.attached && !matches!(self.activity, Activity::Exited { .. }) {
             return Some(KeptReason::Attached);
+        }
+        if self.attention.closing && !matches!(self.activity, Activity::Exited { .. }) {
+            return Some(KeptReason::Closing);
         }
         self.activity_blocks(false)
             .or_else(|| self.pending_blocks())
@@ -650,8 +650,11 @@ impl SessionState {
             Activity::Working {
                 work: WorkKind::Compacting,
             } => ListState::Compacting,
-            // Its close waits for the compaction that just ended.
-            Activity::Working { .. } | Activity::Finished if self.attention.closing => {
+            // Its close waits for the compaction that just ended. A person
+            // with a terminal on it takes it back from that close.
+            Activity::Working { .. } | Activity::Finished
+                if self.attention.closing && !self.attention.attached =>
+            {
                 ListState::Compacting
             }
             Activity::Working { .. } => ListState::Working,
@@ -1272,6 +1275,11 @@ mod tests {
         assert!(compacted.deliverable());
         let gone = closing(Activity::Exited { mid_turn: false });
         assert_eq!(gone.close_kept(), Some(KeptReason::Exited));
+        // An attached terminal cancels the close: it never reads as closing.
+        let mut attached = closing(Activity::Finished);
+        attached.attention.attached = true;
+        assert_eq!(attached.close_kept(), Some(KeptReason::Attached));
+        assert_eq!(attached.list_state(), ListState::Finished);
     }
 
     #[test]

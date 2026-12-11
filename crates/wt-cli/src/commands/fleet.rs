@@ -816,7 +816,9 @@ struct ClaudeActivity {
 /// `session.busy`, `session.state` and `session.pending` of a fleet row:
 /// the busy predicate, the list state's word (`working`, `awaiting-user`,
 /// `pending`, `finished`, `errored`, `starting`, `unknown`,
-/// `exited`) and the pending work as typed. All `null` when the state is
+/// `exited`, `compacting`; `compacting` with busy false is a finished
+/// session waiting to close after its compaction) and the pending work as
+/// typed. All `null` when the state is
 /// not known.
 fn session_fields(state: Option<&wt_core::SessionState>) -> (Option<bool>, Value, Value) {
     let Some(state) = state else {

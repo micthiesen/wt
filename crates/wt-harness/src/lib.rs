@@ -4,6 +4,7 @@
 //! caches, and tmux servers. This crate does not read wt's global configuration.
 
 mod claude;
+pub mod close_marker;
 pub use claude::{hooks as claude_hooks, state as claude_state};
 mod codex;
 pub mod locks;

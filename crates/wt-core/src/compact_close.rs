@@ -24,9 +24,10 @@ use crate::HarnessId;
 pub const COMPACT_MIN_TOKENS: u64 = 100_000;
 
 /// How old the conversation's last request may be for its cache to count as
-/// warm. The cache lives an hour from that request; ten minutes are left
-/// for the compaction itself (a median of 36 seconds, a few minutes for the
-/// largest). A compaction of a cold cache re-sends the whole conversation at
+/// warm. The cache lives an hour from the start of that request, while wt
+/// measures from when its reply was written, a little later; that skew and
+/// the compaction itself (a median of 36 seconds, a few minutes for the
+/// largest) fit in the ten minutes left. A compaction of a cold cache re-sends the whole conversation at
 /// full price, which costs more than the resume it would save.
 pub const CACHE_WARM_MS: i64 = 50 * 60_000;
 
@@ -44,9 +45,9 @@ pub const CLOSE_SETTLE_MS: i64 = 30_000;
 
 /// Whether a close requested at `requested_ms` (the marker a pending
 /// compact-then-close leaves on the session) still stands at `now_ms`. A
-/// marker outlives the process that waits on it only when that process
-/// ended (a wt service restart); it expires instead of holding the session
-/// out of `C` forever.
+/// marker whose waiting process ended counts for nothing at once (the
+/// owner it names, `wt_harness::close_marker`); this bound only stops a
+/// waiter that hangs from holding the session out of `C` forever.
 pub fn close_pending(requested_ms: i64, now_ms: i64) -> bool {
     now_ms.saturating_sub(requested_ms) < COMPACT_WAIT_MS + CLOSE_SETTLE_MS
 }

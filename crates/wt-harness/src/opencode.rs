@@ -1507,6 +1507,7 @@ mod tests {
             window_count: 1,
             harness_session_id: Some("ses_manager".into()),
             close_requested_at: None,
+            close_owner: None,
         }];
         assert!(ensure_unique_owner("ses_manager", "main-opencode", &sessions).is_err());
         assert!(ensure_unique_owner("ses_new", "main-opencode", &sessions).is_ok());

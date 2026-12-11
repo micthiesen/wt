@@ -383,6 +383,7 @@ impl SessionInventory {
                 window_count: descriptor.window_count,
                 harness_session_id: descriptor.harness_session_id.clone(),
                 close_requested_at: descriptor.close_requested_at,
+                close_owner: None,
             })
             .collect()
     }
@@ -435,7 +436,13 @@ pub fn start(
             policy: RefreshPolicy::default(),
         },
     );
-    spawn_inventory(scope, tmux, context.database.clone(), inventory_publisher);
+    spawn_inventory(
+        scope,
+        tmux,
+        context.database.clone(),
+        context.config.paths.cache_root.join("locks"),
+        inventory_publisher,
+    );
 
     // Last known discoveries are shown at launch; automations still require a
     // live discovery pass (`confirmed()`) before treating a slug as idle.
@@ -493,6 +500,7 @@ fn spawn_inventory(
     scope: &TaskScope,
     tmux: TmuxClient,
     database: wt_app_core::database::Database,
+    lock_dir: std::path::PathBuf,
     mut publisher: LeafPublisher<SessionInventory>,
 ) {
     let cancel = scope.token();
@@ -515,7 +523,8 @@ fn spawn_inventory(
             };
             let observed = Stamp::now();
             let fetched = async {
-                let sessions = tmux.list_sessions(&cancel).await?;
+                let mut sessions = tmux.list_sessions(&cancel).await?;
+                wt_harness::close_marker::resolve(&mut sessions, &lock_dir);
                 let panes = if sessions.is_empty() { Vec::new() } else { tmux.list_all_panes(&cancel).await? };
                 Ok::<_, wt_tmux::TmuxError>((sessions, panes))
             }.await;
@@ -1168,6 +1177,7 @@ mod tests {
             window_count: 1,
             harness_session_id: uuid.map(str::to_owned),
             close_requested_at: None,
+            close_owner: None,
         }
     }
 

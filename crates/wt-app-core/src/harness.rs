@@ -938,9 +938,12 @@ impl AppHarness {
     /// The live slots: a session whose every pane is dead runs nothing and
     /// is not listed, as on the board (`session_overrides::running_sessions`).
     pub async fn session_inventory(&self, context: &AppContext) -> Result<Vec<SessionInfo>> {
-        crate::session_overrides::list_running_sessions(&self.tmux, &context.cancellation)
-            .await
-            .context("inspect wt tmux sessions")
+        let mut sessions =
+            crate::session_overrides::list_running_sessions(&self.tmux, &context.cancellation)
+                .await
+                .context("inspect wt tmux sessions")?;
+        wt_harness::close_marker::resolve(&mut sessions, &self.cache_root.join("locks"));
+        Ok(sessions)
     }
 
     pub async fn stop_claude(

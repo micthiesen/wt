@@ -27,7 +27,9 @@ pub struct SessionEvidence {
 }
 
 /// Whether a session whose tmux marker says a close was requested at
-/// `requested_at` is still waiting for its compaction now.
+/// `requested_at` is still waiting for its compaction now. The marker must
+/// already have passed `wt_harness::close_marker::resolve`, which drops one
+/// nobody waits on.
 pub fn closing(requested_at: Option<i64>) -> bool {
     requested_at
         .is_some_and(|at| wt_core::compact_close::close_pending(at, crate::credentials::now_ms()))
@@ -73,7 +75,8 @@ pub fn observed_state(
         state.pending = pending;
     }
     state.attention.attached = evidence.attached;
-    state.attention.closing = evidence.closing;
+    // A terminal attached to it cancels the close (`compaction_progress`).
+    state.attention.closing = evidence.closing && !evidence.attached;
     state
 }
 
@@ -113,6 +116,7 @@ mod tests {
             window_count: 1,
             harness_session_id: None,
             close_requested_at: None,
+            close_owner: None,
         };
         let pane = |name: &str, dead: bool| wt_tmux::PaneInfo {
             title: String::new(),

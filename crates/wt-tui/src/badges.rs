@@ -774,9 +774,12 @@ pub(crate) fn rebase_badge(
     {
         // Only an agent at work on it now is resolving it: one whose turn is
         // over, even with a background `wt wait` running, is not.
-        if session_state
-            .is_some_and(|state| state.list_state() == wt_core::session_state::ListState::Working)
-        {
+        if session_state.is_some_and(|state| {
+            matches!(
+                state.activity,
+                wt_core::session_state::Activity::Working { .. }
+            )
+        }) {
             return Some(badge(glyphs::RESTACK, theme::WARN));
         }
         return Some(badge(glyphs::CONFLICT, theme::ERR));
@@ -1903,6 +1906,15 @@ mod tests {
         let state = |word| crate::session_state::legacy(Some(word), true, true, 0);
         assert_eq!(
             rebase_badge(&conflicted, Some(&state("working"))),
+            Some(badge(glyphs::RESTACK, theme::WARN))
+        );
+        // A compaction is the agent at work, as before it had its own word.
+        let mut compacting = state("working");
+        compacting.activity = wt_core::session_state::Activity::Working {
+            work: wt_core::session_state::WorkKind::Compacting,
+        };
+        assert_eq!(
+            rebase_badge(&conflicted, Some(&compacting)),
             Some(badge(glyphs::RESTACK, theme::WARN))
         );
         // A turn that is over, with a background `wt wait` or at a prompt, is

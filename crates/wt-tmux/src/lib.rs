@@ -384,10 +384,13 @@ pub struct SessionInfo {
     /// When wt asked for this session's close after its compaction
     /// (`CLOSE_AFTER_COMPACT_OPTION`), epoch ms.
     pub close_requested_at: Option<i64>,
+    /// Who waits on that close, as the marker names it.
+    pub close_owner: Option<String>,
 }
 
-/// Set on a session whose close waits for its compaction, to the request's
-/// epoch ms. It ends with the session.
+/// Set on a session whose close waits for its compaction, to
+/// `<epoch ms>/<owner>`: when it was asked for, and who waits on it. It ends
+/// with the session.
 pub const CLOSE_AFTER_COMPACT_OPTION: &str = "@wt-close-after-compact";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1567,7 +1570,13 @@ pub fn parse_sessions(output: &str) -> Result<Vec<SessionInfo>, TmuxError> {
                 attached_clients: parse_number(fields[3], "list-sessions", line)?,
                 window_count: parse_number(fields[4], "list-sessions", line)?,
                 harness_session_id: (!fields[5].is_empty()).then(|| fields[5].to_owned()),
-                close_requested_at: fields[6].parse().ok(),
+                close_requested_at: fields[6]
+                    .split_once('/')
+                    .and_then(|(at, _)| at.parse().ok()),
+                close_owner: fields[6]
+                    .split_once('/')
+                    .map(|(_, owner)| owner.to_owned())
+                    .filter(|owner| !owner.is_empty()),
             })
         })
         .collect()

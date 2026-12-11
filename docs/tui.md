@@ -1374,16 +1374,21 @@ alone. The host that asked reads the session every 2 seconds and, once the
 hooks report the compaction finished and the process idle, closes it through
 the same recheck as `C`. Anything else leaves it open, takes the close back
 and says why on the activity feed: a terminal attached, a message delivered
-or queued, a new turn, another conversation, a compaction that did not start
+or queued, a new turn (also one that ran and finished right after the
+compaction), another conversation, a compaction that did not start
 within a minute or stopped without finishing, a session still working 30
 seconds after its compaction, or a compaction still running after 10
 minutes (wt never ends a session mid-compaction). A close that finishes is
 an activity line too (`closed the Claude Code session after compacting it`;
 on the Landed block `closed the Claude Code session after 30m idle in
-Landed, compacted first`). The wait lives in the process that asked, the
-wt service: if that restarts meanwhile, the session stays open, compacted,
-and its mark (a tmux option on the session) expires after about 10 minutes,
-when `C` offers it again and closes it without compacting. Every idle close
+Landed, compacted first`). The wait lives in the process that asked: the
+wt service, a board running the engine itself with the service off, or for a
+remote host's session the `wt _host` process of that connection. The mark
+(a tmux option on the session) names that process's lock; once it ends (a
+service restart, in place or not, a board quitting, a dropped SSH
+connection) the mark counts for nothing at once: the session stays open,
+compacted, and `C` offers it again and closes it without compacting. A
+terminal attached to it likewise shows it as it is, not as closing. Every idle close
 writes one `idle close` line to the service log with its decision, and for
 Claude Code the context size and the cache's age.
 

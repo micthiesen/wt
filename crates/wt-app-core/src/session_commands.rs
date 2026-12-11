@@ -849,6 +849,7 @@ pub async fn stop_session(
         && selection.managed_name.as_deref() != Some(wt_board::IDLE_MANAGER_NAME)
         && let Some(witness) = &selection.live_slot
     {
+        // Markers nobody waits on are already dropped (`close_marker`).
         let inventory = app.session_inventory(context).await?;
         let pending = inventory.iter().any(|live| {
             live.id == witness.id && crate::session_overrides::closing(live.close_requested_at)
@@ -1000,10 +1001,24 @@ async fn close_idle_session_with(
             tmux_id: witness.id.clone(),
             created_at: witness.created_at,
         };
+        // Whoever waits on a close that compacts first holds this until it
+        // is done; a marker naming an owner that is gone counts for nothing.
+        let owner = if context.config.harness.compact_before_close {
+            wt_harness::close_marker::CloseOwner::take(
+                &context.config.paths.cache_root.join("locks"),
+            )
+            .inspect_err(|error| {
+                tracing::warn!(%error, "cannot wait on a compaction; closing without one");
+            })
+            .ok()
+        } else {
+            None
+        };
         let request = wt_harness::IdleCloseRequest {
-            compact: context.config.harness.compact_before_close.then(|| {
+            compact: owner.as_ref().map(|_| {
                 wt_actions::apply_vars(crate::action_builtins::COMPACT_ARGS, &Default::default())
             }),
+            owner: owner.as_ref().map(|owner| owner.id().to_owned()),
             after_compaction: None,
         };
         let outcome = app
@@ -1030,6 +1045,8 @@ async fn close_idle_session_with(
                 conversation,
             } => {
                 let context = context.clone();
+                let owner =
+                    owner.context("a compaction was asked for with no one to wait on it")?;
                 tokio::spawn(async move {
                     close_after_compaction(
                         context,
@@ -1040,6 +1057,7 @@ async fn close_idle_session_with(
                             conversation,
                             cause,
                         },
+                        owner,
                     )
                     .await;
                 });
@@ -1130,91 +1148,153 @@ const COMPACTION_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 /// through the ordinary idle close, which reads everything again under the
 /// session's locks (`wt_core::compact_close::PendingClose`). A session that
 /// does anything but compact and settle is left open, its close taken
-/// back. This runs in the process that asked; if it ends first (a wt
-/// service restart), the session stays open, compacted, and its mark
-/// expires (`wt_core::compact_close::close_pending`).
-async fn close_after_compaction(context: AppContext, pending: PendingCompaction) {
-    use wt_core::compact_close::{PendingClose, Seen, Step};
-    let sessions = &AppHarness::new(&context).claude_sessions;
-    let slug = pending.target.slug.clone();
-    let label = wt_board::harness_label(HarnessId::Claude);
-    let feed = |text: String| {
-        tracing::info!(
-            event_channel = "activity",
-            event_source = %slug,
-            event_text = %text,
-            "close after compaction"
-        );
+/// back. This runs in the process that asked, holding `owner` throughout:
+/// the wt service, a board running the engine itself, or on a remote host
+/// the `wt _host` of that connection. If that process ends first, the
+/// session's mark names an owner that is gone and stops counting at once
+/// (`wt_harness::close_marker`): it stays open, compacted.
+async fn close_after_compaction(
+    context: AppContext,
+    pending: PendingCompaction,
+    owner: wt_harness::close_marker::CloseOwner,
+) {
+    let host = ClaudeCompaction {
+        sessions: AppHarness::new(&context).claude_sessions,
+        context: &context,
+        pending: &pending,
     };
-    let mut machine = PendingClose::new(pending.requested_ms);
+    let slug = pending.target.slug.clone();
+    drive_close(
+        &host,
+        pending.requested_ms,
+        &pending.cause,
+        COMPACTION_POLL,
+        crate::credentials::now_ms,
+        &context.cancellation,
+        |text| {
+            tracing::info!(
+                event_channel = "activity",
+                event_source = %slug,
+                event_text = %text,
+                "close after compaction"
+            );
+        },
+    )
+    .await;
+    drop(owner);
+}
+
+/// What a close waiting for a compaction does to its session.
+trait CompactionHost {
+    /// How the compaction is going (`compaction_progress`).
+    async fn progress(&self) -> Result<wt_core::compact_close::Seen>;
+    /// The idle close that finishes it (`after_compaction`).
+    async fn close(&self) -> Result<wt_harness::IdleCloseOutcome>;
+    /// Take the close back (`forget_close`).
+    async fn forget(&self) -> Result<()>;
+}
+
+struct ClaudeCompaction<'a> {
+    sessions: wt_harness::ClaudeSessionManager,
+    context: &'a AppContext,
+    pending: &'a PendingCompaction,
+}
+
+impl CompactionHost for ClaudeCompaction<'_> {
+    async fn progress(&self) -> Result<wt_core::compact_close::Seen> {
+        Ok(self
+            .sessions
+            .compaction_progress(
+                &self.pending.target,
+                &self.pending.witness,
+                self.pending.requested_ms,
+                &self.pending.conversation,
+                &self.context.cancellation,
+            )
+            .await?)
+    }
+
+    async fn close(&self) -> Result<wt_harness::IdleCloseOutcome> {
+        let request = wt_harness::IdleCloseRequest {
+            compact: None,
+            owner: None,
+            after_compaction: Some(self.pending.requested_ms),
+        };
+        Ok(self
+            .sessions
+            .close_if_idle(
+                &self.pending.target,
+                &self.pending.witness,
+                &request,
+                &self.context.processes,
+                &self.context.cancellation,
+            )
+            .await?)
+    }
+
+    async fn forget(&self) -> Result<()> {
+        Ok(self
+            .sessions
+            .forget_close(
+                &self.pending.target,
+                &self.pending.witness,
+                self.pending.requested_ms,
+                &self.context.cancellation,
+            )
+            .await?)
+    }
+}
+
+/// `close_after_compaction`'s wait, reading `host` every `poll` on the
+/// clock `now_ms` and writing its ending to the feed through `feed`.
+/// Cancellation and a session that ended return without a line; a close
+/// that does not happen is taken back.
+async fn drive_close(
+    host: &impl CompactionHost,
+    requested_ms: i64,
+    cause: &CloseCause,
+    poll: std::time::Duration,
+    now_ms: impl Fn() -> i64,
+    cancel: &tokio_util::sync::CancellationToken,
+    feed: impl Fn(String),
+) {
+    use wt_core::compact_close::{PendingClose, Seen, Step};
+    let label = wt_board::harness_label(HarnessId::Claude);
+    let mut machine = PendingClose::new(requested_ms);
     let step = loop {
         tokio::select! {
             biased;
-            _ = context.cancellation.cancelled() => return,
-            _ = tokio::time::sleep(COMPACTION_POLL) => {}
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(poll) => {}
         }
-        let seen = sessions
-            .compaction_progress(
-                &pending.target,
-                &pending.witness,
-                pending.requested_ms,
-                &pending.conversation,
-                &context.cancellation,
-            )
-            .await
-            .unwrap_or(Seen::Unknown);
-        match machine.step(seen, crate::credentials::now_ms()) {
+        let seen = host.progress().await.unwrap_or(Seen::Unknown);
+        match machine.step(seen, now_ms()) {
             Step::Wait => {}
             step => break step,
         }
     };
     let why = match step {
         Step::Wait | Step::Gone => return,
-        Step::Close => {
-            let request = wt_harness::IdleCloseRequest {
-                compact: None,
-                after_compaction: Some(pending.requested_ms),
-            };
-            match sessions
-                .close_if_idle(
-                    &pending.target,
-                    &pending.witness,
-                    &request,
-                    &context.processes,
-                    &context.cancellation,
-                )
-                .await
-            {
-                Ok(wt_harness::IdleCloseOutcome::Closed { .. }) => {
-                    feed(pending.cause.closed(label));
-                    return;
-                }
-                Ok(wt_harness::IdleCloseOutcome::Gone) => return,
-                Ok(wt_harness::IdleCloseOutcome::Kept(why)) => {
-                    format!("after compacting it: {why}")
-                }
-                Ok(wt_harness::IdleCloseOutcome::Compacting { .. }) => {
-                    "after compacting it: it was asked to compact again".to_owned()
-                }
-                Err(error) => format!("after compacting it: {error:#}"),
+        Step::Close => match host.close().await {
+            Ok(wt_harness::IdleCloseOutcome::Closed { .. }) => {
+                feed(cause.closed(label));
+                return;
             }
-        }
+            Ok(wt_harness::IdleCloseOutcome::Gone) => return,
+            Ok(wt_harness::IdleCloseOutcome::Kept(why)) => format!("after compacting it: {why}"),
+            Ok(wt_harness::IdleCloseOutcome::Compacting { .. }) => {
+                "after compacting it: it was asked to compact again".to_owned()
+            }
+            Err(error) => format!("after compacting it: {error:#}"),
+        },
         Step::Cancel(why) => why,
         Step::GiveUp => format!(
             "its compaction had not finished after {} minutes",
             wt_core::compact_close::COMPACT_WAIT_MS / 60_000
         ),
     };
-    if let Err(error) = sessions
-        .forget_close(
-            &pending.target,
-            &pending.witness,
-            pending.requested_ms,
-            &context.cancellation,
-        )
-        .await
-    {
-        tracing::warn!(%slug, error = %error, "could not take back a close after compaction");
+    if let Err(error) = host.forget().await {
+        tracing::warn!(error = %format!("{error:#}"), "could not take back a close after compaction");
     }
     feed(format!("kept the {label} session open: {why}"));
 }
@@ -1821,6 +1901,335 @@ fn slot_matches_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host whose compaction reads as `script` says, one entry per read
+    /// (the last repeating), and whose final close answers `close`.
+    struct FakeCompaction {
+        script: Vec<wt_core::compact_close::Seen>,
+        reads: std::sync::Mutex<usize>,
+        close: std::sync::Mutex<Option<Result<wt_harness::IdleCloseOutcome>>>,
+        closes: std::sync::Mutex<usize>,
+        forgets: std::sync::Mutex<usize>,
+    }
+
+    impl FakeCompaction {
+        fn new(
+            script: Vec<wt_core::compact_close::Seen>,
+            close: Result<wt_harness::IdleCloseOutcome>,
+        ) -> Self {
+            Self {
+                script,
+                reads: Default::default(),
+                close: std::sync::Mutex::new(Some(close)),
+                closes: Default::default(),
+                forgets: Default::default(),
+            }
+        }
+    }
+
+    impl CompactionHost for FakeCompaction {
+        async fn progress(&self) -> Result<wt_core::compact_close::Seen> {
+            let mut reads = self.reads.lock().unwrap();
+            let seen = self.script[(*reads).min(self.script.len() - 1)].clone();
+            *reads += 1;
+            Ok(seen)
+        }
+
+        async fn close(&self) -> Result<wt_harness::IdleCloseOutcome> {
+            *self.closes.lock().unwrap() += 1;
+            self.close.lock().unwrap().take().expect("closed once")
+        }
+
+        async fn forget(&self) -> Result<()> {
+            *self.forgets.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    /// The close a compaction waits on, driven to each of its endings: the
+    /// close it was waiting for writes the cause's line; a close that does
+    /// not happen is taken back and says why; an ended session and a
+    /// cancelled wait return without a line or a take-back.
+    #[tokio::test]
+    async fn a_close_after_compaction_ends_each_way_and_takes_itself_back() {
+        use wt_core::compact_close::{COMPACT_WAIT_MS, Seen};
+        use wt_harness::IdleCloseOutcome as Outcome;
+        const REQUESTED: i64 = 1_800_000_000_000;
+        let settled = Seen::Compacted { settled: true };
+        let kept = |why: &str| format!("kept the Claude Code session open: {why}");
+        let landed = CloseCause::Landed("1h".into());
+        type Case<'a> = (
+            &'a str,
+            Vec<Seen>,
+            Result<Outcome>,
+            &'a CloseCause,
+            Vec<String>,
+            usize,
+            usize,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "closed",
+                vec![
+                    Seen::Waiting,
+                    Seen::Compacting,
+                    Seen::Compacted { settled: false },
+                    settled.clone(),
+                ],
+                Ok(Outcome::Closed { asking: false }),
+                &CloseCause::Person,
+                vec!["closed the Claude Code session after compacting it".into()],
+                1,
+                0,
+            ),
+            (
+                "closed in Landed",
+                vec![Seen::Compacting, settled.clone()],
+                Ok(Outcome::Closed { asking: false }),
+                &landed,
+                vec![
+                    "closed the Claude Code session after 1h idle in Landed, compacted first"
+                        .into(),
+                ],
+                1,
+                0,
+            ),
+            (
+                "kept by the final close",
+                vec![settled.clone()],
+                Ok(Outcome::Kept(
+                    "it ran another turn after its compaction".into(),
+                )),
+                &CloseCause::Person,
+                vec![kept(
+                    "after compacting it: it ran another turn after its compaction",
+                )],
+                1,
+                1,
+            ),
+            (
+                "asked to compact again",
+                vec![settled.clone()],
+                Ok(Outcome::Compacting {
+                    requested_ms: 1,
+                    conversation: "c".into(),
+                }),
+                &CloseCause::Person,
+                vec![kept("after compacting it: it was asked to compact again")],
+                1,
+                1,
+            ),
+            (
+                "the final close failed",
+                vec![settled.clone()],
+                Err(anyhow::anyhow!("tmux went away")),
+                &CloseCause::Person,
+                vec![kept("after compacting it: tmux went away")],
+                1,
+                1,
+            ),
+            (
+                "ended before its close",
+                vec![settled.clone()],
+                Ok(Outcome::Gone),
+                &CloseCause::Person,
+                vec![],
+                1,
+                0,
+            ),
+            (
+                "cancelled",
+                vec![
+                    Seen::Compacting,
+                    Seen::Changed("a terminal attached".into()),
+                ],
+                Ok(Outcome::Gone),
+                &CloseCause::Person,
+                vec![kept("a terminal attached")],
+                0,
+                1,
+            ),
+            (
+                "gave up",
+                vec![Seen::Compacting],
+                Ok(Outcome::Gone),
+                &CloseCause::Person,
+                vec![kept("its compaction had not finished after 10 minutes")],
+                0,
+                1,
+            ),
+            (
+                "ended on its own",
+                vec![Seen::Compacting, Seen::Gone],
+                Ok(Outcome::Gone),
+                &CloseCause::Person,
+                vec![],
+                0,
+                0,
+            ),
+        ];
+        for (name, script, close, cause, lines, closes, forgets) in cases {
+            let host = FakeCompaction::new(script, close);
+            // Each read is ten seconds later.
+            let clock = std::sync::Mutex::new(REQUESTED);
+            let now = || {
+                let mut at = clock.lock().unwrap();
+                *at += 10_000;
+                *at
+            };
+            let fed = std::sync::Mutex::new(Vec::new());
+            drive_close(
+                &host,
+                REQUESTED,
+                cause,
+                std::time::Duration::from_millis(1),
+                now,
+                &tokio_util::sync::CancellationToken::new(),
+                |line| fed.lock().unwrap().push(line),
+            )
+            .await;
+            assert_eq!(fed.into_inner().unwrap(), lines, "{name}");
+            assert_eq!(*host.closes.lock().unwrap(), closes, "{name}: closes");
+            assert_eq!(*host.forgets.lock().unwrap(), forgets, "{name}: take-backs");
+        }
+        assert_eq!(
+            COMPACT_WAIT_MS,
+            10 * 60_000,
+            "the give-up line names 10 minutes"
+        );
+        // A cancelled wait (the process shutting down) leaves the mark to
+        // its owner's end: no line, no take-back, no close.
+        let host = FakeCompaction::new(vec![settled], Ok(Outcome::Closed { asking: false }));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        let fed = std::sync::Mutex::new(Vec::new());
+        drive_close(
+            &host,
+            REQUESTED,
+            &CloseCause::Person,
+            std::time::Duration::from_secs(60),
+            || REQUESTED,
+            &cancel,
+            |line| fed.lock().unwrap().push(line),
+        )
+        .await;
+        assert!(fed.into_inner().unwrap().is_empty());
+        assert_eq!(*host.reads.lock().unwrap(), 0);
+        assert_eq!(*host.forgets.lock().unwrap(), 0);
+    }
+
+    /// `; d` on a session whose close waits for its compaction stops it at
+    /// once, without the idle close's checks; on a session the idle close
+    /// keeps, it falls back to the plain stop it always was.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_stop_ends_a_compacting_session_at_once() {
+        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .tmux
+            .socket = format!(
+            "wt-stop-compacting-{}",
+            fixture._root.path().file_name().unwrap().to_string_lossy()
+        );
+        let cancel = &fixture.ctx.cancellation;
+        let app = AppHarness::isolated(&fixture.ctx);
+        let _server = KillServer(fixture.ctx.config.tmux.socket.clone());
+        let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
+            .await
+            .unwrap();
+        let cwd = std::fs::canonicalize(&agent.cwd).unwrap();
+        let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
+        // The idle close waits out a held session lock before it keeps the
+        // session: only a stop that skips it returns at once.
+        let _starting = FileLock::try_acquire(
+            &lock_dir,
+            &wt_harness::locks::claude_session_lock_key("one"),
+            "test start",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let start = async || {
+            app.tmux
+                .create_session(
+                    &wt_tmux::CreateSession {
+                        name: "one".into(),
+                        cwd: fixture.ctx.cwd.clone(),
+                        command: vec![
+                            "bash".into(),
+                            "-c".into(),
+                            "exec -a claude sleep 300".into(),
+                        ],
+                        width: None,
+                        height: None,
+                    },
+                    cancel,
+                )
+                .await
+                .unwrap();
+            let live = app
+                .session_inventory(&fixture.ctx)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|slot| slot.name == "one")
+                .unwrap();
+            SessionSelection {
+                key: Some("one".into()),
+                target: SessionTarget::Harness,
+                harness: HarnessId::Claude,
+                session_id: Some(wt_harness::claude_session_id(&cwd, None)),
+                live_slot: Some(live_identity(&live)),
+                managed_name: None,
+                mode: SessionMode::Resume,
+                live: true,
+                seen_live: None,
+            }
+        };
+        let running = async || {
+            app.session_inventory(&fixture.ctx)
+                .await
+                .unwrap()
+                .iter()
+                .any(|slot| slot.name == "one")
+        };
+
+        let marked = start().await;
+        let owner = wt_harness::close_marker::CloseOwner::take(&lock_dir).unwrap();
+        app.tmux
+            .set_option(
+                &wt_tmux::OptionScope::Session("one".into()),
+                wt_tmux::CLOSE_AFTER_COMPACT_OPTION,
+                Some(&wt_harness::close_marker::marker(
+                    crate::credentials::now_ms(),
+                    owner.id(),
+                )),
+                cancel,
+            )
+            .await
+            .unwrap();
+        let began = std::time::Instant::now();
+        let stopped = stop_session(&fixture.ctx, &marked).await.unwrap();
+        let took = began.elapsed();
+        assert_eq!(stopped, Some(true));
+        assert!(took < std::time::Duration::from_secs(4), "took {took:?}");
+        assert!(
+            !running().await,
+            "a compacting session survived a second ; d"
+        );
+
+        // Not marked: the idle close keeps it (its lock is held), and `; d`
+        // stops it as it always has.
+        let plain = start().await;
+        let began = std::time::Instant::now();
+        let stopped = stop_session(&fixture.ctx, &plain).await.unwrap();
+        assert_eq!(stopped, Some(true));
+        assert!(
+            began.elapsed() >= std::time::Duration::from_secs(4),
+            "the idle close was not tried first"
+        );
+        assert!(!running().await, "a kept session survived ; d");
+        drop(owner);
+    }
 
     /// Stops a test's own tmux server when the test ends, a panic included.
     struct KillServer(String);
@@ -2854,6 +3263,7 @@ mod tests {
             window_count: 1,
             harness_session_id: session_id.map(str::to_owned),
             close_requested_at: None,
+            close_owner: None,
         }
     }
 

@@ -107,6 +107,10 @@ pub struct IdleCloseRequest {
     /// The `/compact` arguments to ask a session worth compacting with
     /// before it closes; `None` closes without asking.
     pub compact: Option<String>,
+    /// Who waits on the close if it compacts first: the
+    /// `crate::close_marker::CloseOwner` the caller holds until it is done.
+    /// Without one nothing compacts, since no one would finish the close.
+    pub owner: Option<String>,
     /// The close this call finishes: the one requested at this time, whose
     /// compaction finished. A session marked for a pending close is closed
     /// only by its own.

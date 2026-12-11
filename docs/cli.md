@@ -743,7 +743,9 @@ starting, background commands or subagents, a scheduled wake or loop, an
 unknown state, a transcript-only reading, and a session launched without
 wt's hooks that may have a wake are all busy. `state` is one of `working`,
 `awaiting-user`, `pending` (turn over, background or scheduled work),
-`finished`, `errored`, `starting`, `unknown` or `exited`. `pending` is
+`finished`, `errored`, `starting`, `unknown`, `exited` or `compacting`
+(compacting its conversation, or waiting to be closed after compacting,
+which can come with `busy` false). `pending` is
 `{"state":"known","shells","agents","monitors","wakes":[{"nextAt","recurring"}],"resumeAt"}`
 or `{"state":"unknown","why":"no-hooks"|"not-observed"|"not-read"|"unsupported"}`.
 `last_activity` comes from the primary's registry entry. All four are `null`
