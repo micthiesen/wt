@@ -171,6 +171,12 @@ builds (CPU seconds are the reliable figure; wall times varied with load):
 
 ## Native end-to-end checks
 
+`scripts/native-claude-mod-smoke.py` is not part of CI or the native suite:
+it drives a real, logged-in Claude Code session (delivery, restarts onto an
+update, the worker protocol, compacting before an idle close) and is run by
+hand before a release that touches those paths. Its docstring lists the cases
+and the flags that run one alone.
+
 `scripts/native-check.py` runs the native suite. CI sets `WT_NATIVE_JOBS` to
 one check per runner core. Each check owns its own temporary home, sockets and
 tmux server, so checks can share a machine. The runner drops every `WT_*`

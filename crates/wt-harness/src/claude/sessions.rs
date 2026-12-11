@@ -104,6 +104,18 @@ pub struct Compaction {
 }
 
 impl Compaction {
+    /// A reply newer than the compaction wt's hooks saw finish: a turn ran
+    /// after it. A reply time not read is no evidence of one: the tail read
+    /// after a compaction can hold only its summary and the files it
+    /// re-attaches, reaching neither the boundary nor the reply before it.
+    pub fn replied_since_compaction(&self) -> bool {
+        !self.transcript_compacted
+            && matches!(
+                (self.compacted_at, self.last_request_ms),
+                (Some(compacted), Some(reply)) if reply > compacted
+            )
+    }
+
     /// Compacted since the conversation last ran, by anyone.
     pub fn since_last_reply(&self) -> bool {
         self.transcript_compacted
@@ -593,6 +605,25 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// Only a reply read newer than the compaction is a turn after it. A
+    /// real compaction of 160K tokens left a 64 KB tail holding only its
+    /// summary and re-attached files: no reply time, which must not read as
+    /// a turn and take the close back.
+    #[test]
+    fn only_a_reply_read_after_the_compaction_is_a_turn_since() {
+        let compaction = |compacted_at, last_request_ms, transcript_compacted| Compaction {
+            context_tokens: None,
+            last_request_ms,
+            compacted_at,
+            transcript_compacted,
+        };
+        assert!(compaction(Some(10), Some(11), false).replied_since_compaction());
+        assert!(!compaction(Some(10), None, false).replied_since_compaction());
+        assert!(!compaction(Some(10), Some(9), false).replied_since_compaction());
+        assert!(!compaction(Some(10), Some(11), true).replied_since_compaction());
+        assert!(!compaction(None, Some(11), false).replied_since_compaction());
+    }
 
     /// A slot whose tmux session outlives its Claude (a window a person
     /// opened keeps it) reads as not running at once: by the entry the dead

@@ -21,6 +21,16 @@ in ~/.local/share/claude/versions from clonefile copies in the scratch
 directory, put first on PATH, so the person's install is never changed.
 `--restart-only` runs that case alone.
 
+The compact-close case (`--compact-close-only` alone) grows the
+conversation past 100K context tokens by having the session read files of
+about 24 KB a few at a time, confirmed from the transcript's own usage. An
+idle close of the small session first closes it at once with no compaction;
+the large one is asked to compact (marked, owned by the waiting process),
+followed through its hooks to compacted and settled, closed, found with a
+manual compact_boundary on the same conversation, and resumed to show how
+much less its first reply writes. A message delivered while a second
+compaction runs takes the close back and is answered.
+
 The session is a worktree's, so wt gives it the worker protocol; Claude Code
 loads none of the person's CLAUDE.md files in it. The protocol case asks
 questions only the protocol answers on the new conversation, after a stop
@@ -180,6 +190,10 @@ def main() -> None:
         wait_for("an idle session", idle, 60, screen)
         check("the session loaded wt's mod and its inbox is private", oct((inbox).stat().st_mode & 0o777) == "0o700")
 
+        if "--compact-close-only" in sys.argv:
+            compact_close_case(send, step, tmux, screen, check, idle, registry, records, base, example, env, cwd, session_id)
+            print("All cases passed against a real Claude Code session.")
+            return
         if "--protocol-only" in sys.argv:
             protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
             print("All cases passed against a real Claude Code session.")
@@ -188,6 +202,8 @@ def main() -> None:
             six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
             protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
         restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket)
+        if "--restart-only" not in sys.argv:
+            compact_close_case(send, step, tmux, screen, check, idle, registry, records, base, example, env, cwd, session_id)
         print("All cases passed against a real Claude Code session.")
     finally:
         if starter and starter.poll() is None:
@@ -468,6 +484,164 @@ def restart_case(send, step, tmux, screen, check, idle, registry, records, user_
     wait_for("the reply in the transcript", lambda: len(replies()) >= 3, 30, screen)
     check("the resumed conversation remembered the fact", "PLUM-42" in replies()[-1], replies()[-2:])
     check("it is current now", restart()["outcome"] == "Current")
+
+
+WORDS = (
+    "amber basil cedar delta ember fjord garnet harbor indigo juniper kestrel lantern meadow nectar "
+    "orchid pewter quartz russet saffron thistle umber velvet willow xenon yarrow zephyr"
+).split()
+
+
+def context_tokens(record: dict) -> int:
+    usage = record.get("message", {}).get("usage", {})
+    return sum(usage.get(key, 0) for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
+def compact_close_case(send, step, tmux, screen, check, idle, registry, records, base, example, env, cwd, session_id) -> None:
+    print("Case 9: an idle close compacts a large warm conversation first")
+    import random
+
+    rng = random.Random(9)
+
+    def replies(start: int = 0) -> list[dict]:
+        return [
+            record
+            for record in records()[start:]
+            if record.get("type") == "assistant" and not record.get("isSidechain") and record.get("message", {}).get("usage")
+        ]
+
+    def turn(text: str) -> dict:
+        start = len(records())
+        outcome = send(text)
+        check("delivered through wt's mod", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+        wait_for("the reply", lambda: replies(start) and idle(), 180, screen)
+        return replies(start)[-1]
+
+    def boundaries() -> list[dict]:
+        return [r for r in records() if r.get("type") == "system" and r.get("subtype") == "compact_boundary"]
+
+    def close():
+        """The close and its first line. A command the statusline or a hook
+        runs for a moment in the pane keeps the session (`running (bash)`),
+        as it would keep it from `C`; ask again once it has gone."""
+        for _ in range(20):
+            process = subprocess.Popen([str(example), "compact-close", *base], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            first = lines_of(process, until_end=False)
+            if first and first[0].get("outcome", "").startswith('Kept("running ('):
+                process.wait()
+                time.sleep(1)
+                continue
+            return process, first
+        raise RuntimeError("the session kept running a command")
+
+    def lines_of(process, until_end: bool = True, timeout: float = 900) -> list[dict]:
+        events = []
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = process.stdout.readline()
+            if not line:
+                break
+            line = line.strip()
+            print(f"  compact-close: {line}")
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+            if events[-1].get("event") == "end" or not until_end:
+                return events
+        return events
+
+    def alive() -> bool:
+        try:
+            return "smoke" in tmux("list-sessions", "-F", "#{session_name}").split()
+        except RuntimeError:
+            return False  # the last session ended, and the server with it
+
+    def restart() -> None:
+        step("start")
+        wait_for("the resumed session to be idle", idle, 90, screen)
+
+    def grow(prefix: str, past: int) -> int:
+        folder = cwd / "context"
+        folder.mkdir(exist_ok=True)
+        tokens = context_tokens(replies()[-1]) if replies() else 0
+        index = 0
+        while tokens < past:
+            if index >= 48:
+                raise RuntimeError(f"the context stayed at {tokens} tokens")
+            names = []
+            for _ in range(4):
+                index += 1
+                name = f"{prefix}{index:02}.txt"
+                lines = [" ".join(rng.choice(WORDS) + str(rng.randint(0, 999)) for _ in range(12)) for _ in range(240)]
+                (folder / name).write_text("\n".join(lines) + "\n")
+                names.append(f"context/{name}")
+            tokens = context_tokens(turn(f"Use the Read tool to read each of {', '.join(names)}. Then reply with only OK."))
+            print(f"  context now {tokens} tokens")
+        return tokens
+
+    # Under 100K tokens: closed at once, nothing compacted.
+    small = context_tokens(turn("Reply with only the word small."))
+    _, events = close()
+    check(f"a session of {small} tokens closes at once", small < 100_000 and events[0].get("outcome") == "Closed { asking: false }", events)
+    wait_for("the small session to end", lambda: not alive(), 30, screen)
+    check("nothing compacted it", not boundaries(), boundaries())
+
+    # Over 100K tokens: compacted, then closed.
+    restart()
+    before = grow("a", 110_000)
+    check(f"the conversation is over 100K tokens ({before}) by its own usage", before >= 100_000, before)
+    process, events = close()
+    events += lines_of(process)
+    asked = events[0]
+    marker = asked.get("marker") or {}
+    check("the close answered Compacting", asked.get("outcome", "").startswith("Compacting"), asked)
+    check("the session is marked, owned by the waiting process", marker.get("requested_ms") and marker.get("owner") == asked.get("owner") and marker.get("owner_alive") is True, marker)
+    seen = [event.get("seen") for event in events if event.get("event") == "seen"]
+    check("the hooks showed it compacting", "Compacting" in seen, seen)
+    check("then compacted and settled", "Compacted { settled: true }" in seen, seen)
+    end = events[-1]
+    check("the final close ended it", end.get("step") == "Close" and end.get("close") == "Closed { asking: false }", end)
+    wait_for("the session to end", lambda: not alive(), 30, screen)
+    hooks = json.loads(step("hooks")) or {}
+    check("PostCompact recorded the compaction after the request", (hooks.get("compactedAt") or 0) >= (marker.get("requested_ms") or 0), hooks)
+    found = boundaries()
+    check(
+        "the transcript has a manual compact_boundary on the same conversation",
+        found and found[-1].get("compactMetadata", {}).get("trigger") == "manual" and found[-1].get("sessionId") == session_id,
+        found[-1:] or records()[-3:],
+    )
+    restart()
+    reply = turn("Reply with only the word omega.")
+    usage = reply.get("message", {}).get("usage", {})
+    written = usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
+    print(f"  before the compaction: {before} context tokens; first reply after --resume wrote {written} (context {context_tokens(reply)})")
+    check("the resumed session re-sent far less than its old context", written < before / 3, usage)
+
+    # A message delivered while it compacts takes the close back.
+    grow("b", 110_000)
+    process, asked = close()
+    check("asked to compact again", asked and asked[0].get("outcome", "").startswith("Compacting"), asked)
+    start = len(records())
+    outcome = send("Reply with only the word sigma.")
+    check("the message was delivered", outcome.get("delivered") is True, outcome)
+    events = lines_of(process)
+    end = events[-1] if events else {}
+    check("the close was taken back", end.get("event") == "end" and end.get("step", "").startswith("Cancel") and end.get("close") is None, end)
+    check("the mark is gone", not (end.get("marker") or {}).get("requested_ms"), end)
+    check("the session stays open", alive())
+
+    def answered() -> bool:
+        return any(
+            "sigma" in block.get("text", "").lower()
+            for record in records()[start:]
+            if record.get("type") == "assistant"
+            for block in record.get("message", {}).get("content", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+
+    wait_for("the answer to the message", lambda: answered() and idle(), 180, screen)
+    check("it answered the message", True)
 
 
 if __name__ == "__main__":

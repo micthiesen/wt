@@ -77,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let [step, home, cache, socket, cwd, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: <start|stop|send|steer|restart|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]"
+            "usage: <start|stop|send|steer|restart|compact-close|hooks|transcript> HOME CACHE SOCKET CWD [TEXT]"
                 .into(),
         );
     };
@@ -140,6 +140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::json!({"installed": installed, "outcome": format!("{outcome:?}")})
             );
         }
+        ("compact-close", []) => compact_close(&setup, &cancel).await?,
         ("hooks", []) => {
             let dir = wt_harness::claude_hooks::hook_state_dir(&setup.paths.cache_dir);
             let snapshot = wt_harness::claude_hooks::read_snapshot(&dir, &setup.session_id());
@@ -153,6 +154,139 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(format!("unknown step {step} {rest:?}").into()),
     }
     Ok(())
+}
+
+/// An idle close as `C` asks for it, with the compaction it may ask for
+/// first, waited on as wt's host waits (`wt_core::compact_close::PendingClose`
+/// over `compaction_progress`, then the final close or a take-back). One
+/// JSON line per event, flushed, so the script can act while it waits.
+async fn compact_close(
+    setup: &Setup,
+    cancel: &CancellationToken,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use wt_core::compact_close::{PendingClose, Seen, Step};
+    let emit = |value: serde_json::Value| {
+        println!("{value}");
+        let _ = std::io::stdout().flush();
+    };
+    let manager = setup.manager();
+    let target = setup.target();
+    let tmux = TmuxClient::new(
+        ProcessRunner::default(),
+        TmuxServer::at(&setup.socket).with_config_file("/dev/null"),
+    );
+    let live = tmux
+        .list_sessions(cancel)
+        .await?
+        .into_iter()
+        .find(|session| session.name == SLUG)
+        .ok_or("no live session")?;
+    let witness = wt_harness::LiveWitness {
+        tmux_id: live.id,
+        created_at: live.created_at,
+    };
+    let owner = wt_harness::close_marker::CloseOwner::take(&setup.paths.lock_dir)?;
+    let marker = async || {
+        let session = tmux
+            .list_sessions(cancel)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|session| session.name == SLUG)?;
+        Some(serde_json::json!({
+            "requested_ms": session.close_requested_at,
+            "owner": session.close_owner,
+            "owner_alive": session.close_owner.as_deref().is_some_and(|owner| {
+                wt_harness::close_marker::owner_alive(&setup.paths.lock_dir, owner)
+            }),
+        }))
+    };
+    let runner = ProcessRunner::default();
+    let asked = manager
+        .close_if_idle(
+            &target,
+            &witness,
+            &wt_harness::IdleCloseRequest {
+                compact: Some("Keep only what a later turn needs.".to_owned()),
+                owner: Some(owner.id().to_owned()),
+                after_compaction: None,
+            },
+            &runner,
+            cancel,
+        )
+        .await?;
+    emit(serde_json::json!({
+        "event": "asked",
+        "outcome": format!("{asked:?}"),
+        "owner": owner.id(),
+        "marker": marker().await,
+    }));
+    let wt_harness::IdleCloseOutcome::Compacting {
+        requested_ms,
+        conversation,
+    } = asked
+    else {
+        return Ok(());
+    };
+    let mut machine = PendingClose::new(requested_ms);
+    let mut last = None;
+    let step = loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let seen = manager
+            .compaction_progress(&target, &witness, requested_ms, &conversation, cancel)
+            .await
+            .unwrap_or(Seen::Unknown);
+        if last.as_ref() != Some(&seen) {
+            emit(serde_json::json!({"event": "seen", "seen": format!("{seen:?}")}));
+            last = Some(seen.clone());
+        }
+        match machine.step(seen, wt_harness_now_ms()) {
+            Step::Wait => {}
+            step => break step,
+        }
+    };
+    let finished = match &step {
+        Step::Close => Some(
+            manager
+                .close_if_idle(
+                    &target,
+                    &witness,
+                    &wt_harness::IdleCloseRequest {
+                        compact: None,
+                        owner: None,
+                        after_compaction: Some(requested_ms),
+                    },
+                    &runner,
+                    cancel,
+                )
+                .await?,
+        ),
+        _ => None,
+    };
+    if !matches!(
+        finished,
+        Some(wt_harness::IdleCloseOutcome::Closed { .. } | wt_harness::IdleCloseOutcome::Gone)
+    ) && step != Step::Gone
+    {
+        manager
+            .forget_close(&target, &witness, requested_ms, cancel)
+            .await?;
+    }
+    emit(serde_json::json!({
+        "event": "end",
+        "step": format!("{step:?}"),
+        "close": finished.map(|outcome| format!("{outcome:?}")),
+        "marker": marker().await,
+    }));
+    drop(owner);
+    Ok(())
+}
+
+fn wt_harness_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 fn describe(outcome: &ClaudeMessageOutcome) -> serde_json::Value {

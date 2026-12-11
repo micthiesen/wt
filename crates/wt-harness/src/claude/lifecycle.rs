@@ -781,7 +781,7 @@ impl ClaudeSessionManager {
         let facts = decided.close_facts(request.compact.is_some(), now);
         // A reply written after its compaction is a turn someone started
         // since: the close it waited for no longer applies.
-        if request.after_compaction.is_some() && !facts.compacted {
+        if request.after_compaction.is_some() && decided.compaction.replied_since_compaction() {
             return kept(AFTER_COMPACTION_TURN);
         }
         let mode = wt_core::compact_close::decide(&facts);
@@ -942,7 +942,7 @@ impl ClaudeSessionManager {
             .compaction
             .compacted_at
             .is_some_and(|at| at >= requested_ms);
-        if compacted && !read.compaction.since_last_reply() {
+        if compacted && read.compaction.replied_since_compaction() {
             return Ok(Seen::Changed(AFTER_COMPACTION_TURN.to_owned()));
         }
         Ok(match read.state.activity {
