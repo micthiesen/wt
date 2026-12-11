@@ -1033,7 +1033,15 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 Ok(clears) => clears,
                 Err(code) => return Ok(code),
             };
-            print_guidance(work_state, next.blocked_on.as_deref(), clears.as_deref());
+            // The configuration handed this merge to the agent that asserted
+            // it, unless it already holds it.
+            let agents = agents_merge(ctx, &state, &slug, &record.target.branch, &next);
+            print_guidance(
+                work_state,
+                next.blocked_on.as_deref(),
+                clears.as_deref(),
+                agents.is_some(),
+            );
             // A plain assertion does not change the list; `ready` repeats
             // it, since that is where what is owed gets handed over.
             let ended = matches!(work_state, WorkState::Verified | WorkState::Dropped);
@@ -1049,7 +1057,11 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 nothing_to_merge(ctx, &state, &record, work_state, merged.as_ref()).await;
             if nothing_to_merge {
                 println!("{NOTHING_TO_MERGE}");
-            } else if work_state == WorkState::Ready
+            } else if agents == Some(true) && merged.is_none() {
+                println!("{MERGE_HANDED}");
+            }
+            if !nothing_to_merge
+                && work_state == WorkState::Ready
                 && !hints_off()
                 && let Some(guide) = super::next_step::guide_prompt(ctx, &state, &record).await
             {
@@ -1217,7 +1229,16 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 || old_gate != next.blocked_on
                 || old_checks != next.open_checks();
             if clears.is_some() || old_gate != next.blocked_on {
-                print_guidance(next.state, next.blocked_on.as_deref(), clears.as_deref());
+                let agents = agents_merge(ctx, &state, &slug, &record.target.branch, &next);
+                print_guidance(
+                    next.state,
+                    next.blocked_on.as_deref(),
+                    clears.as_deref(),
+                    agents.is_some(),
+                );
+                if agents == Some(true) {
+                    println!("{MERGE_HANDED}");
+                }
             }
             if list_changed {
                 print_owed(&inventory, &record, &super::owed::read(ctx, &record).await?);
@@ -2006,7 +2027,48 @@ fn hints_off() -> bool {
     std::env::var("WT_NO_HINTS").is_ok_and(|value| value == "1")
 }
 
-fn print_guidance(state: WorkState, blocked_on: Option<&str>, clears: Option<&str>) {
+/// What `ready` prints when `[branch] babysit_ready` covers its risk: the
+/// human decided in advance, so the agent that asserted it merges it.
+const MERGE_HANDED: &str = "this merge is yours: [branch] babysit_ready hands a ready at this risk to the agent that asserted it. Use the babysit skill now and stay until it lands; do not end the turn at ready.";
+
+/// Whether `[branch] babysit_ready` covers this status: an ungated `ready`
+/// at a listed risk.
+fn merge_handed(levels: &[String], work: &WorkStatusRecord) -> bool {
+    work.state == WorkState::Ready
+        && work.blocked_on.is_none()
+        && work
+            .risk
+            .is_some_and(|risk| levels.iter().any(|level| level == risk.as_str()))
+}
+
+/// Whether the agent running this command holds the merge of its own
+/// worktree: `Some(true)` when the configuration hands it over with this
+/// status, `Some(false)` when it already babysits, `None` when the human
+/// merges.
+fn agents_merge(
+    ctx: &AppContext,
+    state: &Value,
+    slug: &str,
+    branch: &str,
+    work: &WorkStatusRecord,
+) -> Option<bool> {
+    let by = std::env::var("WT_AGENT").ok();
+    if !super::next_step::own_handoff(by.as_deref().map(str::trim), slug) {
+        return None;
+    }
+    if wt_store::stored_babysat(state, slug, branch).is_some() {
+        return Some(false);
+    }
+    merge_handed(&ctx.config.branch.babysit_ready, work).then_some(true)
+}
+
+/// `agents_merge` drops the line telling the agent to leave the merge.
+fn print_guidance(
+    state: WorkState,
+    blocked_on: Option<&str>,
+    clears: Option<&str>,
+    agents_merge: bool,
+) {
     // Not a hint: it is the one line that says the gate will clear itself.
     if let (Some(gate), Some(clears)) = (blocked_on, clears) {
         println!(
@@ -2043,6 +2105,7 @@ fn print_guidance(state: WorkState, blocked_on: Option<&str>, clears: Option<&st
         WorkState::NeedsHuman => {
             "the note should say what you need and what you already tried; keep working on unblocked parts"
         }
+        WorkState::Ready if agents_merge => return,
         WorkState::Ready => "leave the PR ready for the human to merge; do not merge it yourself",
         WorkState::Verified => "every check owed after merging is closed",
         WorkState::Dropped => {
@@ -2240,6 +2303,25 @@ fn removed_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an ungated ready at a listed risk hands the merge over.
+    #[test]
+    fn babysit_ready_covers_an_ungated_ready_at_a_listed_risk() {
+        let low = ["low".to_owned()];
+        let mut ready = WorkStatusRecord::new(WorkState::Ready, now_iso());
+        ready.risk = Some(wt_core::WorkRisk::Low);
+        assert!(merge_handed(&low, &ready));
+        assert!(!merge_handed(&[], &ready), "off unless configured");
+        let mut medium = ready.clone();
+        medium.risk = Some(wt_core::WorkRisk::Medium);
+        assert!(!merge_handed(&low, &medium));
+        let mut gated = ready.clone();
+        gated.blocked_on = Some("a release".into());
+        assert!(!merge_handed(&low, &gated));
+        let mut testing = ready.clone();
+        testing.state = WorkState::NeedsTesting;
+        assert!(!merge_handed(&low, &testing));
+    }
 
     #[tokio::test]
     async fn base_lookup_distinguishes_missing_ref_from_cancellation() {

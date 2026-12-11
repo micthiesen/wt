@@ -2,7 +2,8 @@
 name: babysit
 description: >-
   Drives this worktree's own PR through review-bot rounds and merges it, when
-  the human hands you the merge (/babysit, or asks you to land your branch).
+  the human hands you the merge (/babysit, asks you to land your branch, or
+  `wt status` says the merge is yours).
   Not for the manager session; fleet-wide work is `shepherd`.
 targets:
   - '*'

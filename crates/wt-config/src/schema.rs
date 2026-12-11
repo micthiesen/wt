@@ -498,6 +498,8 @@ pub struct BranchConfig {
     pub slug_max_len: f64,
     pub keep_fresh: Vec<String>,
     pub production: Option<String>,
+    /// Risk levels at which a worktree's agent merges its own `ready`.
+    pub babysit_ready: Vec<String>,
 }
 
 impl BranchConfig {
@@ -519,6 +521,7 @@ impl Default for BranchConfig {
             slug_max_len: 50.0,
             keep_fresh: Vec::new(),
             production: None,
+            babysit_ready: Vec::new(),
         }
     }
 }

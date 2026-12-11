@@ -157,6 +157,7 @@ for example `[tui] alternate_screen = "auto"` and `animations = true`.
 | `id_pattern` | no | `"^[a-z]+-(\\d+)(?:-|$)"` | Regex (no flags) matching an issue ID at the start of a slug. The default matches Linear/Jira/Shortcut-style ids (`eng-1234`, `inf-99`). |
 | `slug_max_len` | no | `50` | Slugs generated from issue titles are truncated to this length. |
 | `keep_fresh` | no | `[]` | Extra local branches the **main clone** keeps current, alongside `base`. See below. |
+| `babysit_ready` | no | `[]` | Risk levels (`low`, `medium`, `high`) at which a worktree's own agent merges its `ready` instead of leaving it for the human. When that agent asserts an ungated `ready` at a listed risk, `wt status` tells it the merge is its own and to use the `babysit` skill; a `--blocked-on` gate, a status another session or a person set, and a branch already babysat print nothing. Empty means the human merges ([fleet.md](fleet.md#agency-levels)). |
 | `production` | no | *(none)* | Optional promotion branch for the list's release-position glyph. Must equal `base` or appear in `keep_fresh`. A merged PR's exact merge commit must be reachable from this branch before wt marks it “in production”; this means branch promotion, not verified deployment. |
 
 ### `keep_fresh` — reference branches nobody forks from

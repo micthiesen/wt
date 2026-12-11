@@ -335,6 +335,13 @@ impl Config {
             errors.push("branch.id_pattern: invalid regex".into());
         }
         branch.keep_fresh.retain(|value| !value.trim().is_empty());
+        for level in &branch.babysit_ready {
+            if !matches!(level.as_str(), "low" | "medium" | "high") {
+                errors.push(format!(
+                    "branch.babysit_ready: \"{level}\" is not a risk (low, medium, high)"
+                ));
+            }
+        }
         branch.production = branch
             .production
             .take()
