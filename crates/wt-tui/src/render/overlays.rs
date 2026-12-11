@@ -62,6 +62,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     }
     let primary = model.primary_harness().to_owned();
     let log_close_key = model.log_close_key;
+    let log_search = &model.log_search;
     let cleanup_review = model.cleanup_review.as_ref();
     match &mut model.interaction {
         Interaction::Reviewers(picker) => reviewers(frame, area, picker),
@@ -76,13 +77,14 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             lines,
             scroll,
             log_close_key,
+            log_search,
             cleanup_review,
         ),
         Interaction::Confirm(confirm) => confirmation(frame, area, confirm, cleanup_review),
         Interaction::Automations { scroll } => automations(frame, area, &model.board, scroll),
         Interaction::Timeline(view) => super::timeline::modal(frame, area, &model.board, view),
         Interaction::Loading(loading) => self::loading(frame, area, loading),
-        Interaction::Picker(picker) if picker.filter.is_some() => {
+        Interaction::Picker(picker) if matches!(picker.action, PickerAction::Section { .. }) => {
             section_picker(frame, area, picker)
         }
         Interaction::Picker(picker) => {
@@ -370,6 +372,57 @@ fn label_style(selected: bool) -> Style {
     }
 }
 
+/// The query line a search draws above what it narrows: `/` (in the accent
+/// while typing), the query with a drawn `▌` caret while typing, and
+/// `trailing` (a match count) dim. With no query and no typing it shows
+/// `placeholder`, which says what `/` would do.
+pub(super) fn search_line(
+    search: &crate::model::ListSearch,
+    width: usize,
+    placeholder: &str,
+    trailing: &str,
+) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        "/",
+        theme::bold(if search.typing {
+            theme::ACCENT
+        } else {
+            theme::FG_DIM
+        }),
+    )];
+    let room = width.saturating_sub(1 + trailing.width());
+    let style = theme::fg(theme::FG_BRIGHT);
+    if search.typing {
+        // A drawn `▌` at the caret, like the TS prompt; it reserves one cell
+        // so the caret never falls off the end.
+        let (text, cursor) = search.editor.viewport(room.saturating_sub(1));
+        let at = text
+            .char_indices()
+            .scan(0usize, |cells, (index, ch)| {
+                let here = *cells;
+                *cells += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                Some((index, here))
+            })
+            .find(|(_, cells)| *cells >= usize::from(cursor))
+            .map_or(text.len(), |(index, _)| index);
+        spans.push(Span::styled(text[..at].to_owned(), style));
+        spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
+        let tail = room.saturating_sub(text[..at].width() + 1);
+        if text.is_empty() {
+            spans.push(Span::styled(fit(placeholder, tail), theme::dim()));
+        } else {
+            spans.push(Span::styled(fit(&text[at..], tail), style));
+        }
+    } else if search.text().is_empty() {
+        spans.push(Span::styled(fit(placeholder, room), theme::dim()));
+    } else {
+        let (text, _) = search.editor.viewport(room);
+        spans.push(Span::styled(fit(&text, room), style));
+    }
+    spans.push(Span::styled(trailing.to_owned(), theme::dim()));
+    Line::from(spans)
+}
+
 // ── Pickers ─────────────────────────────────────────────────────────────
 
 enum PickRow {
@@ -419,9 +472,13 @@ fn picker(
     summary: Option<&str>,
 ) {
     let actions = matches!(picker.action, PickerAction::Actions { .. });
-    let chords = picker.options.iter().any(|option| option.chord.is_some());
+    let search = picker.filter.as_ref().map(|filter| &filter.search);
+    // While searching, letters and digits type the query, so the key column
+    // that names them goes.
+    let chords = search.is_none() && picker.options.iter().any(|option| option.chord.is_some());
     let digit_rows = crate::model::digit_rows(picker);
-    let digits = !digit_rows.is_empty() && picker.options.len() <= 9;
+    let digits = search.is_none() && !digit_rows.is_empty() && picker.options.len() <= 9;
+    let shown = crate::model::picker_matches(picker);
     let glyphs = matches!(
         picker.action,
         PickerAction::Status { .. } | PickerAction::Harness { .. }
@@ -430,26 +487,31 @@ fn picker(
     // Action palettes group their entries as `group: name`; the group
     // becomes a header and the entry keeps only its name.
     let mut rows = Vec::with_capacity(picker.options.len());
-    let mut labels = Vec::with_capacity(picker.options.len());
-    let mut current: Option<&str> = None;
-    for (index, option) in picker.options.iter().enumerate() {
-        let (group, label) = match option.label.split_once(": ").filter(|_| actions) {
-            Some((group, label)) if !group.is_empty() => (Some(group), label),
-            _ => (None, option.label.as_str()),
+    let split =
+        |option: &'_ crate::PickerOption| match option.label.split_once(": ").filter(|_| actions) {
+            Some((group, label)) if !group.is_empty() => (Some(group.to_owned()), label.to_owned()),
+            _ => (None, option.label.clone()),
         };
+    let labels: Vec<String> = picker
+        .options
+        .iter()
+        .map(|option| split(option).1)
+        .collect();
+    let mut current: Option<String> = None;
+    for (at, &index) in shown.iter().enumerate() {
+        let (group, _) = split(&picker.options[index]);
         // One blank before every group change except at the top; entries
         // inside a group stay contiguous.
-        if index == 0 || group != current {
-            if index > 0 {
+        if at == 0 || group != current {
+            if at > 0 {
                 rows.push(PickRow::Spacer);
             }
-            if let Some(group) = group {
-                rows.push(PickRow::Group(group.to_owned()));
+            if let Some(group) = &group {
+                rows.push(PickRow::Group(group.clone()));
             }
             current = group;
         }
         rows.push(PickRow::Option(index));
-        labels.push(label);
     }
     // TS shows the highlighted session's last summary under the entries.
     if let Some(summary) = summary {
@@ -497,19 +559,30 @@ fn picker(
         PickerAction::Notify { .. } => Some("W"),
         _ => None,
     };
-    let mut hints = vec![hint("j/k", "move")];
-    match (chords, digits) {
-        (true, true) => hints.push(hint("letter / 1-9", "quick pick")),
-        (true, false) => hints.push(hint("letter", "quick pick")),
-        (false, true) => hints.push(hint("1-9", "quick pick")),
-        (false, false) => {}
-    }
-    hints.push(hint(
-        opener.map_or("enter".to_owned(), |key| format!("{key} / enter")),
-        "pick",
-    ));
-    hints.extend(extra);
-    hints.push(hint("esc / q", "cancel"));
+    let hints = if search.is_some_and(|search| search.typing) {
+        vec![
+            hint("type", "filter"),
+            hint("↑↓", "move"),
+            hint("enter", "pick"),
+            hint("esc", "clear"),
+        ]
+    } else {
+        let mut hints = vec![hint("j/k", "move")];
+        match (chords, digits) {
+            (true, true) => hints.push(hint("letter / 1-9", "quick pick")),
+            (true, false) => hints.push(hint("letter", "quick pick")),
+            (false, true) => hints.push(hint("1-9", "quick pick")),
+            (false, false) => {}
+        }
+        hints.push(hint("/", "search"));
+        hints.push(hint(
+            opener.map_or("enter".to_owned(), |key| format!("{key} / enter")),
+            "pick",
+        ));
+        hints.extend(extra);
+        hints.push(hint("esc / q", "cancel"));
+        hints
+    };
     let modal = Modal::new(title, hints);
 
     let prefix = 2 + if chords || digits { 2 } else { 0 } + if glyphs { 3 } else { 0 };
@@ -532,18 +605,40 @@ fn picker(
     } else {
         prefix + widest + 2
     };
-    let outer = modal.place(area, wanted, rows.len(), false);
-    let body = modal.draw(frame, area, outer);
-    let width = body.width as usize;
-    let visible = body.height as usize;
-    if visible == 0 || width == 0 {
+    let searched = usize::from(search.is_some()) * 2;
+    let outer = modal.place(area, wanted, rows.len().max(1) + searched, false);
+    let framed = modal.draw(frame, area, outer);
+    let width = framed.width as usize;
+    if framed.height == 0 || width == 0 {
         return;
     }
-    if picker.options.is_empty() {
+    let mut body = framed;
+    if let Some(search) = search {
         frame.render_widget(
-            Paragraph::new(Line::styled("nothing to pick", theme::dim())),
-            body,
+            Paragraph::new(search_line(search, width, "", "")),
+            Rect {
+                height: 1,
+                ..framed
+            },
         );
+        let skip = 2.min(framed.height);
+        body = Rect {
+            y: framed.y + skip,
+            height: framed.height - skip,
+            ..framed
+        };
+    }
+    let visible = body.height as usize;
+    if visible == 0 {
+        return;
+    }
+    if shown.is_empty() {
+        let empty = if picker.options.is_empty() {
+            "nothing to pick"
+        } else {
+            "no matches"
+        };
+        frame.render_widget(Paragraph::new(Line::styled(empty, theme::dim())), body);
         return;
     }
     let cursor = rows
@@ -608,7 +703,7 @@ fn picker(
                         .detail
                         .as_deref()
                         .is_some_and(|detail| detail.starts_with('('));
-                let mut label = option_label(labels[*index], actions, selected);
+                let mut label = option_label(&labels[*index], actions, selected);
                 if blocked {
                     for span in &mut label {
                         span.style = if selected {
@@ -667,11 +762,10 @@ fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
     use crate::model::{SectionChoice, section_choices, section_cursor};
     let choices = section_choices(picker);
     let cursor = section_cursor(picker, &choices);
-    let typed = picker
+    let search = picker
         .filter
         .as_ref()
-        .map(|filter| &filter.editor)
-        .cloned()
+        .map(|filter| filter.search.clone())
         .unwrap_or_default();
     let mut rows = Vec::with_capacity(choices.len() + 4);
     let mut group: Option<&str> = None;
@@ -693,12 +787,21 @@ fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
         group = here;
         rows.push(PickRow::Option(at));
     }
-    let hints = vec![
-        hint("type", "filter or name"),
-        hint("↑↓", "move"),
-        hint("enter", "move here"),
-        hint("esc", "cancel"),
-    ];
+    let hints = if search.typing {
+        vec![
+            hint("type", "filter or name"),
+            hint("↑↓", "move"),
+            hint("enter", "move here"),
+            hint("esc", "clear"),
+        ]
+    } else {
+        vec![
+            hint("j/k", "move"),
+            hint("/", "search or name"),
+            hint("enter", "move here"),
+            hint("esc / q", "cancel"),
+        ]
+    };
     let modal = Modal::new(picker.title.clone(), hints);
     let label = |choice: &SectionChoice| match choice {
         SectionChoice::Listed(index) => picker.options[*index].label.clone(),
@@ -718,38 +821,20 @@ fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
         })
         .max()
         .unwrap_or(0);
-    const PLACEHOLDER: &str = "type to filter, or a new name";
-    let wanted = (widest + 4).max(PLACEHOLDER.width() + 6).max(40);
+    let placeholder = if search.typing {
+        "type to filter, or a new name"
+    } else {
+        " to search, or to name a new section"
+    };
+    let wanted = (widest + 4).max(placeholder.width() + 6).max(40);
     let outer = modal.place(area, wanted, rows.len() + 2, false);
     let body = modal.draw(frame, area, outer);
     let width = body.width as usize;
     if body.height == 0 || width == 0 {
         return;
     }
-    // The filter line, with a drawn caret as the help search draws it.
-    let mut spans = vec![Span::styled("/ ", theme::bold(theme::ACCENT))];
-    let room = width.saturating_sub(3);
-    let (text, at) = typed.viewport(room);
-    if text.is_empty() {
-        spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
-        spans.push(Span::styled(fit(PLACEHOLDER, room), theme::dim()));
-    } else {
-        let split = text
-            .char_indices()
-            .scan(0usize, |cells, (index, ch)| {
-                let here = *cells;
-                *cells += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                Some((index, here))
-            })
-            .find(|(_, cells)| *cells >= usize::from(at))
-            .map_or(text.len(), |(index, _)| index);
-        let style = theme::fg(theme::FG_BRIGHT);
-        spans.push(Span::styled(text[..split].to_owned(), style));
-        spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
-        spans.push(Span::styled(text[split..].to_owned(), style));
-    }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)),
+        Paragraph::new(search_line(&search, width, placeholder, "")),
         Rect { height: 1, ..body },
     );
     let skip = 2.min(body.height);
@@ -1313,6 +1398,7 @@ fn loading(frame: &mut Frame<'_>, area: Rect, loading: &crate::model::LoadingPro
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn log(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1320,6 +1406,7 @@ fn log(
     lines: &[String],
     scroll: &mut usize,
     close_key: Option<char>,
+    search: &crate::model::ListSearch,
     cleanup_review: Option<&CleanupReview>,
 ) {
     if title == cleanup::LOG_TITLE
@@ -1332,14 +1419,31 @@ fn log(
         clean::draw(frame, area, title, hints, theme::ACCENT, review, scroll);
         return;
     }
-    let modal = Modal::new(
-        title,
+    let searched = search.typing || !search.text().is_empty();
+    let hints = if search.typing {
+        vec![
+            hint("type", "filter"),
+            hint("↑↓", "scroll"),
+            hint("enter", "apply"),
+            hint("esc", "clear"),
+        ]
+    } else if searched {
+        vec![
+            hint("j/k", "scroll"),
+            hint("/", "search"),
+            hint("esc", "clear"),
+            hint(close_keys(close_key), "close"),
+        ]
+    } else {
         vec![
             hint("j/k", "scroll"),
             hint("g/G", "top / bottom"),
+            hint("/", "search"),
             hint(close_keys(close_key), "close"),
-        ],
-    );
+        ]
+    };
+    let lines: Vec<&String> = lines.iter().filter(|line| search.matches(line)).collect();
+    let modal = Modal::new(title, hints);
     let outer = if area.width < NARROW_WIDTH {
         modal.place(area, area.width as usize, lines.len(), true)
     } else {
@@ -1347,14 +1451,50 @@ fn log(
         let height = modal.place(area, 0, lines.len(), true).height;
         centered(area, area.width - 4, height)
     };
-    let body = modal.draw(frame, area, outer);
-    let (width, visible) = (body.width as usize, body.height as usize);
-    if visible == 0 || width == 0 {
+    let framed = modal.draw(frame, area, outer);
+    let width = framed.width as usize;
+    if framed.height == 0 || width == 0 {
+        return;
+    }
+    let mut body = framed;
+    if searched {
+        let count = if search.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "  {} line{}",
+                lines.len(),
+                if lines.len() == 1 { "" } else { "s" }
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(search_line(search, width, "", &count)),
+            Rect {
+                height: 1,
+                ..framed
+            },
+        );
+        let skip = 2.min(framed.height);
+        body = Rect {
+            y: framed.y + skip,
+            height: framed.height - skip,
+            ..framed
+        };
+    }
+    let visible = body.height as usize;
+    if visible == 0 {
         return;
     }
     *scroll = (*scroll).min(lines.len().saturating_sub(visible));
     let rendered = if lines.is_empty() {
-        vec![Line::styled("no output", theme::dim())]
+        vec![Line::styled(
+            if search.is_empty() {
+                "no output"
+            } else {
+                "no matching lines"
+            },
+            theme::dim(),
+        )]
     } else {
         lines
             .iter()
@@ -2839,15 +2979,15 @@ fn help_lines(
 }
 
 fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
-    let query_text = model.help_query.text();
-    let query = query_text.trim().to_lowercase();
+    let query_text = model.help_search.text();
+    let query = model.help_search.needle();
     let mut blocks = keymap_blocks();
     blocks.extend(legend_blocks(&model.board.display, model.primary_harness()));
     let key_width = key_column(&blocks);
     let blocks = filter_blocks(blocks, &query);
     let matches: usize = blocks.iter().map(|block| block.items.len()).sum();
     let empty = !query.is_empty() && matches == 0;
-    let hints = if model.help_searching {
+    let hints = if model.help_search.typing {
         vec![
             hint("type", "filter"),
             hint("enter", "apply"),
@@ -2885,48 +3025,14 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         return;
     }
     let mut list = body;
-    if model.help_searching || !query_text.is_empty() {
-        let mut spans = vec![Span::styled(
-            "/",
-            theme::bold(if model.help_searching {
-                theme::ACCENT
-            } else {
-                theme::FG_DIM
-            }),
-        )];
+    if model.help_search.typing || !query_text.is_empty() {
         let count = if empty || query.is_empty() {
             String::new()
         } else {
             format!("  {matches} match{}", if matches == 1 { "" } else { "es" })
         };
-        let room = width.saturating_sub(1 + count.width());
-        if model.help_searching {
-            // A drawn `▌` at the caret, like the TS prompt; it reserves
-            // one cell so the caret never falls off the end.
-            let (text, cursor) = model.help_query.viewport(room.saturating_sub(1));
-            let at = text
-                .char_indices()
-                .scan(0usize, |cells, (index, ch)| {
-                    let here = *cells;
-                    *cells += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                    Some((index, here))
-                })
-                .find(|(_, cells)| *cells >= usize::from(cursor))
-                .map_or(text.len(), |(index, _)| index);
-            let style = theme::fg(theme::FG_BRIGHT);
-            spans.push(Span::styled(text[..at].to_owned(), style));
-            spans.push(Span::styled("▌", theme::fg(theme::ACCENT)));
-            let tail = room.saturating_sub(text[..at].width() + 1);
-            spans.push(Span::styled(fit(&text[at..], tail), style));
-        } else {
-            let (text, _) = model.help_query.viewport(room);
-            spans.push(Span::styled(fit(&text, room), theme::fg(theme::FG_BRIGHT)));
-        }
-        spans.push(Span::styled(count, theme::dim()));
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect { height: 1, ..body },
-        );
+        let line = search_line(&model.help_search, width, "", &count);
+        frame.render_widget(Paragraph::new(line), Rect { height: 1, ..body });
         let skip = 2.min(body.height);
         list = Rect {
             y: body.y + skip,
@@ -3271,11 +3377,60 @@ mod tests {
     }
 
     #[test]
-    fn section_picker_numbers_sections_and_keeps_the_new_row_letter() {
+    fn a_picker_numbers_rows_keeps_letters_and_offers_search() {
         let option = |label: &str, chord| PickerOption {
             value: Some(label.into()),
             label: label.into(),
             chord,
+            note: None,
+            verify_after_merge: None,
+            verify_in: None,
+            detail: None,
+            group: None,
+        };
+        let mut model = Model {
+            interaction: Interaction::Picker(PickerPrompt {
+                action: PickerAction::Base {
+                    key: "one".into(),
+                    seen: None,
+                },
+                title: "base".into(),
+                options: vec![
+                    option("main", None),
+                    option("release", None),
+                    option("none", Some('n')),
+                ],
+                selected: 0,
+                filter: None,
+            }),
+            ..Model::default()
+        };
+        let text = rows(&draw(&mut model, 100, 30)).join("\n");
+        assert!(text.contains("1 main"), "{text}");
+        assert!(text.contains("2 release"), "{text}");
+        assert!(text.contains("n none"), "{text}");
+        assert!(text.contains("letter / 1-9 quick pick"), "{text}");
+        assert!(text.contains("/ search"), "{text}");
+        // Searching: the query line, only the matches, no key column.
+        if let Interaction::Picker(picker) = &mut model.interaction {
+            let mut filter = crate::model::PickerFilter::started();
+            filter.search.editor = crate::LineEditor::new("rel");
+            picker.filter = Some(filter);
+        }
+        let text = rows(&draw(&mut model, 100, 30)).join("\n");
+        assert!(text.contains("/rel▌"), "{text}");
+        assert!(text.contains("release"), "{text}");
+        assert!(!text.contains("main"), "{text}");
+        assert!(!text.contains("2 release"), "{text}");
+        assert!(text.contains("esc clear"), "{text}");
+    }
+
+    #[test]
+    fn the_section_picker_shows_search_and_the_new_row_only_while_searching() {
+        let option = |label: &str| PickerOption {
+            value: Some(label.into()),
+            label: label.into(),
+            chord: None,
             note: None,
             verify_after_merge: None,
             verify_in: None,
@@ -3289,21 +3444,57 @@ mod tests {
                     seen: None,
                 },
                 title: "section".into(),
-                options: vec![
-                    option("Inbox", None),
-                    option("Landed", None),
-                    option("+ new section", Some('n')),
-                ],
+                options: vec![option("Batch"), option("Release")],
                 selected: 0,
                 filter: None,
             }),
             ..Model::default()
         };
         let text = rows(&draw(&mut model, 100, 30)).join("\n");
-        assert!(text.contains("1 Inbox"), "{text}");
-        assert!(text.contains("2 Landed"), "{text}");
-        assert!(text.contains("n + new section"), "{text}");
-        assert!(text.contains("letter / 1-9 quick pick"), "{text}");
+        assert!(
+            text.contains("/ to search, or to name a new section"),
+            "{text}"
+        );
+        assert!(text.contains("j/k move"), "{text}");
+        assert!(text.contains("/ search or name"), "{text}");
+        if let Interaction::Picker(picker) = &mut model.interaction {
+            let mut filter = crate::model::PickerFilter::started();
+            filter.search.editor = crate::LineEditor::new("Ship");
+            picker.filter = Some(filter);
+        }
+        let text = rows(&draw(&mut model, 100, 30)).join("\n");
+        assert!(text.contains("/Ship▌"), "{text}");
+        assert!(text.contains("+ new section \"Ship\""), "{text}");
+        assert!(!text.contains("Batch"), "{text}");
+        assert!(text.contains("esc clear"), "{text}");
+    }
+
+    #[test]
+    fn a_log_search_narrows_its_lines_and_counts_them() {
+        let mut model = Model {
+            interaction: Interaction::Log {
+                title: "CI log".into(),
+                lines: vec![
+                    "compiling one".into(),
+                    "error: two".into(),
+                    "error: three".into(),
+                ],
+                scroll: 0,
+            },
+            log_search: crate::model::ListSearch {
+                editor: crate::LineEditor::new("error"),
+                typing: false,
+            },
+            ..Model::default()
+        };
+        let text = rows(&draw(&mut model, 100, 30)).join("\n");
+        assert!(
+            text.contains("/error ") && text.contains("2 lines"),
+            "{text}"
+        );
+        assert!(text.contains("error: three"), "{text}");
+        assert!(!text.contains("compiling one"), "{text}");
+        assert!(text.contains("esc clear"), "{text}");
     }
 
     /// A short label leaves its room to the detail: the `S` picker's
@@ -3557,7 +3748,10 @@ mod tests {
     fn help_search_filters_and_highlights() {
         let mut model = Model {
             help: true,
-            help_query: crate::LineEditor::new("merge"),
+            help_search: crate::model::ListSearch {
+                editor: crate::LineEditor::new("merge"),
+                typing: false,
+            },
             ..Model::default()
         };
         let buffer = draw(&mut model, 120, 40);
@@ -3566,7 +3760,7 @@ mod tests {
         assert!(!text.contains("Open editor"), "{text}");
         let (x, y) = find(&buffer, "merge queue position").unwrap();
         assert!(buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
-        model.help_query = crate::LineEditor::new("zzzz-nothing");
+        model.help_search.editor = crate::LineEditor::new("zzzz-nothing");
         let text = rows(&draw(&mut model, 120, 40)).join("\n");
         assert!(text.contains("no matches for \"zzzz-nothing\""));
     }
@@ -3826,7 +4020,10 @@ mod tests {
         ] {
             let mut model = Model {
                 help: true,
-                help_query: crate::LineEditor::new(query),
+                help_search: crate::model::ListSearch {
+                    editor: crate::LineEditor::new(query),
+                    typing: false,
+                },
                 ..Model::default()
             };
             let text = rows(&draw(&mut model, 160, 50)).join("\n");
@@ -3845,8 +4042,10 @@ mod tests {
     fn help_search_draws_a_caret_and_finds_rebase_aliases() {
         let mut model = Model {
             help: true,
-            help_searching: true,
-            help_query: crate::LineEditor::new("rebase"),
+            help_search: crate::model::ListSearch {
+                editor: crate::LineEditor::new("rebase"),
+                typing: true,
+            },
             ..Model::default()
         };
         let text = rows(&draw(&mut model, 160, 50)).join("\n");
@@ -3856,7 +4055,10 @@ mod tests {
 
         let mut model = Model {
             help: true,
-            help_query: crate::LineEditor::new("ahead"),
+            help_search: crate::model::ListSearch {
+                editor: crate::LineEditor::new("ahead"),
+                typing: false,
+            },
             ..Model::default()
         };
         let text = rows(&draw(&mut model, 160, 50)).join("\n");
@@ -3865,7 +4067,10 @@ mod tests {
         for query in ["--base", "mouse drag"] {
             let mut model = Model {
                 help: true,
-                help_query: crate::LineEditor::new(query),
+                help_search: crate::model::ListSearch {
+                    editor: crate::LineEditor::new(query),
+                    typing: false,
+                },
                 ..Model::default()
             };
             let text = rows(&draw(&mut model, 160, 50)).join("\n");

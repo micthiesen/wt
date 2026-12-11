@@ -3,7 +3,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    InputResult, Interaction, Model, TextPrompt, TitlePrompt, ToastTone, VisualItem, overlay_scroll,
+    InputResult, Interaction, Model, OverlaySearch, TextPrompt, TitlePrompt, ToastTone, VisualItem,
+    overlay_scroll, overlay_search,
 };
 use crate::{LineEditor, SessionTarget, TextAction, UiAction, UrlKind, editor::EditResult};
 pub(crate) use wt_board::menus::REMOVAL_IN_PROGRESS;
@@ -376,6 +377,10 @@ impl Model {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if let Some(selected) = self.yank {
             let choices = self.yank_choices();
+            if let Some(step) = super::list_keys::step(key) {
+                self.yank = Some(step.apply(selected, choices.len()));
+                return InputResult::Draw;
+            }
             let direct = choices
                 .iter()
                 .position(|(letter, _, _)| key.code == KeyCode::Char(*letter));
@@ -386,14 +391,6 @@ impl Model {
                 }
                 KeyCode::Char('c') if control => {
                     self.yank = None;
-                    return InputResult::Draw;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.yank = Some((selected + 1).min(choices.len().saturating_sub(1)));
-                    return InputResult::Draw;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.yank = Some(selected.saturating_sub(1));
                     return InputResult::Draw;
                 }
                 KeyCode::Enter | KeyCode::Char('y') => Some(selected),
@@ -416,41 +413,27 @@ impl Model {
             return InputResult::Unchanged;
         }
         if self.help {
-            if self.help_searching {
-                match self.help_query.input(key) {
-                    EditResult::Cancel => {
-                        if control && key.code == KeyCode::Char('c') {
-                            self.help = false;
-                            self.help_searching = false;
-                        } else {
-                            self.help_searching = false;
-                            self.help_query = crate::LineEditor::default();
-                        }
-                    }
-                    EditResult::Submit => self.help_searching = false,
-                    EditResult::Changed => self.help_scroll = 0,
-                    EditResult::Unchanged => {}
+            let maximum = self.help_max_scroll;
+            match overlay_search(
+                &mut self.help_search,
+                key,
+                &mut self.help_scroll,
+                maximum,
+                height,
+            ) {
+                Some(OverlaySearch::Took(true)) => return InputResult::Draw,
+                Some(OverlaySearch::Took(false)) => return InputResult::Unchanged,
+                Some(OverlaySearch::Close) => {
+                    self.help = false;
+                    self.help_search.typing = false;
+                    return InputResult::Draw;
                 }
-                return InputResult::Draw;
+                None => {}
             }
-            if (key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c')))
-                && !self.help_query.text().is_empty()
-            {
-                self.help_query = crate::LineEditor::default();
-                self.help_scroll = 0;
-                return InputResult::Draw;
-            }
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | '?'))
-                || (control && key.code == KeyCode::Char('c'))
-            {
+            if super::list_keys::closes(key) || key.code == KeyCode::Char('?') {
                 self.help = false;
                 return InputResult::Draw;
             }
-            if key.code == KeyCode::Char('/') {
-                self.help_searching = true;
-                return InputResult::Draw;
-            }
-            let maximum = self.help_max_scroll;
             return if overlay_scroll(key, &mut self.help_scroll, maximum, height) {
                 InputResult::Draw
             } else {

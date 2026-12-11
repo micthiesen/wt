@@ -930,7 +930,7 @@ WT still checks the published base. Missing evidence does not mean merged.
 | `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Set B4 <slug> to working; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
 | `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
 | `y` | Copy a worktree field: `b` branch, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
-| `l` / `L` | Move to a section / rename the section. The picker is one list: Inbox, then `on the board` (the sections on screen, in board order, with their sizes), then `recent` (up to 6 hidden sections used in the last 30 days, newest first, with when). The row's own section reads `here`. Typing filters the list; a name that matches no entry exactly adds `+ new section "<name>"`, the only row when nothing else matches. `Enter` moves, `Esc` closes |
+| `l` / `L` | Move to a section / rename the section. The picker is one list: Inbox, then `on the board` (the sections on screen, in board order, with their sizes), then `recent` (up to 6 hidden sections used in the last 30 days, newest first, with when). The row's own section reads `here`. It opens on the list, where `j`/`k`, `g`/`G` and the arrows move. `/` searches: typing filters the list, and a name that matches no entry exactly adds `+ new section "<name>"`, the only row when nothing else matches, so `l / name Enter` files the row in a new section. `Enter` moves; `Esc` leaves the search, then closes |
 | `D` | Dissolve the current section after a confirmation; its worktrees move to the Inbox |
 | `J` / `K` | Reorder the selected row, stack, or folded section. The move shows at the keypress; the cursor follows the row across sections on screen, never into a hidden one: a section with no row drawn is skipped as if absent. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
 | `b` | Record a fork base without rebasing: another worktree's branch (never the row, its descendants or a row being removed) or none; `b b` confirms |
@@ -1554,7 +1554,7 @@ uncaught-error recovery overlay.
 Help, the performance view, and log overlays (such as dev-server logs) share
 one scroll keymap: `j`/`k`, arrows, and `Ctrl+E`/`Ctrl+Y` move three lines;
 `PgUp`/`PgDn` and `Ctrl+U`/`Ctrl+D` move half a page; `g`/`G` or `Home`/`End`
-jump to the edges. `Esc`, `q`, and `Ctrl+C` close them, and so does the
+jump to the edges; `/` searches help and logs (below). `Esc`, `q`, and `Ctrl+C` close them, and so does the
 overlay's own key: `?` for help, `P` for the performance view, `f` for failed
 checks, `l` for dev logs. Each overlay's hint line names its keys, key
 before verb, in one order: moving, quick picks, the main action, then the
@@ -1563,18 +1563,36 @@ close`). The footer's text prompts use the same chips (`enter submit · esc
 cancel`). Return is spelled `enter` there, as Escape is `esc`, so no key
 depends on a symbol the terminal font may lack.
 
-Use `j`/`k`, arrows, page keys, and `g`/`G` to move through lists. `Enter`
+Every list-like layer (pickers, palettes, the section picker, the reviewer
+picker, confirmations, the yank menu) shares one keymap: `j`/`k`, arrows and
+`Ctrl+N`/`Ctrl+P` move one entry; `PgUp`/`PgDn` and `Ctrl+D`/`Ctrl+U` move
+five; `g`/`G` and `Home`/`End` jump to the edges. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with
 `n` or their opening key. `Space` never confirms. Repeating the opening key
 confirms the current selection. Digits `1`-`9` pick list entries, such as sessions, saved values,
 statuses, bases, and harnesses, but not palette rows,
-which use their letters, or the section picker, where every key types into
-its filter. Reviewer selection
+which use their letters. No entry's own letter is `j`, `k`, `G`, `q` or `/`,
+and only the action and session palettes use `g`: there it is continue work,
+and a palette acts on its letters before moving. Reviewer selection
 uses `Space` to toggle entries. `Esc` or `Backspace` on an empty sub-prompt,
 such as a session name, returns to its picker. Text fields support cursor movement, word movement
 (`Alt+B`/`Alt+F`, `Ctrl`/`Alt` with the arrows), Unicode-safe deletion,
 `Ctrl+W` and `Alt+Backspace` to delete the word before the cursor, `Alt+D`
 the word after it, and `Ctrl+U`/`Ctrl+K` to clear to the start/end.
+
+`/` starts a search in every picker and palette, in help and in log
+overlays. While searching, typed characters go to the query (so `j`, `k`
+and `q` type), the arrows, page keys and `Ctrl+N`/`Ctrl+P` move through
+what matches, and the query shows on a line above the list. The hints
+along the bottom edge say `/ search` until then, and the search's own keys
+during it. `Enter` chooses the highlighted match in a picker; in help and
+logs it stops typing and keeps the filter, which `j`/`k` then scroll. `Esc`
+(or `Backspace` on an empty query) leaves the search and clears it, and a
+second `Esc` closes; `Ctrl+C` closes from inside a search. Pasting into a
+picker starts its search with the pasted text. The reviewer picker (where
+`Space` toggles and `Enter` submits), confirmations, the yank menu, the
+timeline, the automations overlay, the performance view and the cleanup
+review do not search.
 
 Free text that may run long opens in a textarea that takes the footer's
 place and grows with its text to a third of the screen, then scrolls: the

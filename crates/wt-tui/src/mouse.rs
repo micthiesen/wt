@@ -221,12 +221,9 @@ pub(crate) fn scroll(model: &mut Model, event: MouseEvent, area: Rect) -> bool {
         MouseEventKind::ScrollDown => false,
         _ => return false,
     };
+    // Arrows, not `j`/`k`: a search open in the layer would type them.
     let key = KeyEvent::new(
-        if up {
-            KeyCode::Char('k')
-        } else {
-            KeyCode::Char('j')
-        },
+        if up { KeyCode::Up } else { KeyCode::Down },
         KeyModifiers::NONE,
     );
     if model.help {

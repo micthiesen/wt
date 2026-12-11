@@ -1116,13 +1116,13 @@ fn help_search_filters_rows_and_esc_clears_before_closing() {
     };
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     assert_eq!(model.input(key(KeyCode::Char('/')), 20), InputResult::Draw);
-    assert!(model.help_searching);
+    assert!(model.help_search.typing);
     model.input(key(KeyCode::Char('r')), 20);
     model.input(key(KeyCode::Char('e')), 20);
-    assert_eq!(model.help_query.text(), "re");
+    assert_eq!(model.help_search.text(), "re");
     assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
-    assert!(!model.help_searching);
-    assert!(model.help_query.text().is_empty());
+    assert!(!model.help_search.typing);
+    assert!(model.help_search.text().is_empty());
     assert!(model.help);
     assert_eq!(model.input(key(KeyCode::Esc), 20), InputResult::Draw);
     assert!(!model.help);

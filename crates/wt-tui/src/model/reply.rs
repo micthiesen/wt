@@ -403,6 +403,9 @@ impl Model {
                 };
                 let scroll = open.map_or(0, |scroll| scroll.min(lines.len().saturating_sub(1)));
                 self.log_close_key = close_key;
+                if open.is_none() {
+                    self.log_search = super::ListSearch::default();
+                }
                 // A live overlay asks again with the request that opened
                 // it, which names its row as this board does; the one a
                 // host sends back names the row by that host's own key.
@@ -455,7 +458,7 @@ impl Model {
                     selected,
                 );
                 Interaction::Picker(PickerPrompt {
-                    filter: super::section_picker::filters(&action),
+                    filter: None,
                     action,
                     title,
                     options,

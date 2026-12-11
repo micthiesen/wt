@@ -1,18 +1,29 @@
-//! The `l` picker's keys. Typing filters the list; a name it does not
-//! list is offered as a new section, the one row a miss leaves. Enter moves
-//! the row to the choice under the cursor; Esc closes.
+//! The `l` picker's keys. It opens on the list, where the standard keys
+//! move; `/` searches, and a name the search does not list is offered as a
+//! new section, the one row a miss leaves. Enter moves the row to the
+//! choice under the cursor; Esc leaves a search, then closes.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 
+use super::list_keys::{self, ListSearch, SearchKey};
 use super::{InputResult, Interaction, Model, PickerPrompt, ToastTone};
-use crate::{LineEditor, PickerAction, UiAction, editor::EditResult};
+use crate::{PickerAction, UiAction};
 
-/// What the person typed into a filtering picker, and whether the cursor
-/// is on the new-name row rather than on a listed option.
+/// A picker's open search, and in the `l` picker whether the cursor is on
+/// the new-name row rather than on a listed option.
 #[derive(Clone, Debug, Default)]
 pub struct PickerFilter {
-    pub editor: LineEditor,
+    pub search: ListSearch,
     pub on_create: bool,
+}
+
+impl PickerFilter {
+    pub fn started() -> Self {
+        Self {
+            search: ListSearch::started(),
+            on_create: false,
+        }
+    }
 }
 
 /// One row of the filtered list: a listed option by index, or a new
@@ -30,7 +41,7 @@ pub fn section_choices(picker: &PickerPrompt) -> Vec<SectionChoice> {
     let typed = picker
         .filter
         .as_ref()
-        .map(|filter| filter.editor.text())
+        .map(|filter| filter.search.text())
         .unwrap_or_default();
     let name = typed.trim();
     let query = name.to_lowercase();
@@ -68,13 +79,19 @@ pub fn section_cursor(picker: &PickerPrompt, choices: &[SectionChoice]) -> usize
 }
 
 fn put_cursor(picker: &mut PickerPrompt, choice: Option<&SectionChoice>) {
-    let filter = picker.filter.get_or_insert_with(PickerFilter::default);
     match choice {
         Some(SectionChoice::Listed(index)) => {
-            filter.on_create = false;
+            if let Some(filter) = picker.filter.as_mut() {
+                filter.on_create = false;
+            }
             picker.selected = *index;
         }
-        Some(SectionChoice::Create(_)) => filter.on_create = true,
+        // Only a search offers the new-name row.
+        Some(SectionChoice::Create(_)) => {
+            if let Some(filter) = picker.filter.as_mut() {
+                filter.on_create = true;
+            }
+        }
         None => {}
     }
 }
@@ -85,28 +102,44 @@ impl Model {
         key: KeyEvent,
         mut picker: PickerPrompt,
     ) -> InputResult {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let lost = std::mem::take(&mut self.picker_choice_lost);
         let choices = section_choices(&picker);
         let at = section_cursor(&picker, &choices);
-        let last = choices.len().saturating_sub(1);
-        let moved = match key.code {
-            KeyCode::Esc => return self.close_section_picker(),
-            KeyCode::Char('c') if control => return self.close_section_picker(),
-            KeyCode::Up => Some(at.saturating_sub(1)),
-            KeyCode::Char('p' | 'k') if control => Some(at.saturating_sub(1)),
-            KeyCode::Down => Some((at + 1).min(last)),
-            KeyCode::Char('n' | 'j') if control => Some((at + 1).min(last)),
-            KeyCode::PageUp => Some(at.saturating_sub(5)),
-            KeyCode::PageDown => Some((at + 5).min(last)),
-            _ => None,
+        let (moved, choose) = match picker.filter.as_mut() {
+            Some(filter) => match filter.search.input(key) {
+                SearchKey::Move(step) => (Some(step), false),
+                SearchKey::Submit => (None, true),
+                SearchKey::Close => return self.close_section_picker(),
+                SearchKey::Cleared => {
+                    picker.filter = None;
+                    self.interaction = Interaction::Picker(picker);
+                    return InputResult::Draw;
+                }
+                SearchKey::Edited => {
+                    let choices = section_choices(&picker);
+                    put_cursor(&mut picker, choices.first());
+                    self.interaction = Interaction::Picker(picker);
+                    return InputResult::Draw;
+                }
+                SearchKey::Unchanged => {
+                    self.interaction = Interaction::Picker(picker);
+                    return InputResult::Unchanged;
+                }
+            },
+            None if list_keys::closes(key) => return self.close_section_picker(),
+            None if list_keys::starts_search(key) => {
+                picker.filter = Some(PickerFilter::started());
+                self.interaction = Interaction::Picker(picker);
+                return InputResult::Draw;
+            }
+            None => (list_keys::step(key), key.code == KeyCode::Enter),
         };
-        if let Some(next) = moved {
-            put_cursor(&mut picker, choices.get(next));
+        if let Some(step) = moved {
+            put_cursor(&mut picker, choices.get(step.apply(at, choices.len())));
             self.interaction = Interaction::Picker(picker);
             return InputResult::Draw;
         }
-        if key.code == KeyCode::Enter {
+        if choose {
             // The list changed under the cursor since the person chose.
             if lost {
                 self.interaction = Interaction::Picker(picker);
@@ -117,7 +150,7 @@ impl Model {
                 return InputResult::Draw;
             }
             let PickerAction::Section { key: row, seen } = &picker.action else {
-                unreachable!("only the section picker filters")
+                unreachable!("only the section picker comes here")
             };
             let (section, label) = match choices.get(at) {
                 Some(SectionChoice::Listed(index)) => {
@@ -144,18 +177,8 @@ impl Model {
                 seen: seen.clone(),
             });
         }
-        let filter = picker.filter.get_or_insert_with(PickerFilter::default);
-        let result = filter.editor.input(key);
-        if result == EditResult::Changed {
-            let choices = section_choices(&picker);
-            put_cursor(&mut picker, choices.first());
-        }
         self.interaction = Interaction::Picker(picker);
-        if result == EditResult::Changed {
-            InputResult::Draw
-        } else {
-            InputResult::Unchanged
-        }
+        InputResult::Unchanged
     }
 
     fn close_section_picker(&mut self) -> InputResult {
@@ -163,22 +186,23 @@ impl Model {
         InputResult::Draw
     }
 
-    /// Paste into an open section picker's filter.
+    /// Paste into an open picker's search, starting one: in the `l` picker
+    /// a pasted name is a section to find or make.
     pub(super) fn paste_into_picker(&mut self, text: &str) -> bool {
         let Interaction::Picker(picker) = &mut self.interaction else {
             return false;
         };
-        let Some(filter) = picker.filter.as_mut() else {
-            return false;
-        };
-        filter.editor.paste(text);
-        let choices = section_choices(picker);
-        put_cursor(picker, choices.first());
+        picker
+            .filter
+            .get_or_insert_with(PickerFilter::started)
+            .search
+            .paste(text);
+        if matches!(picker.action, PickerAction::Section { .. }) {
+            let choices = section_choices(picker);
+            put_cursor(picker, choices.first());
+        } else {
+            super::interaction::cursor_to_first_match(picker);
+        }
         true
     }
-}
-
-/// A picker that filters as you type: only the section picker.
-pub(super) fn filters(action: &PickerAction) -> Option<PickerFilter> {
-    matches!(action, PickerAction::Section { .. }).then(PickerFilter::default)
 }

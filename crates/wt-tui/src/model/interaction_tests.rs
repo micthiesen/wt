@@ -119,12 +119,32 @@ fn shown_choices(model: &Model) -> (Vec<crate::model::SectionChoice>, usize) {
 }
 
 #[test]
-fn typing_in_the_section_picker_filters_and_enter_moves_to_the_match() {
+fn the_section_picker_opens_on_the_list_where_the_standard_keys_move() {
+    let mut model = model_with(&["one"]);
+    section_picker(&mut model);
+    typed(&mut model, "j");
+    assert_eq!(shown_choices(&model).1, 1);
+    typed(&mut model, "jk");
+    assert_eq!(shown_choices(&model).1, 1);
+    typed(&mut model, "G");
+    assert_eq!(shown_choices(&model).1, 3);
+    typed(&mut model, "g");
+    assert_eq!(shown_choices(&model).1, 0);
+    press(&mut model, KeyCode::End);
+    assert_eq!(shown_choices(&model).1, 3);
+    // Nothing typed: the list is whole and offers no new section.
+    assert_eq!(shown_choices(&model).0.len(), 4);
+    assert_eq!(press(&mut model, KeyCode::Char('q')), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::None));
+}
+
+#[test]
+fn slash_searches_the_section_picker_and_enter_moves_to_the_match() {
     use crate::model::SectionChoice::{Create, Listed};
     let mut model = model_with(&["one"]);
     section_picker(&mut model);
-    // Letters type, even the ones other pickers take as keys.
-    typed(&mut model, "l");
+    // In a search, letters type, even the ones the list takes as keys.
+    typed(&mut model, "/l");
     assert_eq!(
         shown_choices(&model),
         (vec![Listed(2), Listed(3), Create("l".into())], 0)
@@ -134,6 +154,9 @@ fn typing_in_the_section_picker_filters_and_enter_moves_to_the_match() {
         shown_choices(&model),
         (vec![Listed(2), Create("lat".into())], 0)
     );
+    press(&mut model, KeyCode::Down);
+    assert_eq!(shown_choices(&model).1, 1);
+    press(&mut model, KeyCode::Up);
     assert_eq!(
         press(&mut model, KeyCode::Enter),
         InputResult::Action(UiAction::MoveSection {
@@ -145,11 +168,11 @@ fn typing_in_the_section_picker_filters_and_enter_moves_to_the_match() {
 }
 
 #[test]
-fn a_name_the_picker_does_not_list_is_the_one_row_and_enter_creates_it() {
+fn a_name_the_search_does_not_list_is_the_one_row_and_enter_creates_it() {
     use crate::model::SectionChoice::Create;
     let mut model = model_with(&["one"]);
     section_picker(&mut model);
-    model.paste("Ship Friday");
+    typed(&mut model, "/Ship Friday");
     assert_eq!(
         shown_choices(&model),
         (vec![Create("Ship Friday".into())], 0)
@@ -162,14 +185,45 @@ fn a_name_the_picker_does_not_list_is_the_one_row_and_enter_creates_it() {
             seen: Some(Seen(Some("Batch".into()))),
         })
     );
+    // A paste starts the search with the name.
+    section_picker(&mut model);
+    model.paste("Ship Friday");
+    assert_eq!(
+        shown_choices(&model),
+        (vec![Create("Ship Friday".into())], 0)
+    );
     // A listed name in another case is that section, not a new one.
     section_picker(&mut model);
-    typed(&mut model, "release");
+    typed(&mut model, "/release");
     assert_eq!(shown_choices(&model).0.len(), 1);
     assert!(matches!(
         press(&mut model, KeyCode::Enter),
         InputResult::Action(UiAction::MoveSection { section: Some(name), .. }) if name == "Release"
     ));
+}
+
+#[test]
+fn esc_leaves_the_section_search_then_closes_the_picker() {
+    let mut model = model_with(&["one"]);
+    section_picker(&mut model);
+    typed(&mut model, "/zz");
+    assert_eq!(shown_choices(&model).0.len(), 1);
+    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!("the first Esc only leaves the search")
+    };
+    assert!(picker.filter.is_none());
+    assert_eq!(shown_choices(&model).0.len(), 4);
+    // Back on the list, j moves again rather than typing.
+    typed(&mut model, "j");
+    assert_eq!(shown_choices(&model).1, 1);
+    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::None));
+    // Ctrl+C closes from inside a search.
+    section_picker(&mut model);
+    typed(&mut model, "/z");
+    model.input(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 20);
+    assert!(matches!(model.interaction, Interaction::None));
 }
 
 #[test]
@@ -184,10 +238,6 @@ fn the_section_picker_moves_closes_and_says_when_the_row_is_already_there() {
         model.toast.as_ref().map(|(text, _)| text.as_str()),
         Some("already in Batch")
     );
-    section_picker(&mut model);
-    typed(&mut model, "zz");
-    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
-    assert!(matches!(model.interaction, Interaction::None));
 }
 
 #[test]
@@ -1798,4 +1848,146 @@ fn w_opens_the_notify_menu_from_the_board_and_commits_what_it_showed() {
     let mut empty = Model::default();
     assert_eq!(ch(&mut empty, 'W'), InputResult::Draw);
     assert_eq!(toast(&empty), Some("select a worktree first"));
+}
+
+fn status_picker(model: &mut Model) {
+    let option = |state: &str, chord| PickerOption {
+        value: Some(state.into()),
+        label: state.into(),
+        chord: Some(chord),
+        note: None,
+        verify_after_merge: None,
+        verify_in: None,
+        detail: None,
+        group: None,
+    };
+    model.reply(UiReply {
+        modal: Some(UiModal::Picker {
+            action: PickerAction::Status {
+                key: "one".into(),
+                seen: None,
+            },
+            title: "Status".into(),
+            options: vec![
+                option("todo", 't'),
+                option("review", 'r'),
+                option("ready", 'y'),
+            ],
+            selected: 0,
+        }),
+        ..Default::default()
+    });
+}
+
+fn chosen_state(result: InputResult) -> Option<String> {
+    match result {
+        InputResult::Action(UiAction::SetStatus { state, .. }) => state,
+        other => panic!("expected a status commit, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_picker_moves_with_the_standard_keys_and_searches_with_slash() {
+    let mut model = model_with(&["one"]);
+    status_picker(&mut model);
+    ch(&mut model, 'j');
+    assert_eq!(picker_selected(&model), Some(1));
+    ch(&mut model, 'G');
+    assert_eq!(picker_selected(&model), Some(2));
+    ch(&mut model, 'g');
+    assert_eq!(picker_selected(&model), Some(0));
+    press_with(&mut model, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(picker_selected(&model), Some(2));
+    // A search narrows the list; its letters type instead of picking.
+    typed(&mut model, "/re");
+    assert_eq!(picker_selected(&model), Some(1));
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!("picker open")
+    };
+    assert_eq!(crate::model::picker_matches(picker), vec![1, 2]);
+    press(&mut model, KeyCode::Down);
+    assert_eq!(picker_selected(&model), Some(2));
+    assert_eq!(
+        chosen_state(press(&mut model, KeyCode::Enter)).as_deref(),
+        Some("ready")
+    );
+}
+
+#[test]
+fn esc_clears_a_picker_search_then_closes_and_letters_pick_again() {
+    let mut model = model_with(&["one"]);
+    status_picker(&mut model);
+    typed(&mut model, "/zz");
+    // Nothing matches, so Enter has nothing to choose.
+    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Unchanged);
+    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
+    let Interaction::Picker(picker) = &model.interaction else {
+        panic!("the first Esc only leaves the search")
+    };
+    assert!(picker.filter.is_none());
+    assert_eq!(chosen_state(ch(&mut model, 'y')).as_deref(), Some("ready"));
+    status_picker(&mut model);
+    typed(&mut model, "/t");
+    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
+    assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::None));
+    // q types inside a search and closes outside one.
+    status_picker(&mut model);
+    typed(&mut model, "/q");
+    assert!(matches!(model.interaction, Interaction::Picker(_)));
+    press_with(&mut model, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(matches!(model.interaction, Interaction::None));
+}
+
+#[test]
+fn the_yank_menu_jumps_to_its_edges() {
+    let mut model = model_with(&["one"]);
+    ch(&mut model, 'y');
+    ch(&mut model, 'G');
+    assert_eq!(model.yank, Some(model.yank_choices().len() - 1));
+    ch(&mut model, 'g');
+    assert_eq!(model.yank, Some(0));
+    ch(&mut model, 'j');
+    assert_eq!(model.yank, Some(1));
+}
+
+#[test]
+fn a_log_search_types_its_close_key_and_esc_clears_before_closing() {
+    let mut model = model_with(&["one"]);
+    model.log_close_key = Some('f');
+    model.interaction = Interaction::Log {
+        title: "Failed checks".into(),
+        lines: vec!["ok".into(), "failed: lint".into()],
+        scroll: 0,
+    };
+    typed(&mut model, "/fail");
+    assert_eq!(model.log_search.text(), "fail");
+    press(&mut model, KeyCode::Enter);
+    assert!(!model.log_search.typing);
+    // The kept filter stays while j scrolls; Esc clears it, then closes.
+    ch(&mut model, 'j');
+    assert_eq!(model.log_search.text(), "fail");
+    press(&mut model, KeyCode::Esc);
+    assert!(model.log_search.text().is_empty());
+    assert!(matches!(model.interaction, Interaction::Log { .. }));
+    press(&mut model, KeyCode::Esc);
+    assert!(matches!(model.interaction, Interaction::None));
+}
+
+#[test]
+fn a_changed_choice_still_refuses_enter_from_a_search() {
+    let mut model = model_with(&["one"]);
+    status_picker(&mut model);
+    typed(&mut model, "/re");
+    model.picker_choice_lost = true;
+    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Draw);
+    assert_eq!(
+        toast(&model),
+        Some("key ignored: the highlighted choice changed")
+    );
+    assert!(matches!(model.interaction, Interaction::Picker(_)));
+    assert_eq!(
+        chosen_state(press(&mut model, KeyCode::Enter)).as_deref(),
+        Some("review")
+    );
 }

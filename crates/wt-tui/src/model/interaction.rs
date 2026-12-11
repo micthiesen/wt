@@ -3,6 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::list_keys::{self, SearchKey};
 use super::{InputResult, Model, ToastTone};
 use crate::{
     ConfirmAction, LineEditor, PickerAction, PickerOption, TextAction, UiAction,
@@ -121,7 +122,8 @@ impl Model {
     ) -> InputResult {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let code = key.code;
-        if matches!(&interaction, Interaction::Picker(picker) if picker.filter.is_some()) {
+        if matches!(&interaction, Interaction::Picker(picker) if matches!(picker.action, PickerAction::Section { .. }))
+        {
             let Interaction::Picker(picker) = interaction else {
                 unreachable!()
             };
@@ -159,7 +161,7 @@ impl Model {
                 {
                     option.selected = !option.selected;
                 } else {
-                    picker_move(code, &mut picker.selected, picker.candidates.len());
+                    picker_move(key, &mut picker.selected, picker.candidates.len());
                 }
                 self.interaction = interaction;
                 InputResult::Draw
@@ -177,6 +179,32 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Draw;
                 }
+                // The cleanup review drawn in this overlay is not a log to
+                // search.
+                if *title != cleanup::LOG_TITLE {
+                    let shown = lines
+                        .iter()
+                        .filter(|line| self.log_search.matches(line))
+                        .count();
+                    let maximum = shown.saturating_sub(1);
+                    match super::overlay_search(&mut self.log_search, key, scroll, maximum, height)
+                    {
+                        Some(super::OverlaySearch::Took(changed)) => {
+                            self.interaction = interaction;
+                            return if changed {
+                                InputResult::Draw
+                            } else {
+                                InputResult::Unchanged
+                            };
+                        }
+                        Some(super::OverlaySearch::Close) => {
+                            self.log_close_key = None;
+                            self.log_refresh = None;
+                            return InputResult::Draw;
+                        }
+                        None => {}
+                    }
+                }
                 let close_key = self
                     .log_close_key
                     .is_some_and(|close| !control && code == KeyCode::Char(close));
@@ -188,8 +216,11 @@ impl Model {
                     self.log_refresh = None;
                     return InputResult::Draw;
                 }
-                let maximum = lines.len().saturating_sub(1);
-                let moved = overlay_scroll(key, scroll, maximum, height);
+                let shown = lines
+                    .iter()
+                    .filter(|line| self.log_search.matches(line))
+                    .count();
+                let moved = overlay_scroll(key, scroll, shown.saturating_sub(1), height);
                 self.interaction = interaction;
                 if moved {
                     InputResult::Draw
@@ -385,7 +416,7 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Draw;
                 }
-                if confirm_scroll(code, &mut confirm.selected, confirm.lines.len()) {
+                if picker_move(key, &mut confirm.selected, confirm.lines.len()) {
                     self.interaction = interaction;
                     return InputResult::Draw;
                 }
@@ -519,7 +550,66 @@ impl Model {
                 InputResult::Unchanged
             }
             Interaction::Picker(picker) => {
-                if std::mem::take(&mut self.picker_choice_lost) {
+                let mut code = code;
+                if let Some(filter) = picker.filter.as_mut() {
+                    let lost = std::mem::take(&mut self.picker_choice_lost);
+                    match filter.search.input(key) {
+                        SearchKey::Move(step) => {
+                            let matches = picker_matches(picker);
+                            let at = matches
+                                .iter()
+                                .position(|&index| index == picker.selected)
+                                .unwrap_or(0);
+                            if let Some(&next) = matches.get(step.apply(at, matches.len())) {
+                                picker.selected = next;
+                            }
+                            self.interaction = interaction;
+                            self.palette_moved();
+                            return InputResult::Draw;
+                        }
+                        SearchKey::Edited => {
+                            cursor_to_first_match(picker);
+                            self.interaction = interaction;
+                            self.palette_moved();
+                            return InputResult::Draw;
+                        }
+                        SearchKey::Cleared => {
+                            picker.filter = None;
+                            self.interaction = interaction;
+                            return InputResult::Draw;
+                        }
+                        SearchKey::Close => {
+                            self.palette_closed();
+                            return InputResult::Draw;
+                        }
+                        SearchKey::Unchanged => {
+                            self.interaction = interaction;
+                            return InputResult::Unchanged;
+                        }
+                        SearchKey::Submit if lost => {
+                            self.interaction = interaction;
+                            self.toast = Some((
+                                "key ignored: the highlighted choice changed".into(),
+                                ToastTone::Notice,
+                            ));
+                            return InputResult::Draw;
+                        }
+                        SearchKey::Submit => {
+                            if !picker_matches(picker).contains(&picker.selected) {
+                                self.interaction = interaction;
+                                return InputResult::Unchanged;
+                            }
+                            // The highlighted match is chosen as Enter
+                            // chooses it below.
+                            code = KeyCode::Enter;
+                        }
+                    }
+                } else if list_keys::starts_search(key) {
+                    self.picker_choice_lost = false;
+                    picker.filter = Some(super::PickerFilter::started());
+                    self.interaction = interaction;
+                    return InputResult::Draw;
+                } else if std::mem::take(&mut self.picker_choice_lost) {
                     let mut probe = picker.selected;
                     let cancel = matches!(code, KeyCode::Esc | KeyCode::Char('q'))
                         || (control && code == KeyCode::Char('c'));
@@ -529,7 +619,7 @@ impl Model {
                             .options
                             .iter()
                             .any(|option| option.chord.is_some_and(|ch| code == KeyCode::Char(ch)));
-                    if !cancel && (chord || !picker_move(code, &mut probe, picker.options.len())) {
+                    if !cancel && (chord || !picker_move(key, &mut probe, picker.options.len())) {
                         self.interaction = interaction;
                         self.toast = Some((
                             "key ignored: the highlighted choice changed".into(),
@@ -568,7 +658,7 @@ impl Model {
                         .any(|option| option.chord.is_some_and(|ch| code == KeyCode::Char(ch)));
                 if quick_pick.is_none()
                     && !action_chord
-                    && picker_move(code, &mut picker.selected, picker.options.len())
+                    && picker_move(key, &mut picker.selected, picker.options.len())
                 {
                     self.interaction = interaction;
                     self.palette_moved();
@@ -969,26 +1059,6 @@ pub(super) fn clear_verification_for(state: &str) -> Option<String> {
     matches!(state, "verified" | "dropped").then(String::new)
 }
 
-pub(super) fn confirm_scroll(code: KeyCode, selected: &mut usize, count: usize) -> bool {
-    let next = match code {
-        KeyCode::Down | KeyCode::Char('j') => {
-            Some(selected.saturating_add(1).min(count.saturating_sub(1)))
-        }
-        KeyCode::Up | KeyCode::Char('k') => Some(selected.saturating_sub(1)),
-        KeyCode::PageDown => Some(selected.saturating_add(5).min(count.saturating_sub(1))),
-        KeyCode::PageUp => Some(selected.saturating_sub(5)),
-        KeyCode::Home | KeyCode::Char('g') => Some(0),
-        KeyCode::End | KeyCode::Char('G') => Some(count.saturating_sub(1)),
-        _ => None,
-    };
-    if let Some(next) = next {
-        *selected = next;
-        true
-    } else {
-        false
-    }
-}
-
 /// Shared overlay scroll keymap (TS `scrollbox.tsx:173-210`): j/k, arrows,
 /// Ctrl+J/K/E/Y step three lines; PgUp/PgDn and Ctrl+U/D move half a page;
 /// g/G and Home/End jump to the edges.
@@ -1019,23 +1089,28 @@ pub(crate) fn overlay_scroll(
     true
 }
 
-pub(super) fn picker_move(code: KeyCode, selected: &mut usize, count: usize) -> bool {
-    let next = match code {
-        KeyCode::Down | KeyCode::Char('j') => {
-            Some(selected.saturating_add(1).min(count.saturating_sub(1)))
-        }
-        KeyCode::Up | KeyCode::Char('k') => Some(selected.saturating_sub(1)),
-        KeyCode::PageDown => Some(selected.saturating_add(5).min(count.saturating_sub(1))),
-        KeyCode::PageUp => Some(selected.saturating_sub(5)),
-        KeyCode::Home | KeyCode::Char('g') => Some(0),
-        KeyCode::End | KeyCode::Char('G') => Some(count.saturating_sub(1)),
-        _ => None,
+/// The standard move keys over a list of `count`; whether the key moved.
+pub(super) fn picker_move(key: KeyEvent, selected: &mut usize, count: usize) -> bool {
+    let Some(step) = list_keys::step(key) else {
+        return false;
     };
-    if let Some(next) = next {
-        *selected = next;
-        true
-    } else {
-        false
+    *selected = step.apply(*selected, count);
+    true
+}
+
+/// The options a picker's search leaves, in order; every option when it
+/// has no search.
+pub(crate) fn picker_matches(picker: &PickerPrompt) -> Vec<usize> {
+    let search = picker.filter.as_ref().map(|filter| &filter.search);
+    (0..picker.options.len())
+        .filter(|&index| search.is_none_or(|search| search.matches(&picker.options[index].label)))
+        .collect()
+}
+
+/// Put the cursor on the first option the search leaves, when any does.
+pub(super) fn cursor_to_first_match(picker: &mut PickerPrompt) {
+    if let Some(&first) = picker_matches(picker).first() {
+        picker.selected = first;
     }
 }
 

@@ -3,6 +3,7 @@
 
 mod input;
 mod interaction;
+mod list_keys;
 mod local_menu;
 mod palette;
 mod pending;
@@ -33,7 +34,9 @@ pub use interaction::{
     ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, ReviewerPrompt, TextPrompt,
     TimelinePrompt, TitlePrompt,
 };
-pub(crate) use interaction::{digit_rows, overlay_scroll};
+pub(crate) use interaction::{digit_rows, overlay_scroll, picker_matches};
+pub use list_keys::ListSearch;
+pub(crate) use list_keys::{OverlaySearch, overlay_search};
 pub use section_picker::{PickerFilter, SectionChoice, section_choices, section_cursor};
 pub(crate) use selection::{ListAnchor, VisualItem};
 pub(crate) use wt_board::board::INBOX_SECTION;
@@ -225,8 +228,7 @@ pub struct Model {
     /// Furthest useful help scroll for the last drawn frame, published by
     /// the renderer because wrapping and the glyph legend set the length.
     pub(crate) help_max_scroll: usize,
-    pub(crate) help_query: crate::LineEditor,
-    pub(crate) help_searching: bool,
+    pub(crate) help_search: ListSearch,
     pub show_perf: bool,
     pub(crate) perf_continuous: bool,
     pub(crate) perf_scroll: usize,
@@ -260,6 +262,8 @@ pub struct Model {
     pub(crate) items: Vec<VisualItem>,
     /// Extra close key and periodic refresh request of the open Log overlay.
     pub(crate) log_close_key: Option<char>,
+    /// The open log overlay's `/` search; a refresh of that log keeps it.
+    pub(crate) log_search: ListSearch,
     pub(crate) log_refresh: Option<UiAction>,
     /// The list viewport was scrolled independently of the cursor (mouse
     /// wheel, or `j`/`k` pressed at an edge). Any cursor move clears it.
@@ -344,8 +348,7 @@ impl Default for Model {
             help: false,
             help_scroll: 0,
             help_max_scroll: 0,
-            help_query: crate::LineEditor::default(),
-            help_searching: false,
+            help_search: ListSearch::default(),
             show_perf: false,
             perf_continuous: false,
             perf_scroll: 0,
@@ -372,6 +375,7 @@ impl Default for Model {
             last_section_target: None,
             items: Vec::new(),
             log_close_key: None,
+            log_search: ListSearch::default(),
             log_refresh: None,
             list_free_scroll: false,
             list_anchor: None,
