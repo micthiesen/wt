@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.40"
+date = "2026-12-12"
+title = "New board keys, a command palette, and an accurate context figure"
+highlights = [
+  "Enter opens the row's agent session; the action palette is on a",
+  "/ jumps to a row, : runs any command, h and l fold sections",
+  "Move to section is v, removed history is T; search lines always show",
+  "Context % now matches Claude Code (auto-compact window, not 1M)",
+]
+
+[[release]]
 version = "0.2.39"
 date = "2026-12-12"
 title = "wt notify, the review-requests inbox and the activity feed are removed"
