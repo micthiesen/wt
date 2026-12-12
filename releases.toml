@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.38"
+date = "2026-12-12"
+title = "What's new on the board; Codex, Pi and Discord are removed"
+highlights = [
+  "After an update, the attention pane says so once",
+  "U opens What's new: recent releases and their highlights",
+  "The Codex and Pi harnesses are removed; Claude Code and OpenCode remain",
+  "A hidden harness is no longer polled for usage or sessions",
+]
+
+[[release]]
 version = "0.2.37"
 date = "2026-12-12"
 title = "Remote hosts, the Rift backend and the hand-written CLI docs are gone"
