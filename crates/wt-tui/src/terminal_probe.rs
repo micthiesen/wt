@@ -13,6 +13,86 @@ pub(crate) struct ProbeResult {
     pub palette: Option<(String, String)>,
     pub events: Vec<Event>,
     pub keyboard_supported: bool,
+    /// Colour replies the deadline did not wait for.
+    pub late: LateReplies,
+}
+
+/// Colour replies that arrive after the query's deadline (a window that is
+/// hidden or asleep answers when it wakes) reach Crossterm's reader, which
+/// knows no OSC and reports each byte as a key: `ESC ]` as Alt+`]`, then
+/// `10;rgb:...` as typed characters. This takes those keys back out.
+#[derive(Debug, Default)]
+pub(crate) struct LateReplies {
+    owed: u8,
+    /// The opening keys of what may be a reply, kept until the fourth
+    /// decides it; anything else gets them back in order.
+    held: Vec<Event>,
+    inside: Option<usize>,
+}
+
+/// More keys than any colour reply has; a reply that never ends stops
+/// taking input here.
+const LATE_REPLY_KEYS: usize = 64;
+
+impl LateReplies {
+    pub(crate) fn owed(replies: u8) -> Self {
+        Self {
+            owed: replies,
+            ..Self::default()
+        }
+    }
+
+    /// Pass `event` on to `out`, unless it belongs to an owed reply.
+    pub(crate) fn feed(&mut self, event: Event, out: &mut std::collections::VecDeque<Event>) {
+        let key = match &event {
+            Event::Key(key) => Some((key.code, key.modifiers)),
+            _ => None,
+        };
+        if let Some(seen) = self.inside {
+            let Some(key) = key else {
+                out.push_back(event);
+                return;
+            };
+            let ended = matches!(
+                key,
+                (KeyCode::Char('\\'), KeyModifiers::ALT)
+                    | (KeyCode::Char('g'), KeyModifiers::CONTROL)
+            );
+            if ended || seen >= LATE_REPLY_KEYS {
+                self.inside = None;
+                self.owed = self.owed.saturating_sub(1);
+            } else {
+                self.inside = Some(seen + 1);
+            }
+            return;
+        }
+        if self.owed == 0 {
+            out.push_back(event);
+            return;
+        }
+        let continues = matches!(
+            (self.held.len(), key),
+            (0, Some((KeyCode::Char(']'), KeyModifiers::ALT)))
+                | (1, Some((KeyCode::Char('1'), KeyModifiers::NONE)))
+                | (2, Some((KeyCode::Char('0' | '1'), KeyModifiers::NONE)))
+                | (3, Some((KeyCode::Char(';'), KeyModifiers::NONE)))
+        );
+        if !continues {
+            let held = std::mem::take(&mut self.held);
+            out.extend(held);
+            if key == Some((KeyCode::Char(']'), KeyModifiers::ALT)) {
+                self.held.push(event);
+            } else {
+                out.push_back(event);
+            }
+            return;
+        }
+        self.held.push(event);
+        if self.held.len() == 4 {
+            self.held.clear();
+            self.inside = Some(0);
+        }
+    }
 }
 
 pub(crate) async fn query() -> io::Result<ProbeResult> {
@@ -25,9 +105,11 @@ pub(crate) async fn query() -> io::Result<ProbeResult> {
     #[cfg(not(unix))]
     let bytes = Vec::new();
     let (palette, events) = decode_terminal_probe_bytes(&bytes);
+    let (foreground, background, _) = extract_palette(&bytes);
     Ok(ProbeResult {
         palette,
         events,
+        late: LateReplies::owed(u8::from(foreground.is_none()) + u8::from(background.is_none())),
         keyboard_supported: keyboard_protocol_response(&bytes) == Some(true),
     })
 }
@@ -441,6 +523,66 @@ fn keyboard_protocol_response(input: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn late(replies: u8, keys: &[(KeyCode, KeyModifiers)]) -> String {
+        let mut filter = LateReplies::owed(replies);
+        let mut out = std::collections::VecDeque::new();
+        for (code, modifiers) in keys {
+            filter.feed(Event::Key(KeyEvent::new(*code, *modifiers)), &mut out);
+        }
+        out.into_iter()
+            .map(|event| match event {
+                Event::Key(KeyEvent {
+                    code: KeyCode::Char(character),
+                    modifiers,
+                    ..
+                }) if modifiers == KeyModifiers::NONE => character,
+                _ => '^',
+            })
+            .collect()
+    }
+
+    /// What Crossterm reports for raw bytes it has no sequence for.
+    fn as_keys(bytes: &str) -> Vec<(KeyCode, KeyModifiers)> {
+        let mut keys = Vec::new();
+        let mut alt = false;
+        for character in bytes.chars() {
+            match character {
+                '\x1b' => alt = true,
+                '\x07' => keys.push((KeyCode::Char('g'), KeyModifiers::CONTROL)),
+                _ => {
+                    let modifiers = if alt {
+                        KeyModifiers::ALT
+                    } else {
+                        KeyModifiers::NONE
+                    };
+                    keys.push((KeyCode::Char(character), modifiers));
+                    alt = false;
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn colour_replies_after_the_deadline_never_reach_the_board_as_keys() {
+        let replies = "j\x1b]10;rgb:d6d6/d6d6/f4f4\x1b\\\x1b]11;rgb:1e1e/1e1e/2e2e\x07k";
+        assert_eq!(late(2, &as_keys(replies)), "jk");
+        // Nothing is owed any more, so the same bytes are the user's.
+        let again = format!("{replies}\x1b]11;x");
+        assert_eq!(late(2, &as_keys(&again)), "jk^11;x");
+        // No reply owed: nothing is held back.
+        assert_eq!(late(0, &as_keys("\x1b]10;rgb")), "^10;rgb");
+    }
+
+    #[test]
+    fn keys_that_only_start_like_a_reply_are_given_back_in_order() {
+        assert_eq!(late(1, &as_keys("\x1b]1x")), "^1x");
+        assert_eq!(late(1, &as_keys("\x1b]\x1b]10;rgb:0/0/0\x1b\\z")), "^z");
+        // A reply that never ends stops taking keys.
+        let endless = format!("\x1b]10;{}", "a".repeat(LATE_REPLY_KEYS + 3));
+        assert_eq!(late(1, &as_keys(&endless)), "aa");
+    }
 
     #[test]
     fn scanner_handles_fragmented_colors_and_replays_interleaved_keys() {

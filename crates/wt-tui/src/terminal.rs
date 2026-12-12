@@ -352,6 +352,37 @@ where
     }
 }
 
+/// The terminal's events without the late replies to the startup query.
+/// `stream` is `None` while something else reads the terminal.
+struct TerminalInput {
+    stream: Option<EventStream>,
+    late: crate::terminal_probe::LateReplies,
+    ready: VecDeque<Event>,
+}
+
+impl futures_util::Stream for TerminalInput {
+    type Item = io::Result<Event>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        loop {
+            let this = &mut *self;
+            if let Some(event) = this.ready.pop_front() {
+                return std::task::Poll::Ready(Some(Ok(event)));
+            }
+            let Some(stream) = this.stream.as_mut() else {
+                return std::task::Poll::Pending;
+            };
+            match stream.poll_next_unpin(cx) {
+                std::task::Poll::Ready(Some(Ok(event))) => this.late.feed(event, &mut this.ready),
+                other => return other,
+            }
+        }
+    }
+}
+
 async fn run_inner<'a>(
     source: SourceHandle<Board>,
     mut actions: UiActions,
@@ -373,12 +404,14 @@ async fn run_inner<'a>(
         io::stdout(),
     )))?;
     let mut pending_events = VecDeque::new();
+    let mut late = crate::terminal_probe::LateReplies::default();
     if let Some(on_palette) = on_palette {
         match crate::terminal_probe::query().await {
             Ok(probe) => {
                 guard.enable_keyboard_enhancements(probe.keyboard_supported)?;
                 on_palette(probe.palette).await;
                 pending_events.extend(probe.events);
+                late = probe.late;
             }
             Err(error) => {
                 tracing::debug!(%error, "terminal color probe failed");
@@ -386,7 +419,11 @@ async fn run_inner<'a>(
             }
         }
     }
-    let mut events = EventStream::new();
+    let mut events = TerminalInput {
+        stream: Some(EventStream::new()),
+        late,
+        ready: VecDeque::new(),
+    };
     let mut snapshots = source.subscribe();
     let mut model = Model {
         controller_clock: actions.clock.clone(),
@@ -433,12 +470,12 @@ async fn run_inner<'a>(
             let row = model.selected_row().map(|row| row.key.clone());
             tracing::info!(row = ?row, "relaunching the board on the build wt starts now");
             guard.suspend()?;
-            drop(events);
+            events.stream = None;
             let error = (relaunch.exec)(row.as_deref());
             tracing::warn!(%error, "the board could not relaunch on the new build");
             guard.resume()?;
             terminal.resize(terminal.size()?.into())?;
-            events = EventStream::new();
+            events.stream = Some(EventStream::new());
             model.toast = Some((
                 format!("wt was updated; quit and start wt again to use the new build ({error})"),
                 ToastTone::Failed,
@@ -633,7 +670,7 @@ async fn run_inner<'a>(
                         // none is reread on its behalf. The next frame after
                         // the return publishes the selection again.
                         outbox.views.send_if_modified(|views| views.selected.take().is_some());
-                        drop(events);
+                        events.stream = None;
                         let suspended = hand_off(
                             ticket,
                             &mut guard,
@@ -659,12 +696,12 @@ async fn run_inner<'a>(
                                 // without querying the terminal cursor. `clear`
                                 // would synchronously read input after handoff.
                                 terminal.resize(terminal.size()?.into())?;
-                                events = EventStream::new();
+                                events.stream = Some(EventStream::new());
                                 dirty = true;
                             }
                             HandoffResult::Resumed(Err(message)) => {
                                 terminal.resize(terminal.size()?.into())?;
-                                events = EventStream::new();
+                                events.stream = Some(EventStream::new());
                                 model.toast = Some((message, ToastTone::Failed));
                                 dirty = true;
                             }
