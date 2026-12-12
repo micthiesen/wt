@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.39"
+date = "2026-12-12"
+title = "wt notify, the review-requests inbox and the activity feed are removed"
+highlights = [
+  "The bottom pane shows attention only; the all-activity view is gone",
+  "The review-requests inbox and the v reviewer picker are removed",
+  "wt notify and the W picker are removed; wt wake covers tell me when",
+]
+
+[[release]]
 version = "0.2.38"
 date = "2026-12-12"
 title = "What's new on the board; Codex, Pi and Discord are removed"
