@@ -984,7 +984,7 @@ mod tests {
             })
             .map(|option| (option.value.clone().unwrap(), option.chord))
             .collect();
-        // No compact is configured for rows; teardown and the rest stay on `!`.
+        // No compact is configured for rows; teardown and the rest stay on `a`.
         assert_eq!(
             tail,
             [

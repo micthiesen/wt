@@ -539,7 +539,7 @@ def main():
         # rather than running the board's second-key command and losing the
         # pending menu. Custom prompt is read-only until text is submitted.
         delay_inventory.touch()
-        os.write(master, b"!c")
+        os.write(master, b"ac")
         wait_for(lambda data: b"Prompt" in data, timeout=10)
         delay_inventory.unlink()
         os.write(master, b"\x1b")
@@ -613,7 +613,7 @@ def main():
         assert not rescans and selected_rereads <= allowed_rereads, \
             f"a title-only edit rescanned Git worktrees: {rescans[:4]} ({selected_rereads} rereads of the selected row)"
         if args.sections:
-            os.write(master, b"l")
+            os.write(master, b"v")
             wait_for(lambda data: expect.move_to_section(names["bench-001"]).encode() in data)
             os.write(master, b"/Release\r")
             wait_for(lambda _: stored_slug("bench-001").get("section") == "Release")
@@ -635,7 +635,7 @@ def main():
                 records = [json.loads(row[0]) for row in state.execute("SELECT data FROM repository_state")]
             assert any(record.get("slugs", {}).get("bench-001", {}).get("section") == "Today"
                        for record in records), "renaming did not preserve section membership"
-            os.write(master, b"h")
+            os.write(master, b"T")
             wait_for(lambda data: expect.HISTORY_REMOVED.encode() in data)
             os.write(master, b"P")
             wait_for(lambda data: "Perf ·".encode() in data)
@@ -643,7 +643,7 @@ def main():
             # Closing the overlay repaints only the cells it covered; the
             # history pane under it is unchanged, so any frame is the signal.
             wait_for(lambda data: bool(data))
-            os.write(master, b"h")
+            os.write(master, b"T")
             wait_for(lambda data: b"bench-001" in data or b"Native UI title" in data)
             os.write(master, b"\x12")
             wait_for(lambda data: expect.CLEAR_CACHES_CONFIRM.encode() in data)

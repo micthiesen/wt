@@ -1,4 +1,4 @@
-//! `!`, `M`, and the slot palettes, built from the board. The owning host's
+//! `a`, `M`, and the slot palettes, built from the board. The owning host's
 //! action catalog comes from its configuration ([`ActionCatalog`] in its
 //! `DisplayPolicy`), its action source publishes what changes while it runs
 //! ([`ActionState`], each row's [`ActionFacts`]), and [`blocker`] is the one
@@ -20,7 +20,7 @@ pub const CUSTOM_ACTION_ID: &str = "__custom__";
 pub const OPEN_EDITOR_ACTION_ID: &str = "__open_editor__";
 /// Row palette `l`: show the dev server's output.
 pub const DEV_LOGS_ACTION_ID: &str = "__dev_logs__";
-/// The built-in `! s`, listed as unavailable while no dev server runs.
+/// The built-in `a s`, listed as unavailable while no dev server runs.
 pub const DEV_STOP_ACTION_ID: &str = "dev-server-stop";
 
 /// A host's action definitions as its palettes list them. Configuration
@@ -366,7 +366,7 @@ pub(super) fn menu(board: &Board, surface: &ActionSurface) -> Menu {
     Menu::Local(local(board, surface))
 }
 
-/// `!` lists a row's actions; a slot's and the manager's palettes add the
+/// `a` lists a row's actions; a slot's and the manager's palettes add the
 /// session ops in front (the session palette builder).
 pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
     let Some(scope) = Scope::of(board, surface) else {
@@ -401,7 +401,7 @@ pub(super) fn local(board: &Board, surface: &ActionSurface) -> LocalMenu {
                 format!("{} is active on {slug}.", run.action_name),
                 "Stopping it terminates its worker and descendants. Partial changes remain in the worktree.".into(),
             ],
-            cancel_key: Some('!'),
+            cancel_key: Some('a'),
         });
     }
     let keys = assign_keys(entries, reserved_keys(surface));
@@ -560,7 +560,7 @@ fn entry_option(
 /// The row actions `;` lists beside a row's session ops: the configured
 /// entries keyed `g` (continue) and `m` (compact) when the row's catalog
 /// has them, open in editor (`z`) and the custom prompt (`c`). Their
-/// commits are the row palette's (`!`), so each is checked the same way.
+/// commits are the row palette's (`a`), so each is checked the same way.
 pub(super) fn session_row_actions(board: &Board, key: &str) -> Vec<PickerOption> {
     let surface = ActionSurface::Row {
         key: key.to_owned(),
@@ -702,13 +702,14 @@ fn action_detail(entry: &ActionEntry, primary: &str) -> String {
 
 /// Letters a surface keeps for its fixed rows, so configured actions never
 /// take them: custom prompt and movement everywhere, then merge and dev logs
-/// on rows, and open-in-editor and the session ops (fresh, back, close,
+/// on rows with the row palette's opener `a`, which re-presses to confirm,
+/// and open-in-editor and the session ops (fresh, back, close,
 /// kill, permissions) on slots. A row's session ops live on `;`, which lists only its
 /// fixed letters, and the manager's take capitals, which no configured key
 /// can (keys are lowercased).
 pub fn reserved_keys(surface: &ActionSurface) -> &'static [char] {
     match surface {
-        ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l'],
+        ActionSurface::Row { .. } => &['c', 'j', 'k', 'q', 'm', 'l', 'a'],
         // `g` jumps to the top here. On rows and slots it stays the
         // continue-work letter, which palettes act on before a move.
         ActionSurface::Manager { .. } => &['c', 'j', 'k', 'q', 'g'],
@@ -1170,7 +1171,7 @@ mod tests {
                     "Lint is active on one.".into(),
                     "Stopping it terminates its worker and descendants. Partial changes remain in the worktree.".into(),
                 ],
-                cancel_key: Some('!'),
+                cancel_key: Some('a'),
             }))
         );
         let Menu::Local(LocalMenu::Modal { modal, .. }) = menu(
@@ -1343,6 +1344,20 @@ mod tests {
         ];
         let keys = assign_keys(&entries, reserved_keys(&row_surface()));
         assert!(!keys.values().any(|key| ['m', 'l'].contains(key)));
+        // `a` opens the row palette and re-pressed confirms, so neither an
+        // explicit key nor a derived one takes it.
+        let opener = assign_keys(
+            &[
+                ActionEntry {
+                    key: Some("a".into()),
+                    ..entry("audit", "Audit")
+                },
+                entry("archive", "Archive"),
+            ],
+            reserved_keys(&row_surface()),
+        );
+        assert!(!opener.values().any(|key| *key == 'a'), "{opener:?}");
+        assert_eq!(opener.len(), 2);
         // `t` was the retired AI rename; actions may claim it again.
         assert_eq!(keys.get("test"), Some(&'t'));
         let slot = reserved_keys(&ActionSurface::Slot {

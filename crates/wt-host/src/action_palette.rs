@@ -203,7 +203,7 @@ fn refused(def: &ActionDef, reason: &str) -> anyhow::Error {
     wt_app_core::host_errors::stale(format!("{}: {reason}", def.name))
 }
 
-/// Most dev-server output kept in the `! l` overlay.
+/// Most dev-server output kept in the `a l` overlay.
 const DEV_LOG_LINES: u32 = 500;
 
 async fn dev_logs(

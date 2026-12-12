@@ -214,6 +214,10 @@ impl Model {
                         seen: Some(crate::Seen(paused)),
                     });
                 }
+                if code == KeyCode::Char('c') && !control {
+                    self.interaction = interaction;
+                    return InputResult::Action(UiAction::CancelAutomations);
+                }
                 let maximum = crate::render::automation_line_count(&self.board).saturating_sub(1);
                 let moved = overlay_scroll(key, scroll, maximum, height);
                 self.interaction = interaction;
@@ -254,31 +258,6 @@ impl Model {
                 }
             }
             Interaction::Text(prompt) => {
-                // Tab moves a new worktree between hosts. A stacked create
-                // (`--base`) stays on its parent's host.
-                if matches!(prompt.action, TextAction::Create { .. })
-                    && code == KeyCode::Tab
-                    && !control
-                    && self.board.hosts.len() > 1
-                    && !prompt.editor.text().contains("--base")
-                {
-                    let ids = self
-                        .board
-                        .hosts
-                        .iter()
-                        .map(|choice| choice.id.clone())
-                        .collect::<Vec<_>>();
-                    let current = ids
-                        .iter()
-                        .position(|id| *id == self.interaction_host)
-                        .unwrap_or(0);
-                    let next = ids[(current + 1) % ids.len()].clone();
-                    prompt.prompt = self.create_prompt(next.as_deref());
-                    self.interaction_host = next.clone();
-                    self.last_create_host = next;
-                    self.interaction = interaction;
-                    return InputResult::Draw;
-                }
                 // Backspace on an empty extras prompt is a no-op, as in TS:
                 // the prompt is easy to clear by accident while editing.
                 if matches!(prompt.action, TextAction::ActionExtras { .. })
@@ -706,7 +685,7 @@ impl Model {
                     PickerAction::Actions {
                         surface: crate::ActionSurface::Row { .. },
                         sessions: None,
-                    } => KeyCode::Char('!'),
+                    } => KeyCode::Char('a'),
                     PickerAction::Actions {
                         surface: crate::ActionSurface::Manager { .. },
                         ..
@@ -723,7 +702,7 @@ impl Model {
                     PickerAction::ActionArg { .. } => KeyCode::Enter,
                     PickerAction::Status { .. } => KeyCode::Char('u'),
                     PickerAction::Base { .. } => KeyCode::Char('b'),
-                    PickerAction::Section { .. } => KeyCode::Char('l'),
+                    PickerAction::Section { .. } => KeyCode::Char('v'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
                 };

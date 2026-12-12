@@ -1,6 +1,7 @@
 //! Frame composition: title bar, list, details, activity, footer, overlays.
 //! Rendering reads only the prepared snapshot and model state.
 
+mod board_search;
 pub(crate) mod details;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod frame_cost;
@@ -273,6 +274,7 @@ pub(crate) fn wave_visible(model: &Model) -> bool {
         && !model.help
         && !model.show_perf
         && model.title_prompt.is_none()
+        && model.commands.is_none()
         && model.mouse_selection.is_none()
 }
 
@@ -452,6 +454,10 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     };
     if let Some((label, editor)) = textarea {
         textarea::render(frame, label, editor, area);
+        return;
+    }
+    if let Some(open) = &model.board_search {
+        board_search::footer(frame, area, open, base);
         return;
     }
     let prompt = match (&model.interaction, &model.title_prompt) {

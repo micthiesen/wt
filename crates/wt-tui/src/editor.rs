@@ -115,7 +115,7 @@ impl LineEditor {
         self.cursor += count;
     }
 
-    /// Paste that keeps line breaks, for free-text prompts such as `! c`
+    /// Paste that keeps line breaks, for free-text prompts such as `a c`
     /// (TS `printableMultiline`). Other control characters are dropped.
     pub fn paste_multiline(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");

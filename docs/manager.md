@@ -14,7 +14,7 @@ The manager's mandate is the target set the human assigns (worktrees, PRs, a sec
 ## Entry points
 
 - **`m`** in the TUI attaches it (F12 detaches back), creating it on first use with the Shift+TAB-selected primary harness.
-- **`M`** opens the [command palette](#the-command-palette-m) — push a canned play (or free text) into the manager without attaching. (Auto-merge, which once lived on `M`, is now the `! m` picker row.)
+- **`M`** opens the [command palette](#the-command-palette-m) — push a canned play (or free text) into the manager without attaching. (Auto-merge, which once lived on `M`, is now the `a m` picker row.)
 - **`wt manager`** attaches from a shell; **`wt manager send <text…>`** sends a message, cold-starting the session detached if needed. It is the single outbound channel for worktree agents and scripts, and it stamps the sending worktree's ID and slug on the message automatically (`[B4 eng-12-fix] …`).
 - **`[[actions]]` with `target = "manager"`** send their rendered prompt to the manager instead of the worktree's session, prefixed `[re: B4 <slug>]` (the slug alone for a worktree without an ID) so the subject is explicit. Combined with [automations](automations.md), that's how wt briefs the manager hands-free:
 
@@ -37,7 +37,7 @@ They also never fire on the manager's *own* status writes. Triage ends by sharpe
 
 ## The command palette (`M`)
 
-`M` opens a picker of manager plays, built from the same two-screen machinery as the `!` action picker (letter quick-picks, an extras screen before launch, `M` re-press / Enter confirms the highlighted row). Its title names the manager session's harness and state (`Manager commands · Claude Code · working`). It is the same session palette as `;` and the slot palettes, so it starts with the manager session's own ops. Their letters are capitals, because the fleet plays keep the lowercase ones; nothing asks for confirmation:
+`M` opens a picker of manager plays, built from the same two-screen machinery as the `a` action picker (letter quick-picks, an extras screen before launch, `M` re-press / Enter confirms the highlighted row). Its title names the manager session's harness and state (`Manager commands · Claude Code · working`). It is the same session palette as `;` and the slot palettes, so it starts with the manager session's own ops. Their letters are capitals, because the fleet plays keep the lowercase ones; nothing asks for confirmation:
 
 | key | session op |
 |---|---|
@@ -265,7 +265,7 @@ when the person asks it to.
 ## Filing new worktrees (opt-in)
 
 `[manager] organize_new = true` has wt ask the manager to file the worktrees
-you make with the board's `n` or `Ctrl+N`. Those start in the Inbox. About 10
+you make with the board's `n`. Those start in the Inbox. About 10
 seconds after one is created, and only if it is still there, the manager gets
 one prompt:
 

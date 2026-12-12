@@ -5,10 +5,10 @@
 # The instance runs against the user's real config and state, so treat
 # it as read-only: navigate, open pickers/overlays, Esc out. NEVER
 # confirm destructive prompts (d, c, Ctrl+R), and never press keys that
-# attach sessions (F10/F11/F12, ; , . m /) — those hand the terminal to
+# attach sessions (Enter, F10/F11/F12, ; , . m /) — those hand the terminal to
 # wt's private tmux server and the probe pane will just look hung.
 # Also never press keys that mutate real state WITHOUT a confirm step:
-# J/K (move row), L (rename section), ! (actions —
+# J/K (move row), L (rename section), a (actions —
 # even opening the picker risks a stray dispatch). A probe once archived
 # a real row and another cold-started a live agent session this way.
 #

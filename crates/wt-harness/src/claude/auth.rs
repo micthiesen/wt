@@ -241,6 +241,50 @@ pub fn settings_files(home: &Path, cwd: &Path, config_dir: Option<&Path>) -> Vec
     files
 }
 
+/// The auto-compact window Claude Code is set to in these settings, in
+/// tokens: its status line counts context against this, not the model's
+/// window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in an `env` block beats
+/// `autoCompactWindow`, and a later file beats an earlier one. `None`
+/// when nothing sets one. A window set per model with `/autocompact`, by
+/// `--autocompact`, or in the session's own environment is not seen.
+pub fn auto_compact_window(files: &[PathBuf]) -> Option<u64> {
+    let (mut from_env, mut from_setting) = (None, None);
+    for path in files {
+        let Some(settings) = fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            continue;
+        };
+        if let Some(window) = settings
+            .pointer("/env/CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+            .and_then(token_count)
+        {
+            from_env = Some(window);
+        }
+        if let Some(window) = settings.get("autoCompactWindow").and_then(token_count) {
+            from_setting = Some(window);
+        }
+    }
+    from_env.or(from_setting)
+}
+
+/// `250000`, `"250000"`, `"250k"` or `"1m"`.
+fn token_count(value: &serde_json::Value) -> Option<u64> {
+    if let Some(number) = value.as_u64() {
+        return Some(number);
+    }
+    let text = value.as_str()?.trim().to_ascii_lowercase();
+    let (digits, scale) = match text.strip_suffix('k') {
+        Some(digits) => (digits, 1_000),
+        None => match text.strip_suffix('m') {
+            Some(digits) => (digits, 1_000_000),
+            None => (text.as_str(), 1),
+        },
+    };
+    digits.trim().parse::<u64>().ok()?.checked_mul(scale)
+}
+
 fn json_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -464,6 +508,28 @@ mod tests {
             assert!(error.contains(key), "{body}: {error}");
             assert!(!error.contains("sk-x"), "{error}");
         }
+    }
+
+    #[test]
+    fn the_auto_compact_window_is_the_last_one_set_and_env_beats_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let project = dir.path().join("project.json");
+        let missing = dir.path().join("missing.json");
+        fs::write(&user, r#"{"autoCompactWindow":250000}"#).unwrap();
+        let files = [user.clone(), missing, project.clone()];
+        assert_eq!(auto_compact_window(&files), Some(250_000));
+        fs::write(&project, r#"{"autoCompactWindow":"400k"}"#).unwrap();
+        assert_eq!(auto_compact_window(&files), Some(400_000));
+        fs::write(
+            &user,
+            r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"300000"}}"#,
+        )
+        .unwrap();
+        assert_eq!(auto_compact_window(&files), Some(300_000));
+        fs::write(&user, "{}").unwrap();
+        fs::write(&project, r#"{"autoCompactWindow":"auto"}"#).unwrap();
+        assert_eq!(auto_compact_window(&files), None);
     }
 
     #[test]

@@ -29,7 +29,8 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
 - Keep the source of truth current: `docs/configuration.md` mirrors
   `wt-config`, and `cargo xtask docs-check` (in the gate) fails when it
   drifts. A command's behaviour lives in its Clap help and a key's in the
-  board's `?` table; `docs/tui.md` explains panes and concepts, not keys.
+  board's `?` table; `docs/tui.md` explains panes and concepts, not keys,
+  and a new binding follows its "Keys" section.
   Feature semantics live in
   `docs/automations.md`, `docs/github-events.md`, `docs/stacked-prs.md`,
   `docs/owed.md` (what a worktree still owes), and `docs/manager.md`.

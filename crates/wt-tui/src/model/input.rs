@@ -73,12 +73,11 @@ impl Model {
     /// removed-history view shares them with the board.
     pub(crate) fn feed_input(&mut self, key: KeyEvent) -> Option<InputResult> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         Some(match key.code {
-            KeyCode::Char('x' | 'X') if !control && self.board.attention.is_empty() => {
+            KeyCode::Char('x') if !control && self.board.attention.is_empty() => {
                 self.notify("attention feed is empty")
             }
-            KeyCode::Char('x' | 'X') if !control => {
+            KeyCode::Char('x') if !control => {
                 let at_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -86,14 +85,6 @@ impl Model {
                     .min(u64::MAX as u128) as u64;
                 self.output.mark_seen();
                 InputResult::Action(UiAction::SetAttentionSeen { at_ms })
-            }
-            KeyCode::Char('j' | 'J') if control && shift => {
-                self.output.scroll(false);
-                InputResult::Draw
-            }
-            KeyCode::Char('k' | 'K') if control && shift => {
-                self.output.scroll(true);
-                InputResult::Draw
             }
             KeyCode::Char('e') if control => {
                 self.output.scroll(false);
@@ -209,6 +200,9 @@ impl Model {
             } else if settle.holds(key) {
                 return self.key_ignored(settle.why());
             }
+        }
+        if let Some(keys) = self.command_to_run(key) {
+            return self.run_keys(keys, height);
         }
         let confirm_before = matches!(self.interaction, Interaction::Confirm(_));
         self.menu_refused = false;
@@ -358,6 +352,12 @@ impl Model {
                 EditResult::Unchanged => InputResult::Unchanged,
             };
         }
+        if self.commands.is_some() {
+            return self.commands_input(key);
+        }
+        if self.board_search.is_some() {
+            return self.board_search_input(key);
+        }
         // Alt letters are also encoded as Esc followed by a letter in legacy
         // terminals. Do not turn those chords into row navigation/actions.
         if key
@@ -489,7 +489,7 @@ impl Model {
             KeyCode::Char('r' | 'R') if control => {
                 InputResult::Action(UiAction::PrepareHardRefresh)
             }
-            KeyCode::Char('h') if !control => {
+            KeyCode::Char('T') if !control => {
                 self.history.active = true;
                 InputResult::Action(UiAction::SetHistoryActive { active: true })
             }
@@ -511,12 +511,9 @@ impl Model {
             KeyCode::Char('f') if !control => {
                 self.row_action(|key| UiAction::GithubFailedChecks { key })
             }
-            KeyCode::Char('!') if !control => self.row_action(|key| UiAction::PrepareActions {
+            KeyCode::Char('a') if !control => self.row_action(|key| UiAction::PrepareActions {
                 surface: crate::ActionSurface::Row { key },
             }),
-            KeyCode::Char('a' | 'A') if control && shift => {
-                InputResult::Action(UiAction::CancelAutomations)
-            }
             KeyCode::Char('a' | 'A') if control => {
                 let seen = self
                     .actionable_row()
@@ -567,7 +564,7 @@ impl Model {
             KeyCode::Char('d') if control => self.jump_section(true),
             KeyCode::Char('J' | 'K') if !control => {
                 if self.selected_row().is_some_and(|row| row.pending_creation) {
-                    return self.notify("still being created; press l to move it to a section");
+                    return self.notify("still being created; press v to move it to a section");
                 }
                 let Some(section) = self.selected_section() else {
                     return self.notify("select a worktree first");
@@ -594,28 +591,16 @@ impl Model {
                 }
             }
             KeyCode::Char('u') if control => self.jump_section(false),
-            KeyCode::Tab if !control => {
-                let Some(section) = self.selected_section() else {
-                    return self.notify("no section here to fold");
-                };
-                let (key, folded) = (section.key.clone(), !section.folded);
-                // Unfolding from the header lands on the section's first row.
-                if !folded
-                    && let Some(row) = section
-                        .rows
-                        .first()
-                        .and_then(|&index| self.board.rows.get(index))
-                {
-                    self.pending_selection = Some(row.key.clone());
-                    self.list_reveal = true;
-                }
-                InputResult::Action(UiAction::FoldSection { key, folded })
-            }
+            KeyCode::Tab if !control => self.fold_section(None),
+            KeyCode::Char('h') if !control => self.fold_section(Some(true)),
+            KeyCode::Char('l') if !control => self.fold_section(Some(false)),
             KeyCode::Char('q') | KeyCode::Char('c')
                 if key.code == KeyCode::Char('q') || control =>
             {
                 InputResult::Quit
             }
+            KeyCode::Char('/') if !control => self.open_board_search(),
+            KeyCode::Char(':') if !control => self.open_commands(),
             KeyCode::Char('?') => {
                 self.help = true;
                 InputResult::Draw
@@ -628,7 +613,7 @@ impl Model {
                     refresh: false,
                 })
             }
-            KeyCode::Char('l') if !control => match self.selected_row() {
+            KeyCode::Char('v') if !control => match self.selected_row() {
                 // Filing a row needs no checkout, so creation does not block it.
                 Some(row) if row.pending_creation => {
                     InputResult::Action(UiAction::PrepareSection {
@@ -687,33 +672,15 @@ impl Model {
                 }
             }
             KeyCode::Char('n') if !control && !shift => {
-                // The host chosen last with Tab, local by default; Tab in the
-                // prompt changes it and Ctrl+N still offers a picker.
-                let host = self.last_create_host.clone().filter(|host| {
-                    self.board
-                        .hosts
-                        .iter()
-                        .any(|choice| choice.id.as_deref() == Some(host.as_str()))
-                });
-                self.interaction_host = host.clone();
                 self.interaction = Interaction::Text(TextPrompt {
                     action: TextAction::Create {
                         placement: self.inbox_placement(),
                     },
-                    prompt: self.create_prompt(host.as_deref()),
+                    prompt: self.create_prompt(None),
                     editor: LineEditor::default(),
                     allow_empty: false,
                 });
                 InputResult::Draw
-            }
-            KeyCode::Char('n') if control => {
-                if self.board.hosts.len() <= 1 {
-                    return self.refuse_menu("No other host to create on");
-                }
-                InputResult::Action(UiAction::PrepareCreate {
-                    placement: self.inbox_placement(),
-                    initial: String::new(),
-                })
             }
             KeyCode::Char('O') if !control => InputResult::Action(UiAction::OpenSlotEditor {
                 target: SessionTarget::Manager,
@@ -837,7 +804,7 @@ impl Model {
                     target: SessionTarget::Harness,
                 })
             }
-            KeyCode::F(12) => self.session_action(SessionTarget::Harness),
+            KeyCode::F(12) | KeyCode::Enter => self.session_action(SessionTarget::Harness),
             KeyCode::Char('m') if !control => InputResult::Action(UiAction::Session {
                 key: None,
                 target: SessionTarget::Manager,
@@ -923,6 +890,34 @@ impl Model {
     /// never provide an inventory identity to a worktree command.
     pub(super) fn actionable_row(&self) -> Option<&super::BoardRow> {
         self.selected_row().filter(|row| !row.pending_creation)
+    }
+
+    /// Tab toggles the fold of the section under the cursor. `h` and `l`
+    /// only fold and only unfold, as in a vim file tree: an open section's
+    /// header is not a cursor stop, so `h` folds the section of the row
+    /// under the cursor and `l` opens a folded header.
+    fn fold_section(&mut self, want: Option<bool>) -> InputResult {
+        let Some(section) = self.selected_section() else {
+            return match want {
+                None => self.notify("no section here to fold"),
+                Some(_) => InputResult::Unchanged,
+            };
+        };
+        let (key, folded) = (section.key.clone(), !section.folded);
+        if want.is_some_and(|want| want != folded) {
+            return InputResult::Unchanged;
+        }
+        // Unfolding from the header lands on the section's first row.
+        if !folded
+            && let Some(row) = section
+                .rows
+                .first()
+                .and_then(|&index| self.board.rows.get(index))
+        {
+            self.pending_selection = Some(row.key.clone());
+            self.list_reveal = true;
+        }
+        InputResult::Action(UiAction::FoldSection { key, folded })
     }
 
     pub(super) fn row_action(&mut self, build: impl FnOnce(String) -> UiAction) -> InputResult {
@@ -1012,7 +1007,7 @@ impl Model {
             .find(|choice| choice.id.as_deref() == host)
             .map(|choice| choice.label.as_str())
             .unwrap_or("This machine");
-        format!("New worktree on {label} (Tab: host): ")
+        format!("New worktree on {label}: ")
     }
 
     /// User edits and focus changes outside keyboard dispatch invalidate only
@@ -1027,7 +1022,7 @@ impl Model {
             return false;
         }
         if let Interaction::Text(prompt) = &mut self.interaction {
-            // A textarea that keeps line breaks keeps pasted ones (`! c`);
+            // A textarea that keeps line breaks keeps pasted ones (`a c`);
             // footer prompts stay one line.
             prompt.editor.paste(text);
             self.presentation_changed();

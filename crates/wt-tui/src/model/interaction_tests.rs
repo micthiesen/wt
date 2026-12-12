@@ -287,7 +287,7 @@ fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
     // The first entry of each palette: a row's shell action commits; the
     // manager's and a slot's is their session, which says why it cannot be
     // offered before its sessions are read.
-    for (opener, first) in [('M', ""), ('<', ""), ('!', "teardown")] {
+    for (opener, first) in [('M', ""), ('<', ""), ('a', "teardown")] {
         let mut shown = crate::menus::palette::fixtures::board();
         shown.rows[0].action_facts.tracker_id = true;
         let mut model = Model::default();
@@ -615,115 +615,118 @@ fn tab_unfold_lands_on_the_first_row_and_rows_outside_sections_toast() {
 }
 
 #[test]
-fn n_is_always_local_and_ctrl_n_needs_a_remote() {
-    let mut remote = board(&["one"]);
-    remote.hosts = vec![
-        HostChoice {
-            id: None,
-            label: "local".into(),
-            sign_in_needed: Vec::new(),
-        },
-        HostChoice {
-            id: Some("builder".into()),
-            label: "builder".into(),
-            sign_in_needed: Vec::new(),
-        },
-    ];
+fn h_folds_the_rows_section_and_l_opens_a_folded_one() {
     let mut model = Model::default();
-    model.apply(ready(remote));
-    assert_eq!(ch(&mut model, 'n'), InputResult::Draw);
+    let mut open = board(&["a", "b"]);
+    open.sections = vec![section("One", vec![0, 1], false)];
+    model.apply(ready(open.clone()));
+    assert_eq!(model.selected_row().unwrap().key, "a");
+    // On a row, `l` has nothing to open.
+    assert_eq!(ch(&mut model, 'l'), InputResult::Unchanged);
+    assert_eq!(
+        ch(&mut model, 'h'),
+        InputResult::Action(UiAction::FoldSection {
+            key: "One".into(),
+            folded: true,
+        })
+    );
+    let mut folded = open;
+    folded.sections[0].folded = true;
+    model.apply(ready(folded.clone()));
     assert!(matches!(
-        &model.interaction,
-        Interaction::Text(TextPrompt {
-            action: TextAction::Create { placement: None },
-            ..
-        })
+        model.selected_item(),
+        Some(VisualItem::Section(0))
     ));
-    press(&mut model, KeyCode::Esc);
-    // Ctrl+N builds the host picker from the board, without a host request.
+    // A folded header has nothing left to fold.
+    assert_eq!(ch(&mut model, 'h'), InputResult::Unchanged);
     assert_eq!(
-        press_with(&mut model, KeyCode::Char('n'), KeyModifiers::CONTROL),
-        InputResult::Draw
+        ch(&mut model, 'l'),
+        InputResult::Action(UiAction::FoldSection {
+            key: "One".into(),
+            folded: false,
+        })
     );
-    let Interaction::Picker(picker) = &model.interaction else {
-        panic!("Ctrl+N should open the host picker");
-    };
-    assert_eq!(picker.title, "Choose host");
-    assert_eq!(picker.options.len(), 2);
+    folded.sections[0].folded = false;
+    model.apply(ready(folded));
+    assert_eq!(model.selected_row().unwrap().key, "a");
 
-    let mut model = model_with(&["one"]);
-    assert_eq!(
-        press_with(&mut model, KeyCode::Char('n'), KeyModifiers::CONTROL),
-        InputResult::Draw
-    );
-    assert_eq!(toast(&model), Some("No other host to create on"));
+    // Rows outside any section have nothing to fold, and say nothing.
+    let mut model = model_with(&["a"]);
+    assert_eq!(ch(&mut model, 'h'), InputResult::Unchanged);
+    assert_eq!(ch(&mut model, 'l'), InputResult::Unchanged);
 }
 
 #[test]
-fn tab_moves_a_new_worktree_between_hosts_and_n_remembers_the_choice() {
-    let mut remote = board(&["one"]);
-    remote.hosts = vec![
-        HostChoice {
-            id: None,
-            label: "This machine".into(),
-            sign_in_needed: Vec::new(),
-        },
-        HostChoice {
-            id: Some("beast".into()),
-            label: "Beast".into(),
-            sign_in_needed: Vec::new(),
-        },
-    ];
+fn enter_enters_the_rows_agent_session_as_f12_does() {
+    let mut model = model_with(&["one"]);
+    let session = InputResult::Action(UiAction::Session {
+        key: Some("one".into()),
+        target: SessionTarget::Harness,
+    });
+    assert_eq!(press(&mut model, KeyCode::Enter), session);
+    assert_eq!(press(&mut model, KeyCode::F(12)), session);
+    // A second Enter right after a confirmation closes was meant for it.
+    assert_eq!(
+        press_with(&mut model, KeyCode::Char('r'), KeyModifiers::CONTROL),
+        InputResult::Draw
+    );
+    assert!(matches!(model.interaction, Interaction::Confirm(_)));
+    ch(&mut model, 'n');
+    assert!(matches!(model.interaction, Interaction::None));
+    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Draw);
+    assert!(toast(&model).is_some_and(|text| text.contains("key ignored")));
+
+    // The removed-history view keeps Enter for restoring, and `T` leaves it.
+    let mut shown = board(&["one"]);
+    shown.removed_history.rows = vec![crate::RemovedHistoryRow {
+        key: "gone".into(),
+        ..Default::default()
+    }];
     let mut model = Model::default();
-    model.apply(ready(remote));
-    let prompt = |model: &Model| match &model.interaction {
-        Interaction::Text(prompt) => prompt.prompt.clone(),
-        _ => String::new(),
-    };
-
-    ch(&mut model, 'n');
-    assert_eq!(prompt(&model), "New worktree on This machine (Tab: host): ");
-    assert_eq!(press(&mut model, KeyCode::Tab), InputResult::Draw);
-    assert_eq!(prompt(&model), "New worktree on Beast (Tab: host): ");
-    for letter in "fix".chars() {
-        ch(&mut model, letter);
-    }
+    model.apply(ready(shown));
     assert_eq!(
-        press(&mut model, KeyCode::Enter),
-        InputResult::Action(UiAction::OnHost {
-            host: Some("beast".into()),
-            action: Box::new(UiAction::Create {
-                placement: None,
-                input: "fix".into()
-            }),
-        })
+        ch(&mut model, 'T'),
+        InputResult::Action(UiAction::SetHistoryActive { active: true })
     );
-
-    // The next `n` starts on the remembered host; Tab wraps back to local.
-    ch(&mut model, 'n');
-    assert_eq!(prompt(&model), "New worktree on Beast (Tab: host): ");
-    press(&mut model, KeyCode::Tab);
-    assert_eq!(prompt(&model), "New worktree on This machine (Tab: host): ");
-    ch(&mut model, 'x');
+    // Restoring opens its confirmation from the board.
+    assert_eq!(press(&mut model, KeyCode::Enter), InputResult::Draw);
+    assert!(matches!(model.interaction, Interaction::Confirm(_)));
+    model.interaction = Interaction::None;
     assert_eq!(
-        press(&mut model, KeyCode::Enter),
-        InputResult::Action(UiAction::Create {
-            placement: None,
-            input: "x".into()
-        })
+        ch(&mut model, 'T'),
+        InputResult::Action(UiAction::SetHistoryActive { active: false })
     );
 }
 
 #[test]
-fn a_single_host_keeps_the_plain_create_prompt_and_tab_edits_nothing() {
+fn the_automations_overlay_clears_the_queue_on_c() {
     let mut model = model_with(&["one"]);
-    ch(&mut model, 'n');
+    model.interaction = Interaction::Automations { scroll: 0 };
+    assert_eq!(
+        ch(&mut model, 'c'),
+        InputResult::Action(UiAction::CancelAutomations)
+    );
+    assert!(matches!(model.interaction, Interaction::Automations { .. }));
+}
+
+#[test]
+fn n_creates_here_and_ctrl_n_is_not_bound() {
+    let mut model = model_with(&["one"]);
+    assert_eq!(ch(&mut model, 'n'), InputResult::Draw);
     match &model.interaction {
-        Interaction::Text(prompt) => assert_eq!(prompt.prompt, "New worktree name: "),
+        Interaction::Text(prompt) => {
+            assert_eq!(prompt.prompt, "New worktree name: ");
+            assert_eq!(prompt.action, TextAction::Create { placement: None });
+        }
         _ => panic!("create prompt expected"),
     }
-    press(&mut model, KeyCode::Tab);
     assert!(model.interaction_host.is_none());
+    press(&mut model, KeyCode::Esc);
+    assert_eq!(
+        press_with(&mut model, KeyCode::Char('n'), KeyModifiers::CONTROL),
+        InputResult::Unchanged
+    );
+    assert!(matches!(model.interaction, Interaction::None));
 }
 
 #[test]
@@ -811,7 +814,7 @@ fn feedback_toasts_replace_silent_no_ops() {
     assert!(matches!(model.interaction, Interaction::Automations { .. }));
 
     let mut model = Model::default();
-    assert_eq!(ch(&mut model, '!'), InputResult::Draw);
+    assert_eq!(ch(&mut model, 'a'), InputResult::Draw);
     assert_eq!(toast(&model), Some("select a worktree first"));
 }
 
@@ -994,7 +997,8 @@ fn failed_remote_create_keeps_host_name_and_retry_input() {
     let mut model = Model::default();
     model.apply(ready(data));
     ch(&mut model, 'n');
-    press(&mut model, KeyCode::Tab);
+    // The prompt is for the remote host, as the host picker leaves it.
+    model.interaction_host = Some("maxbook".into());
     for letter in "remote-task".chars() {
         ch(&mut model, letter);
     }
@@ -1023,7 +1027,7 @@ fn failed_remote_create_keeps_host_name_and_retry_input() {
     let Interaction::Text(prompt) = &model.interaction else {
         panic!("retry input");
     };
-    assert_eq!(prompt.prompt, "New worktree on MaxBook (Tab: host): ");
+    assert_eq!(prompt.prompt, "New worktree on MaxBook: ");
     assert_eq!(prompt.editor.text(), "remote-task");
     model.expire_toast();
     assert!(
@@ -1580,7 +1584,7 @@ fn a_rows_palette_opens_its_editor_and_continues_through_the_row_actions() {
         result,
         InputResult::Action(UiAction::OpenEditor { key: "one".into() })
     );
-    // `g` is the row's own continue entry, committed as `!` would.
+    // `g` is the row's own continue entry, committed as `a` would.
     let (result, model) = palette_key(&prepared, None, KeyCode::Char('g'));
     assert_eq!(result, InputResult::Draw);
     assert!(matches!(

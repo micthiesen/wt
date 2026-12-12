@@ -107,7 +107,7 @@ fn type_text(model: &mut Model, text: &str) {
 #[test]
 fn every_palette_key_opens_its_menu_in_the_same_input_without_a_request() {
     for (code, surface) in [
-        ('!', row()),
+        ('a', row()),
         (
             'M',
             ActionSurface::Manager {
@@ -150,7 +150,7 @@ fn every_palette_key_opens_its_menu_in_the_same_input_without_a_request() {
 #[test]
 fn a_shell_entry_commits_at_once_with_what_the_palette_showed() {
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(
         pick(&mut model, "teardown"),
         InputResult::Action(UiAction::RunAction {
@@ -163,7 +163,7 @@ fn a_shell_entry_commits_at_once_with_what_the_palette_showed() {
     );
     assert!(matches!(model.interaction, Interaction::None));
     // An action that needs a pull request names the one it was shown.
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     let InputResult::Action(UiAction::RunAction {
         id, seen: shown, ..
     }) = pick(&mut model, "rerun-review")
@@ -176,7 +176,7 @@ fn a_shell_entry_commits_at_once_with_what_the_palette_showed() {
 #[test]
 fn a_prompt_entry_opens_its_instructions_here_and_then_commits() {
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     // The chord works like the cursor: no request for the prompt.
     assert_eq!(model.input(key(KeyCode::Char('g')), 20), InputResult::Draw);
     let Interaction::Text(prompt) = &model.interaction else {
@@ -210,7 +210,7 @@ fn a_prompt_entry_opens_its_instructions_here_and_then_commits() {
     );
 
     // The custom prompt has no default to send.
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(model.input(key(KeyCode::Char('c')), 20), InputResult::Draw);
     let Interaction::Text(prompt) = &model.interaction else {
         panic!("expected the custom prompt")
@@ -225,13 +225,13 @@ fn a_prompt_entry_opens_its_instructions_here_and_then_commits() {
     ));
 }
 
-/// The custom prompt (`! c`, `; c`) is a textarea that keeps line
+/// The custom prompt (`a c`, `; c`) is a textarea that keeps line
 /// breaks. Leaving a draft asks once in its hint row; a second Esc
 /// discards it, any other key keeps editing.
 #[test]
 fn the_custom_prompt_is_a_textarea_that_asks_before_dropping_a_draft() {
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(model.input(key(KeyCode::Char('c')), 20), InputResult::Draw);
     let Interaction::Text(prompt) = &model.interaction else {
         panic!("expected the custom prompt")
@@ -256,7 +256,7 @@ fn the_custom_prompt_is_a_textarea_that_asks_before_dropping_a_draft() {
 fn an_entry_that_takes_a_value_asks_for_it_from_the_boards_recent_values() {
     // No history: a text prompt.
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(pick(&mut model, "ask-review"), InputResult::Draw);
     let Interaction::Text(prompt) = &model.interaction else {
         panic!("expected the value prompt")
@@ -293,7 +293,7 @@ fn an_entry_that_takes_a_value_asks_for_it_from_the_boards_recent_values() {
         }],
     );
     let mut model = start(board);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(pick(&mut model, "ask-review"), InputResult::Draw);
     let Interaction::Picker(picker) = &model.interaction else {
         panic!("expected the value picker")
@@ -320,7 +320,7 @@ fn an_unavailable_entry_says_why_and_asks_the_sources_again() {
     let mut board = ready();
     board.rows[0].action_facts.tracker_id = false;
     let mut model = start(board);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(pick(&mut model, "teardown"), InputResult::Draw);
     assert_eq!(
         model.toast,
@@ -339,7 +339,7 @@ fn an_entry_waits_in_its_palette_for_github_and_runs_once_the_board_confirms() {
     let mut unconfirmed = ready();
     unconfirmed.rows[0].action_facts.pr = PrFact::Unknown;
     let mut model = start(unconfirmed.clone());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(
         detail(&model, "rerun-review"),
         "(GitHub data is not confirmed)"
@@ -389,7 +389,7 @@ fn an_entry_waits_in_its_palette_for_github_and_runs_once_the_board_confirms() {
     // The read can also say the action cannot run.
     let mut model = super::Model::default();
     model.apply(live(unconfirmed));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     pick(&mut model, "rerun-review");
     let mut absent = ready();
     absent.rows[0].action_facts.pr = PrFact::Absent;
@@ -412,18 +412,18 @@ async fn the_github_wait_ends_when_its_palette_closes_or_its_time_is_up() {
     unconfirmed.rows[0].action_facts.pr = PrFact::Unknown;
 
     let mut model = start(unconfirmed.clone());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     pick(&mut model, "rerun-review");
     model.input(key(KeyCode::Esc), 20);
     // Reopened before the read arrives: the earlier choice is gone.
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     model.apply(live(ready()));
     assert!(model.follow_up.is_none(), "a cancelled wait ran its action");
     assert_eq!(detail(&model, "rerun-review"), "$ rerun-review");
 
     let mut model = super::Model::default();
     model.apply(live(unconfirmed.clone()));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     pick(&mut model, "rerun-review");
     // Choosing something else replaces the wait.
     pick(&mut model, "teardown");
@@ -432,7 +432,7 @@ async fn the_github_wait_ends_when_its_palette_closes_or_its_time_is_up() {
 
     let mut model = super::Model::default();
     model.apply(live(unconfirmed));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     pick(&mut model, "rerun-review");
     let deadline = model.next_deadline().expect("the wait has a deadline");
     tokio::time::advance(Duration::from_secs(11)).await;
@@ -463,7 +463,7 @@ async fn the_github_wait_ends_when_its_palette_closes_or_its_time_is_up() {
 #[test]
 fn a_commit_the_host_finds_stale_reopens_the_palette_from_the_newer_board() {
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     let InputResult::Action(action) = pick(&mut model, "teardown") else {
         panic!("the entry did not commit")
     };
@@ -503,7 +503,7 @@ fn a_commit_the_host_finds_stale_reopens_the_palette_from_the_newer_board() {
     // The same holds for a commit sent from the instructions prompt.
     let mut model = super::Model::default();
     model.apply(live(ready()));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     model.input(key(KeyCode::Char('g')), 20);
     let InputResult::Action(action) = model.input(key(KeyCode::Enter), 20) else {
         panic!("the prompt did not commit")
@@ -528,7 +528,7 @@ fn stopping_an_action_names_the_run_the_board_showed_and_settles_first() {
         action_name: "Lint".into(),
     });
     let mut model = start(board);
-    assert_eq!(model.input(key(KeyCode::Char('!')), 20), InputResult::Draw);
+    assert_eq!(model.input(key(KeyCode::Char('a')), 20), InputResult::Draw);
     let Interaction::Confirm(confirm) = &model.interaction else {
         panic!("expected the stop confirmation")
     };
@@ -562,7 +562,7 @@ fn merge_when_ready_takes_its_direction_and_pin_from_the_board() {
     let mut board = ready();
     board.rows[0].pr.as_mut().unwrap().auto_merge_armed = true;
     let mut model = start(board);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     let InputResult::Action(action) = model.input(key(KeyCode::Char('m')), 20) else {
         panic!("the chord did not commit")
     };
@@ -581,7 +581,7 @@ fn merge_when_ready_takes_its_direction_and_pin_from_the_board() {
     board.rows[0].pr = None;
     let mut model = super::Model::default();
     model.apply(live(board));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(pick(&mut model, AUTO_MERGE_ACTION_ID), InputResult::Draw);
     assert_eq!(
         model.toast,
@@ -592,7 +592,7 @@ fn merge_when_ready_takes_its_direction_and_pin_from_the_board() {
 #[test]
 fn the_fixed_rows_send_their_own_requests() {
     let mut model = start(ready());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(
         pick(&mut model, DEV_LOGS_ACTION_ID),
         InputResult::Action(UiAction::PrepareDevLogs { key: "one".into() })
@@ -647,7 +647,7 @@ fn a_remote_rows_palette_opens_and_commits_like_a_local_one() {
     let surface = ActionSurface::Row {
         key: key_far.clone(),
     };
-    assert_eq!(model.input(key(KeyCode::Char('!')), 20), InputResult::Draw);
+    assert_eq!(model.input(key(KeyCode::Char('a')), 20), InputResult::Draw);
     assert_eq!(open_palette(&model), Some(&surface));
     assert!(model.pending_request.is_none());
     // The commit routes by the row's key; no host wrapper is needed.
@@ -668,7 +668,7 @@ fn a_key_after_the_choice_ends_the_github_wait_before_anything_fires() {
     let mut unconfirmed = ready();
     unconfirmed.rows[0].action_facts.pr = PrFact::Unknown;
     let mut model = start(unconfirmed);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     pick(&mut model, "rerun-review");
     assert_eq!(
         detail(&model, "rerun-review"),
@@ -692,7 +692,7 @@ fn a_confirmed_wait_never_opens_a_prompt_under_the_next_key() {
     let mut unconfirmed = ready();
     unconfirmed.rows[0].action_facts.pr = PrFact::Unknown;
     let mut model = start(unconfirmed);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     // Chosen by its position while the cursor rests elsewhere.
     let Interaction::Picker(picker) = &model.interaction else {
         panic!("no palette is open")
@@ -737,7 +737,7 @@ fn an_action_for_a_pull_request_the_board_does_not_show_is_not_sent() {
     let mut board = ready();
     board.rows[0].pr = None;
     let mut model = start(board);
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     assert_eq!(pick(&mut model, "rerun-review"), InputResult::Draw);
     assert_eq!(
         model.toast,
@@ -763,7 +763,7 @@ fn an_open_stop_confirmation_keeps_the_run_it_was_opened_for() {
     let mut board = ready();
     board.rows[0].action_facts.active_run = Some(run("run-9", "Lint"));
     let mut model = start(board.clone());
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     // Lint ends and an automation starts Deploy in the same slot.
     board.rows[0].action_facts.active_run = Some(run("run-10", "Deploy"));
     model.apply(live(board.clone()));
@@ -783,7 +783,7 @@ fn an_open_stop_confirmation_keeps_the_run_it_was_opened_for() {
     let mut model = super::Model::default();
     board.rows[0].action_facts.active_run = Some(run("run-9", "Lint"));
     model.apply(live(board.clone()));
-    model.input(key(KeyCode::Char('!')), 20);
+    model.input(key(KeyCode::Char('a')), 20);
     board.rows[0].action_facts.active_run = None;
     model.apply(live(board));
     assert!(matches!(

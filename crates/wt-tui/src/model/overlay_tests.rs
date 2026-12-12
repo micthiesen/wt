@@ -113,13 +113,13 @@ fn the_overlay_is_open_from_the_keypress_and_the_reply_fills_it() {
 fn keys_while_it_loads_belong_to_the_overlay_and_are_never_replayed() {
     let mut model = model();
     let generation = load_failed_checks(&mut model, 42);
-    // `j` would move the cursor, `d` would ask to remove the row, `h` would
+    // `j` would move the cursor, `d` would ask to remove the row, `T` would
     // open removed history and Enter would enter a session.
     for code in [
         KeyCode::Char('j'),
         KeyCode::Down,
         KeyCode::Char('d'),
-        KeyCode::Char('h'),
+        KeyCode::Char('T'),
         KeyCode::Enter,
         KeyCode::PageDown,
     ] {
@@ -311,7 +311,7 @@ fn a_live_overlay_refreshes_with_the_request_that_opened_it() {
     let asked = UiAction::PrepareDevLogs {
         key: remote.clone(),
     };
-    // What choosing `! l` produces reaches the model as any key's request.
+    // What choosing `a l` produces reaches the model as any key's request.
     let InputResult::Action(action) = model.open_board_menu(asked.clone()) else {
         panic!("dev logs are read from the row's host")
     };
@@ -916,8 +916,14 @@ fn choosing_a_host_opens_its_name_prompt_at_once() {
         },
     ];
     model.apply(shown);
-    let create = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    assert_eq!(model.input(create, 20), InputResult::Draw);
+    // No key opens the host picker now; its menu still builds from the board.
+    assert_eq!(
+        model.open_board_menu(crate::UiAction::PrepareCreate {
+            placement: None,
+            initial: String::new(),
+        }),
+        InputResult::Draw
+    );
     assert!(matches!(model.interaction, Interaction::Picker(_)));
     ch(&mut model, 'j');
     assert_eq!(model.input(key(KeyCode::Enter), 20), InputResult::Draw);
@@ -1056,7 +1062,6 @@ async fn keys_typed_for_a_menu_that_did_not_open_never_reach_the_board() {
         key(KeyCode::Char('f')),
         key(KeyCode::Char(';')),
         KeyEvent::new(KeyCode::F(10), KeyModifiers::SHIFT),
-        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
         key(KeyCode::Char('Q')),
     ];
     for opener in openers {
@@ -1316,7 +1321,7 @@ fn with_github_off_the_pr_keys_and_the_palette_say_so() {
     // The palette gives one reason for the one fact.
     let mut model = Model::default();
     model.apply(shown);
-    ch(&mut model, '!');
+    ch(&mut model, 'a');
     let Interaction::Picker(picker) = &model.interaction else {
         panic!("the palette opens")
     };
@@ -1376,7 +1381,7 @@ fn a_stop_confirmation_says_when_its_run_has_finished() {
     };
     let mut model = Model::default();
     model.apply(running(true));
-    ch(&mut model, '!');
+    ch(&mut model, 'a');
     let text = |model: &Model| match &model.interaction {
         Interaction::Confirm(confirm) => (confirm.title.clone(), confirm.lines.clone()),
         _ => panic!("the stop confirmation is open"),

@@ -146,6 +146,7 @@ fn selection_bounds(model: &Model, area: Rect, column: u16, row: u16) -> Option<
     let overlay = model.help
         || model.show_perf
         || model.yank.is_some()
+        || model.commands.is_some()
         || !matches!(model.interaction, Interaction::None);
     if overlay {
         return Some(area);
@@ -235,7 +236,11 @@ pub(crate) fn scroll(model: &mut Model, event: MouseEvent, area: Rect) -> bool {
         };
         return true;
     }
-    if model.show_perf || !matches!(&model.interaction, Interaction::None) || model.yank.is_some() {
+    if model.show_perf
+        || !matches!(&model.interaction, Interaction::None)
+        || model.yank.is_some()
+        || model.commands.is_some()
+    {
         if !matches!(&model.interaction, Interaction::Text(_)) && model.title_prompt.is_none() {
             let _ = model.pointer_input(key, area.height.saturating_sub(4) as usize);
         }

@@ -37,8 +37,7 @@ pub(crate) fn is_global_key(key: KeyEvent) -> bool {
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     if control {
-        return matches!(key.code, KeyCode::Char('c' | 'r' | 'R' | 'n'))
-            || (shift && matches!(key.code, KeyCode::Char('a' | 'A')));
+        return matches!(key.code, KeyCode::Char('c' | 'r' | 'R'));
     }
     matches!(
         key.code,
@@ -63,7 +62,7 @@ impl Model {
 
     pub(crate) fn history_input(&mut self, key: KeyEvent, height: usize) -> InputResult {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('h')) {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('T')) {
             self.history.active = false;
             return InputResult::Action(UiAction::SetHistoryActive { active: false });
         }
@@ -209,7 +208,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
             vec![
                 Line::default(),
                 Line::from(vec![
-                    Span::styled("h", theme::bold(theme::ACCENT)),
+                    Span::styled("T", theme::bold(theme::ACCENT)),
                     Span::styled(" or ", theme::dim()),
                     Span::styled("esc", theme::bold(theme::ACCENT)),
                     Span::styled(" returns to the worktrees", theme::dim()),
@@ -744,7 +743,7 @@ fn record_lines(
     if row.issue_url.is_some() {
         keys.push(("i", "issue"));
     }
-    keys.extend([("y", "copy branch"), ("h", "back")]);
+    keys.extend([("y", "copy branch"), ("T", "back")]);
     let mut spans = Vec::new();
     for (index, (key, action)) in keys.into_iter().enumerate() {
         if index > 0 {

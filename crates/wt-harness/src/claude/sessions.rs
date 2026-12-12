@@ -316,13 +316,18 @@ impl ClaudeHarness {
                 });
             }
         }
+        let compact_window = super::auth::auto_compact_window(&super::auth::settings_files(
+            &self.paths.home,
+            &request.worktree_path,
+            Some(&self.paths.config_dir),
+        ));
         Ok(entries
             .into_iter()
             .map(|entry| {
                 let context_percent = tails
                     .get(&entry.name)
                     .and_then(|tail| tail.context_usage.as_ref())
-                    .map(|usage| usage.percent());
+                    .map(|usage| usage.percent(compact_window));
                 let session_id = entry.session_id.clone();
                 let state = match live_entries.get(&entry.name) {
                     Some(Err(())) => wt_core::SessionState {

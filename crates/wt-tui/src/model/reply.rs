@@ -46,6 +46,8 @@ impl Model {
             || self.show_perf
             || self.history.active
             || self.title_prompt.is_some()
+            || self.board_search.is_some()
+            || self.commands.is_some()
     }
 
     pub(crate) fn show_next_removal_review(&mut self) {
@@ -457,8 +459,7 @@ impl Model {
                 initial,
                 allow_empty,
             }) => {
-                // A plain create prompt names its host like `n` does, so a
-                // host picked in the Ctrl+N picker is visible and Tab works.
+                // A plain create prompt names the host it opened for.
                 let prompt = if matches!(action, TextAction::Create { .. }) {
                     self.create_prompt(self.interaction_host.as_deref())
                 } else {

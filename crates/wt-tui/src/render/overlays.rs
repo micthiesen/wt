@@ -35,6 +35,7 @@ use crate::{
 };
 
 mod clean;
+mod commands;
 
 /// Widest a modal frame grows (border included). Past this a dialog reads
 /// as disconnected fragments rather than one centered surface.
@@ -59,6 +60,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     }
     if model.help {
         help(frame, model, area);
+    }
+    if let Some(palette) = &model.commands {
+        commands::draw(frame, area, palette);
     }
     let primary = model.primary_harness().to_owned();
     let log_close_key = model.log_close_key;
@@ -429,6 +433,50 @@ pub(super) fn search_line(
     Line::from(spans)
 }
 
+/// Rows the search input takes at the top of a layer: its line and a gap.
+const SEARCH_ROWS: u16 = 2;
+
+/// The search input every layer that `/` searches keeps at its top, typing
+/// or not, so the list below never moves when `/` is pressed. `idle` reads
+/// after a dim `/` while nothing is typed; `typing` fills an empty query
+/// being typed. Returns the area below it.
+pub(super) fn search_bar(
+    frame: &mut Frame<'_>,
+    body: Rect,
+    search: &crate::model::ListSearch,
+    idle: &str,
+    typing: &str,
+    trailing: &str,
+) -> Rect {
+    // On a screen too short for the input and a list, an idle input gives
+    // its rows to the list.
+    let idle_search = !search.typing && search.text().is_empty();
+    if body.height == 0 || (idle_search && body.height < SEARCH_ROWS + 2) {
+        return body;
+    }
+    let placeholder = if search.typing { typing } else { idle };
+    frame.render_widget(
+        Paragraph::new(search_line(
+            search,
+            body.width as usize,
+            placeholder,
+            trailing,
+        )),
+        Rect { height: 1, ..body },
+    );
+    let skip = SEARCH_ROWS.min(body.height);
+    Rect {
+        y: body.y + skip,
+        height: body.height - skip,
+        ..body
+    }
+}
+
+/// What an idle search input says `/` does.
+const SEARCH_IDLE: &str = " to search";
+/// What an empty search input says while typing.
+const SEARCH_TYPING: &str = "type to filter";
+
 // ── Pickers ─────────────────────────────────────────────────────────────
 
 enum PickRow {
@@ -479,6 +527,7 @@ fn picker(
 ) {
     let actions = matches!(picker.action, PickerAction::Actions { .. });
     let search = picker.filter.as_ref().map(|filter| &filter.search);
+    let idle_search = crate::model::ListSearch::default();
     // While searching, letters and digits type the query, so the key column
     // that names them goes.
     let chords = search.is_none() && picker.options.iter().any(|option| option.chord.is_some());
@@ -552,7 +601,7 @@ fn picker(
     let opener = match &picker.action {
         PickerAction::Actions { surface, sessions } => Some(match surface {
             crate::ActionSurface::Row { .. } if sessions.is_some() => ";",
-            crate::ActionSurface::Row { .. } => "!",
+            crate::ActionSurface::Row { .. } => "a",
             crate::ActionSurface::Manager { .. } => "M",
             crate::ActionSurface::Slot {
                 target: crate::SessionTarget::Dotfiles,
@@ -579,7 +628,6 @@ fn picker(
             (false, true) => hints.push(hint("1-9", "quick pick")),
             (false, false) => {}
         }
-        hints.push(hint("/", "search"));
         hints.push(hint(
             opener.map_or("enter".to_owned(), |key| format!("{key} / enter")),
             "pick",
@@ -610,29 +658,25 @@ fn picker(
     } else {
         prefix + widest + 2
     };
-    let searched = usize::from(search.is_some()) * 2;
-    let outer = modal.place(area, wanted, rows.len().max(1) + searched, false);
+    let outer = modal.place(
+        area,
+        wanted,
+        rows.len().max(1) + usize::from(SEARCH_ROWS),
+        false,
+    );
     let framed = modal.draw(frame, area, outer);
     let width = framed.width as usize;
     if framed.height == 0 || width == 0 {
         return;
     }
-    let mut body = framed;
-    if let Some(search) = search {
-        frame.render_widget(
-            Paragraph::new(search_line(search, width, "", "")),
-            Rect {
-                height: 1,
-                ..framed
-            },
-        );
-        let skip = 2.min(framed.height);
-        body = Rect {
-            y: framed.y + skip,
-            height: framed.height - skip,
-            ..framed
-        };
-    }
+    let body = search_bar(
+        frame,
+        framed,
+        search.unwrap_or(&idle_search),
+        SEARCH_IDLE,
+        SEARCH_TYPING,
+        "",
+    );
     let visible = body.height as usize;
     if visible == 0 {
         return;
@@ -802,7 +846,6 @@ fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
     } else {
         vec![
             hint("j/k", "move"),
-            hint("/", "search or name"),
             hint("enter", "move here"),
             hint("esc / q", "cancel"),
         ]
@@ -832,22 +875,13 @@ fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
         " to search, or to name a new section"
     };
     let wanted = (widest + 4).max(placeholder.width() + 6).max(40);
-    let outer = modal.place(area, wanted, rows.len() + 2, false);
+    let outer = modal.place(area, wanted, rows.len() + usize::from(SEARCH_ROWS), false);
     let body = modal.draw(frame, area, outer);
     let width = body.width as usize;
     if body.height == 0 || width == 0 {
         return;
     }
-    frame.render_widget(
-        Paragraph::new(search_line(&search, width, placeholder, "")),
-        Rect { height: 1, ..body },
-    );
-    let skip = 2.min(body.height);
-    let list = Rect {
-        y: body.y + skip,
-        height: body.height - skip,
-        ..body
-    };
+    let list = search_bar(frame, body, &search, placeholder, placeholder, "");
     let visible = list.height as usize;
     if visible == 0 {
         return;
@@ -1358,7 +1392,6 @@ fn log(
         clean::draw(frame, area, title, hints, theme::ACCENT, review, scroll);
         return;
     }
-    let searched = search.typing || !search.text().is_empty();
     let hints = if search.typing {
         vec![
             hint("type", "filter"),
@@ -1366,10 +1399,9 @@ fn log(
             hint("enter", "apply"),
             hint("esc", "clear"),
         ]
-    } else if searched {
+    } else if !search.text().is_empty() {
         vec![
             hint("j/k", "scroll"),
-            hint("/", "search"),
             hint("esc", "clear"),
             hint(close_keys(close_key), "close"),
         ]
@@ -1377,7 +1409,6 @@ fn log(
         vec![
             hint("j/k", "scroll"),
             hint("g/G", "top / bottom"),
-            hint("/", "search"),
             hint(close_keys(close_key), "close"),
         ]
     };
@@ -1395,31 +1426,16 @@ fn log(
     if framed.height == 0 || width == 0 {
         return;
     }
-    let mut body = framed;
-    if searched {
-        let count = if search.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "  {} line{}",
-                lines.len(),
-                if lines.len() == 1 { "" } else { "s" }
-            )
-        };
-        frame.render_widget(
-            Paragraph::new(search_line(search, width, "", &count)),
-            Rect {
-                height: 1,
-                ..framed
-            },
-        );
-        let skip = 2.min(framed.height);
-        body = Rect {
-            y: framed.y + skip,
-            height: framed.height - skip,
-            ..framed
-        };
-    }
+    let count = if search.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  {} line{}",
+            lines.len(),
+            if lines.len() == 1 { "" } else { "s" }
+        )
+    };
+    let body = search_bar(frame, framed, search, SEARCH_IDLE, SEARCH_TYPING, &count);
     let visible = body.height as usize;
     if visible == 0 {
         return;
@@ -1639,6 +1655,7 @@ fn automations(frame: &mut Frame<'_>, area: Rect, board: &crate::Board, scroll: 
         vec![
             hint("j/k", "scroll"),
             hint("A", "pause / resume"),
+            hint("c", "clear queued"),
             hint("esc / q", "close"),
         ],
     );
@@ -2576,7 +2593,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
                 color: theme::OK,
             },
             "action running",
-            "!",
+            "palette",
         ),
         glyph_item(badges::REMOTE_HOST, "hosted on an SSH remote", "remote"),
     ]);
@@ -2924,17 +2941,12 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         if !empty {
             hints.push(hint("j/k", "scroll"));
         }
-        hints.extend([
-            hint("/", "search"),
-            hint("esc", "clear"),
-            hint("q / ?", "close"),
-        ]);
+        hints.extend([hint("esc", "clear"), hint("q / ?", "close")]);
         hints
     } else {
         vec![
             hint("j/k", "scroll"),
             hint("g/G", "top / bottom"),
-            hint("/", "search"),
             hint(close_keys(Some('?')), "close"),
         ]
     };
@@ -2950,22 +2962,19 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     if body.height == 0 || width == 0 {
         return;
     }
-    let mut list = body;
-    if model.help_search.typing || !query_text.is_empty() {
-        let count = if empty || query.is_empty() {
-            String::new()
-        } else {
-            format!("  {matches} match{}", if matches == 1 { "" } else { "es" })
-        };
-        let line = search_line(&model.help_search, width, "", &count);
-        frame.render_widget(Paragraph::new(line), Rect { height: 1, ..body });
-        let skip = 2.min(body.height);
-        list = Rect {
-            y: body.y + skip,
-            height: body.height - skip,
-            ..body
-        };
-    }
+    let count = if empty || query.is_empty() {
+        String::new()
+    } else {
+        format!("  {matches} match{}", if matches == 1 { "" } else { "es" })
+    };
+    let list = search_bar(
+        frame,
+        body,
+        &model.help_search,
+        SEARCH_IDLE,
+        SEARCH_TYPING,
+        &count,
+    );
     if list.height == 0 {
         return;
     }
@@ -3168,7 +3177,7 @@ mod tests {
                 title: "Lint has finished".into(),
                 lines: vec!["Nothing is left to stop.".into()],
                 selected: 0,
-                cancel_key: Some('!'),
+                cancel_key: Some('a'),
             }),
             ..Model::default()
         };
@@ -3336,7 +3345,19 @@ mod tests {
         assert!(text.contains("2 release"), "{text}");
         assert!(text.contains("n none"), "{text}");
         assert!(text.contains("letter / 1-9 quick pick"), "{text}");
-        assert!(text.contains("/ search"), "{text}");
+        // The search input is there before `/`, so the hints leave it out.
+        assert!(text.contains("/ to search"), "{text}");
+        assert!(!text.contains("/ search"), "{text}");
+        let line_of =
+            |text: &str, needle: &str| text.lines().position(|line| line.contains(needle));
+        let before = line_of(&text, "release");
+        // Starting a search moves nothing below the input.
+        if let Interaction::Picker(picker) = &mut model.interaction {
+            picker.filter = Some(crate::model::PickerFilter::started());
+        }
+        let typing = rows(&draw(&mut model, 100, 30)).join("\n");
+        assert!(typing.contains("/▌type to filter"), "{typing}");
+        assert_eq!(line_of(&typing, "release"), before, "{typing}");
         // Searching: the query line, only the matches, no key column.
         if let Interaction::Picker(picker) = &mut model.interaction {
             let mut filter = crate::model::PickerFilter::started();
@@ -3382,7 +3403,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("j/k move"), "{text}");
-        assert!(text.contains("/ search or name"), "{text}");
+        assert!(!text.contains("/ search or name"), "{text}");
         if let Interaction::Picker(picker) = &mut model.interaction {
             let mut filter = crate::model::PickerFilter::started();
             filter.search.editor = crate::LineEditor::new("Ship");
@@ -3539,7 +3560,7 @@ mod tests {
         assert!(text.contains("u Update status"), "{text}");
         let (x, y) = find(&buffer, "Deploy").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::FG_DIM);
-        assert!(text.contains("! / enter pick"), "{text}");
+        assert!(text.contains("a / enter pick"), "{text}");
     }
 
     #[test]
@@ -3701,7 +3722,7 @@ mod tests {
     #[test]
     fn action_palette_names_its_surface_opener() {
         for (surface, key) in [
-            (crate::ActionSurface::Row { key: "one".into() }, "!"),
+            (crate::ActionSurface::Row { key: "one".into() }, "a"),
             (crate::ActionSurface::Manager { key: None }, "M"),
             (
                 crate::ActionSurface::Slot {
@@ -3743,6 +3764,7 @@ mod tests {
                     .to_owned()
             })
             .take_while(|row| !row.contains("pick"))
+            .filter(|row| !row.starts_with("/ to search"))
             .collect::<Vec<_>>();
         let first = body.iter().position(|row| !row.is_empty()).unwrap();
         let end = body.iter().rposition(|row| !row.is_empty()).unwrap();

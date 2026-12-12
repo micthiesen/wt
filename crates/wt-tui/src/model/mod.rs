@@ -1,6 +1,8 @@
 //! The input owner's presentation state: the prepared board it shows, the
 //! cursor, open prompts, and the user's pending requests.
 
+mod board_search;
+mod commands;
 mod input;
 mod interaction;
 mod list_keys;
@@ -30,6 +32,8 @@ use wt_runtime::SourceState;
 
 use crate::UiAction;
 
+pub(crate) use board_search::BoardSearch;
+pub(crate) use commands::{CommandPalette, commands};
 pub use interaction::{
     ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, TextPrompt, TimelinePrompt,
     TitlePrompt, WhatsNewView,
@@ -240,6 +244,10 @@ pub struct Model {
     pub(crate) inputs: u64,
     pub last_frame_micros: u128,
     pub title_prompt: Option<TitlePrompt>,
+    /// The open board search (`/`), a query in the footer.
+    pub(crate) board_search: Option<board_search::BoardSearch>,
+    /// The open command palette (`:`).
+    pub(crate) commands: Option<commands::CommandPalette>,
     pub interaction: Interaction,
     pub(crate) interaction_host: Option<String>,
     /// When the open confirmation starts taking the keys that commit it.
@@ -247,8 +255,6 @@ pub struct Model {
     pub(crate) confirm_settles_at: Option<tokio::time::Instant>,
     /// Each removal review keeps its own checkout witness and host.
     pub(crate) removal_reviews: std::collections::VecDeque<(ConfirmPrompt, Option<String>)>,
-    /// Host chosen with Tab in the last new-worktree prompt; `None` is local.
-    pub(crate) last_create_host: Option<String>,
     pub yank: Option<usize>,
     pub toast: Option<(String, ToastTone)>,
     pub pending_selection: Option<String>,
@@ -356,11 +362,12 @@ impl Default for Model {
             inputs: 0,
             last_frame_micros: 0,
             title_prompt: None,
+            board_search: None,
+            commands: None,
             interaction: Interaction::None,
             interaction_host: None,
             confirm_settles_at: None,
             removal_reviews: Default::default(),
-            last_create_host: None,
             yank: None,
             toast: None,
             pending_selection: None,

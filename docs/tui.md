@@ -6,6 +6,21 @@ shows the running wt version and, with `[github.events]`, the events
 listener's. This guide explains what the board shows and how it behaves,
 not which key does what.
 
+## Keys
+
+wt is keyboard first: the mouse only scrolls, selects text and opens links.
+Movement is vim's everywhere: `j`/`k`, `g`/`G`, `Ctrl+D`/`Ctrl+U`, `/` to
+search, `Esc` or `q` to close, and `h`/`l` fold and open sections as in a
+vim file tree. A lowercase letter acts on the row under the cursor; its
+capital is the same verb at a wider scope or that verb's palette (`d` removes
+a worktree, `D` dissolves its section). `U`, `P`, `Q`, `H` and `T` open
+views and predate the rule. Frequent actions get one unshifted key; rare ones
+live in a palette (`a` for the row, `;`, `M`) and the `:` command palette.
+One key per action, no aliases (`F12` stays beside `Enter` because it also
+leaves a session). A layer's opening key also confirms or closes it (`a a`,
+`v v`, `?`). Nothing destructive runs on a single key without a confirmation,
+and no binding needs a chord only the kitty keyboard protocol can send.
+
 ## Layout
 
 The list takes 44% of the width, clamped to 32..60 columns, and the right
@@ -80,14 +95,15 @@ drawn in the Landed block or the history list do not count, so a section
 whose worktrees have all landed, been removed or moved away disappears with
 no header and nothing to clean up. It is remembered, not deleted: its place
 in the board order and its fold stay stored, and it comes back in that place
-when a row is filed in it again (`l`, `wt section mv` or `wt new
+when a row is filed in it again (`v`, `wt section mv` or `wt new
 --section`). A remembered section with no worktree filed in it is forgotten
 30 days after it was last used, or sooner when more than 32 such names pile
 up; a section's last use is the last time a row was moved or created into it.
 The Inbox and the Landed block follow the same rule. `D` dissolves a section
 that has rows, after a confirmation, moving them to the Inbox.
 
-Sections fold with `Tab`. Only folded sections are cursor stops; an
+Sections fold with `Tab`; `h` folds the section of the row under the cursor
+and `l` opens a folded one. Only folded sections are cursor stops; an
 expanded section is just its rows. A folded header reads `[×NN] Name` with a
 right-aligned count of each marker its rows wear, most urgent first, so it
 shows exactly the glyphs you would see expanded (dim markers such as todo,
@@ -99,7 +115,7 @@ last), with the manual order as the tie-break; manual section placement
 remains separate. Within a status, rows without a manual order sort first, and the rows of a stack drawn in the same section sort as one unit,
 placed by the shallowest of them. A stack member
 whose own work has landed is drawn as a single row and its children as roots,
-so moving a merged head (`l`, `J`/`K`) moves only that row.
+so moving a merged head (`v`, `J`/`K`) moves only that row.
 
 Every landed local row, and every row whose work ended with nothing to land
 (asserted `verified` or `dropped` with no commits or changes of its own:
@@ -323,8 +339,8 @@ and never with a separator. A folded section's details are described under
 [A section header's pane](#a-section-headers-pane). The details pane scrolls with `Ctrl+J`/`Ctrl+K` and
 shows a scrollbar when it overflows.
 
-`n` and `Ctrl+N` put the new row at the top of the Inbox, wherever the cursor
-is. Move it with `l` once you know where it belongs, or have the manager file
+`n` puts the new row at the top of the Inbox, wherever the cursor
+is. Move it with `v` once you know where it belongs, or have the manager file
 it ([`[manager] organize_new`](manager.md#filing-new-worktrees-opt-in)). `N`
 builds on the selected row, so its new row appears below that row or stack, in
 its section. A folded section, the Inbox included, opens and receives the new
@@ -539,8 +555,8 @@ for the moment after `x` before that time's local label arrives; every row
 keeps its columns); when
 nothing new follows it and the feed overflows the pane, that row takes the
 bottom row, and an empty attention feed reads "nothing needs you". The
-attention watermark is saved and `x` or `X` marks the current feed as seen.
-`Ctrl+E`/`Ctrl+Y`, `Ctrl+Shift+J`/`Ctrl+Shift+K` where supported, and the
+attention watermark is saved and `x` marks the current feed as seen.
+`Ctrl+E`/`Ctrl+Y` and the
 mouse wheel scroll the pane, and `Esc` returns to the newest lines. A session's own output is its terminal
 (`F12`). The feed is restored from the app log on startup.
 
@@ -574,7 +590,12 @@ manager and wt always, dotfiles while its checkout (`paths.dotfiles`) exists.
 A slot's key takes its session's state colour (as in [Session
 colours](#session-colours)) while one runs there and is dim while none does;
 the brackets and names stay dim. The manager Claude session also shows
-context occupancy after a transcript turn provides usage. These are status
+context occupancy after a transcript turn provides usage. It is the
+percentage Claude Code's own status line shows: the last reply's prompt
+tokens against the auto-compact window from Claude Code's settings
+(`autoCompactWindow`, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in an `env`
+block), or against the model's window when none is set. The details pane's
+`% context` is the same figure. These are status
 labels, not clickable buttons.
 Physical terminal presence is separate from conversation identity. A live
 terminal without a reliable activity signal uses the unknown-state color rather than the absent-terminal muted style. Title signals
@@ -588,8 +609,8 @@ groups the keymap by area and ends with a glyph legend built from the same
 rules the list uses; `/` filters with a match count and highlights hits.
 
 History rows are prepared in the background and retained when the pane closes.
-`h` shows them immediately while tracker and landing facts refresh.
-When `h` opens removed-worktree history, the list pane reads `removed · N`
+`T` shows them immediately while tracker and landing facts refresh.
+When `T` opens removed-worktree history, the list pane reads `removed · N`
 and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
 shows a marker (the work-status color when a landing is proved, otherwise
 merged, closed, dropped, gone, open, or a dim trash glyph) and the ID it held,
@@ -601,7 +622,7 @@ is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
 never shows it back at the base. The `removal record` pane shows removal time, host, where a landed row stands as `work` (`due`, `waiting` or `owes nothing`, in place of the state it asserted before merging; a row that never landed keeps its saved status),
 what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing (`merged` or `in production`), the PR as `#<number> <state>` (Git's own `merged` is left out when a landing or a merged PR already says it), the last status `note` set apart by a blank row, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
-the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The attention feed's own keys also work: `x` marks it seen and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
+the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `T` returns to the board. The attention feed's own keys also work: `x` marks it seen and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
 
 ### More than one pull request
@@ -733,14 +754,14 @@ configured. Pausing holds deliveries; conditions keep being evaluated.
 ### Row history
 
 `H` opens the selected row's history as a modal, for a live row and, in the
-`h` view, a removed one too. Its header is the row's
+`T` view, a removed one too. Its header is the row's
 marker, ID and title, the slug beside it (on the next row, whole, when it
 does not fit), then one summary line built from the events, such as
 `created 3d ago · ready for 2h · 4 review rounds · 2 automations` (a landed
 row leads with its phase instead of its asserted state: `due · merged 3m
 ago`), showing
 only the parts the events support. After a blank row the timeline reads
-newest first under day rules drawn as the `h` list draws them (`── today
+newest first under day rules drawn as the `T` list draws them (`── today
 ───`). Each event starts with a time and the glyph and color the board uses
 for the same fact (a status wears its work-status dot, a gated status the
 warn circle-slash, failing checks the red check glyph), then a headline in
@@ -820,10 +841,10 @@ events appear at the top; a reader who has scrolled down stays on the line
 they were reading. In a terminal too short to keep the header pinned, the
 header scrolls with the timeline. A row with no events says that recording
 starts from now. Times are local clock times under `today`, `yesterday`
-and dated rules, each day starting at 04:00AM local time as in the `h`
+and dated rules, each day starting at 04:00AM local time as in the `T`
 list, when the board carries prepared local labels for every
 event shown; otherwise each line shows its age under elapsed-day rules
-(`past 24 hours`, `2 days ago`). The `removal record` pane of `h` shows the
+(`past 24 hours`, `2 days ago`). The `removal record` pane of `T` shows the
 same summary (less the removal it already states) and timeline, wrapped to
 the pane, for a removed row that has recorded events.
 
@@ -833,12 +854,9 @@ the pane, for a removed row that has recorded events.
 
 The create prompt shows `New worktree name: ` before an empty editable field.
 The name takes `wt new`'s flags: `--base <ref>`, `--attach` and `--any`.
-With remotes configured it shows `New worktree on <host> (Tab: host): `
-instead. `Tab` cycles through this machine and each remote, and `n` starts on
-the host chosen last in this session. A stacked create (`N`) opens on its
-parent's host, and `Tab` does nothing once the text carries `--base`; a
-`--base` typed after choosing a host resolves on that host.
-A failed create keeps the name and chosen host editable, with the error shown
+A stacked create (`N`) on a remote row opens on that row's host and shows
+`New worktree on <host>: ` instead.
+A failed create keeps the name and its host editable, with the error shown
 in red above the prompt.
 Submitting selects a pending row immediately. Inventory and metadata replace
 that same row once creation finishes; progress stays until then. Its group
@@ -904,7 +922,7 @@ stay as written, and a person's `t` rename is shown exactly as typed.
 starts new work, so its title replaces any earlier one, even a person's.
 
 Creation selects the row after it appears in the prepared board. A row still
-being created can already be filed with `l`: it shows in the chosen section at
+being created can already be filed with `v`: it shows in the chosen section at
 once and moves there as soon as it exists. Everything else that needs a
 checkout waits, including `J`/`K`. Removal and
 cleanup revalidate current hazards; unknown state does not authorize force
@@ -1005,9 +1023,9 @@ being removed use the dim foreground color for this icon.
 ### Pull requests
 
 Merge-when-ready uses the PR's base branch to choose merge queue or classic
-auto-merge. `! m` arms or disarms based on what the row shows, so a quick
+auto-merge. `a m` arms or disarms based on what the row shows, so a quick
 second press cancels even before GitHub reports the arm. Pending-check retries
-retain the expected head SHA. A second `! m` cancels an idle retry; an
+retain the expected head SHA. A second `a m` cancels an idle retry; an
 uncertain external result (a timeout or interrupted request) is shown as
 unconfirmed and never resent; arming again is refused until a read shows the PR
 armed or the unconfirmed attempt expires.
@@ -1337,7 +1355,7 @@ remote rows: status `u`, fork base `b`, section move, sessions
 `;`, start agent Shift+F12, stop a terminal Shift+F10/F11 (including one kept
 after its process exited), close idle sessions `C`, GitHub `e`/`E`,
 history restore, hard refresh, create (on this machine, a chosen host or
-a remote row's host), removal `d`, cleanup `c`, and the action palettes (`!`,
+a remote row's host), removal `d`, cleanup `c`, and the action palettes (`a`,
 `M`, `<` `>`). An open menu updates as newer data
 arrives and keeps the highlighted choice. If the highlighted choice
 disappears, the cursor stays in place, a notice names it, and the next key is
@@ -1370,7 +1388,7 @@ GitHub: a pull request opened since the last read is absent only until the
 next one.
 
 Two keys fetch content only a host has: failed checks `f` and dev logs
-`! l`. The overlay opens at the keypress reading `loading…` (`loading… 7s`
+`a l`. The overlay opens at the keypress reading `loading…` (`loading… 7s`
 once three seconds have passed), its hint line names the keys that close it
 (`esc / q / f`), and the reply fills it. While it loads, every key belongs to the overlay: Esc, `q`, Ctrl+C
 or the overlay's own key (`f`, `l`) closes it and cancels the fetch, and
@@ -1419,8 +1437,9 @@ that exit successfully close normally.
 
 ### Automations and output
 
-The automations overlay shows running and queued fires, with when each runs,
-and the last ten recorded fires, watch deliveries included. Its first line
+The automations overlay (`Q`) shows running and queued fires, with when each runs,
+and the last ten recorded fires, watch deliveries included. `A` there pauses
+or resumes all automations and `c` clears the queue. Its first line
 reads `off` when the process that runs the engine started with
 `WT_AUTOMATIONS=off`.
 
@@ -1475,21 +1494,49 @@ such as a session name, returns to its picker. Text fields support cursor moveme
 the word after it, and `Ctrl+U`/`Ctrl+K` to clear to the start/end.
 
 `/` starts a search in every picker and palette, in help and in log
-overlays. While searching, typed characters go to the query (so `j`, `k`
-and `q` type), the arrows, page keys and `Ctrl+N`/`Ctrl+P` move through
-what matches, and the query shows on a line above the list. The hints
-along the bottom edge say `/ search` until then, and the search's own keys
-during it. `Enter` chooses the highlighted match in a picker; in help and
+overlays. Each of them keeps its search input on the top line at all times,
+drawn by one shared helper: a dim `/ to search` while nothing is typed, the
+accent `/` and a caret while typing, and the kept filter after `Enter`. The
+list below never moves when `/` is pressed, and the bottom hints leave `/`
+to the input and name only the search's own keys while typing. While
+searching, typed characters go to the query (so `j`, `k` and `q` type),
+and the arrows, page keys and `Ctrl+N`/`Ctrl+P` move through what matches.
+`Enter` chooses the highlighted match in a picker; in help and
 logs it stops typing and keeps the filter, which `j`/`k` then scroll. `Esc`
 (or `Backspace` on an empty query) leaves the search and clears it, and a
 second `Esc` closes; `Ctrl+C` closes from inside a search. Pasting into a
 picker starts its search with the pasted text. Confirmations, the yank menu, the
 timeline, the automations overlay, the performance view and the cleanup
-review do not search.
+review do not search, and show no input.
+
+`/` on the board jumps to a row. The query takes the footer (`find:`, with
+`enter go · esc cancel`), and as it changes the cursor moves to the first
+row on screen whose ID, slug, title or branch contains it, in any case. The
+arrows and `Ctrl+N`/`Ctrl+P` go to the next and previous match, wrapping.
+A match inside a folded section lands on that section's header; the search
+never folds or unfolds anything. With no match the cursor stays and the
+footer says `no match`. `Enter` keeps the cursor where it is, `Ctrl+C`
+closes there too, and `Esc` (or `Backspace` on an empty query) puts it back
+where the search began. It only moves the cursor, so it never asks a host.
+
+`:` opens the command palette: the board-level part of the `?` key table
+(navigation, worktree, pull request, sessions, organize, automations,
+manager and global keys) as a list to run from. It opens already typing, and
+the query matches the drawn key and meaning and the hidden search words that
+help search uses, so `:merge` finds `a m`. `j`/`k` type; the arrows and
+`Ctrl+N`/`Ctrl+P` move, `Enter` runs the highlighted row, and `Esc` clears the
+query, then closes. Running a row types its key or key sequence on the board
+with the palette closed, so the palette has no list of actions of its own:
+the help table is read as data. A key-table line that names several keys
+(`i / I`) becomes one row per key with its half of the meaning, and a line
+whose keys cannot be typed as one sequence (`j / k, arrows`, `a <letter>`,
+`M d t o n a s`) is left out. A prefix key that opens nothing (`a` on a
+board with no actions) ends the run there, so the second key never acts on
+the board.
 
 Free text that may run long opens in a textarea that takes the footer's
 place and grows with its text to a third of the screen, then scrolls: the
-custom prompt (`! c`, `; c`, and the slot and manager palettes' `c`), an
+custom prompt (`a c`, `; c`, and the slot and manager palettes' `c`), an
 action's extra instructions, the steps a `u` ready-with-check pick asks
 for, and the `u m` status note. Names, issue ids, action values and the
 `n` create line stay one footer line. Text wraps at spaces; `Up`/`Down`

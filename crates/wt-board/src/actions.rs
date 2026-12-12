@@ -734,7 +734,7 @@ pub enum PickerAction {
     },
     /// A palette of the surface's actions. `sessions` carries the session
     /// ops `;`, the slot palettes and `M` offer beside them (`None` on
-    /// `!`, and where the session list is not read yet); its option values
+    /// `a`, and where the session list is not read yet); its option values
     /// are `op:*` and `session:<session_value>`.
     Actions {
         surface: ActionSurface,
@@ -838,7 +838,7 @@ pub enum UiModal {
     Log {
         title: String,
         lines: Vec<String>,
-        /// An extra key that closes the overlay, such as `l` for `! l`.
+        /// An extra key that closes the overlay, such as `l` for `a l`.
         #[serde(default)]
         close_key: Option<char>,
         /// Re-sent about once a second while the overlay stays open; the

@@ -344,7 +344,7 @@ fn action_palette_chords_and_arguments_keep_the_original_target() {
     let surface = crate::ActionSurface::Row { key: "one".into() };
     // The palette is the board's: it opens with the key.
     assert_eq!(
-        model.input(KeyEvent::from(KeyCode::Char('!')), 20),
+        model.input(KeyEvent::from(KeyCode::Char('a')), 20),
         InputResult::Draw
     );
     model.apply(listed(&["two", "one"]));
@@ -418,14 +418,11 @@ fn special_palettes_open_without_a_selected_worktree() {
             target: SessionTarget::Dotfiles,
         })
     );
-    // `/` is kept free for search, and `\` opens nothing.
-    for key in ['/', '\\'] {
-        assert_eq!(
-            model.input(KeyEvent::from(KeyCode::Char(key)), 20),
-            InputResult::Unchanged,
-            "{key}"
-        );
-    }
+    // `/` opens the board search, and `\` opens nothing.
+    assert_eq!(
+        model.input(KeyEvent::from(KeyCode::Char('\\')), 20),
+        InputResult::Unchanged
+    );
 }
 
 #[test]
@@ -466,9 +463,9 @@ fn section_picker_creates_from_empty_list_and_remembers_last_target() {
     let mut model = Model::default();
     model.apply(grouped(&["one", "two"], false));
     let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    // The section menu is built from the board, so `l` opens it without a
+    // The section menu is built from the board, so `v` opens it without a
     // host request, witnessing the section the row shows.
-    assert_eq!(model.input(key('l'), 20), InputResult::Draw);
+    assert_eq!(model.input(key('v'), 20), InputResult::Draw);
     let Interaction::Picker(picker) = &model.interaction else {
         panic!("the section menu should be open")
     };
@@ -641,7 +638,7 @@ fn a_row_being_created_can_be_filed_and_moves_once_it_exists() {
         },
     );
     let placeholder = model.selected_row().unwrap().key.clone();
-    model.input(KeyEvent::from(KeyCode::Char('l')), 20);
+    model.input(KeyEvent::from(KeyCode::Char('v')), 20);
     assert!(matches!(
         &model.interaction,
         Interaction::Picker(picker)
@@ -1530,7 +1527,7 @@ fn remote_inventory_before_create_reply_never_duplicates_rows_or_blocks_attentio
     );
     assert_eq!(model.selected_row().unwrap().key, key);
     assert!(matches!(
-        model.input(KeyEvent::from(KeyCode::Char('X')), 20),
+        model.input(KeyEvent::from(KeyCode::Char('x')), 20),
         InputResult::Action(UiAction::SetAttentionSeen { .. })
     ));
     model.reply(UiReply {
@@ -1687,7 +1684,7 @@ fn creation_completion_does_not_close_newer_history_view() {
     );
     let generation = model.ui_generation;
     bind_creation(&mut model, 1, "new");
-    model.input(KeyEvent::from(KeyCode::Char('h')), 20);
+    model.input(KeyEvent::from(KeyCode::Char('T')), 20);
     assert!(model.history.active);
     model.reply(UiReply {
         operation_id: Some(1),
@@ -1933,7 +1930,7 @@ fn a_rebuild_keeps_the_section_picker_on_the_last_target() {
     };
     model.apply(board());
     model.last_section_target = Some(Some("Later".into()));
-    model.input(KeyEvent::from(KeyCode::Char('l')), 20);
+    model.input(KeyEvent::from(KeyCode::Char('v')), 20);
     let value = |model: &Model| match &model.interaction {
         Interaction::Picker(picker) => picker.options[picker.selected].value.clone(),
         _ => panic!("menu stays open"),
@@ -2101,7 +2098,8 @@ fn n_puts_the_new_row_at_the_top_of_the_inbox_wherever_the_cursor_is() {
     ];
     model.apply(initial);
     model.input(KeyEvent::from(KeyCode::Char('n')), 20);
-    model.input(KeyEvent::from(KeyCode::Tab), 20);
+    // The prompt is for the remote host, as the host picker leaves it.
+    model.interaction_host = Some("box".into());
     model.paste("new");
     let InputResult::Action(action) = model.input(KeyEvent::from(KeyCode::Enter), 20) else {
         panic!("expected creation");
@@ -2616,7 +2614,7 @@ fn keys_typed_for_a_palette_never_commit_the_stop_confirmation_in_its_place() {
         // A run is active, so the key that asks for the list opens the stop
         // confirmation. What was typed next was meant for the list.
         assert_eq!(
-            model.input(KeyEvent::from(KeyCode::Char('!')), 20),
+            model.input(KeyEvent::from(KeyCode::Char('a')), 20),
             InputResult::Draw
         );
         let result = model.input(KeyEvent::from(typed), 20);

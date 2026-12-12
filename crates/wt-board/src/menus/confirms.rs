@@ -38,7 +38,7 @@ pub(super) fn restore_removed(board: &Board, key: &str) -> LocalMenu {
     })
 }
 
-/// `Ctrl+N`: choose a host when remote hosts are configured, then name the
+/// Choose a host when remote hosts are configured, then name the
 /// worktree. The host list is the board's own, so the choice is local, and
 /// the name prompt opens for the chosen host without asking it.
 pub(super) fn create(

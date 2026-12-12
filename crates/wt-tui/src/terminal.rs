@@ -690,7 +690,7 @@ async fn run_inner<'a>(
                 toast_until = None;
                 dirty = true;
             }
-            // A live Log overlay (`! l` dev logs) re-requests its lines about
+            // A live Log overlay (`a l` dev logs) re-requests its lines about
             // once a second while it stays open. Its generation is the
             // current one, so any key pressed meanwhile drops the reply.
             _ = async {

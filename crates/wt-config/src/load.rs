@@ -1215,6 +1215,7 @@ const PALETTE_KEYS: &[(char, &str)] = &[
 ];
 /// The row palette's own rows.
 const ROW_KEYS: &[(char, &str)] = &[
+    ('a', "its opening key, which confirms"),
     ('m', "merge when ready"),
     ('l', "the dev server log"),
     ('u', "the built-in status update"),
@@ -1238,7 +1239,7 @@ const MANAGER_KEYS: &[(char, &str)] = &[
 ];
 
 /// What a palette that lists `action` keeps `key` for, when it does. Every
-/// action but a slot's is listed on the row palette (`!`); a prompt for the
+/// action but a slot's is listed on the row palette (`a`); a prompt for the
 /// manager is listed on the manager palette (`M`) too.
 pub fn reserved_action_key(
     action: &ActionDef,
@@ -1256,7 +1257,7 @@ pub fn reserved_action_key(
     let row = find(PALETTE_KEYS)
         .or_else(|| find(ROW_KEYS))
         .or_else(|| dev_server.then(|| find(DEV_SERVER_KEYS)).flatten())
-        .map(|what| ("!", what));
+        .map(|what| ("a", what));
     let manager = (action.kind == ActionKind::Claude && action.target == ActionTarget::Manager)
         .then(|| find(MANAGER_KEYS))
         .flatten()
