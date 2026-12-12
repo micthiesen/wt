@@ -1904,7 +1904,7 @@ fn parse_mcp_filter(
     })
 }
 
-const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, branch.advanced, stage.deployed, mcp.event";
+const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, branch.advanced, stage.deployed, mcp.event";
 
 /// The implicit watch rule's trigger. `parse_trigger` does not know it, so
 /// no `[[automations]]` rule can carry it.
@@ -1936,6 +1936,7 @@ fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
         "wt.merged" => AutomationTrigger::WtMerged,
         "wt.created" => AutomationTrigger::WtCreated,
         "stack.parent_merged" => AutomationTrigger::StackParentMerged,
+        "status.working" => AutomationTrigger::StatusWorking,
         "status.needs_human" => AutomationTrigger::StatusNeedsHuman,
         "status.needs_testing" => AutomationTrigger::StatusNeedsTesting,
         "status.ready" => AutomationTrigger::StatusReady,
@@ -1958,6 +1959,7 @@ fn trigger_name(value: AutomationTrigger) -> &'static str {
         AutomationTrigger::WtMerged => "wt.merged",
         AutomationTrigger::WtCreated => "wt.created",
         AutomationTrigger::StackParentMerged => "stack.parent_merged",
+        AutomationTrigger::StatusWorking => "status.working",
         AutomationTrigger::StatusNeedsHuman => "status.needs_human",
         AutomationTrigger::StatusNeedsTesting => "status.needs_testing",
         AutomationTrigger::StatusReady => "status.ready",
@@ -1988,6 +1990,7 @@ pub fn verification_due_settle_seconds(environments: &EnvironmentsConfig) -> f64
 fn default_settle(on: AutomationTrigger, environments: &EnvironmentsConfig) -> f64 {
     match on {
         AutomationTrigger::WtCreated
+        | AutomationTrigger::StatusWorking
         | AutomationTrigger::StatusNeedsHuman
         | AutomationTrigger::StatusNeedsTesting
         | AutomationTrigger::StatusReady

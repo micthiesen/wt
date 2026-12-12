@@ -92,6 +92,7 @@ fn snapshot(config: &Config) -> serde_json::Value {
                 wt_config::AutomationTrigger::WtMerged => "wt.merged",
                 wt_config::AutomationTrigger::WtCreated => "wt.created",
                 wt_config::AutomationTrigger::StackParentMerged => "stack.parent_merged",
+                wt_config::AutomationTrigger::StatusWorking => "status.working",
                 wt_config::AutomationTrigger::StatusNeedsHuman => "status.needs_human",
                 wt_config::AutomationTrigger::StatusNeedsTesting => "status.needs_testing",
                 wt_config::AutomationTrigger::StatusReady => "status.ready",

@@ -358,6 +358,7 @@ mod tests {
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: "test".into(),
             check: None,

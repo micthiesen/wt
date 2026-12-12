@@ -294,7 +294,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             active_dispatches.remove(&id);
                             if let Some(error) = &error { latest_error = Some(error.clone()); }
                             let advanced_tip = claim.fire().branch_range.as_ref().map(|range| (range.branch.clone(), range.to.clone()));
-                            let delivered_event = claim.fire().mcp_event.as_ref().map(|event| (event.rule.clone(), event.event_id.clone()));
+                            let delivered_events = claim.fire().mcp_events().into_iter().map(|event| (event.rule.clone(), event.event_id.clone())).collect::<Vec<_>>();
                             let started = !matches!(
                                 outcome,
                                 AutomationOutcome::NotStarted | AutomationOutcome::Deferred { .. }
@@ -317,8 +317,13 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             // The ledger already holds the fire's key, so a
                             // failed drop only leaves an event that cannot
                             // fire twice.
-                            if started && let Some((rule, event_id)) = delivered_event {
-                                let dropped = context.database.call(move |store| Ok(store.drop_mcp_event(&rule, &event_id)?)).await;
+                            if started && !delivered_events.is_empty() {
+                                let dropped = context.database.call(move |store| {
+                                    for (rule, event_id) in &delivered_events {
+                                        store.drop_mcp_event(rule, event_id)?;
+                                    }
+                                    Ok(())
+                                }).await;
                                 if let Err(error) = dropped {
                                     latest_error = Some(format!("cannot drop a delivered MCP event: {error:#}"));
                                 }
@@ -2550,6 +2555,7 @@ mod tests {
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: String::new(),
             check: None,

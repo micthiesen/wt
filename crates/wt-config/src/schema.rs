@@ -322,6 +322,8 @@ pub enum AutomationTrigger {
     WtCreated,
     #[serde(rename = "stack.parent_merged")]
     StackParentMerged,
+    #[serde(rename = "status.working")]
+    StatusWorking,
     #[serde(rename = "status.needs_human")]
     StatusNeedsHuman,
     #[serde(rename = "status.needs_testing")]

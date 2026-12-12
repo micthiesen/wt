@@ -296,6 +296,10 @@ pub struct AutomationFire {
     /// The event an `mcp.event` fire delivers. A fire with no owning
     /// worktree has `slug == FLEET_SLUG` and goes to the manager.
     pub mcp_event: Option<McpEvent>,
+    /// Later events of the same rule for the same worktree, delivered in
+    /// the same prompt. Each has its own key in `fire_keys`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_more: Vec<McpEvent>,
     /// The watch action a `watch.met` fire delivers. Absent from fires
     /// persisted before watches existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +309,22 @@ pub struct AutomationFire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckFire>,
     pub detail: String,
+}
+
+impl AutomationFire {
+    /// The events this fire still has to deliver, oldest first: those whose
+    /// key the fire holds. A key the ledger already handled leaves
+    /// `fire_keys`, and its event must not be prompted again.
+    pub fn mcp_events(&self) -> Vec<&McpEvent> {
+        self.mcp_event
+            .iter()
+            .chain(&self.mcp_more)
+            .filter(|event| {
+                self.fire_keys
+                    .contains(&crate::mcp_fire_key(&self.rule.id, &event.event_id))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -331,6 +351,7 @@ pub enum DispatchDisposition {
 
 pub fn status_trigger_state(trigger: AutomationTrigger) -> Option<WorkState> {
     match trigger {
+        AutomationTrigger::StatusWorking => Some(WorkState::Working),
         AutomationTrigger::StatusNeedsHuman => Some(WorkState::NeedsHuman),
         AutomationTrigger::StatusNeedsTesting => Some(WorkState::NeedsTesting),
         AutomationTrigger::StatusReady => Some(WorkState::Ready),

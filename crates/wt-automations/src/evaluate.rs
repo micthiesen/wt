@@ -403,6 +403,7 @@ fn evaluate_watches(
                 frozen_vars: None,
                 frozen_pr: None,
                 mcp_event: None,
+                mcp_more: Vec::new(),
                 watch: Some(WatchFire {
                     id: watch.id.clone(),
                     action: *action,
@@ -550,8 +551,8 @@ pub fn evaluate_breaker_resets(
 pub fn fire_identity(fire: &AutomationFire) -> String {
     let target = fire.stack_id.as_deref().unwrap_or(&fire.slug);
     match (&fire.mcp_event, &fire.watch, &fire.check) {
-        // Each event is its own fire; sharing `rule|slug` would let a burst
-        // for one guide replace itself in the queue, newest first.
+        // Named for its first event: sharing `rule|slug` would let the
+        // events that arrive while one fire runs be taken for that fire.
         (Some(event), _, _) => format!("{}|{target}|{}", fire.rule.id, event.event_id),
         // So is each action of each watch: several met watches on one
         // worktree must not replace each other.
@@ -710,7 +711,8 @@ fn evaluate_row(
             ))
         }
         AutomationTrigger::WtMerged => evaluate_merged(rule, row, context),
-        AutomationTrigger::StatusNeedsHuman
+        AutomationTrigger::StatusWorking
+        | AutomationTrigger::StatusNeedsHuman
         | AutomationTrigger::StatusNeedsTesting
         | AutomationTrigger::StatusReady
         | AutomationTrigger::StatusVerified => {
@@ -748,6 +750,15 @@ fn evaluate_row(
                 fire.quiesce_slugs.clear();
                 fire.frozen_vars =
                     Some(context.row_vars.get(&row.slug).cloned().unwrap_or_default());
+            }
+            // The session that says it is working is busy by definition, so
+            // a run that leaves the repository would otherwise wait for the
+            // whole task.
+            if wanted == WorkState::Working
+                && action_traits(rule, context)
+                    .is_some_and(|traits| traits.shell && traits.external)
+            {
+                fire.quiesce_slugs.clear();
             }
             Some(fire)
         }
@@ -944,6 +955,7 @@ fn evaluate_merged(
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: format!("{landed} — closing issue #{issue}"),
             check: None,
@@ -966,6 +978,7 @@ fn evaluate_merged(
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: format!("{landed} — deleting remote branch {}", row.branch),
             check: None,
@@ -988,6 +1001,7 @@ fn evaluate_merged(
                 is_draft: pr.is_draft,
             }),
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: landed,
             check: None,
@@ -1135,6 +1149,7 @@ fn evaluate_stack(
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: None,
+            mcp_more: Vec::new(),
             watch: None,
             detail: format!("{} under {} open member(s)", parts.join(" + "), open.len()),
             check: None,
@@ -1171,6 +1186,7 @@ fn evaluate_branch(
         frozen_vars: None,
         frozen_pr: None,
         mcp_event: None,
+        mcp_more: Vec::new(),
         watch: None,
         detail: format!("{branch} advanced {start}..{end}"),
         check: None,
@@ -1213,15 +1229,21 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
         frozen_vars: None,
         frozen_pr: None,
         mcp_event: None,
+        mcp_more: Vec::new(),
         watch: None,
         detail: format!("{} deployed {start}..{end}", stage.as_str()),
         check: None,
     })
 }
 
-/// One fire per pending event. An event about an artifact a live worktree
-/// recorded as its guide goes to that worktree; it waits while the worktree
-/// is paused, being removed or busy. Any other event goes to the manager.
+/// Most events one prompt to a worktree carries; the rest follow in the next.
+pub const MCP_EVENTS_PER_PROMPT: usize = 20;
+
+/// An event about an artifact a live worktree recorded as its guide goes to
+/// that worktree; it waits while the worktree is paused, being removed or
+/// busy, and the events of one rule that wait for one worktree share a fire,
+/// so a burst costs its session one turn. Any other event goes to the
+/// manager, one fire each.
 fn evaluate_mcp(
     rule: &AutomationDef,
     rows: &[AutomationRow],
@@ -1255,6 +1277,15 @@ fn evaluate_mcp(
         if let Some(by) = text("by") {
             detail.push_str(&format!(" by {by}"));
         }
+        if slug != FLEET_SLUG
+            && let Some(fire) = fires.iter_mut().rev().find(|fire: &&mut AutomationFire| {
+                fire.slug == slug && fire.fire_keys.len() < MCP_EVENTS_PER_PROMPT
+            })
+        {
+            fire.fire_keys.push(mcp_fire_key(&rule.id, &event.event_id));
+            fire.mcp_more.push(event.clone());
+            continue;
+        }
         fires.push(AutomationFire {
             rule: rule.clone(),
             quiesce_slugs: if slug == FLEET_SLUG {
@@ -1272,10 +1303,16 @@ fn evaluate_mcp(
             frozen_vars: None,
             frozen_pr: None,
             mcp_event: Some(event.clone()),
+            mcp_more: Vec::new(),
             watch: None,
             detail: wt_core::sanitize_terminal_text(&detail),
             check: None,
         });
+    }
+    for fire in &mut fires {
+        if !fire.mcp_more.is_empty() {
+            fire.detail = format!("{} and {} more", fire.detail, fire.mcp_more.len());
+        }
     }
     fires
 }
@@ -1528,6 +1565,7 @@ fn single(rule: &AutomationDef, row: &AutomationRow, key: String, detail: &str) 
         frozen_vars: None,
         frozen_pr: None,
         mcp_event: None,
+        mcp_more: Vec::new(),
         watch: None,
         check: None,
         detail: detail.to_owned(),
@@ -2546,6 +2584,48 @@ mod tests {
     }
 
     #[test]
+    fn working_fires_once_per_assertion_and_an_external_run_does_not_wait_for_idle() {
+        let mut row = row();
+        row.work = Some(WorkStatusRecord::new(
+            WorkState::Todo,
+            "2026-10-01T00:00:00Z",
+        ));
+        let mut context = AutomationEvalContext::default();
+        context.actions.insert(
+            "external-update".into(),
+            crate::types::ActionTraits {
+                shell: true,
+                external: true,
+                ..Default::default()
+            },
+        );
+        let rules = [
+            rule(
+                "started",
+                AutomationTrigger::StatusWorking,
+                "external-update",
+            ),
+            rule("brief", AutomationTrigger::StatusWorking, "manager-brief"),
+        ];
+        assert!(
+            evaluate(&rules, std::slice::from_ref(&row), &context).is_empty(),
+            "a queued worktree has not started"
+        );
+        row.work = Some(WorkStatusRecord::new(
+            WorkState::Working,
+            "2026-10-02T00:00:00Z",
+        ));
+        let fires = evaluate(&rules, std::slice::from_ref(&row), &context);
+        assert_eq!(fires.len(), 2);
+        assert_eq!(
+            fires[0].fire_keys,
+            [format!("started:work:{}:2026-10-02T00:00:00Z", row.slug)]
+        );
+        assert!(fires[0].quiesce_slugs.is_empty());
+        assert_eq!(fires[1].quiesce_slugs, [row.slug.clone()]);
+    }
+
+    #[test]
     fn mcp_events_route_to_the_guide_owner_else_the_manager_and_key_by_event() {
         let rule = AutomationDef {
             id: "guide-comments".into(),
@@ -2588,12 +2668,31 @@ mod tests {
             [
                 ("guide-comments:mcp:evt_1", "feature-1"),
                 ("guide-comments:mcp:evt_2", FLEET_SLUG),
-                ("guide-comments:mcp:evt_3", "feature-1"),
             ]
+        );
+        // One worktree's waiting events share a prompt, each with its key.
+        assert_eq!(
+            fires[0].fire_keys,
+            ["guide-comments:mcp:evt_1", "guide-comments:mcp:evt_3"]
         );
         assert_eq!(fires[0].quiesce_slugs, ["feature-1"]);
         assert!(fires[1].quiesce_slugs.is_empty());
-        assert_eq!(fires[0].detail, "comment.created on Guide by p@x.com");
+        assert_eq!(
+            fires[0].detail,
+            "comment.created on Guide by p@x.com and 1 more"
+        );
+        // An event whose key was handled is not delivered again with the
+        // ones that came after it.
+        let mut later = fires[0].clone();
+        later.fire_keys.remove(0);
+        assert_eq!(
+            later
+                .mcp_events()
+                .iter()
+                .map(|event| event.event_id.as_str())
+                .collect::<Vec<_>>(),
+            ["evt_3"]
+        );
 
         // A paused owner holds its events; the manager does not get them.
         context.pauses.slugs.insert("feature-1".into());
