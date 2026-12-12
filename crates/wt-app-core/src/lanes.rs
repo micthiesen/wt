@@ -89,7 +89,9 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         return Ok(lane);
     }
     let (host, action, _) = crate::host_routing::resolve(action.clone())?;
-    if action.is_preparation() {
+    // A wt command can run for a minute; in the preparation lane it would
+    // hold up every menu its host answers.
+    if action.is_preparation() && !matches!(action, wt_board::UiAction::RunCommand { .. }) {
         // Menu ownership stays in UiAction::menu, not in the scheduler.
         return Ok(Lane::Preparation(host));
     }
@@ -116,7 +118,8 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::OpenSlotEditor { .. }
         | A::Copy { .. }
         | A::OpenEditor { .. }
-        | A::OpenUrl { .. } => Lane::Device,
+        | A::OpenUrl { .. }
+        | A::RunCommand { .. } => Lane::Device,
         A::FoldSection { .. }
         | A::MoveSection { .. }
         | A::Reorder { .. }

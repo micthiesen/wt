@@ -138,6 +138,9 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareGithub { .. }
         | UiAction::PrepareActions { .. }
         | UiAction::PrepareDevLogs { .. }
+        // What a wt command changed is not known here; the host asks every
+        // source to read again when it finishes.
+        | UiAction::RunCommand { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::Copy { .. }

@@ -104,8 +104,8 @@ pub(crate) enum SearchKey {
     Unchanged,
     /// A move in the narrowed list; letters are the query's.
     Move(Step),
-    /// `Enter`: a picker chooses the highlighted match; an overlay stops
-    /// typing and keeps the filter.
+    /// `Enter`: a picker chooses the highlighted match, help runs it, and a
+    /// log overlay stops typing and keeps the filter.
     Submit,
     /// `Esc` (or `Backspace` on an empty query): the query is gone and
     /// typing stopped. A second `Esc` is the layer's own.
@@ -183,7 +183,7 @@ pub(crate) enum OverlaySearch {
     Close,
 }
 
-/// The search keys of a scrolling overlay that `/` narrows (help, logs),
+/// The search keys of a scrolling log overlay that `/` narrows,
 /// before its own close and scroll keys: `/` starts typing, `Enter` stops
 /// and keeps the filter, `Esc` clears a query before it closes anything.
 /// `None` leaves the key to the overlay.

@@ -7,6 +7,7 @@
 //! edge. Lists mark the cursor with `›` on the selection background, and a
 //! scroll thumb rides the right border when content overflows.
 
+use crossterm::event::KeyEvent;
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -35,7 +36,6 @@ use crate::{
 };
 
 mod clean;
-mod commands;
 
 /// Widest a modal frame grows (border included). Past this a dialog reads
 /// as disconnected fragments rather than one centered surface.
@@ -60,9 +60,6 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     }
     if model.help {
         help(frame, model, area);
-    }
-    if let Some(palette) = &model.commands {
-        commands::draw(frame, area, palette);
     }
     let primary = model.primary_harness().to_owned();
     let log_close_key = model.log_close_key;
@@ -93,6 +90,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             &model.board.release,
             view,
         ),
+        // Drawn in the footer's place; see `command_line::panel`.
+        Interaction::Loading(loading) if crate::model::runs_command(&loading.action) => {}
+        Interaction::Output(_) => {}
         Interaction::Loading(loading) => self::loading(frame, area, loading),
         Interaction::Picker(picker) if matches!(picker.action, PickerAction::Section { .. }) => {
             section_picker(frame, area, picker)
@@ -1337,7 +1337,7 @@ fn close_keys(own: Option<char>) -> String {
 }
 
 /// What a loading overlay reads after `elapsed`.
-fn loading_text(elapsed: std::time::Duration) -> String {
+pub(super) fn loading_text(elapsed: std::time::Duration) -> String {
     if elapsed < LOADING_SAID_AFTER {
         "loading…".into()
     } else {
@@ -2236,6 +2236,9 @@ enum HelpItem {
         label: String,
         /// Search words the entry does not draw.
         also: String,
+        /// What Enter types on the board, one sequence per key of the key
+        /// column; empty for an entry that cannot run.
+        runs: Vec<Vec<KeyEvent>>,
     },
     Glyph {
         glyph: String,
@@ -2258,6 +2261,7 @@ struct HelpBlock {
 /// by key rows is a block heading; any other bare line is a note.
 fn keymap_blocks() -> Vec<HelpBlock> {
     let lines = crate::help::LINES;
+    let runs = crate::model::line_commands();
     let split = |line: &str| {
         line.trim()
             .split_once("  ")
@@ -2283,6 +2287,10 @@ fn keymap_blocks() -> Vec<HelpBlock> {
                     key,
                     label,
                     also: also.to_owned(),
+                    runs: runs[index]
+                        .iter()
+                        .map(|command| command.keys.clone())
+                        .collect(),
                 });
             }
             continue;
@@ -2752,7 +2760,9 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
 
 fn item_text(item: &HelpItem) -> String {
     match item {
-        HelpItem::Key { key, label, also } => format!("{key} {label} {also}"),
+        HelpItem::Key {
+            key, label, also, ..
+        } => format!("{key} {label} {also}"),
         HelpItem::Glyph { label, search, .. } => format!("{label} {search}"),
         HelpItem::Note(note) => note.clone(),
     }
@@ -2808,15 +2818,52 @@ fn highlighted(text: &str, query: &str, style: Style) -> Vec<Span<'static>> {
     spans
 }
 
+/// The key column of an entry. On the cursor, an entry that runs each of
+/// its keys separately marks the one Enter types.
+fn help_key_spans(
+    key: &str,
+    query: &str,
+    style: Style,
+    alternative: Option<usize>,
+) -> Vec<Span<'static>> {
+    let Some(chosen) = alternative else {
+        return highlighted(key, query, style);
+    };
+    let mut spans = Vec::new();
+    for (at, piece) in key.split(" / ").enumerate() {
+        if at > 0 {
+            spans.push(Span::styled(" / ", theme::dim()));
+        }
+        let style = if at == chosen {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            theme::dim()
+        };
+        spans.extend(highlighted(piece, query, style));
+    }
+    spans
+}
+
+/// An entry's lines. `cursor` is `Some` when the cursor is on it, with
+/// the key it rests on for an entry that runs several.
 fn help_item_lines(
     item: &HelpItem,
     width: usize,
     key_width: usize,
     query: &str,
+    cursor: Option<Option<usize>>,
 ) -> Vec<Line<'static>> {
-    match item {
-        HelpItem::Key { key, label, .. } => {
+    let lines: Vec<Line<'static>> = match item {
+        HelpItem::Key {
+            key, label, runs, ..
+        } => {
             let key_width = key_width.min((width * 2 / 5).max(1));
+            // An entry Enter cannot run keeps its key column quieter.
+            let key_style = if runs.is_empty() {
+                theme::fg(theme::FG_MID)
+            } else {
+                theme::bold(theme::ACCENT)
+            };
             let wrapped = wrap(label, width.saturating_sub(key_width).max(1));
             wrapped
                 .into_iter()
@@ -2825,13 +2872,13 @@ fn help_item_lines(
                     let mut spans = if row == 0 {
                         let key = truncate_end(key, key_width.saturating_sub(1));
                         let pad = key_width.saturating_sub(key.width());
-                        let mut spans = highlighted(&key, query, theme::bold(theme::ACCENT));
+                        let mut spans = help_key_spans(&key, query, key_style, cursor.flatten());
                         spans.push(Span::raw(" ".repeat(pad)));
                         spans
                     } else {
                         vec![Span::raw(" ".repeat(key_width))]
                     };
-                    spans.extend(highlighted(&text, query, theme::fg(theme::FG)));
+                    spans.extend(highlighted(&text, query, label_style(cursor.is_some())));
                     Line::from(spans)
                 })
                 .collect()
@@ -2853,7 +2900,7 @@ fn help_item_lines(
                     } else {
                         Span::raw(" ".repeat(glyph_width))
                     }];
-                    spans.extend(highlighted(&text, query, theme::fg(theme::FG)));
+                    spans.extend(highlighted(&text, query, label_style(cursor.is_some())));
                     Line::from(spans)
                 })
                 .collect()
@@ -2862,7 +2909,20 @@ fn help_item_lines(
             .into_iter()
             .map(|text| Line::from(highlighted(&text, query, theme::dim())))
             .collect(),
+    };
+    if cursor.is_none() {
+        return lines;
     }
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut spans = fit_spans(line.spans, width, Style::new());
+            for span in &mut spans {
+                span.style = span.style.bg(theme::SELECTED_BG);
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// One key column for the whole keymap, sized to its widest key, so every
@@ -2880,13 +2940,22 @@ fn key_column(blocks: &[HelpBlock]) -> usize {
         .min(HELP_KEY_MAX)
 }
 
+/// The drawn lines, and the lines each entry takes, in entry order.
 fn help_lines(
     blocks: &[HelpBlock],
     width: usize,
     key_width: usize,
     query: &str,
-) -> Vec<Line<'static>> {
+    cursor: Option<&HelpStop>,
+) -> (Vec<Line<'static>>, Vec<std::ops::Range<usize>>) {
     let mut lines = Vec::new();
+    let mut spans_of = Vec::new();
+    let mut first = 0;
+    let on = |item: usize| {
+        cursor
+            .filter(|stop| stop.item == item)
+            .map(|stop| stop.alternative)
+    };
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
             lines.push(Line::default());
@@ -2895,9 +2964,14 @@ fn help_lines(
         if block.grid && width >= 60 {
             let column = (width - 3) / 2;
             let per = block.items.len().div_ceil(2);
+            let mut ranges = vec![0..0; block.items.len()];
             for row in 0..per {
-                let cells = [block.items.get(row), block.items.get(row + per)].map(|item| {
-                    item.map(|item| help_item_lines(item, column, key_width, query))
+                let start = lines.len();
+                let cells = [row, row + per].map(|at| {
+                    block
+                        .items
+                        .get(at)
+                        .map(|item| help_item_lines(item, column, key_width, query, on(first + at)))
                         .unwrap_or_default()
                 });
                 for continuation in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
@@ -2911,45 +2985,114 @@ fn help_lines(
                     }
                     lines.push(Line::from(spans));
                 }
+                for at in [row, row + per] {
+                    if let Some(range) = ranges.get_mut(at) {
+                        *range = start..lines.len();
+                    }
+                }
             }
+            spans_of.extend(ranges);
         } else {
-            for item in &block.items {
-                lines.extend(help_item_lines(item, width, key_width, query));
+            for (at, item) in block.items.iter().enumerate() {
+                let start = lines.len();
+                lines.extend(help_item_lines(
+                    item,
+                    width,
+                    key_width,
+                    query,
+                    on(first + at),
+                ));
+                spans_of.push(start..lines.len());
             }
         }
+        first += block.items.len();
     }
-    lines
+    (lines, spans_of)
+}
+
+/// One place the help cursor rests: an entry, or one key of an entry whose
+/// key column lists keys that run separately (`i / I`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HelpStop {
+    /// The entry, counted over the blocks the query keeps.
+    pub(crate) item: usize,
+    /// Which of the entry's keys, when it runs more than one.
+    pub(crate) alternative: Option<usize>,
+    /// What Enter types on the board; `None` for an entry that cannot run.
+    pub(crate) keys: Option<Vec<KeyEvent>>,
+}
+
+fn stops(blocks: &[HelpBlock]) -> Vec<HelpStop> {
+    let mut stops = Vec::new();
+    for (item, entry) in blocks.iter().flat_map(|block| &block.items).enumerate() {
+        match entry {
+            HelpItem::Key { runs, .. } if !runs.is_empty() => {
+                stops.extend(runs.iter().enumerate().map(|(at, keys)| HelpStop {
+                    item,
+                    alternative: (runs.len() > 1).then_some(at),
+                    keys: Some(keys.clone()),
+                }));
+            }
+            _ => stops.push(HelpStop {
+                item,
+                alternative: None,
+                keys: None,
+            }),
+        }
+    }
+    stops
+}
+
+/// The blocks help shows for its query, and the key column sized over all
+/// of them.
+fn help_blocks(model: &Model) -> (Vec<HelpBlock>, usize) {
+    let mut blocks = keymap_blocks();
+    blocks.extend(legend_blocks(&model.board.display, model.primary_harness()));
+    let key_width = key_column(&blocks);
+    (
+        filter_blocks(blocks, &model.help_search.needle()),
+        key_width,
+    )
+}
+
+/// Where the help cursor can rest, in drawing order. Keys and the draw read
+/// the same list, so Enter runs the entry the cursor is drawn on.
+pub(crate) fn help_stops(model: &Model) -> Vec<HelpStop> {
+    stops(&help_blocks(model).0)
 }
 
 fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     let query_text = model.help_search.text();
     let query = model.help_search.needle();
-    let mut blocks = keymap_blocks();
-    blocks.extend(legend_blocks(&model.board.display, model.primary_harness()));
-    let key_width = key_column(&blocks);
-    let blocks = filter_blocks(blocks, &query);
+    let (blocks, key_width) = help_blocks(model);
+    let stops = stops(&blocks);
+    model.help_cursor = model.help_cursor.min(stops.len().saturating_sub(1));
     let matches: usize = blocks.iter().map(|block| block.items.len()).sum();
     let empty = !query.is_empty() && matches == 0;
-    let hints = if model.help_search.typing {
-        vec![
-            hint("type", "filter"),
-            hint("enter", "apply"),
-            hint("esc", "cancel"),
-        ]
+    let runnable = stops
+        .get(model.help_cursor)
+        .is_some_and(|stop| stop.keys.is_some());
+    let mut hints = Vec::new();
+    if !empty {
+        hints.push(hint(
+            if model.help_search.typing {
+                "↑↓"
+            } else {
+                "j/k"
+            },
+            "move",
+        ));
+    }
+    if runnable {
+        hints.push(hint("enter", "run"));
+    }
+    if model.help_search.typing {
+        hints.push(hint("esc", "cancel"));
     } else if !query_text.is_empty() {
-        let mut hints = Vec::new();
-        if !empty {
-            hints.push(hint("j/k", "scroll"));
-        }
         hints.extend([hint("esc", "clear"), hint("q / ?", "close")]);
-        hints
     } else {
-        vec![
-            hint("j/k", "scroll"),
-            hint("g/G", "top / bottom"),
-            hint(close_keys(Some('?')), "close"),
-        ]
-    };
+        hints.push(hint(close_keys(Some('?')), "close"));
+    }
     let title = if model.board.versions.is_empty() {
         "Help · keys and glyphs".to_owned()
     } else {
@@ -2993,12 +3136,46 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         );
         model.help_max_scroll = 0;
         model.help_scroll = 0;
+        model.help_follow = false;
         return;
     }
     // Leave the scrollbar its column on the border, not over content.
-    let lines = help_lines(&blocks, width, key_width, &query);
+    let cursor = stops.get(model.help_cursor);
+    let (lines, entries) = help_lines(&blocks, width, key_width, &query, cursor);
     model.help_max_scroll = lines.len().saturating_sub(visible);
     model.help_scroll = model.help_scroll.min(model.help_max_scroll);
+    let on_screen = |range: &std::ops::Range<usize>, scroll: usize| {
+        range.start >= scroll && range.end <= scroll + visible
+    };
+    if let Some(range) = cursor.and_then(|stop| entries.get(stop.item))
+        && !on_screen(range, model.help_scroll)
+    {
+        if model.help_follow {
+            model.help_scroll = if range.start < model.help_scroll {
+                range.start
+            } else {
+                range.end.saturating_sub(visible).max(model.help_scroll)
+            }
+            .min(model.help_max_scroll);
+        } else if let Some(at) = stops.iter().position(|stop| {
+            entries
+                .get(stop.item)
+                .is_some_and(|range| on_screen(range, model.help_scroll))
+        }) {
+            // A scroll hid the cursor: it moves to what is on screen.
+            let last = stops.iter().rposition(|stop| {
+                entries
+                    .get(stop.item)
+                    .is_some_and(|range| on_screen(range, model.help_scroll))
+            });
+            model.help_cursor = if range.start < model.help_scroll {
+                at
+            } else {
+                last.unwrap_or(at)
+            };
+        }
+    }
+    model.help_follow = false;
     let total = lines.len();
     let shown = lines
         .into_iter()
@@ -3221,17 +3398,24 @@ mod tests {
                     key: "l".into(),
                     label: "left description continues onto another line".into(),
                     also: String::new(),
+                    runs: Vec::new(),
                 },
                 HelpItem::Key {
                     key: "r".into(),
                     label: "right description continues onto another line".into(),
                     also: String::new(),
+                    runs: Vec::new(),
                 },
             ],
         }];
-        let lines = help_lines(&blocks, 64, 3, "");
+        let (lines, entries) = help_lines(&blocks, 64, 3, "", None);
         let text: Vec<_> = lines.iter().map(ToString::to_string).collect();
         assert_eq!(text.len(), 3, "{text:?}");
+        assert_eq!(
+            entries,
+            [1..3, 1..3],
+            "side by side, both take the pair's lines"
+        );
         assert!(text[2].starts_with("   onto another line"), "{text:?}");
         assert!(text[2][36..].starts_with("onto another line"), "{text:?}");
         assert!(lines.iter().all(|line| line.width() <= 64));
@@ -3647,6 +3831,83 @@ mod tests {
         model.help_search.editor = crate::LineEditor::new("zzzz-nothing");
         let text = rows(&draw(&mut model, 120, 40)).join("\n");
         assert!(text.contains("no matches for \"zzzz-nothing\""));
+    }
+
+    #[test]
+    fn help_draws_its_cursor_and_keeps_it_on_screen() {
+        use crossterm::event::KeyCode;
+        let mut model = Model::default();
+        model.input(KeyEvent::from(KeyCode::Char('?')), 30);
+        let buffer = draw(&mut model, 120, 30);
+        let hints = rows(&buffer).join("\n");
+        // The first entry ('j / k, arrows') cannot run, so Enter is not offered.
+        assert!(!hints.contains("enter run"), "{hints}");
+        let (x, y) = find(&buffer, "Move cursor").unwrap();
+        assert_eq!(buffer[(x, y)].bg, theme::SELECTED_BG, "the cursor row");
+        // A key Enter cannot run is quieter than one it can.
+        let (x, y) = find(&buffer, "j / k, arrows").unwrap();
+        assert_eq!(buffer[(x, y)].fg, theme::FG_MID);
+        let (x, y) = find(&buffer, "Space").unwrap();
+        assert_eq!(buffer[(x, y)].fg, theme::ACCENT);
+        // Down to Space, past two more rows that cannot run.
+        for _ in 0..3 {
+            model.input(KeyEvent::from(KeyCode::Char('j')), 30);
+        }
+        let text = rows(&draw(&mut model, 120, 30)).join("\n");
+        assert!(text.contains("enter run"), "{text}");
+        // G goes to the last entry, at the bottom of the glyph legend.
+        model.input(KeyEvent::from(KeyCode::Char('G')), 30);
+        draw(&mut model, 120, 30);
+        assert_eq!(model.help_cursor, help_stops(&model).len() - 1);
+        // The last entry ends the two-column legend's right column, which
+        // can stop a row above its left one.
+        assert!(model.help_scroll + 1 >= model.help_max_scroll);
+        // A scroll that hides the cursor brings it along, to the last
+        // entry on screen.
+        model.help_scroll = 0;
+        let text = rows(&draw(&mut model, 120, 30)).join("\n");
+        assert!(
+            (10..20).contains(&model.help_cursor),
+            "{}",
+            model.help_cursor
+        );
+        assert!(!text.contains("AI session states"), "{text}");
+    }
+
+    #[test]
+    fn a_row_that_runs_each_of_its_keys_marks_the_one_enter_types() {
+        use crossterm::event::KeyCode;
+        let mut model = Model::default();
+        model.input(KeyEvent::from(KeyCode::Char('?')), 30);
+        let at = help_stops(&model)
+            .iter()
+            .position(|stop| {
+                stop.keys.as_deref()
+                    == Some(
+                        &[KeyEvent::new(
+                            KeyCode::Char('r'),
+                            crossterm::event::KeyModifiers::CONTROL,
+                        )][..],
+                    )
+            })
+            .unwrap();
+        model.help_cursor = at;
+        model.help_follow = true;
+        let buffer = draw(&mut model, 120, 30);
+        let (x, y) = find(&buffer, "r / Ctrl+R").unwrap();
+        assert_eq!(buffer[(x, y)].fg, theme::FG_DIM, "the other key");
+        assert!(buffer[(x + 4, y)].modifier.contains(Modifier::UNDERLINED));
+    }
+
+    #[test]
+    fn help_shows_its_search_input_before_slash() {
+        let mut model = Model {
+            help: true,
+            ..Model::default()
+        };
+        let text = rows(&draw(&mut model, 120, 40)).join("\n");
+        assert!(text.contains("/ to search"), "{text}");
+        assert!(!text.contains("/ search"), "{text}");
     }
 
     #[test]

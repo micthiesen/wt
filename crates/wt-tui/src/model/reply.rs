@@ -47,7 +47,7 @@ impl Model {
             || self.history.active
             || self.title_prompt.is_some()
             || self.board_search.is_some()
-            || self.commands.is_some()
+            || self.command_line.is_some()
     }
 
     pub(crate) fn show_next_removal_review(&mut self) {
@@ -374,6 +374,14 @@ impl Model {
             };
         }
         self.interaction = match reply.modal.filter(|_| presentation_current) {
+            // A wt command's output fills the panel its key opened.
+            Some(UiModal::Log { title, lines, .. })
+                if filled
+                    .as_ref()
+                    .is_some_and(|loading| super::runs_command(&loading.action)) =>
+            {
+                Interaction::Output(super::OutputPanel::new(title, lines))
+            }
             Some(UiModal::Log {
                 title,
                 lines,

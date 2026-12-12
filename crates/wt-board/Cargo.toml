@@ -12,6 +12,7 @@ testing = []
 
 [dependencies]
 serde.workspace = true
+shlex.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 wt-core.workspace = true

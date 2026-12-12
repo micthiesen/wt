@@ -145,6 +145,11 @@ impl UiAction {
                 },
                 close_key: Some('l'),
             }),
+            // The command runs on the host, and its output fills the panel.
+            A::RunCommand { args, .. } => Menu::Overlay(LoadingOverlay {
+                title: crate::command_line(args),
+                close_key: None,
+            }),
             A::PrepareSection { key } => Menu::Local(section::menu(board, key)),
             A::PrepareDeleteSection { section } => {
                 Menu::Local(section::delete_confirm(board, section))

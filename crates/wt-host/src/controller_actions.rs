@@ -68,9 +68,9 @@ async fn dismiss_failed_removal(
 }
 
 /// The checkout a board key names.
-struct Checkout {
+pub(crate) struct Checkout {
     slug: String,
-    path: std::path::PathBuf,
+    pub(crate) path: std::path::PathBuf,
 }
 
 /// Resolve a key without asking Git when the board can answer. A local row is
@@ -79,7 +79,11 @@ struct Checkout {
 /// are not checkouts (one restored from cache, one a removal has overtaken,
 /// one kept only for its failed removal record, whose directory may survive
 /// without being a worktree); for those Git inventory decides as before.
-async fn checkout(ctx: &AppContext, board: Option<&Board>, key: &str) -> Result<Checkout> {
+pub(crate) async fn checkout(
+    ctx: &AppContext,
+    board: Option<&Board>,
+    key: &str,
+) -> Result<Checkout> {
     let listed = board.and_then(|board| {
         board
             .rows
@@ -288,6 +292,7 @@ pub async fn execute_with_shutdown(
         | UiAction::RunAction { .. } => {
             bail!("action palette requests must be routed through their controller")
         }
+        UiAction::RunCommand { .. } => bail!("wt commands are run by their host service"),
         UiAction::Reorder {
             key,
             section,

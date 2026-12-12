@@ -2,6 +2,7 @@
 //! cursor, open prompts, and the user's pending requests.
 
 mod board_search;
+mod command_line;
 mod commands;
 mod input;
 mod interaction;
@@ -33,7 +34,9 @@ use wt_runtime::SourceState;
 use crate::UiAction;
 
 pub(crate) use board_search::BoardSearch;
-pub(crate) use commands::{CommandPalette, commands};
+pub use command_line::OutputPanel;
+pub(crate) use command_line::{CommandLine, runs_command};
+pub(crate) use commands::line_commands;
 pub use interaction::{
     ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, TextPrompt, TimelinePrompt,
     TitlePrompt, WhatsNewView,
@@ -232,6 +235,11 @@ pub struct Model {
     /// the renderer because wrapping and the glyph legend set the length.
     pub(crate) help_max_scroll: usize,
     pub(crate) help_search: ListSearch,
+    /// The help entry under the cursor, an index into `render::help_stops`.
+    pub(crate) help_cursor: usize,
+    /// The cursor moved since the last draw, so the draw scrolls to it;
+    /// otherwise a scroll that hid it brings the cursor into view.
+    pub(crate) help_follow: bool,
     pub show_perf: bool,
     pub(crate) perf_continuous: bool,
     pub(crate) perf_scroll: usize,
@@ -246,8 +254,10 @@ pub struct Model {
     pub title_prompt: Option<TitlePrompt>,
     /// The open board search (`/`), a query in the footer.
     pub(crate) board_search: Option<board_search::BoardSearch>,
-    /// The open command palette (`:`).
-    pub(crate) commands: Option<commands::CommandPalette>,
+    /// The open command line (`:`), a wt command in the footer.
+    pub(crate) command_line: Option<CommandLine>,
+    /// Commands run from this board, oldest first. Kept in memory only.
+    pub(crate) command_history: Vec<String>,
     pub interaction: Interaction,
     pub(crate) interaction_host: Option<String>,
     /// When the open confirmation starts taking the keys that commit it.
@@ -353,6 +363,8 @@ impl Default for Model {
             help_scroll: 0,
             help_max_scroll: 0,
             help_search: ListSearch::default(),
+            help_cursor: 0,
+            help_follow: false,
             show_perf: false,
             perf_continuous: false,
             perf_scroll: 0,
@@ -363,7 +375,8 @@ impl Default for Model {
             last_frame_micros: 0,
             title_prompt: None,
             board_search: None,
-            commands: None,
+            command_line: None,
+            command_history: Vec::new(),
             interaction: Interaction::None,
             interaction_host: None,
             confirm_settles_at: None,

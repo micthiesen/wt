@@ -23,7 +23,7 @@ pub use actions::{
     ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, Seen, SelectedRow, SessionMode,
     SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent,
     UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState, action_channel,
-    action_channel_with_replies,
+    action_channel_with_replies, command_line,
 };
 pub use board::{
     AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,

@@ -3,8 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    InputResult, Interaction, Model, OverlaySearch, TextPrompt, TitlePrompt, ToastTone, VisualItem,
-    overlay_scroll, overlay_search,
+    InputResult, Interaction, Model, TextPrompt, TitlePrompt, ToastTone, VisualItem, overlay_scroll,
 };
 use crate::{LineEditor, SessionTarget, TextAction, UiAction, UrlKind, editor::EditResult};
 pub(crate) use wt_board::menus::REMOVAL_IN_PROGRESS;
@@ -352,11 +351,11 @@ impl Model {
                 EditResult::Unchanged => InputResult::Unchanged,
             };
         }
-        if self.commands.is_some() {
-            return self.commands_input(key);
-        }
         if self.board_search.is_some() {
             return self.board_search_input(key);
+        }
+        if self.command_line.is_some() {
+            return self.command_line_input(key);
         }
         // Alt letters are also encoded as Esc followed by a letter in legacy
         // terminals. Do not turn those chords into row navigation/actions.
@@ -406,32 +405,7 @@ impl Model {
             return InputResult::Unchanged;
         }
         if self.help {
-            let maximum = self.help_max_scroll;
-            match overlay_search(
-                &mut self.help_search,
-                key,
-                &mut self.help_scroll,
-                maximum,
-                height,
-            ) {
-                Some(OverlaySearch::Took(true)) => return InputResult::Draw,
-                Some(OverlaySearch::Took(false)) => return InputResult::Unchanged,
-                Some(OverlaySearch::Close) => {
-                    self.help = false;
-                    self.help_search.typing = false;
-                    return InputResult::Draw;
-                }
-                None => {}
-            }
-            if super::list_keys::closes(key) || key.code == KeyCode::Char('?') {
-                self.help = false;
-                return InputResult::Draw;
-            }
-            return if overlay_scroll(key, &mut self.help_scroll, maximum, height) {
-                InputResult::Draw
-            } else {
-                InputResult::Unchanged
-            };
+            return self.help_input(key);
         }
         if self.show_perf {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'P'))
@@ -600,11 +574,8 @@ impl Model {
                 InputResult::Quit
             }
             KeyCode::Char('/') if !control => self.open_board_search(),
-            KeyCode::Char(':') if !control => self.open_commands(),
-            KeyCode::Char('?') => {
-                self.help = true;
-                InputResult::Draw
-            }
+            KeyCode::Char(':') if !control => self.open_command_line(),
+            KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('P') => {
                 self.show_perf = !self.show_perf;
                 InputResult::Action(UiAction::SetPerf {
@@ -1025,6 +996,12 @@ impl Model {
             // A textarea that keeps line breaks keeps pasted ones (`a c`);
             // footer prompts stay one line.
             prompt.editor.paste(text);
+            self.presentation_changed();
+            return true;
+        }
+        if let Some(line) = &mut self.command_line {
+            line.editor.paste(text);
+            line.error = None;
             self.presentation_changed();
             return true;
         }

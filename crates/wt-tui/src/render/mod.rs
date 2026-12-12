@@ -2,12 +2,13 @@
 //! Rendering reads only the prepared snapshot and model state.
 
 mod board_search;
+mod command_line;
 pub(crate) mod details;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod frame_cost;
 pub(crate) mod list;
 mod overlays;
-pub(crate) use overlays::automation_line_count;
+pub(crate) use overlays::{automation_line_count, help_stops};
 pub(crate) mod status;
 pub(crate) mod text;
 mod textarea;
@@ -139,8 +140,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
         .min(3)
         .min(area.height.saturating_sub(5) as usize) as u16
     });
-    let input_height =
-        textarea::open(model).map_or(1, |(_, editor)| textarea::height(editor, area));
+    let input_height = match textarea::open(model) {
+        Some((_, editor)) => textarea::height(editor, area),
+        None => command_line::panel_height(model, area).unwrap_or(1),
+    };
     let panes = panes_with_footer(
         area,
         model.board.full_width_activity,
@@ -165,7 +168,11 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
         Paragraph::new(activity_lines).block(status::pane(title, status::OUTPUT, model)),
         panes.activity,
     );
-    footer(frame, model, panes.footer);
+    if command_line::panel_height(model, area).is_some() {
+        command_line::panel(frame, model, panes.footer);
+    } else {
+        footer(frame, model, panes.footer);
+    }
     overlays::render(frame, model, area);
     // Clicks and keys belong to an open layer, and it may cover a link.
     if model.layer_open() {
@@ -274,7 +281,6 @@ pub(crate) fn wave_visible(model: &Model) -> bool {
         && !model.help
         && !model.show_perf
         && model.title_prompt.is_none()
-        && model.commands.is_none()
         && model.mouse_selection.is_none()
 }
 
@@ -458,6 +464,10 @@ fn footer(frame: &mut Frame<'_>, model: &Model, area: Rect) {
     }
     if let Some(open) = &model.board_search {
         board_search::footer(frame, area, open, base);
+        return;
+    }
+    if let Some(open) = &model.command_line {
+        command_line::footer(frame, area, open, base);
         return;
     }
     let prompt = match (&model.interaction, &model.title_prompt) {
@@ -714,6 +724,25 @@ mod tests {
     };
     use ratatui::{Terminal, backend::TestBackend};
     use std::sync::Arc;
+
+    #[test]
+    fn the_board_search_footer_says_when_nothing_matches() {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut model = Model::default();
+        let key = |ch| crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char(ch));
+        model.input(key('/'), 40);
+        for letter in "zz".chars() {
+            model.input(key(letter), 40);
+        }
+        terminal.draw(|frame| render(frame, &mut model)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, buffer.area.height - 1)].symbol())
+            .collect();
+        assert!(footer.contains("find: zz"), "{footer}");
+        assert!(footer.contains("no match"), "{footer}");
+        assert!(footer.contains("enter go · esc cancel"), "{footer}");
+    }
 
     #[test]
     fn a_stale_usage_reading_says_so_instead_of_guessing_zero() {

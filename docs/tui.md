@@ -15,7 +15,8 @@ vim file tree. A lowercase letter acts on the row under the cursor; its
 capital is the same verb at a wider scope or that verb's palette (`d` removes
 a worktree, `D` dissolves its section). `U`, `P`, `Q`, `H` and `T` open
 views and predate the rule. Frequent actions get one unshifted key; rare ones
-live in a palette (`a` for the row, `;`, `M`) and the `:` command palette.
+live in a palette (`a` for the row, `;`, `M`), and any of them is found and
+run from `?`.
 One key per action, no aliases (`F12` stays beside `Enter` because it also
 leaves a session). A layer's opening key also confirms or closes it (`a a`,
 `v v`, `?`). Nothing destructive runs on a single key without a confirmation,
@@ -1465,10 +1466,10 @@ opened.
 
 ## Picker and text input
 
-Help, the performance view, and log overlays (such as dev-server logs) share
+The performance view and log overlays (such as dev-server logs) share
 one scroll keymap: `j`/`k`, arrows, and `Ctrl+E`/`Ctrl+Y` move three lines;
 `PgUp`/`PgDn` and `Ctrl+U`/`Ctrl+D` move half a page; `g`/`G` or `Home`/`End`
-jump to the edges; `/` searches help and logs (below). `Esc`, `q`, and `Ctrl+C` close them, and so does the
+jump to the edges; `/` searches logs (below). `Esc`, `q`, and `Ctrl+C` close them and help, and so does the
 overlay's own key: `?` for help, `P` for the performance view, `f` for failed
 checks, `l` for dev logs. Each overlay's hint line names its keys, key
 before verb, in one order: moving, quick picks, the main action, then the
@@ -1478,7 +1479,7 @@ cancel`). Return is spelled `enter` there, as Escape is `esc`, so no key
 depends on a symbol the terminal font may lack.
 
 Every list-like layer (pickers, palettes, the section picker,
-confirmations, the yank menu) shares one keymap: `j`/`k`, arrows and
+confirmations, the yank menu, help) shares one keymap: `j`/`k`, arrows and
 `Ctrl+N`/`Ctrl+P` move one entry; `PgUp`/`PgDn` and `Ctrl+D`/`Ctrl+U` move
 five; `g`/`G` and `Home`/`End` jump to the edges. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with
@@ -1501,7 +1502,7 @@ list below never moves when `/` is pressed, and the bottom hints leave `/`
 to the input and name only the search's own keys while typing. While
 searching, typed characters go to the query (so `j`, `k` and `q` type),
 and the arrows, page keys and `Ctrl+N`/`Ctrl+P` move through what matches.
-`Enter` chooses the highlighted match in a picker; in help and
+`Enter` chooses the highlighted match in a picker and runs it in help; in
 logs it stops typing and keeps the filter, which `j`/`k` then scroll. `Esc`
 (or `Backspace` on an empty query) leaves the search and clears it, and a
 second `Esc` closes; `Ctrl+C` closes from inside a search. Pasting into a
@@ -1519,20 +1520,38 @@ footer says `no match`. `Enter` keeps the cursor where it is, `Ctrl+C`
 closes there too, and `Esc` (or `Backspace` on an empty query) puts it back
 where the search began. It only moves the cursor, so it never asks a host.
 
-`:` opens the command palette: the board-level part of the `?` key table
-(navigation, worktree, pull request, sessions, organize, automations,
-manager and global keys) as a list to run from. It opens already typing, and
-the query matches the drawn key and meaning and the hidden search words that
-help search uses, so `:merge` finds `a m`. `j`/`k` type; the arrows and
-`Ctrl+N`/`Ctrl+P` move, `Enter` runs the highlighted row, and `Esc` clears the
-query, then closes. Running a row types its key or key sequence on the board
-with the palette closed, so the palette has no list of actions of its own:
-the help table is read as data. A key-table line that names several keys
-(`i / I`) becomes one row per key with its half of the meaning, and a line
-whose keys cannot be typed as one sequence (`j / k, arrows`, `a <letter>`,
-`M d t o n a s`) is left out. A prefix key that opens nothing (`a` on a
-board with no actions) ends the run there, so the second key never acts on
-the board.
+Help (`?`) has a cursor on its entries, moved by the list keymap above and
+kept on screen as it moves; headings and blank lines are not stops. `Enter`
+runs the entry under it: help closes and the entry's key or key sequence is
+typed on the board, so help is also the place to find a rare action by name
+and run it (`?`, `/merge`, `Enter`). The query matches the drawn key and
+meaning and the hidden search words, and the cursor starts on the first
+match. Only board-level entries run (navigation, worktree, pull request,
+sessions, organize, automations, manager and global keys); their key column
+is in the accent, and the rest (keys inside menus and sub-views, notation,
+mouse, flags) are quieter and ignore `Enter`. A line that names several keys
+with one meaning each (`i / I`) takes one stop per key, the key `Enter`
+types underlined; a line whose keys cannot be typed as one sequence (`j / k,
+arrows`, `a <letter>`, `M d t o n a s`) does not run. A prefix key that
+opens nothing (`a` on a board with no actions) ends the run there, so the
+second key never acts on the board.
+
+`:` runs wt's own CLI from the board, as `wt doctor` or `wt ls` would run in
+a shell. The command takes the footer (`:`, a leading `wt` optional) and is
+split into words the way a shell splits them, with quotes but no pipes,
+globs or variables, because no shell runs it. It runs in the selected row's
+checkout, or in the main clone on a section header or a remote row, with the
+configuration the board uses, no terminal, colour off, and a 60 second limit
+after which it is killed and the panel says so. `Up`/`Down` and
+`Ctrl+P`/`Ctrl+N` walk the commands run from this board, newest first, and
+return to the half-typed line; the history lasts as long as the board.
+The output, stdout and stderr in the order they came, takes the footer's
+place in a read-only panel like the textarea, up to half the screen, titled
+with the command, its exit status and how long it took. It scrolls with the
+log keys, `y` copies all of it, `:` starts another command, and `Esc`,
+`q` or `Enter` close it; closing it while the command runs stops the
+command. When a command finishes, every source reads again, as after a
+write.
 
 Free text that may run long opens in a textarea that takes the footer's
 place and grows with its text to a third of the screen, then scrolls: the

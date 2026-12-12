@@ -111,6 +111,14 @@ pub enum UiAction {
     PrepareDevLogs {
         key: String,
     },
+    /// Run wt's own CLI with `args` (the program name left out) in the
+    /// checkout of `key`, or the main clone without one. Its output fills
+    /// the panel the board opened for it.
+    RunCommand {
+        #[serde(default)]
+        key: Option<String>,
+        args: Vec<String>,
+    },
     RunAction {
         surface: ActionSurface,
         id: String,
@@ -382,6 +390,17 @@ impl UiAction {
     pub fn is_preparation(&self) -> bool {
         !matches!(self.menu(&crate::Board::default()), crate::Menu::NotMenu)
     }
+}
+
+/// A wt command as the person would type it in a shell: `wt`, then each
+/// argument, quoted where a shell would need it.
+pub fn command_line(args: &[String]) -> String {
+    std::iter::once("wt".to_owned())
+        .chain(args.iter().map(|arg| {
+            shlex::try_quote(arg).map_or_else(|_| arg.clone(), |quoted| quoted.into_owned())
+        }))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Captured when opening a palette; moving the board later cannot retarget it.

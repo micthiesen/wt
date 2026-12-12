@@ -1076,15 +1076,11 @@ fn overlays_consume_navigation_and_cancel_before_global_keys() {
     model.apply(snapshot(&["a", "b"]));
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     model.input(key('?'), 10);
-    // The overlay's draw publishes how far it can scroll.
-    model.help_max_scroll = 40;
+    // j moves help's cursor, not the board's.
     assert_eq!(model.input(key('j'), 10), InputResult::Draw);
-    assert_eq!(model.help_scroll, 3);
-    // Scrolling stops where the drawn overlay ends.
-    model.help_max_scroll = 4;
-    model.input(key('j'), 10);
-    assert_eq!(model.help_scroll, 4);
-    model.help_scroll = 3;
+    assert_eq!(model.help_cursor, 1);
+    assert_eq!(model.input(key('k'), 10), InputResult::Draw);
+    assert_eq!(model.input(key('k'), 10), InputResult::Unchanged);
     assert_eq!(model.selected, Some(0));
     assert_eq!(model.input(key('q'), 10), InputResult::Draw);
     assert!(!model.help);

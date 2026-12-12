@@ -34,6 +34,7 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::KillAction { .. }
         | UiAction::PrepareActions { .. }
         | UiAction::PrepareDevLogs { .. }
+        | UiAction::RunCommand { .. }
         | UiAction::RunAction { .. }
         | UiAction::CyclePrimary
         | UiAction::SetTitle { .. }
@@ -197,6 +198,11 @@ fn visit_keys(
         | UiAction::GithubShip { key, .. }
         | UiAction::GithubFailedChecks { key } => visit(key)?,
         UiAction::PrepareDevLogs { key } | UiAction::ReadPullRequest { key } => visit(key)?,
+        UiAction::RunCommand { key, .. } => {
+            if let Some(key) = key {
+                visit(key)?;
+            }
+        }
         UiAction::PrepareActions { surface } | UiAction::RunAction { surface, .. } => match surface
         {
             ActionSurface::Row { key } => visit(key)?,

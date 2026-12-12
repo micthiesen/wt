@@ -710,6 +710,7 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::PrepareHardRefresh => "prepare cache refresh",
         A::PrepareActions { .. } => "prepare action palette",
         A::PrepareDevLogs { .. } => "load dev server logs",
+        A::RunCommand { .. } => "run wt command",
         A::PrepareSection { .. } => "prepare section picker",
         A::PrepareDeleteSection { .. } => "prepare section delete",
         A::PrepareStatus { .. } => "prepare status picker",
@@ -838,6 +839,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::SetFullPermissions { selection, .. }
         | A::KillSession { selection } => selection.key.clone()?,
         A::SetSessionHarness { key, .. } => key.clone()?,
+        A::RunCommand { key, .. } => key.clone().unwrap_or_else(|| "main clone".to_owned()),
         A::CreateResolved { plan } => plan.key.clone(),
         A::CleanupTargets { .. } => {
             return cleanup_target_summary(action);
@@ -1271,11 +1273,17 @@ fn sanitize_reply(mut reply: UiReply) -> UiReply {
     if let Some(modal) = &mut reply.modal {
         let clean = wt_core::sanitize_terminal_text;
         match modal {
-            wt_tui::UiModal::Confirm { title, lines, .. }
-            | wt_tui::UiModal::Log { title, lines, .. } => {
+            wt_tui::UiModal::Confirm { title, lines, .. } => {
                 *title = clean(title);
                 for line in lines {
                     *line = clean(line);
+                }
+            }
+            // A log's spacing lines up its columns and indentation.
+            wt_tui::UiModal::Log { title, lines, .. } => {
+                *title = clean(title);
+                for line in lines {
+                    *line = wt_core::sanitize_terminal_line(line);
                 }
             }
             wt_tui::UiModal::Picker { title, options, .. } => {

@@ -3053,6 +3053,7 @@ name = "wt-board"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "shlex",
  "tokio",
  "tokio-util",
  "wt-core",
@@ -3460,6 +3461,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "shlex",
  "tokio",
  "tokio-util",
  "tracing",

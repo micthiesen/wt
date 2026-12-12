@@ -398,6 +398,12 @@ impl HostService {
                     ..Default::default()
                 }
             }
+            UiAction::RunCommand { key, args } => {
+                let reply = crate::wt_command::run(&context, board, key, args).await?;
+                // The command may have changed anything wt shows.
+                self.refresh_after(&crate::wt_command::settling(), &reply);
+                reply
+            }
             action @ (UiAction::PrepareDevLogs { .. } | UiAction::RunAction { .. }) => {
                 Box::pin(crate::action_palette::execute(
                     &context,

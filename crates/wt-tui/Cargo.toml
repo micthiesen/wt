@@ -17,6 +17,7 @@ futures-util.workspace = true
 libc.workspace = true
 ratatui.workspace = true
 serde.workspace = true
+shlex.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

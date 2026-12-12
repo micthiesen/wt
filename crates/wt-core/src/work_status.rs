@@ -1208,6 +1208,15 @@ pub fn parse_work_status(raw: &Value) -> Option<WorkStatusRecord> {
 /// Remove terminal-control sequences and control bytes, then collapse all
 /// whitespace to single spaces.
 pub fn sanitize_work_note(input: &str) -> String {
+    strip_terminal_controls(input)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Terminal-control sequences removed and each control byte turned into a
+/// space, so the text keeps its length and spacing.
+fn strip_terminal_controls(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut cleaned = String::new();
     let mut i = 0;
@@ -1256,7 +1265,7 @@ pub fn sanitize_work_note(input: &str) -> String {
         }
         i += 1;
     }
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    cleaned
 }
 
 /// Sanitization for untrusted text rendered in terminal-facing UI surfaces.
@@ -1264,6 +1273,25 @@ pub fn sanitize_work_note(input: &str) -> String {
 /// sequences and collapse multiline input into one safe line.
 pub fn sanitize_terminal_text(input: &str) -> String {
     sanitize_work_note(input)
+}
+
+/// One line of a program's output made safe to draw, keeping its spacing so
+/// columns still line up: tabs become spaces to the next multiple of eight
+/// and control sequences go.
+pub fn sanitize_terminal_line(input: &str) -> String {
+    let mut expanded = String::with_capacity(input.len());
+    let mut column = 0;
+    for ch in input.chars() {
+        if ch == '\t' {
+            let stop = (column / 8 + 1) * 8;
+            expanded.extend(std::iter::repeat_n(' ', stop - column));
+            column = stop;
+        } else {
+            expanded.push(ch);
+            column += 1;
+        }
+    }
+    strip_terminal_controls(&expanded).trim_end().to_owned()
 }
 
 /// [`sanitize_terminal_text`] for text whose line breaks mean something (a
@@ -1281,6 +1309,15 @@ pub fn sanitize_terminal_lines(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_output_line_keeps_its_columns_and_loses_its_escapes() {
+        assert_eq!(
+            sanitize_terminal_line("ID  SLUG\x1b[1m   bold\x1b[0m \r"),
+            "ID  SLUG   bold"
+        );
+        assert_eq!(sanitize_terminal_line("ab\tc\td"), "ab      c       d");
+    }
 
     // Shorthands for the assertions below: the single-answer and clockless
     // readings of the per-stage functions.

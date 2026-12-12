@@ -112,6 +112,8 @@ pub enum Interaction {
     Timeline(TimelinePrompt),
     WhatsNew(WhatsNewView),
     Loading(LoadingPrompt),
+    /// A wt command's output, in the panel along the bottom.
+    Output(super::OutputPanel),
 }
 
 impl Model {
@@ -137,6 +139,12 @@ impl Model {
             Interaction::Loading(_) => {
                 self.interaction = interaction;
                 InputResult::Unchanged
+            }
+            Interaction::Output(_) => {
+                let Interaction::Output(panel) = interaction else {
+                    unreachable!()
+                };
+                self.output_input(key, panel)
             }
             Interaction::Log {
                 title,
