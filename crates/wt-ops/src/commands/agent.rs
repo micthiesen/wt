@@ -165,6 +165,7 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
                 }
                 None => app,
             };
+            crate::catch_up::before_start(context, route).await;
             let prompt = wt_app_core::skills::start_prompt(context, harness).await?;
             let mut body = prompt;
             // The start prompt is a whole skill; its history line says what it is.

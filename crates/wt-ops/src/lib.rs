@@ -6,6 +6,7 @@
 
 pub mod action_dispatch;
 pub mod automation_builtins;
+pub mod catch_up;
 pub mod commands;
 pub mod controller_tunnels;
 pub mod deploys;

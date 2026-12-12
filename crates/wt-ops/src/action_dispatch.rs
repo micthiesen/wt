@@ -302,6 +302,9 @@ async fn deliver_prompt(
     if route.target.remote || route.choice.source == SelectionSource::RemoteUnavailable {
         return PromptDelivery::Unreachable("its session is on another host".into());
     }
+    // A wake or an automation's prompt is often a queued worktree's first
+    // turn.
+    crate::catch_up::before_start(context, &route).await;
     let sent = if recorded {
         let record = wt_app_core::harness::MessageRecord {
             from: Some("wt"),

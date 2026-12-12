@@ -63,12 +63,44 @@ three ways:
   base computes a new merge-base anchor.
 - restacks — a reconcile rewrites the parent when it lands; a replay advances
   the fork-point SHA.
+- the catch-up before a first start (below) advances the fork-point SHA to
+  the tip it fast-forwarded to.
 
 The SHA half is the **squash-safe anchor**: the parent-tip commit this
 worktree's own commits sit on. Because replays cut at the anchor
 (`git rebase --onto <newParent> <anchor> <branch>`), a parent that
 squash-merged is excluded by construction — its commits sit below the anchor —
 with no patch-id guessing.
+
+## Catching up before the first start
+
+A stack is often created up front (`wt new ... --base <parent branch>` while
+the parent has no commits) and its members start days apart, each when its
+gate clears. Without help the child's agent would start on a checkout that
+predates the parent's work. So before wt starts a worktree's first agent
+session (`wt agent start`, `wt new --start`, a wake, an automation's prompt)
+it fast-forwards a worktree nobody has worked in:
+
+- **Which worktrees.** Local, with no agent session in any slot, and with its
+  head still exactly the recorded fork point: no commits of its own.
+- **To what.** The recorded base as it stands: a parent's local branch (its
+  origin branch when there is no local one), or `origin/<trunk>` as last
+  fetched for a trunk fork. wt does not fetch for this. A child whose merged
+  parent was cleaned has already been reparented onto the trunk and follows
+  that.
+- **How.** `git merge --ff-only` in the checkout, then the fork-point SHA is
+  advanced to the new tip, so the branch still has no commits of its own and
+  the replay anchor stays exact. The dependency install then runs again in
+  the background, as after creation, and the app log records
+  "brought up to <base> (<sha>) before its agent starts".
+- **What it leaves alone.** Everything else, silently, and the start goes
+  ahead on the checkout as it is: a base that is not ahead, one that is not a
+  fast-forward (a rewritten parent is the restack's), local changes the merge
+  would overwrite (Git refuses and nothing moves; an untracked `prompt.txt`
+  is not in the way), and a worktree a restack, removal or base change holds.
+  It never replays anything and never touches another member, so a sibling's
+  uncommitted work cannot stop it. A session a person opens in the TUI is not
+  a wt start and is not caught up.
 
 ## Inferred stacks
 
