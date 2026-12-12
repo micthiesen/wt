@@ -55,8 +55,7 @@ impl Service {
             fixture.ctx.clone(),
             CancellationToken::new(),
         ));
-        let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-        let controller = start(&scope, fixture.ctx.clone(), fleet);
+        let controller = start(&scope, fixture.ctx.clone(), host);
         let (handle, board) = wt_runtime::relay_channel(&scope, "test-service-board", "a test");
         let frames = board_frames(&scope, handle.clone());
         let server = TerminalServer::new(

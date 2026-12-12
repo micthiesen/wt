@@ -1,8 +1,7 @@
-//! `cargo xtask docs-check`: the reference docs mirror the code they describe
-//! (AGENTS.md). The comparisons are tests in the crates that own each list,
-//! because only they can read it: the Clap tree in `wt-cli`, the loader's
-//! serde types in `wt-config`, and the help key table in `wt-tui`. Every
-//! such test is named `docs_mirror_*`, so this runs exactly those.
+//! `cargo xtask docs-check`: docs/configuration.md mirrors the keys the
+//! loader accepts (AGENTS.md). The comparison is a test in `wt-config`,
+//! because only it can read the loader's serde types; such tests are named
+//! `docs_mirror_*`, so this runs exactly those.
 
 use std::{path::Path, process::Command};
 
@@ -31,9 +30,9 @@ pub fn check(root: &Path) -> Result<()> {
         .context("starting cargo for docs-check")?;
     if !status.success() {
         bail!(
-            "docs-check: docs/cli.md, docs/configuration.md or docs/tui.md no longer mirrors the code ({status}); the failing test names what to add or remove"
+            "docs-check: docs/configuration.md no longer mirrors wt-config ({status}); the failing test names what to add or remove"
         );
     }
-    println!("docs-check: cli.md, configuration.md and tui.md mirror the code");
+    println!("docs-check: configuration.md mirrors wt-config");
     Ok(())
 }

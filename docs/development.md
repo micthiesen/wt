@@ -50,15 +50,14 @@ neither can import service adapters that would move I/O into rendering or input
 handling. `wt-app-core`, `wt-ops` and `wt-sources` take the board model from
 `wt-board` and cannot depend on `wt-tui`, so the engine compiles no renderer.
 
-`cargo xtask docs-check` fails when `docs/cli.md`, `docs/configuration.md` or
-`docs/tui.md` no longer mirrors the code. It runs the `docs_mirror_*` tests,
-which live with the lists they compare: `wt-cli` walks the Clap tree (every
-visible command and option must be named under a heading for its command, and
-every command or flag a heading or table names must exist), `wt-config` reads
-the keys `known_keys.rs` takes from the serde types each section deserializes
-into, the same list behind the loader's unknown-key warnings (each key must
-have a table row under its section's heading and each row a key), and
-`wt-tui` reads the help key table (each key must appear in a keymap table). The failure names what to add or remove. CI runs the same tests
+`cargo xtask docs-check` fails when `docs/configuration.md` no longer mirrors
+`wt-config`. It runs the `docs_mirror_*` tests in `wt-config`, which read the
+keys `known_keys.rs` takes from the serde types each section deserializes
+into, the same list behind the loader's unknown-key warnings: each key must
+have a table row under its section's heading and each row a key. The failure
+names what to add or remove. Commands and keys have no mirrored doc: a
+command documents itself in its Clap help (`wt <command> --help`), and the
+board's `?` overlay is the key reference. CI runs the same tests
 in its test job.
 
 `cargo xtask hygiene` reports the combined size of the workspace `target/` and

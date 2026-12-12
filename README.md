@@ -28,8 +28,7 @@ needed to run an installed release.
 - Issue tracker — no CLI or token; the issue id is parsed from branch slugs and linked via a URL template (`[issue_tracker]`).
 - Dev server — one supervised `npm run dev`-style process per worktree (`[dev_server]`): wt-owned ports, crash restarts with give-up, tmux-backed so it survives wt restarts.
 - Review bot — the CodeRabbit badge/automation track, retargetable at any PR-review bot (`[review_bot]`), including checklist-style GitHub Actions reviewers.
-- Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `codex`, `opencode`, `pi`). Claude, Codex and Pi support native queued delivery. See [Pi setup and managed hosts](docs/pi.md) for the supported runtime and provider configuration.
-- [`rift`](https://github.com/anomalyco/rift) — required only when `[backend] kind = "rift"`; see [docs/backends.md](docs/backends.md).
+- Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `codex`, `opencode`, `pi`). Claude, Codex and Pi support native queued delivery. See [Pi setup](docs/pi.md) for the supported runtime and provider configuration.
 
 ## Install
 
@@ -91,22 +90,13 @@ The bottom pane defaults to a curated **attention feed** (status transitions, ne
 
 wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine — see [docs/skills.md](docs/skills.md).
 
-Configured SSH workers run the exact matching native build. The controller
-provisions a build-matched worker runtime and keeps remote worktree state beside
-local rows; commands and sessions execute on the owning host. Add
-`managed = true` to a remote and the controller also provisions its config,
-clone, GitHub credentials, and Codex setup, asking for a sign-in only when one
-is first needed; `Tab` in the `n` prompt picks where a worktree runs. See
-[`docs/remote.md`](docs/remote.md#managed-remotes).
-
 State is push-based: filesystem watchers on git refs, worktree dirs, and wt's own state feed the UI, so it tracks commits, pushes, installs, and deploys without manual refreshing. An optional webhook listener extends that to GitHub-side events.
 
 ## Docs
 
 | doc | contents |
 |---|---|
-| [docs/tui.md](docs/tui.md) | TUI tour: layout, full keymap, picker conventions |
-| [docs/cli.md](docs/cli.md) | every subcommand and flag |
+| [docs/tui.md](docs/tui.md) | TUI tour: layout, panes, badges, picker conventions (`?` in the board lists every key) |
 | [docs/configuration.md](docs/configuration.md) | complete config.toml reference |
 | [docs/automations.md](docs/automations.md) | the `[[automations]]` engine: triggers, settle windows, breaker |
 | [docs/philosophy.md](docs/philosophy.md) | why wt: how it decides what to take on, its boundary with the harness, what it is not, the health metric and review checklist |
@@ -117,13 +107,12 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/manager.md](docs/manager.md) | the manager session: the singleton fleet coordinator (`m` / `wt manager`) |
 | [docs/github-events.md](docs/github-events.md) | push-based PR/CI updates via a repo webhook |
 | [docs/stacked-prs.md](docs/stacked-prs.md) | stacked PRs: fork-base records, inferred stacks, `wt restack` |
-| [docs/backends.md](docs/backends.md) | worktree backends: `git-worktree` (default) vs `rift` copy-on-write clones |
+| [docs/worktrees.md](docs/worktrees.md) | worktree checkouts: creation, removal, trunk refs, AI-session trust |
 | [docs/architecture.md](docs/architecture.md) | internals: layers, freshness model, module conventions |
 | [docs/discord.md](docs/discord.md) | Discord server wiring: #updates digest, #github feed, badge |
 | [docs/installation.md](docs/installation.md) | install, updates, rollback |
-| [docs/remote.md](docs/remote.md) | SSH workers and managed remotes |
 | [docs/dev-servers.md](docs/dev-servers.md) | `wt dev`: supervised per-worktree dev servers |
-| [docs/pi.md](docs/pi.md) | Pi harness setup and managed hosts |
+| [docs/pi.md](docs/pi.md) | Pi harness setup |
 | [docs/development.md](docs/development.md) | contributor checks and the release workflow |
 
 ## Community
@@ -135,4 +124,4 @@ Questions, ideas, or a setup to show off — join the [Discord](https://discord.
 Application logs live under the configured log directory in
 `app/wt-native.YYYY-MM-DD.log`, retaining seven daily files. The default log
 directory is `~/.cache/wt/logs`. `wt logs <slug>` reads the worktree's latest
-action or removal log; see [the CLI reference](docs/cli.md).
+action or removal log. Every command documents itself: `wt <command> --help`.

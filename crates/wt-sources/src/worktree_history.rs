@@ -28,7 +28,7 @@ use wt_core::{Domain, LandedOn, ReviewChange, WorktreeEvent};
 use wt_github::{GithubData, PrChecks, PrReview, PullRequest};
 use wt_runtime::{
     Confirmed, Fetched, LeafHandle, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot,
-    SourceSpec, SourceState, Stamp, TaskScope, derived_channel, start_skippable_source,
+    SourceSpec, SourceState, Stamp, TaskScope, start_skippable_source,
 };
 use wt_vcs::WorktreeSnapshot;
 
@@ -157,52 +157,15 @@ pub fn start(
 /// Attach each local row's history under its row key: live rows, and the
 /// removed rows the history pane lists. Rows of other hosts keep whatever
 /// their own host published: a slug names a different worktree on every
-/// host.
-pub fn overlay(
-    scope: &TaskScope,
-    board: SourceHandle<Board>,
-    history: SourceHandle<RowHistory>,
-) -> SourceHandle<Board> {
-    let (output, mut publisher) = derived_channel(scope, "row-history-board");
-    let cancellation = scope.token();
-    scope.spawn(async move {
-        let mut boards = board.subscribe();
-        let mut histories = history.subscribe();
-        boards.mark_changed();
-        histories.mark_changed();
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => break,
-                request = publisher.requested() => {
-                    if request.is_none() { break; }
-                    let demand = publisher.take_demand();
-                    board.forward(&demand);
-                    history.forward(&demand);
-                    continue;
-                }
-                changed = boards.changed() => if changed.is_err() { break; },
-                changed = histories.changed() => if changed.is_err() { break; },
-            }
-            let base = boards.borrow_and_update().clone();
-            let history_snapshot = histories.borrow_and_update().clone();
-            publisher.publish_if_changed(attach(base, &history_snapshot));
-        }
-    });
-    output
-}
-
-fn attach(
-    base: SourceSnapshot<Board>,
-    history: &SourceSnapshot<RowHistory>,
-) -> SourceSnapshot<Board> {
+/// host. Whether anything was attached, so the caller records the input.
+pub(crate) fn attach(board: &mut Board, history: &SourceSnapshot<RowHistory>) -> bool {
     // A lane that failed outright (a panicked read) has nothing to show and
     // must not lend its state to the board's History domain.
     if matches!(history.state(), SourceState::Failed(_)) {
-        return base;
+        return false;
     }
-    let (Some(board), Some(events)) = (base.data(), history.data()) else {
-        return base;
+    let Some(events) = history.data() else {
+        return false;
     };
     let live = board
         .rows
@@ -220,11 +183,10 @@ fn attach(
         .filter_map(|(key, slug)| Some((key.clone(), events.get(slug)?.clone())))
         .collect();
     if row_history.is_empty() {
-        return base;
+        return false;
     }
-    let mut board = board.as_ref().clone();
     board.row_history = row_history;
-    base.with_data(Some(Arc::new(board))).with_input(history)
+    true
 }
 
 /// Every slug whose history the board can show: live local worktrees, those
@@ -601,7 +563,7 @@ mod tests {
     use super::*;
     use wt_board::BoardRow;
     use wt_core::{ChecksChange, PrChange, WorktreeEventKind};
-    use wt_runtime::{LeafPublisher, leaf_channel};
+    use wt_runtime::{LeafPublisher, derived_channel, leaf_channel};
 
     fn pull_request(number: u64, checks: &str) -> PullRequest {
         serde_json::from_value(serde_json::json!({
@@ -990,7 +952,14 @@ mod tests {
         );
         let history = start(&scope, context, git.clone(), metadata.clone());
         let (boards, board_publisher) = derived_channel(&scope, "board");
-        let board = overlay(&scope, boards, history.view());
+        let board = crate::board_layout::overlay(
+            &scope,
+            boards,
+            history.view(),
+            metadata.view(),
+            "repo".into(),
+            "main".into(),
+        );
         let mut remote = row(None);
         remote.key = wt_core::remote_worktree_ledger_key("builder", "one");
         remote.host = Some("builder".into());
@@ -1098,10 +1067,24 @@ mod tests {
         )]
         .into();
         let ready = SourceSnapshot::test_live(Some(events), SourceState::Ready, Domain::History);
-        let attached = attach(board.clone(), &ready);
+        let attached = crate::board_layout::finish(
+            board.clone(),
+            &ready,
+            &SourceSnapshot::default(),
+            "repo",
+            "main",
+            0,
+        );
         assert_eq!(attached.data().unwrap().row_history.len(), 1);
         let failed = ready.with_state(SourceState::Failed("panicked".into()));
-        let untouched = attach(board, &failed);
+        let untouched = crate::board_layout::finish(
+            board,
+            &failed,
+            &SourceSnapshot::default(),
+            "repo",
+            "main",
+            0,
+        );
         assert!(untouched.data().unwrap().row_history.is_empty());
         assert!(!untouched.domains().contains_key(&Domain::History));
         assert_eq!(*untouched.state(), SourceState::Ready);
@@ -1163,7 +1146,14 @@ mod tests {
             crate::history_source::start(&scope, context, local.metadata.view(), local.git.view());
         let board = crate::history_source::overlay(&scope, local.board.clone(), removed.snapshot);
         let history = start(&scope, context, local.git.clone(), local.metadata.clone());
-        let board = overlay(&scope, board, history.view());
+        let board = crate::board_layout::overlay(
+            &scope,
+            board,
+            history.view(),
+            local.metadata.view(),
+            "repo".into(),
+            "main".into(),
+        );
         board.refresh();
         let mut updates = board.subscribe();
         let seen = tokio::time::timeout(

@@ -171,14 +171,6 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-pub(super) fn prioritized_rift_gc(rift_binary: &OsString) -> CommandSpec {
-    prioritized_cleanup(rift_binary, vec![OsString::from("gc")])
-}
-
-fn prioritized_cleanup(binary: &OsString, args: Vec<OsString>) -> CommandSpec {
-    cleanup_with_policy(binary, args, &["-b"])
-}
-
 /// Deletion of a checkout already moved aside. It runs below interactive
 /// work for both CPU and disk: `nice`, and utility QoS, which lowers its I/O
 /// tier. Not the background clamp: its disk throttling stretched one large
@@ -298,7 +290,6 @@ pub(super) fn claim_directory(_path: &Path) -> io::Result<Option<std::fs::File>>
 pub(super) async fn quarantine_checkout(
     path: &Path,
     expected: DirectoryIdentity,
-    require_claim: bool,
 ) -> Result<QuarantinedCheckout, LifecycleError> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(LifecycleError::Invalid(format!(
@@ -363,9 +354,6 @@ pub(super) async fn quarantine_checkout(
             }
             Some(owner)
         }
-        // A retired clone has no in-place removal to fall back to, so it
-        // moves unowned rather than fail on a filesystem without these locks.
-        Ok(None) | Err(_) if !require_claim => None,
         Ok(None) => {
             return Err(LifecycleError::Io {
                 operation: "claim checkout for removal (nothing was deleted)",

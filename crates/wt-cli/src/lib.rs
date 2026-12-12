@@ -5,8 +5,6 @@
 //! rebuilds only that shim (docs/ci.md).
 
 mod commands;
-#[cfg(test)]
-mod docs_mirror;
 mod stale_build;
 
 use std::sync::Arc;
@@ -161,10 +159,6 @@ mod cli_tests {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Coordinate account changes on managed workers.
-    Auth(commands::auth::AuthArgs),
-    /// Serve explicitly configured controller capabilities to managed workers.
-    Controller(commands::controller_bridge::ControllerArgs),
     /// Run or manage this repository's wt service, the engine boards connect to.
     #[command(
         after_help = "The service is the engine in a process of its own. Boards use it unless run with WT_SERVICE=off."
@@ -183,6 +177,19 @@ enum Command {
     #[command(after_help = "Exit 1 when any check is an error.")]
     Doctor(commands::doctor::DoctorArgs),
     /// Show a compact fleet report, for every worktree or the ones named.
+    #[command(after_help = "Reading --json:
+  kind: branch on it (live, merged, removed); only live rows have work, session and pr.
+  work is nested here (.work.by) and flat on wt status --all --json (.by); read
+    work.blocked_on, verify_after_merge and verify_in in snake_case.
+  null means unknown, never idle, none or zero. pr null with pr_note set: GitHub could not be asked.
+  session.busy is false only when the turn ended with nothing pending; state is working,
+    awaiting-user, pending, finished, errored, starting, unknown, exited or compacting. A busy or
+    pending session still takes wt agent send.
+  unresolved_threads counts every open thread, unresolved_human_threads leaves out bots, and
+    review_bot.stale means the bot has not reviewed the current head, so its clean is not a pass.
+  merge_queue (top level) and pr.auto_merge are the two ways a merge is armed; neither means not armed.
+  merge_state and mergeable read \"computing\" while GitHub works it out: run again, do not poll.
+  owes and owed_phase are what the row still owes, as wt owed --json prints them.")]
     Fleet(commands::fleet::FleetArgs),
     /// Inspect wt process resource usage and machine load.
     Perf(wt_ops::commands::perf::PerfArgs),
@@ -196,8 +203,6 @@ enum Command {
     ClaudeHook(commands::_claude_hook::ClaudeHookArgs),
     /// Install a verified native release without a source checkout.
     Install(commands::install::InstallArgs),
-    /// Forward a command to the configured native SSH worker.
-    Remote(commands::remote::RemoteArgs),
     /// Replay a stack onto updated parents without replaying squash-merged work.
     #[command(
         after_help = "Exit 0 restacked; 3 stopped on a merge conflict (resolve it in the worktree named, then run it again or use the restack skill); 1 another restack, create or removal holds a lock on the stack (wait, then run the same command again), or the restack was refused; 2 usage.
@@ -208,8 +213,6 @@ Examples:
   wt restack prune-backups --days 14"
     )]
     Restack(commands::restack::RestackArgs),
-    #[command(name = "_hello", hide = true)]
-    Hello { args: Vec<String> },
     /// Asked by wt's gh shim before `gh pr create`; ARGS are gh's own.
     #[command(name = "_gh-guard", hide = true)]
     GhGuard {
@@ -223,17 +226,6 @@ Examples:
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    #[command(name = "_snapshot", hide = true)]
-    Snapshot { args: Vec<String> },
-    #[command(name = "_session", hide = true)]
-    Session { args: Vec<String> },
-    #[command(name = "_remote", hide = true)]
-    WorkerDispatch { args: Vec<String> },
-    #[command(name = "_host", hide = true)]
-    Host,
-    /// Converge a controller-managed worker; runs before any config exists.
-    #[command(name = "_managed", hide = true)]
-    Managed { args: Vec<String> },
     /// Install or inspect checked native releases.
     Update(commands::update::UpdateArgs),
     /// Activate a previously installed native version.
@@ -286,7 +278,15 @@ Examples:
     #[command(name = "clean", alias = "cleanup")]
     Cleanup(commands::cleanup::CleanupArgs),
     /// List worktrees and retained removal records.
-    #[command(name = "ls", alias = "list")]
+    #[command(
+        name = "ls",
+        alias = "list",
+        after_help = "Reading --json:
+  kind: live, merged or removed; filter on the value, not on whether the field is there.
+  unpushed, pushed and ahead_of_base are null when Git could not answer: null is not 0.
+  verification_owed false with work_state null on a removed row means unknown, not clean.
+  other_prs lists other branches the checkout was on; state unknown is never \"no PR\"."
+    )]
     List(commands::list::ListArgs),
     /// Show or assert a worktree's work status.
     #[command(
@@ -601,9 +601,6 @@ fn run(mut cli: Cli) -> Result<i32> {
                 Some(Command::Rollback(args)) => {
                     return commands::rollback::run(&options, args).await;
                 }
-                Some(Command::Managed { args }) => {
-                    return commands::_managed::run(args, &token).await;
-                }
                 // Run by a freshly installed build: services of any build
                 // are its business, the database is not (an older service
                 // may hold it), and outside a repository it still runs.
@@ -612,16 +609,6 @@ fn run(mut cli: Cli) -> Result<i32> {
                 })) => {
                     return commands::service::reconcile(&options).await;
                 }
-                Some(Command::Auth(args)) => {
-                    if let Some(code) =
-                        commands::auth::run_global(&options.home, args, &token).await?
-                    {
-                        return Ok(code);
-                    }
-                }
-                Some(Command::Controller(commands::controller_bridge::ControllerArgs {
-                    command: commands::controller_bridge::ControllerCommand::Exec { service },
-                })) => return commands::controller_bridge::exec(service).await,
                 _ => {}
             }
             if let Some(Command::Init(args)) = &cli.command {
@@ -632,9 +619,6 @@ fn run(mut cli: Cli) -> Result<i32> {
                 tokio::task::spawn_blocking(move || Config::load(&config_options)).await??,
             );
             let _logging = wt_app_core::logging::initialize(&config.paths.app_log_dir)?;
-            if let Some(Command::Hello { args }) = &cli.command {
-                return commands::_hello::run(&config, args);
-            }
             if cli.command.is_none() {
                 wt_ops::updates::startup_check(&options, &config, &token).await?;
             }
@@ -878,9 +862,8 @@ pub(crate) fn start_engine(
         context.clone(),
         commands,
     ));
-    let fleet = wt_host::remote_board::start(scope, context, host);
-    let board = fleet.board.clone();
-    let controller = wt_host::controller::start(scope, context.clone(), fleet);
+    let board = host.sources.board.clone();
+    let controller = wt_host::controller::start(scope, context.clone(), host);
     Engine { board, controller }
 }
 
@@ -1025,27 +1008,9 @@ async fn dispatch_command(
         Command::Merge(args) => commands::merge::run(context, args).await,
         Command::Open(args) => commands::open::run(context, args).await,
         Command::Logs(args) => wt_ops::commands::logs::run(context, args).await,
-        Command::Remote(args) => commands::remote::run(context, args).await,
-        Command::Auth(args) => commands::auth::run(context, args).await,
-        Command::Controller(args) => match &args.command {
-            commands::controller_bridge::ControllerCommand::Serve => {
-                commands::controller_bridge::serve(context).await
-            }
-            commands::controller_bridge::ControllerCommand::Status => {
-                commands::controller_bridge::status(context).await
-            }
-            commands::controller_bridge::ControllerCommand::Exec { service } => {
-                commands::controller_bridge::exec(service).await
-            }
-        },
         Command::Restack(args) => commands::restack::run(context, args).await,
-        Command::Hello { args } => commands::_hello::run(&context.config, args),
         Command::GhGuard { args } => commands::_gh_guard::run(context, args).await,
         Command::GitGuard { args } => commands::_git_guard::run(context, args).await,
-        Command::Snapshot { args } => commands::_snapshot::run(context, args).await,
-        Command::Session { args } => commands::_session::run(context, args).await,
-        Command::WorkerDispatch { args } => Box::pin(commands::_remote::run(context, args)).await,
-        Command::Host => wt_host::host_server::run(context).await,
         Command::Version => {
             println!("wt {}", wt_app_core::build_info::native_version());
             Ok(0)
@@ -1076,30 +1041,7 @@ async fn dispatch_command(
             commands::update::run(&LoadOptions::default(), args, &context.cancellation).await
         }
         Command::Rollback(args) => commands::rollback::run(&LoadOptions::default(), args).await,
-        Command::Managed { args } => commands::_managed::run(args, &context.cancellation).await,
     }
-}
-
-pub(crate) async fn dispatch_worker_args(
-    context: &wt_app_core::context::AppContext,
-    argv: &[String],
-) -> Result<i32> {
-    let cli =
-        match Cli::try_parse_from(std::iter::once("wt".to_owned()).chain(argv.iter().cloned())) {
-            Ok(cli) => cli,
-            Err(error) => {
-                let code = error.exit_code();
-                error.print()?;
-                return Ok(code);
-            }
-        };
-    let command = cli
-        .command
-        .context("remote invocation requires a command; use _session for interactive sessions")?;
-    if matches!(command, Command::WorkerDispatch { .. } | Command::Remote(_)) {
-        anyhow::bail!("recursive remote forwarding is not supported");
-    }
-    dispatch_command(context, &command).await
 }
 
 mod signals {

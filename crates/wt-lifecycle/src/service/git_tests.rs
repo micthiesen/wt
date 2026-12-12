@@ -59,22 +59,13 @@ fn chosen_by_wording(operation: &str) -> (GitLane, Duration, Option<TracePhase>)
     } else {
         PROCESS_TIMEOUT
     };
-    let phase = match operation {
-        "refresh copied Git index" => Some("copied-index-refresh"),
-        "switch Rift clone branch" | "create branch in Rift clone" => Some("rift-branch-checkout"),
-        "create Git worktree" => Some("git-worktree-checkout"),
-        "fetch stacked base into Rift clone" => Some("rift-stacked-base-fetch"),
-        _ => None,
-    }
-    .map(|name| TracePhase {
-        name,
-        exit_one_succeeds: operation == "refresh copied Git index",
+    let phase = (operation == "create Git worktree").then_some(TracePhase {
+        name: "git-worktree-checkout",
+        exit_one_succeeds: false,
     });
     let lane = match operation {
-        "create Git worktree" | "switch Rift clone branch" | "create branch in Rift clone" => {
-            GitLane::Heavy
-        }
-        "fetch stacked base into Rift clone" | "fetch reviewed pull-request head" => GitLane::Bulk,
+        "create Git worktree" => GitLane::Heavy,
+        "fetch reviewed pull-request head" => GitLane::Bulk,
         _ => GitLane::Shared,
     };
     (lane, timeout, phase)
@@ -92,10 +83,6 @@ fn every_git_operation_runs_as_its_wording_used_to_choose() {
         RecordReviewBranchForkPoint,
         RecordAdoptedBranchForkPoint,
         CreateGitWorktree,
-        RefreshCopiedGitIndex,
-        FetchStackedBaseIntoRiftClone,
-        SwitchRiftCloneBranch,
-        CreateBranchInRiftClone,
         CheckBranchUpstream,
         SetBranchUpstream,
         ReadGitHubMergeBase,
@@ -125,14 +112,5 @@ fn every_git_operation_runs_as_its_wording_used_to_choose() {
         .into_iter()
         .filter(|op| op.lane() != GitLane::Shared || op.timeout() != PROCESS_TIMEOUT)
         .collect();
-    assert_eq!(
-        special,
-        [
-            FetchReviewedPullRequestHead,
-            CreateGitWorktree,
-            FetchStackedBaseIntoRiftClone,
-            SwitchRiftCloneBranch,
-            CreateBranchInRiftClone,
-        ]
-    );
+    assert_eq!(special, [FetchReviewedPullRequestHead, CreateGitWorktree]);
 }

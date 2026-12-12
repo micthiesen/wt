@@ -53,16 +53,6 @@ pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
         eprintln!("`wt claude send` is deprecated; routing through `wt agent send`");
         return send_to(context, target, &text.join(" "), None, false).await;
     }
-    if let ClaudeCommand::Stop { target } = &args.command
-        && let Some((remote, slug)) = remote_claude_target(context, target)?
-    {
-        return wt_ops::remote::remote_admin_command(
-            context,
-            remote,
-            &["claude".into(), "stop".into(), slug],
-        )
-        .await;
-    }
     let app = AppHarness::new(context);
     let routes = app.routes(context).await?;
     if routes
@@ -96,32 +86,6 @@ pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
             Ok(0)
         }
     }
-}
-
-fn remote_claude_target<'a>(
-    context: &'a AppContext,
-    target: &str,
-) -> Result<Option<(&'a wt_config::RemoteConfig, String)>> {
-    if !target.starts_with("@remote/") {
-        return Ok(None);
-    }
-    let wt_core::WorktreeRef::Remote { host, slug } =
-        wt_core::parse_worktree_ledger_key(target).context("invalid remote worktree key")?
-    else {
-        bail!("Claude remote target must use a remote worktree key");
-    };
-    let remote = configured_remote(&context.config.remotes, &host)
-        .context("remote host is not configured")?;
-    Ok(Some((remote, slug)))
-}
-
-/// The configured remote a ledger key names. Its identity includes the
-/// remote's config, so two remotes on one SSH host stay apart.
-fn configured_remote<'a>(
-    remotes: &'a [wt_config::RemoteConfig],
-    key: &str,
-) -> Option<&'a wt_config::RemoteConfig> {
-    remotes.iter().find(|remote| remote.key() == key)
 }
 
 fn resolve_target<'a>(
@@ -344,42 +308,6 @@ fn selftest_line(outcome: &ClaudeSelftestOutcome) -> (SelftestVerdict, String) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn configured_remote_identity_includes_config_when_ssh_host_is_shared() {
-        use wt_config::RemoteConfig;
-        let first = RemoteConfig {
-            host: "devbox".into(),
-            label: "one".into(),
-            wt_path: "~/one".into(),
-            config: Some("/etc/wt-one.toml".into()),
-            ..Default::default()
-        };
-        let second = RemoteConfig {
-            host: "devbox".into(),
-            label: "two".into(),
-            wt_path: "~/two".into(),
-            config: Some("/etc/wt-two.toml".into()),
-            ..Default::default()
-        };
-        let remotes = [first, second];
-        let first_key = remotes[0].key();
-        let second_key = remotes[1].key();
-        assert_ne!(first_key, second_key);
-        assert_eq!(
-            super::configured_remote(&remotes, &first_key)
-                .unwrap()
-                .label,
-            "one"
-        );
-        assert_eq!(
-            super::configured_remote(&remotes, &second_key)
-                .unwrap()
-                .label,
-            "two"
-        );
-        assert!(super::configured_remote(&remotes, "devbox").is_none());
-    }
-
     use super::*;
     use wt_harness::ClaudeInjectFailureKind as Kind;
 

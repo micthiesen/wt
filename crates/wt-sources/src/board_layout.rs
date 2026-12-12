@@ -1,13 +1,108 @@
 //! Pure preparation of section placement and stack rails from the current
 //! inventory and durable layout. No separate stack membership is persisted.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::Value;
-use wt_board::{Board, BoardRow, BoardSection, LANDED_SECTION};
+use wt_board::{Board, BoardRow, BoardSection, HostChoice, LANDED_SECTION};
 use wt_core::{
     ChainMember, SpineMember, build_display_stack_index, parse_work_status, spine_layout,
     work_record_rank,
 };
+use wt_runtime::{SourceHandle, SourceSnapshot, TaskScope, derived_channel};
+
+use crate::{local_source::Metadata, worktree_history::RowHistory};
+
+/// The board as published. Each local row's history is attached here, last,
+/// because every later stage would copy its events again, and the layout is
+/// prepared once more over the finished rows: the landed block depends on
+/// when a row landed and what it still owes, which stages after the
+/// inventory add.
+pub fn overlay(
+    scope: &TaskScope,
+    board: SourceHandle<Board>,
+    history: SourceHandle<RowHistory>,
+    metadata: SourceHandle<Metadata>,
+    name: String,
+    trunk: String,
+) -> SourceHandle<Board> {
+    let (output, mut publisher) = derived_channel(scope, "board-layout");
+    let cancellation = scope.token();
+    scope.spawn(async move {
+        let mut boards = board.subscribe();
+        let mut histories = history.subscribe();
+        let mut states = metadata.subscribe();
+        boards.mark_changed();
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => break,
+                request = publisher.requested() => {
+                    if request.is_none() { break; }
+                    let demand = publisher.take_demand();
+                    board.forward(&demand);
+                    history.forward(&demand);
+                    continue;
+                }
+                changed = boards.changed() => if changed.is_err() { break; },
+                changed = histories.changed() => if changed.is_err() { break; },
+                changed = states.changed() => if changed.is_err() { break; },
+            }
+            let base = boards.borrow_and_update().clone();
+            let history = histories.borrow_and_update().clone();
+            let state = states.borrow_and_update().clone();
+            publisher.publish_if_changed(finish(
+                base,
+                &history,
+                &state,
+                &name,
+                &trunk,
+                wt_app_core::credentials::now_ms(),
+            ));
+        }
+    });
+    output
+}
+
+/// One pass over one copy of the board: history, hosts, the attention
+/// marker, sections and stack rails, recently used sections, bounded feeds.
+pub(crate) fn finish(
+    base: SourceSnapshot<Board>,
+    history: &SourceSnapshot<RowHistory>,
+    metadata: &SourceSnapshot<Metadata>,
+    name: &str,
+    trunk: &str,
+    now_ms: i64,
+) -> SourceSnapshot<Board> {
+    let mut board = base
+        .data()
+        .map(|board| (**board).clone())
+        .unwrap_or_else(|| Board {
+            name: name.to_owned(),
+            ..Board::default()
+        });
+    let attached = crate::worktree_history::attach(&mut board, history);
+    board.hosts = vec![HostChoice {
+        id: None,
+        label: "This machine".into(),
+        sign_in_needed: Vec::new(),
+    }];
+    let empty = serde_json::json!({"slugs": {}});
+    let state = metadata
+        .data()
+        .map(|state| state.as_ref())
+        .filter(|state| state["slugs"].is_object())
+        .unwrap_or(&empty);
+    board.attention_seen_ms = state["attentionSeenTs"].as_u64().unwrap_or_default();
+    prepare(&mut board, state, trunk);
+    recent_sections(&mut board, state, now_ms);
+    wt_app_core::feeds::bound_feeds(&mut board);
+    let snapshot = base.with_data(Some(Arc::new(board)));
+    if attached {
+        snapshot.with_input(history)
+    } else {
+        snapshot
+    }
+}
 
 /// Apply explicit positions for unstarted rows. Invalid cycles retain every row.
 fn apply_creation_positions(rows: &mut Vec<usize>, positions: &[(usize, Option<usize>)]) {
@@ -712,6 +807,62 @@ mod tests {
                 ("E", "1d ago"),
             ]
         );
+    }
+
+    /// The published board carries what only the final stage sets: the
+    /// attention marker, this machine as the only host, the sections laid
+    /// out and the recently used ones, all from the durable metadata.
+    #[tokio::test]
+    async fn the_published_board_carries_the_attention_marker_and_recent_sections() {
+        let scope = TaskScope::new();
+        let (boards, board_publisher) = derived_channel(&scope, "board");
+        let (histories, _history_publisher) = derived_channel::<RowHistory>(&scope, "history");
+        let (metadata, metadata_publisher) = derived_channel::<Metadata>(&scope, "metadata");
+        let published = overlay(
+            &scope,
+            boards,
+            histories,
+            metadata,
+            "repo".into(),
+            "main".into(),
+        );
+        let now = wt_app_core::credentials::now_ms();
+        metadata_publisher.publish(SourceSnapshot::default().with_data(Some(Arc::new(json!({
+            "slugs": {"open": {"section": "Open"}},
+            "sectionsOrder": ["Open", "Hidden"],
+            "sectionsUsed": {"Hidden": now},
+            "attentionSeenTs": 1234,
+        })))));
+        board_publisher.publish(SourceSnapshot::default().with_data(Some(Arc::new(Board {
+            rows: vec![row("open")],
+            ..Board::default()
+        }))));
+        let mut updates = published.subscribe();
+        let seen = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            updates.wait_for(|snapshot| {
+                snapshot
+                    .data()
+                    .is_some_and(|board| board.attention_seen_ms == 1234 && !board.rows.is_empty())
+            }),
+        )
+        .await
+        .expect("the final stage publishes the board")
+        .unwrap()
+        .clone();
+        let board = seen.data().unwrap();
+        assert_eq!(
+            board
+                .recent_sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Hidden"]
+        );
+        assert!(board.sections.iter().any(|section| section.key == "Open"));
+        assert_eq!(board.hosts.len(), 1);
+        assert_eq!(board.hosts[0].label, "This machine");
+        assert!(board.hosts[0].id.is_none());
     }
 
     #[test]

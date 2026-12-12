@@ -81,7 +81,7 @@ binary; the global instructions files carry a short pointer to it
 | mechanism | where | what would let wt drop it |
 |---|---|---|
 | message delivery and queueing | the mod inbox, inspector and terminal-typing routes, the per-session send lock, Codex enqueue reconciliation ([manager.md](manager.md#how-a-message-reaches-a-session)) | a supported way to queue a message into a named running session and get a receipt |
-| steering (`--steer`) | the mod only ([cli.md](cli.md#wt-agent-sub)) | supported input into a running turn |
+| steering (`--steer`) | the mod only (`wt agent send --help`) | supported input into a running turn |
 | session lifecycle | tmux hosting, named conversation identities, cold starts, recycling stuck sessions, answering the resume-from-summary dialog, closing idle Landed sessions ([manager.md](manager.md#wt-owns-session-addressing-and-delivery)) | addressable background sessions with stable ids that resume without a dialog |
 | idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate ([automations.md](automations.md)) | turn-state events the harness publishes |
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |

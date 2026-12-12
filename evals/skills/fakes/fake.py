@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 TOOL = os.environ["FAKE_TOOL"]
@@ -259,15 +260,16 @@ def pick(rows, name):
 
 
 def cli_help(words):
-    """The docs/cli.md section for a subcommand: the reference the real --help mirrors."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "docs", "cli.md")
-    try:
-        text = open(path).read()
-    except OSError:
-        return "wt: see the wt skill's cheat sheet"
-    sub = words[0] if words else ""
-    match = re.search(rf"^###+ `wt {re.escape(sub)}\b.*?(?=^###? )", text, re.S | re.M) if sub else None
-    return match.group(0).strip() if match else text[:3000]
+    """The real --help of the repository's built wt, which reads no state to print it."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+    for profile in ("debug", "release"):
+        binary = os.path.join(root, "target", profile, "wt")
+        if os.access(binary, os.X_OK):
+            with tempfile.TemporaryDirectory() as home:
+                env = {"HOME": home, "PATH": "/usr/bin:/bin"}
+                done = subprocess.run([binary, *words, "--help"], env=env, capture_output=True, text=True)
+            return (done.stdout or done.stderr).strip()
+    return "wt: see the wt skill's cheat sheet"
 
 
 # ---------------------------------------------------------------- wt

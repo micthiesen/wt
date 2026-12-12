@@ -32,7 +32,7 @@ class ReleaseTests(unittest.TestCase):
                                   bin_dir=self.bin, output=self.root / "dist")
 
     def test_every_buildable_target_packages_reproducibly(self):
-        for target in sorted(packaging.TARGETS):
+        for target in sorted(packaging.RELEASE_TARGETS):
             args = self.args(target)
             packaging.package(args)
             archive = next(args.output.glob(f"*-{target}.tar.gz"))
@@ -104,14 +104,18 @@ class ReleaseTests(unittest.TestCase):
             packaging.verify(verify)
 
     def test_missing_extra_and_changed_archives_never_publish_manifest(self):
-        args = self.args("x86_64-unknown-linux-gnu")
-        packaging.package(args)
-        with self.assertRaisesRegex(ValueError, "unexpected \\['x86_64-unknown-linux-gnu'\\]"):
-            packaging.manifest(args)
-        next(args.output.glob("*.artifact.json")).unlink()
-        next(args.output.glob("*.tar.gz")).unlink()
         args = self.args("aarch64-apple-darwin")
+        args.output.mkdir()
+        with self.assertRaisesRegex(ValueError, "missing \\['aarch64-apple-darwin'\\]"):
+            packaging.manifest(args)
         packaging.package(args)
+        sidecar = next(args.output.glob("*.artifact.json"))
+        extra = json.loads(sidecar.read_text())
+        extra["artifact"]["target"] = "x86_64-unknown-linux-gnu"
+        (args.output / "extra.artifact.json").write_text(json.dumps(extra))
+        with self.assertRaisesRegex(ValueError, "unsupported native release target"):
+            packaging.manifest(args)
+        (args.output / "extra.artifact.json").unlink()
         archive = next(args.output.glob("*.tar.gz"))
         archive.write_bytes(archive.read_bytes() + b"changed")
         with self.assertRaisesRegex(ValueError, "no longer matches"):
@@ -120,7 +124,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_binary_with_wrong_embedded_identity_is_rejected(self):
         args = self.args("aarch64-apple-darwin")
-        args.target = "x86_64-unknown-linux-gnu"
+        args.build_id = "b" * 40
         with self.assertRaisesRegex(ValueError, "disagrees"):
             packaging.package(args)
         self.assertFalse(args.output.exists())

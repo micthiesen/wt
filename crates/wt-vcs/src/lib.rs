@@ -21,8 +21,8 @@ pub use mainline::{
 };
 pub use origin::{FetchOriginOptions, FetchOriginReport, FetchedRefs};
 pub use repository::{
-    FleetScan, GitRepository, RepositoryConfig, RepositoryError, RepositoryKind, WorktreeRecord,
-    WorktreeSnapshot, operation_in_progress, stack_parent_refs,
+    FleetScan, GitRepository, RepositoryConfig, RepositoryError, WorktreeRecord, WorktreeSnapshot,
+    operation_in_progress, stack_parent_refs,
 };
 pub use status::GitStatus;
 pub use unpushed::{origin_base_refs, unpushed_beyond};

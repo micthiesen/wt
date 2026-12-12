@@ -23,7 +23,6 @@ pub(super) enum Shape {
 pub(super) fn sections() -> Vec<(&'static str, Shape, BTreeSet<String>)> {
     use Shape::{Array, Named, Table};
     vec![
-        ("instance", Table, keys::<InstanceRaw>()),
         ("paths", Table, keys::<RawPaths>()),
         ("tmux", Table, keys::<TmuxConfig>()),
         ("branch", Table, keys::<BranchConfig>()),
@@ -36,10 +35,7 @@ pub(super) fn sections() -> Vec<(&'static str, Shape, BTreeSet<String>)> {
         ("checks", Array, keys::<CheckConfig>()),
         ("notify", Table, keys::<NotifyConfig>()),
         ("history", Table, keys::<HistoryConfig>()),
-        ("remotes", Array, keys::<RawRemote>()),
-        ("managed", Table, keys::<RawManaged>()),
         ("lifecycle", Table, keys::<LifecycleConfig>()),
-        ("backend", Table, keys::<BackendRaw>()),
         ("dev_server", Table, keys::<DevServerConfig>()),
         ("issue_tracker", Table, keys::<RawIssueTracker>()),
         ("harness", Table, keys::<HarnessRaw>()),

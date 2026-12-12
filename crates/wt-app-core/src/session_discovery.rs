@@ -20,6 +20,6 @@ pub struct DiscoveredSession {
     pub session: HarnessSession,
 }
 
-/// Vector DTO so the stable composite identity is representable in JSON/SSH
+/// Vector DTO so the stable composite identity is representable in JSON
 /// protocol messages. Consumers index by `key`, never by a display label.
 pub type SessionDiscoveries = Vec<DiscoveredSession>;

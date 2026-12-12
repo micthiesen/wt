@@ -5,7 +5,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wt_platform::process::{CommandSpec, ProcessRunner};
-use wt_vcs::{GitRepository, RepositoryConfig, RepositoryKind};
+use wt_vcs::{GitRepository, RepositoryConfig};
 
 fn runner() -> ProcessRunner {
     ProcessRunner::new(NonZeroUsize::new(8).unwrap())
@@ -89,10 +89,10 @@ async fn a_worktree_root_not_created_yet_holds_no_checkouts() {
     assert!(rows[0].is_main);
 }
 
-/// A root Git still lists a worktree under is not empty when it is missing:
-/// it is unreadable, and the inventory fails rather than lose its clones.
+/// A root Git still lists a worktree under keeps that worktree listed when
+/// it is missing, so its row is not read as gone.
 #[tokio::test]
-async fn a_missing_root_that_git_lists_worktrees_under_fails_the_inventory() {
+async fn a_missing_root_keeps_the_worktrees_git_lists_under_it() {
     let (scratch, runner, main, root) = fixture().await;
     let linked = root.join("linked");
     git(
@@ -104,15 +104,19 @@ async fn a_missing_root_that_git_lists_worktrees_under_fails_the_inventory() {
     // As an unmounted volume would: the directory is gone, Git's record is not.
     let away = scratch.path().join("unmounted");
     tokio::fs::rename(&root, &away).await.unwrap();
-    let error = repository(main, root, runner)
+    let rows = repository(main, root, runner)
         .inventory(&CancellationToken::new())
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("scan worktree root"), "{error}");
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.target.branch == "linked" && row.prunable),
+        "{rows:#?}"
+    );
 }
 
 #[tokio::test]
-async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
+async fn inventory_keeps_linked_spaces_and_detached_checkouts_distinct() {
     let (_scratch, runner, main, root) = fixture().await;
     let parent = root.join("feature parent");
     let child = root.join("feature child");
@@ -154,16 +158,6 @@ async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
         ],
     )
     .await;
-    let rift = root.join("rift independent");
-    git(
-        &runner,
-        &main,
-        &["clone", main.to_str().unwrap(), rift.to_str().unwrap()],
-    )
-    .await;
-    tokio::fs::write(rift.join(".rift"), "rift marker\n")
-        .await
-        .unwrap();
     tokio::fs::write(main.join(".git/info/exclude"), ".wt.toml\n")
         .await
         .unwrap();
@@ -174,10 +168,9 @@ async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
     let service = repository(main.clone(), root.clone(), runner.clone());
     let cancel = CancellationToken::new();
     let inventory = service.inventory(&cancel).await.unwrap();
-    assert_eq!(inventory.len(), 5);
+    assert_eq!(inventory.len(), 4);
     let main_canonical = tokio::fs::canonicalize(&main).await.unwrap();
     let parent_canonical = tokio::fs::canonicalize(&parent).await.unwrap();
-    let rift_canonical = tokio::fs::canonicalize(&rift).await.unwrap();
     assert!(
         inventory
             .iter()
@@ -201,12 +194,6 @@ async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
         inventory
             .iter()
             .any(|record| record.target.branch.is_empty() && record.detached)
-    );
-    assert!(
-        inventory
-            .iter()
-            .any(|record| record.kind == RepositoryKind::RiftClone
-                && record.target.path == rift_canonical.to_string_lossy())
     );
 
     tokio::fs::write(parent.join("tracked.txt"), "base\nchanged\n")
@@ -238,64 +225,4 @@ async fn inventory_keeps_linked_spaces_detached_and_rift_clones_distinct() {
             .as_deref()
             .is_some_and(|error| error.contains("Git status"))
     );
-}
-
-#[tokio::test]
-async fn broken_rift_clone_is_a_row_error_not_an_inventory_failure() {
-    let (_scratch, runner, main, root) = fixture().await;
-    let linked = root.join("linked");
-    git(
-        &runner,
-        &main,
-        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
-    )
-    .await;
-    let rift = root.join("rift healthy");
-    git(
-        &runner,
-        &main,
-        &["clone", main.to_str().unwrap(), rift.to_str().unwrap()],
-    )
-    .await;
-    tokio::fs::write(rift.join(".rift"), "rift marker\n")
-        .await
-        .unwrap();
-    // A half-deleted clone: the marker survives, its Git directory does not.
-    let broken = root.join("rift broken");
-    tokio::fs::create_dir_all(&broken).await.unwrap();
-    tokio::fs::write(broken.join(".rift"), "rift marker\n")
-        .await
-        .unwrap();
-
-    let service = repository(main.clone(), root.clone(), runner.clone());
-    let cancel = CancellationToken::new();
-    let inventory = service.inventory(&cancel).await.unwrap();
-    let paths = |name: &std::path::Path| {
-        let name = std::fs::canonicalize(name).unwrap();
-        inventory
-            .iter()
-            .any(|record| record.target.path == name.to_string_lossy())
-    };
-    assert!(paths(&main), "{inventory:#?}");
-    assert!(paths(&linked), "{inventory:#?}");
-    assert!(paths(&rift), "{inventory:#?}");
-    assert!(paths(&broken), "{inventory:#?}");
-    let rows = service.inventory_status(&cancel).await.unwrap();
-    let broken_canonical = std::fs::canonicalize(&broken).unwrap();
-    let broken_row = rows
-        .iter()
-        .find(|row| row.worktree.target.path == broken_canonical.to_string_lossy())
-        .unwrap();
-    assert!(broken_row.error.is_some() && broken_row.status.is_none());
-    assert!(
-        rows.iter()
-            .filter(|row| row.worktree.target.path != broken_canonical.to_string_lossy())
-            .all(|row| row.error.is_none()),
-        "{rows:#?}"
-    );
-
-    // Once it is gone entirely, it is simply absent.
-    tokio::fs::remove_dir_all(&broken).await.unwrap();
-    let inventory = service.inventory(&cancel).await.unwrap();
-    assert_eq!(inventory.len(), 3, "{inventory:#?}");
 }

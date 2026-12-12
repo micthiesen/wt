@@ -6,21 +6,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use wt_app_core::context::AppContext;
-use wt_config::InstanceRole;
 use wt_ops::commands::section::{SectionArgs, SectionCommand};
 
 use super::landing::{self, RowLanding, Want};
 
 pub async fn run(ctx: &AppContext, args: &SectionArgs) -> Result<i32> {
-    if wt_ops::commands::section::lists(args) && ctx.config.instance.role != InstanceRole::Worker {
+    if wt_ops::commands::section::lists(args) {
         return list(ctx, args).await;
     }
-    let moves_stacks = matches!(args.command, Some(SectionCommand::Mv { only: false, .. }))
-        && ctx.config.instance.role != InstanceRole::Worker;
+    let moves_stacks = matches!(args.command, Some(SectionCommand::Mv { only: false, .. }));
     // A landed row is drawn by what it owes wherever it is filed: a move of
     // one is told so.
-    let hints = matches!(args.command, Some(SectionCommand::Mv { .. }))
-        && ctx.config.instance.role != InstanceRole::Worker;
+    let hints = matches!(args.command, Some(SectionCommand::Mv { .. }));
     if !moves_stacks && !hints {
         return wt_ops::commands::section::run(ctx, args, &BTreeSet::new()).await;
     }

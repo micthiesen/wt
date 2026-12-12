@@ -10,10 +10,10 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | Crate | Responsibility |
 |---|---|
 | `wt-app` | The `wt` binary: passes its release version and build identity to `wt-cli` and nothing else, so a release recompiles only this crate ([ci.md](ci.md)) |
-| `wt-app-core` | Foundation of the application: `AppContext`, database, build identity, harness glue, host wire protocol and lane classification, feed helpers, refused credentials (`credentials`) and the instance's service and attached boards (`instance`). Depends on no other application crate |
-| `wt-ops` | Operations both the CLI and the host run: removal and its background worker, creation, fork bases, landing evidence, restacking, the GitHub events listener, updates, managed workers and remote dispatch, plus the command implementations they reuse. Depends on `wt-app-core` |
+| `wt-app-core` | Foundation of the application: `AppContext`, database, build identity, harness glue, terminal protocol and lane classification, feed helpers, refused credentials (`credentials`) and the instance's service and attached boards (`instance`). Depends on no other application crate |
+| `wt-ops` | Operations both the CLI and the host run: removal and its background worker, creation, fork bases, landing evidence, restacking, the GitHub events listener, updates, plus the command implementations they reuse. Depends on `wt-app-core` |
 | `wt-sources` | Everything that feeds the board: the host-local source graph (`sources::start`), its leaves and derived stages. Depends on `wt-app-core` and `wt-ops` |
-| `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, remote hosts and the fleet board, the terminal palette loop, and the terminal hub, server and client that carry boards to the controller. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
+| `wt-host` | The host: controller and lanes scheduling, host service and dispatch, action palettes, the terminal palette loop, and the terminal hub, server and client that carry boards to the controller. Depends on `wt-app-core`, `wt-ops` and `wt-sources` |
 | `wt-cli` (library crate `wt`) | Process composition (`wt::main`, the engine shared by the wt service and the in-process board) and the CLI command implementations, `wt service` included |
 | `wt-board` | The board snapshot, the action protocol (`UiAction`, its effect and menu declarations, witnesses), the pure menu builders and optimistic mutations: data only, no Ratatui or Crossterm. The engine crates depend on it and not on `wt-tui` |
 | `wt-tui` | Modal model, input state machine and terminal rendering over `wt-board`, whose items it re-exports under the same names |
@@ -26,7 +26,6 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-github` | GitHub reads and mutations, checks, review requests and merge behavior |
 | `wt-harness` | Claude, Codex, OpenCode and Pi discovery, lifecycle, output and messaging adapters, and the message they are sent (`message`) |
 | `wt-actions`, `wt-automations` | Tracked action execution and typed automation evaluation/ledger |
-| `wt-remote` | Native worker protocol and runtime transfer primitives |
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
 | `wt-skills`, `wt-events`, `wt-dev` | Skills distribution, webhook daemon and dev supervision |
 | `wt-tmux` | Cancellable tmux transport for a caller-selected server and socket; never reads wt configuration or ambient `$TMUX` |
@@ -43,14 +42,14 @@ to where both can reach it (as `Lane`, `stale` and the feed helpers moved to
 `wt-app-core`); never pass it around the boundary with callbacks or
 duplicates.
 
-- `wt-app-core`: context, database, build identity, harness glue, the host wire
+- `wt-app-core`: context, database, build identity, harness glue, the terminal
   protocol, lane classification, feeds and small shared helpers.
 - `wt-ops`: operations the CLI and the host both run, and the command
   implementations they reuse (`wt_ops::commands::{_destroy, new, remove, ...}`).
   `wt_ops::maintenance` is the only code that removes leftover files and old
   slug records, and never a lock file; the engine runs it daily ([updates.md](updates.md#leftovers-and-the-daily-maintenance-pass)).
 - `wt-sources`: the source graph that prepares the board.
-- `wt-host`: the controller, host service and dispatch, remote hosts, palettes.
+- `wt-host`: the controller, host service and dispatch, palettes.
 - `wt-cli`: `wt::main` and the remaining CLI commands.
 
 Splitting keeps CI and test rebuilds proportional to the layers an edit touches
@@ -70,27 +69,23 @@ only installs its build identity (`build_info.rs`) and calls it. It resolves one
 configuration for the process, opens the repository-scoped database, builds an
 `AppContext`, and starts either a CLI operation, the engine (in the wt service,
 or in a board when the service is off), a board that is a client of the
-service, or the remote worker protocol. `wt-sources`' `sources.rs` composes the host-local source
+service. `wt-sources`' `sources.rs` composes the host-local source
 graph; the GitHub leaf's fetch scheduling (rate floor, budget pacing,
-events-daemon arbitration, deferred reads) lives in `github_source.rs`. A remote
-host runs the same source and action pipeline as a local host; the controller
-combines the resulting snapshots for display.
+events-daemon arbitration, deferred reads) lives in `github_source.rs`.
 
 Creation emits sparse `wt::creation` stage records with the checkout path,
-phase, elapsed milliseconds, outcome, and exit code. These distinguish Rift's
-whole create command (including any Rift-owned postcreate hooks), copied-index
-refresh, branch checkout, stacked-base fetch, and dependency installation.
+phase, elapsed milliseconds, outcome, and exit code. These distinguish the
+`git worktree add` checkout, the dependency seed from the main clone, and
+dependency installation.
 The origin fetch is `fetch-origin`, or `fetch-origin-including-maintenance`
-when ref maintenance runs before the checkout (Rift, or a local trunk or
+when ref maintenance runs before the checkout (a local trunk or
 `keep_fresh` base). `origin-branch-probe` is the `ls-remote` after a reused
 fetch, `origin-maintenance` is maintenance run inline, and
 `dependency-install-queue` is the wait for an install slot. Maintenance
 handed to the detached `wt _maintain-origin` worker is not a phase: the
 worker logs `ref maintenance after creation finished` under `wt::origin`.
 An interrupted future records an interrupted phase. Command arguments and
-captured output are excluded. A slow Rift command is not by itself proof of a
-slow kernel clone; use process sampling during that phase to separate its
-internal work from OS filesystem or watcher pressure.
+captured output are excluded.
 
 Safety decisions never read display data. TUI cleanup, removal, GitHub
 writes, action requirements, restack and automations take
@@ -291,8 +286,7 @@ the repository-scoped state and projected into every board snapshot.
 `wt-board` snapshot. The terminal driver polls input and prepared snapshots and
 renders them with Ratatui. Actions
 cross a typed `UiAction` boundary into the application controller. This keeps
-terminal rendering separate from I/O and lets the same host service handle
-local and SSH-routed requests.
+terminal rendering separate from I/O.
 
 The driver draws once per batch of input, not once per event: after an input
 event it applies every event that has already arrived and then draws the
@@ -350,7 +344,7 @@ SQLite reads stay in the metadata source, off the terminal input path.
 Commits from a menu carry a witness of what it showed: `Seen<T>`, `PrPin`,
 `LiveSessionIdentity`, removal identity, or ledger timestamps. The owning host
 compares the witness with current state and refuses a mismatch with
-`controller::stale`, which every host (local or SSH worker) maps to
+`controller::stale`, which the host maps to
 `UiReply::stale`. Nothing is written; the model reopens the same menu from its
 newer board and asks sources to refresh. Restored or cached board data can
 therefore drive what a menu offers, never what a write assumes. A commit with
@@ -414,8 +408,7 @@ tmux only: the shell and diff keys check that their session exists and create
 it when absent, and the agent key returns to the retained selection, whose
 witness a replaced slot fails. A key refuses a checkout that no longer exists.
 Entering a Claude session creates the slot and attaches without waiting for
-the harness to register. SSH
-workers perform this loop locally. The agent attachment is retained so a return
+the harness to register. The agent attachment is retained so a return
 from the shell keeps the selected named conversation. A same-session key ends
 the attachment and returns to the board.
 Interactive tmux panes retain nonzero command exits so startup failures remain
@@ -430,7 +423,7 @@ only for failures. This avoids older tmux/libutempter exit-status races; backgro
 action and development-server sessions do not use the supervisor.
 Session creation streams a quoted tmux command through stdin rather than the
 bounded client command frame, preserving long pinned environments and retained
-retry commands. Managed and harness PATH composition retains each component's
+retry commands. Harness PATH composition retains each component's
 first occurrence, so repeated sourcing does not grow the environment.
 Codex identity
 recovery may inspect its sole direct child only after validating the supervisor
@@ -453,8 +446,7 @@ Session pickers, the harness chooser and terminal stop are board menus for
 every host. The session source prepares `Board.session_menus` and
 `Board.terminals` for each local worktree and slot from the background
 session-history snapshot and the one tmux inventory the board already holds.
-`remote_board` lists each connected host's `session_menus` and `terminals`
-under its rows' ledger keys, and a remote row's harness list and primary come
+A remote row's harness list and primary come
 from `Board.host_display`. A terminal whose process exited and whose pane
 tmux keeps is listed with `retained`, so its stop confirmation is built from
 the board as well. Menus open from that board without a host request and
@@ -512,7 +504,7 @@ not board data says why with `#[expect(clippy::disallowed_methods)]`.
 **Persistence.** Each leaf declares `Persistence::Disk(DiskCache)` or
 `Persistence::Never(reason)`. Disk leaves (Git inventory, GitHub PR data,
 review requests, the reviewer pool, issue statuses, dev status, session
-discoveries, Git presentation facts, remote host snapshots) restore their last live value at
+discoveries, Git presentation facts) restore their last live value at
 start, off the input path, as `Provenance::Restored` in the `Refreshing` state,
 unless a live publish arrived first. They save live, ready data at most every
 10 seconds and once at shutdown within a one-second budget that never fails
@@ -525,16 +517,7 @@ configuration section a source's data can depend on. Sections that only decide
 presentation or what wt does with the board (`[ui]`, `[[actions]]`,
 `[[automations]]`, `[update]` and the like) are left out, so editing them
 keeps the cache. The `discarding source cache` log line names the components
-that changed. Remote host display snapshots use `<cache root>/remote-query/` instead:
-their scope binds the repository, main clone, selected repository config,
-endpoint, host protocol, and explicit display-cache schema. Compatible binary
-updates and unrelated local settings do not discard remembered remote rows.
-They restore as cached, never as confirmed live evidence. The saved copy
-leaves out recent action argument values (`HostSnapshot::scrub_for_cache`
-through `DiskCache::scrubbed`), which stay on the host that recorded them;
-until the live stream arrives, an argument prompt for a remote row is a plain
-text prompt. Empty startup frames
-update connection state without replacing remembered rows. A mismatched,
+that changed. A mismatched,
 corrupt, oversized or week-old file is deleted and ignored. The directory is owner-only, identical data is not rewritten, and
 temporary files a crashed writer left behind are removed. Sources that read SQLite, logs or live process state are `Never`:
 durable state is read directly and never cached here.
@@ -630,7 +613,7 @@ after the last answer), unconfirmed only when a host's reply was ambiguous, or
 failed. A change waits only on domains that a
 leaf publishes (`wt_board::SETTLING_DOMAINS`, checked by the source registry
 test). While a write waits, `hold_for_settlement` lets identical refetches carry
-their newer stamps through derived stages and remote frames, which otherwise
+their newer stamps through derived stages and socket frames, which otherwise
 skip republishing when nothing visible changed. An older or out-of-order
 fetch, a restored value or a stamp from another process can never settle it.
 A board that is a client of the wt service judges stamps on the service's
@@ -660,7 +643,7 @@ An expiry while confirmed data still disagrees shows one notice.
   settlement observations before requesting their confirming reads. Explicit
   outcomes and foreign stamps are never replaced by a controller clock.
 - Interactive session entry is a terminal handoff, not a pending board write.
-  Shell, diff, harness entry and managed sign-in have no expected board
+  Shell, diff and harness entry have no expected board
   postcondition or host write stamp; session sources independently observe any
   sessions they create.
   Connection progress and failures still arrive through normal action replies.
@@ -895,9 +878,14 @@ host's; the rows it touched are read again.
 A listing also refuses a host of another build (a status may change meaning
 without a schema bump), times ahead of its own clock, and missing or
 prunable checkouts.
-`wt ls` and `wt fleet` take a row only under the rules
-[docs/cli.md](cli.md#wt-ls) lists and read the rest; nothing that decides
-reads these files. On the 40-checkout, 16k-files-each fixture this is
+`wt ls` and `wt fleet` read a row directly instead (and always with
+`--fresh`) when the writer lock is free, the scanner has not walked within
+twice its interval plus a second (at most 10 s), the host has no read of
+the row since it started, the read is older than 90 s or began before a
+change the scanner noticed, the row's HEAD differs from the listing's, or
+a hot file differs from its recorded signature. Each live `--json` row
+says which it was (`facts`: `source` `host` or `direct`, `age_ms`). Nothing
+that decides reads these files. On the 40-checkout, 16k-files-each fixture this is
 writes of about 2 KB per status read plus a 0.4 KB heartbeat a second.
 
 Git reads are ordered: user-caused first, then event-caused, then sweeps. A
@@ -942,12 +930,12 @@ fresh source data. It preserves authoritative SQLite state, running actions,
 automation history, and agent-session identity. The performance pane is dormant
 while closed; opening it takes a snapshot, and continuous sampling is opt-in.
 
-## Host commands and remote execution
+## Host commands
 
 `wt_host::controller` accepts typed UI requests, assigns them to a host lane, and
 tracks running commands through shutdown. `HostService` performs the host-local
 operation and returns a typed reply. Accepted mutations belong to the command
-drain, not the lifetime of a particular SSH view; read sources are cancelled
+drain, not the lifetime of a particular view; read sources are cancelled
 when their host scope ends.
 Capacity is counted per host. Long jobs (whole-host operations, restacks,
 action dispatch, a removal until its worker is running, and a fleet cleanup
@@ -979,21 +967,18 @@ confirmed write revalidates its inputs. A removal excludes whole-host
 operations and holds a long-job slot only until its durable worker holds the
 checkout's lifecycle lock, which is when `start_remove` returns. From then it
 excludes only work on its own checkout until it completes, and at most four
-removals per host are in flight. A remote host's worker applies that planning
-phase itself. Unrelated creates and removals proceed concurrently. A fleet cleanup is one accepted
+removals per host are in flight. Unrelated creates and removals proceed concurrently. A fleet cleanup is one accepted
 operation that owns exactly the `(host, checkout)` pairs it removes. It has
 two phases, like a removal: until every selected row is started or refused
 it serializes with another cleanup and with whole-host operations on a host
 it touches; after that it excludes only work on its own checkouts, so entry,
-writes and whole-host work elsewhere never wait for its teardowns. A cleanup
-whose rows are all on remote hosts is narrowed at admission, and each
-remote worker applies the same rule. Waiting notices name the
+writes and whole-host work elsewhere never wait for its teardowns. Waiting notices name the
 blocking operation and its checkouts. Lifecycle
 per-target locks serialize create/remove races on the same slug.
 Interactive actions also use a process-admission pool separate from background
 reads and lifecycle jobs. Both pools are bounded and shared for the process
 lifetime; cloning a context does not create capacity. The controller's action
-classification selects this pool in local and managed-worker execution, including
+classification selects this pool, including
 the repository and tmux adapters. Session identity resolution enumerates checkouts
 without scanning their Git status, so unrelated dirty trees do not delay entry.
 Action admission declares every action's resource scope in an exhaustive match.
@@ -1069,7 +1054,7 @@ process-wide POSIX locks and can corrupt a concurrent writer, so keep
 Source-specific reconciliation and metadata backstops remain responsible for
 recovering missed events.
 Known create failures retain the input and selected host for correction. A lost
-remote reply remains ambiguous and never opens an automatic retry path.
+reply remains ambiguous and never opens an automatic retry path.
 Both failed action replies and raised errors produce one persistent attention
 event. Uncertain writes produce a warning there; no-op notices remain transient.
 Intermediate terminal handoffs carry the originating request ID and input
@@ -1132,7 +1117,7 @@ A terminal leaves when its endpoint is dropped (its reply receiver, event
 channel or views close) or when it overflows its reply bound. Requests it
 sent before leaving are still forwarded. The controller then drops its queued
 reads, background reads, session entries and whatever waits for that
-terminal's own screen (a perf investigation, a managed sign-in), cancelling
+terminal's own screen (a perf investigation), cancelling
 their tokens,
 cancels those running, and every handoff or creation waiting on the terminal
 resolves as declined. Its accepted writes run to the end. Every failed or
@@ -1156,8 +1141,7 @@ once every terminal's channels are drained.
 
 ### Terminal service
 
-The engine (database, sources and host service, remote hosts and the fleet
-board, automations, controller and terminal hub, the daily maintenance pass,
+The engine (database, sources and host service, automations, controller and terminal hub, the daily maintenance pass,
 the GitHub events listener) runs in its own process per repository, the wt
 service (`wt service run`; [service.md](service.md) for users), and a board
 (`wt` with no subcommand) is a client of it over a Unix stream socket. In
@@ -1179,8 +1163,8 @@ The events listener (`wt_ops::events::host_listener`) runs when
 `[github.events]` is configured. A process that cannot bind the port logs once and
 retries every minute while readers use the existing snapshot.
 
-The protocol is `wt_app_core::terminal_protocol`: NDJSON frames with the
-worker protocol's framing and size bound. A board sends `Hello`, then
+The protocol is `wt_app_core::terminal_protocol`: NDJSON frames, each
+bounded by `MAX_FRAME_BYTES`. A board sends `Hello`, then
 `Request` (its own id and generation, the action, and which of its queues it
 came from), `Cancel`, `Event`, `Views` and `Demand`. The service answers
 `Hello` or `Refuse` (a different build or protocol, naming both builds), then
@@ -1295,8 +1279,8 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
   its queued replies and then `Goodbye` with the reason, and the process
   exits 0. A request the drain drops before it starts is answered
   `Not started: wt is shutting down` (a background one silently).
-  Board frames may be up to 64 MiB (`terminal_protocol::MAX_FRAME_BYTES`;
-  remote streams keep 8 MiB); a board that still does not fit is sent
+  Board frames may be up to 64 MiB (`terminal_protocol::MAX_FRAME_BYTES`);
+  a board that still does not fit is sent
   `BoardFailed`, and boards keep their last data under that error.
 - Reconnect (`service_lifecycle::Reconnect`): backoff from 100 ms doubling to
   2 s; after a crash the board starts the service again (at most once per
@@ -1326,53 +1310,6 @@ prompt, display-time overlay, palette probe and the session runner. A
 handoff command names its program as resolved on the service's `PATH` and
 pins `TMUX_TMPDIR`, so the board attaches the same tmux binary and server
 the service used; `TERM`, locale and `TMUX` stay the board's own.
-
-The SSH protocol is framed and versioned. The controller probes the worker,
-checks its role and protocol, and provisions the exact native build before
-binding commands to that runtime. Same-platform workers can use the running
-verified binary; cross-platform workers require the matching published native
-artifact. A protocol/build mismatch is reported rather than silently running a
-different command implementation. Configuration is resolved independently on
-each host, so each process has one selected config and its own repository state.
-
-A managed remote adds one step between staging the runtime and the handshake.
-`wt_ops::managed` builds a `wt_remote::managed::ManagedRequest` from the
-controller's config layers, git settings, GitHub token, Codex home, and
-`[managed.env]`, and the runtime's config-free `_managed apply` command writes
-it under the worker's managed root, ensures the clone, and returns typed
-checks. The host actor keeps the latest checks in a watch channel; the fleet
-projection turns them into attention lines, and `host_dispatch` turns an owed
-sign-in into a confirmation before the request that needs it. The worker
-sources the generated `env.sh` before every command. `WT_SESSION_ENV` names
-the variables that agent tmux sessions inherit, and each session command
-sources `secrets/env.sh` itself (`WT_SESSION_SOURCE`) so secret values never
-appear in a process's arguments.
-Controller-owned hook dependencies are declared in `[managed.files]` and mirrored
-under `WT_MANAGED_FILES`. Missing or unreadable declared inputs fail provisioning
-before sending an update. Their isolated tree preserves literal bytes and repairs
-worker drift; it cannot overwrite generated configuration or credentials.
-
-Explicit `[managed.services]` entries expose fixed controller executable argv
-through `wt controller serve`. This service runs independently of the TUI and
-owns private Unix sockets forwarded to managed workers over SSH. A persistent
-controller identity separates socket names across machines. Every tunnel must
-pass a round-trip probe before it is reported ready. Before binding a reverse
-forward, the worker reclaims only an owned, unchanged stale Unix socket whose
-connection probe is refused. Live, newly created, replaced or uncertain endpoints
-are retained. This recovery runs under an endpoint lock and does not depend on
-global SSH server settings. Requests name a configured
-service, never an executable or working directory; service processes run in the
-controller's main clone. Admission, input, output, concurrency and execution
-time are bounded. Accepted calls drain on shutdown, and transport failures never
-replay them. Application adapters own operation IDs, reconciliation and file
-transfer. No Keychain or OAuth refresh-token export is involved.
-
-Codex account changes record a credential-free generation under the controller's
-selected Codex home. Provisioning and the controller service propagate it to
-workers, which retain pending intent across disconnects. Only native login,
-login-status verification and daemon recovery acknowledge that generation.
-Terminal preparation rechecks stale or pending sign-in reports before entry.
-Existing tmux sessions and unrelated account homes remain owned by their users.
 
 ## Durable state, caches, and operation safety
 
@@ -1473,7 +1410,7 @@ Admission is first in, first out within a class. The highest class goes
 first, except that a waiter older than 5 seconds goes ahead. A command's
 timeout counts from admission. Waiting for admission has its own bound: 60
 seconds, or 15 minutes for bulk, unless the command sets one. Heavy commands
-(`git worktree add` and remove, Rift create, remove and gc, the destroy hook)
+(`git worktree add` and remove, the destroy hook)
 also take a slot shared by every wt process that uses the same
 `paths.lock_dir`. A heavy command holds neither its local permit nor a
 machine slot while it waits for the other: it waits for the permit and then
@@ -1492,13 +1429,12 @@ is what did the work, seen through `nice`, `taskpolicy` and a shell's `-c`;
 interpreter ran, when the argument plainly reads as one, and no other
 argument is logged. A fleet-scan wait of a
 second or more logs `waited for a fleet-scan turn`. A few helpers built
-outside the application context (`wt init`, `_managed`, the controller bridge,
+outside the application context (`wt init`,
 updates) run on a flat pool of 8 instead.
 
 An origin fetch holds the repository's fetch lock for the fetch, its stamp,
 and the ref and checkout maintenance that follows (restoring generated paths,
-syncing the local trunk and `keep_fresh` branches, freshening idle Rift
-clones). The lock is released before the main clone's dependency install,
+syncing the local trunk and `keep_fresh` branches). The lock is released before the main clone's dependency install,
 which runs when the pull moved the main clone's HEAD and a lockfile differs
 between the commit its packages were last installed at and HEAD. That commit
 is recorded in `main-dependency-sync.stamp` in the repository lock directory
@@ -1510,9 +1446,9 @@ short lock, `main-dependency-sync-stamp`, never held across the slot wait or
 the install. The install runs as
 bulk, not heavy. It takes one `dependency-install` slot in `paths.lock_dir`
 first, then the `main-dependency-sync` lock, checks again under the lock, and
-installs; a pull with nothing to install takes neither. A Rift create holds
-`main-dependency-sync` while it copies the main clone
-([backends.md](backends.md)).
+installs; a pull with nothing to install takes neither. A creation that seeds
+its packages from the main clone holds `main-dependency-sync` while it copies
+([worktrees.md](worktrees.md#creation)).
 
 Long blocking jobs that must not occupy the runtime's blocking threads run on
 `wt_platform::blocking::run_long`, a process-wide pool of two threads. The
@@ -1561,10 +1497,11 @@ not hot-reloaded. See [configuration.md](configuration.md).
 
 ## Navigation for contributors
 
-- [CLI reference](cli.md) documents commands, flags, output, and exit behavior.
-- [TUI reference](tui.md) documents layout, keybindings, and modal behavior.
-- [Backends](backends.md) documents linked worktrees and independent rift
-  clones.
+- `wt <command> --help` documents commands, flags, output, and exit behavior.
+- [TUI guide](tui.md) documents layout, panes, and modal behavior; `?` in the
+  board lists every key.
+- [Worktree checkouts](worktrees.md) documents how worktrees are created and
+  removed.
 - [Automations](automations.md), [stacked PRs](stacked-prs.md),
   [GitHub events](github-events.md), and [manager](manager.md) document their
   domain-specific contracts.

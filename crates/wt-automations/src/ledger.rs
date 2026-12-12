@@ -2023,8 +2023,8 @@ mod tests {
         assert_eq!(root["fired"]["future"]["opaque"], true);
     }
 
-    /// Two engines share one ledger (a local TUI and an SSH worker, or two
-    /// controllers). One starting must not consume the other's dispatch.
+    /// Two engines share one ledger (two boards, each composing its own
+    /// engine). One starting must not consume the other's dispatch.
     #[tokio::test]
     async fn reconcile_leaves_a_live_owners_claim_until_the_owner_is_gone() {
         let dir = tempfile::tempdir().unwrap();

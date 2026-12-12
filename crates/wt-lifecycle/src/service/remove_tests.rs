@@ -354,253 +354,26 @@ async fn fixture_off_branch(
     }
 }
 
-#[tokio::test]
-async fn retired_rift_clones_remove_without_rift_and_keep_normal_safety_guards() {
-    let (_scratch, mut service, runner, main, root) = setup().await;
-    service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
-    let cancellation = CancellationToken::new();
-    let mut targets = Vec::new();
-    for name in [
-        "legacy-clean",
-        "legacy-dirty",
-        "legacy-unpushed",
-        "legacy-verify",
-    ] {
-        let path = root.join(name);
-        run(
-            &runner,
-            &main,
-            &[
-                "clone",
-                "--no-hardlinks",
-                main.to_str().unwrap(),
-                path.to_str().unwrap(),
-            ],
-        )
-        .await;
-        run(&runner, &path, &["switch", "-c", name]).await;
-        fs::write(path.join(".rift"), "fixture marker")
-            .await
-            .unwrap();
-        fs::write(path.join(".git/info/exclude"), ".rift\n")
-            .await
-            .unwrap();
-        targets.push(local_worktree_target(name, name, path.to_string_lossy()));
-    }
-    let dirty = Path::new(&targets[1].path);
-    fs::write(dirty.join("tracked.txt"), "uncommitted work")
-        .await
-        .unwrap();
-    let unpushed = Path::new(&targets[2].path);
-    fs::write(unpushed.join("tracked.txt"), "unpublished work")
-        .await
-        .unwrap();
-    run(&runner, unpushed, &["add", "tracked.txt"]).await;
-    run(
-        &runner,
-        unpushed,
-        &[
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "-m",
-            "private commit",
-        ],
-    )
-    .await;
-    // Publish the verify fixture's branch so its only hazard is the gate.
-    run(
-        &runner,
-        Path::new(&targets[3].path),
-        &["update-ref", "refs/remotes/origin/legacy-verify", "HEAD"],
-    )
-    .await;
-    run(
-        &runner,
-        Path::new(&targets[3].path),
-        &["branch", "--set-upstream-to", "origin/legacy-verify"],
-    )
-    .await;
-    service
-        .mutate_store(&cancellation, |store| {
-            store.set_slug_work_status(
-                "legacy-verify",
-                Some(&wt_store::WorkStatusRecord {
-                    state: "ready".into(),
-                    at: "fixture".into(),
-                    note: None,
-                    risk: Some("low".into()),
-                    sha: None,
-                    by: None,
-                    blocked_on: None,
-                    verify_after_merge: Some("check the deployment".into()),
-                    verify_in: None,
-                    extra: Default::default(),
-                }),
-            )
-        })
-        .await
-        .unwrap();
-    for (target, hazard) in [
-        (&targets[1], "uncommitted changes"),
-        (&targets[2], "unpushed commit"),
-        (
-            &targets[3],
-            "still owes: check: check the deployment (in staging)",
-        ),
-    ] {
-        let result = service
-            .remove(target, RemoveOptions::default(), &cancellation)
-            .await;
-        assert!(
-            matches!(result, Err(LifecycleError::Refused(ref message)) if message.contains(hazard)),
-            "{result:?}"
-        );
-        assert!(Path::new(&target.path).exists());
-    }
-    service
-        .remove(&targets[0], RemoveOptions::default(), &cancellation)
-        .await
-        .unwrap();
-    assert!(!Path::new(&targets[0].path).exists());
-    assert_eq!(
-        fs::read_to_string(dirty.join("tracked.txt")).await.unwrap(),
-        "uncommitted work"
-    );
-    assert_eq!(
-        fs::read_to_string(unpushed.join("tracked.txt"))
-            .await
-            .unwrap(),
-        "unpublished work"
-    );
-    assert!(main.join(".git").is_dir());
-}
-
-#[tokio::test]
-async fn retired_clone_removal_refuses_linked_git_metadata_and_cancellation() {
-    let (_scratch, service, _runner, _main, root) = setup().await;
-    let path = root.join("not-an-independent-clone");
-    fs::create_dir(&path).await.unwrap();
-    let path = fs::canonicalize(path).await.unwrap();
-    fs::write(path.join(".rift"), "marker").await.unwrap();
-    fs::write(path.join(".git"), "gitdir: elsewhere")
-        .await
-        .unwrap();
-    assert!(matches!(
-        service
-            .remove_retired_clone(&path, &CancellationToken::new())
-            .await,
-        Err(LifecycleError::Refused(_))
-    ));
-    assert!(path.exists());
-    fs::remove_file(path.join(".git")).await.unwrap();
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(_main.join(".git"), path.join(".git")).unwrap();
-        assert!(matches!(
-            service
-                .remove_retired_clone(&path, &CancellationToken::new())
-                .await,
-            Err(LifecycleError::Refused(_))
-        ));
-        assert!(_main.join(".git/HEAD").exists());
-        fs::remove_file(path.join(".git")).await.unwrap();
-    }
-    fs::create_dir(path.join(".git")).await.unwrap();
-    let cancellation = CancellationToken::new();
-    cancellation.cancel();
-    assert!(matches!(
-        service.remove_retired_clone(&path, &cancellation).await,
-        Err(LifecycleError::Cancelled)
-    ));
-    assert!(path.exists());
-}
-
-#[tokio::test]
-async fn retired_clone_removal_survives_a_writer_recreating_git_entries() {
-    let (_scratch, mut service, runner, main, root) = setup().await;
-    service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
-    let target = retired_clone_fixture(&runner, &main, &root, "busy-clone").await;
-    let path = PathBuf::from(&target.path);
-    let cookies = path.join(".git/fsmonitor--daemon/cookies");
-    std::fs::create_dir_all(&cookies).unwrap();
-    for index in 0..2000 {
-        std::fs::write(cookies.join(format!("seed-{index}")), "").unwrap();
-    }
-    // Model a daemon that keeps writing cookies into the directory it
-    // already holds, wherever it has been renamed to. It never recreates
-    // parents, so it cannot resurrect the original checkout path.
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let writer = std::thread::spawn({
-        let stop = Arc::clone(&stop);
-        let writes = Arc::clone(&writes);
-        let root = root.clone();
-        move || {
-            let mut first_quarantine_write = None::<std::time::Instant>;
-            let mut index = 0usize;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                if first_quarantine_write
-                    .is_some_and(|at| at.elapsed() > Duration::from_millis(300))
-                {
-                    break;
-                }
-                for directory in quarantines(&root) {
-                    let cookies = directory.join(".git/fsmonitor--daemon/cookies");
-                    index += 1;
-                    if std::fs::write(cookies.join(format!("live-{index}")), "").is_ok() {
-                        first_quarantine_write.get_or_insert_with(std::time::Instant::now);
-                        writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-                std::thread::yield_now();
-            }
-        }
-    });
-    let result = service
-        .remove(&target, RemoveOptions::default(), &CancellationToken::new())
-        .await;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    writer.join().unwrap();
-    assert!(!path.exists(), "original checkout path must be gone");
-    // The writer stops 300ms after its first quarantine write, before the
-    // third bounded attempt, so deletion must finish. Without the retry,
-    // this fixture fails with `Directory not empty`.
-    let removed = result.unwrap();
-    assert!(removed.removed);
-    assert!(quarantines(&root).is_empty(), "{:?}", quarantines(&root));
-    let removed = service
-        .mutate_store(&CancellationToken::new(), |store| {
-            store.read_removed_worktrees()
-        })
-        .await
-        .unwrap();
-    assert!(removed.iter().any(|entry| entry.slug == "busy-clone"));
-    assert!(
-        writes.load(std::sync::atomic::Ordering::Relaxed) > 0,
-        "the writer never raced the deletion"
-    );
-}
-
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn removal_stops_the_checkout_fsmonitor_daemon_before_deleting() {
-    let (_scratch, mut service, runner, main, root) = setup().await;
-    service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
-    let target = retired_clone_fixture(&runner, &main, &root, "watched").await;
+    let (_scratch, service, runner, _main, root) = setup().await;
+    let target = linked(&service, "michael/ENG-40-watched").await;
     let path = PathBuf::from(&target.path);
-    run(&runner, &path, &["-c", "core.fsmonitor=true", "status"]).await;
-    let ipc = path.join(".git/fsmonitor--daemon.ipc");
-    if !ipc.exists() {
-        // This Git build has no builtin fsmonitor; nothing to stop.
-        return;
-    }
     let row = service
         .find_live_target(&target, &CancellationToken::new())
         .await
         .unwrap();
+    run(&runner, &path, &["-c", "core.fsmonitor=true", "status"]).await;
+    let ipc = row
+        .git_dir
+        .clone()
+        .expect("a linked worktree lists its admin directory")
+        .join("fsmonitor--daemon.ipc");
+    if !ipc.exists() {
+        // This Git build has no builtin fsmonitor; nothing to stop.
+        return;
+    }
     service
         .stop_fsmonitor(&row, &path, &CancellationToken::new())
         .await;
@@ -613,36 +386,6 @@ async fn removal_stops_the_checkout_fsmonitor_daemon_before_deleting() {
         .unwrap();
     assert!(!path.exists());
     assert!(quarantines(&root).is_empty());
-}
-
-#[tokio::test]
-async fn retired_clone_removal_waits_for_in_flight_clone_maintenance() {
-    let (_scratch, mut service, runner, main, root) = setup().await;
-    service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
-    let target = retired_clone_fixture(&runner, &main, &root, "maintained").await;
-    let held = service
-        .repository
-        .lock_clone_maintenance("maintained", &CancellationToken::new())
-        .await
-        .unwrap();
-    let removal = tokio::spawn({
-        let service = service.clone();
-        let target = target.clone();
-        async move {
-            service
-                .remove(&target, RemoveOptions::default(), &CancellationToken::new())
-                .await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        Path::new(&target.path).join(".git/HEAD").exists(),
-        "removal must not delete while clone maintenance is running"
-    );
-    assert!(!removal.is_finished());
-    drop(held);
-    removal.await.unwrap().unwrap();
-    assert!(!Path::new(&target.path).exists());
 }
 
 #[tokio::test]

@@ -309,7 +309,7 @@ pub fn refuse_hosted_id(input: &str) -> Result<()> {
         Some(hosted) => {
             let host = hosted.host();
             Err(anyhow!(
-                "{hosted} is a worktree on {host}; run the command there: `wt remote --host {host} <command> {}`",
+                "{hosted} is a worktree on {host}; run the command on {host}: `wt <command> {}`",
                 hosted.on_host()
             ))
         }
@@ -442,7 +442,6 @@ pub async fn run_git(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wt_vcs::RepositoryKind;
 
     fn record(slug: &str, branch: &str) -> WorktreeRecord {
         WorktreeRecord {
@@ -454,7 +453,6 @@ mod tests {
             is_main: false,
             head_sha: None,
             detached: false,
-            kind: RepositoryKind::LinkedWorktree,
             locked: false,
             prunable: false,
             git_dir: None,
@@ -578,7 +576,7 @@ mod tests {
                 refused
             );
         }
-        let routed = "B4@cachy is a worktree on cachy; run the command there: `wt remote --host cachy <command> B4`";
+        let routed = "B4@cachy is a worktree on cachy; run the command on cachy: `wt <command> B4`";
         for input in ["B4@cachy", "b4@cachy"] {
             assert_eq!(
                 resolve_from_inventory(&records, &ids, input, true)

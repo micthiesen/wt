@@ -75,7 +75,7 @@ pub fn board_frames(scope: &TaskScope, board: SourceHandle<Board>) -> BoardFrame
 /// showing the last board as current while nothing reaches them.
 fn board_bytes(snapshot: &wt_runtime::SourceSnapshot<Board>, limit: usize) -> Option<Vec<u8>> {
     let frame = ServerFrame::Board(BoardFrame::of(snapshot));
-    match wt_app_core::host_protocol::encode_within(&frame, limit) {
+    match wt_app_core::terminal_protocol::encode_within(&frame, limit) {
         Ok(bytes) => Some(bytes),
         Err(error) => {
             tracing::error!(%error, "board frame not sent to terminals");

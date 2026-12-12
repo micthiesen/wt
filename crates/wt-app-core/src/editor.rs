@@ -6,27 +6,6 @@ use anyhow::Result;
 use std::{path::Path, time::Duration};
 use wt_platform::process::CommandSpec;
 
-pub fn remote_uri(host: &str, path: &str) -> Result<String> {
-    anyhow::ensure!(
-        path.starts_with('/'),
-        "remote checkout path must be absolute"
-    );
-    anyhow::ensure!(
-        !host.contains(['/', '?', '#', '%']),
-        "SSH host cannot be represented as an editor URI"
-    );
-    let mut uri = format!("ssh://{host}");
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            uri.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            write!(&mut uri, "%{byte:02X}").expect("write URI to string");
-        }
-    }
-    Ok(uri)
-}
-
 pub async fn open(context: &AppContext, path: &Path) -> Result<()> {
     hide_terminal(context).await;
     let script = command(
@@ -121,16 +100,6 @@ fn command(template: Option<&str>, path: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::CommandFixture;
-
-    #[test]
-    fn remote_paths_cannot_change_uri_authority_query_or_fragment() {
-        assert_eq!(
-            remote_uri("user@builder", "/work/space #percent%/é").unwrap(),
-            "ssh://user@builder/work/space%20%23percent%25/%C3%A9"
-        );
-        assert!(remote_uri("builder", "relative").is_err());
-        assert!(remote_uri("builder/path", "/work").is_err());
-    }
 
     #[test]
     fn terminal_hiding_is_opt_in_and_passes_apps_as_arguments() {

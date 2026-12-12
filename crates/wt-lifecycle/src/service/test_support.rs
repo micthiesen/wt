@@ -74,14 +74,12 @@ pub(super) async fn setup() -> (TempDir, LifecycleService, ProcessRunner, PathBu
         production_branch: Some("production".into()),
         branch_id_pattern: r"([A-Z]+-\d+)".into(),
         slug_max_len: 50,
-        backend: BackendKind::GitWorktree,
         copy_files: vec![],
         copy_globs: vec![],
         install_command: None,
         seed_from_main_clone: false,
         destroy_command: None,
         reserved_slugs: ["manager".into()].into(),
-        rift_binary: "rift".into(),
         shell: "/bin/sh".into(),
     };
     (
@@ -106,34 +104,6 @@ pub(super) fn owed_verification() -> wt_store::WorkStatusRecord {
         verify_in: None,
         extra: serde_json::Map::new(),
     }
-}
-
-pub(super) async fn retired_clone_fixture(
-    runner: &ProcessRunner,
-    main: &Path,
-    root: &Path,
-    name: &str,
-) -> WorktreeTarget {
-    let path = root.join(name);
-    run(
-        runner,
-        main,
-        &[
-            "clone",
-            "--no-hardlinks",
-            main.to_str().unwrap(),
-            path.to_str().unwrap(),
-        ],
-    )
-    .await;
-    run(runner, &path, &["switch", "-c", name]).await;
-    fs::write(path.join(".rift"), "fixture marker")
-        .await
-        .unwrap();
-    fs::write(path.join(".git/info/exclude"), ".rift\n")
-        .await
-        .unwrap();
-    local_worktree_target(name, name, path.to_string_lossy())
 }
 
 pub(super) fn quarantines(root: &Path) -> Vec<PathBuf> {

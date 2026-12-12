@@ -413,7 +413,6 @@ impl StackService {
     ) -> Result<PruneBackupsResult, StackError> {
         prune_backups(
             &self.config,
-            &self.repository,
             &self.processes,
             older_than_days,
             cancellation,

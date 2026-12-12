@@ -185,7 +185,6 @@ impl UiAction {
                 Menu::Local(restack_idle::confirm_menu(board, scope))
             }
             A::CreateResolved { .. }
-            | A::ManagedSignIn { .. }
             | A::HardRefresh
             | A::SetAttentionSeen { .. }
             | A::ToggleAutomations { .. }

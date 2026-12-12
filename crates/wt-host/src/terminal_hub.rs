@@ -569,8 +569,7 @@ mod tests {
                 fixture.ctx.clone(),
                 CancellationToken::new(),
             ));
-            let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-            let controller = start(&scope, fixture.ctx.clone(), fleet);
+            let controller = start(&scope, fixture.ctx.clone(), host);
             Self {
                 scope,
                 controller,

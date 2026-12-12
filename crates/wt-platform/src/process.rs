@@ -1058,9 +1058,9 @@ mod tests {
         assert_eq!(
             label(
                 "taskpolicy",
-                &["-b", "/usr/bin/nice", "-n", "10", "rift", "gc"]
+                &["-b", "/usr/bin/nice", "-n", "10", "git", "gc"]
             ),
-            named("rift", Some("gc"))
+            named("git", Some("gc"))
         );
         // Arguments that are not plainly a word or a script name stay out.
         assert_eq!(

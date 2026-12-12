@@ -181,13 +181,8 @@ pub async fn run_created(
             result => result?,
         }
     }
-    // A rift clone brings its packages with it; the inline path skips it too.
-    let deferred_install = (install == InstallTiming::Deferred
-        && !args.no_install
-        && !tokio::fs::try_exists(Path::new(&created.target.path).join(".rift"))
-            .await
-            .unwrap_or(false))
-    .then(|| created.target.clone());
+    let deferred_install =
+        (install == InstallTiming::Deferred && !args.no_install).then(|| created.target.clone());
     Ok((
         0,
         Some(Created {

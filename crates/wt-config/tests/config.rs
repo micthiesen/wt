@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::Path;
 use wt_config::{
-    ActivityPane, BackendKind, Config, ConfigError, EffectTag, HarnessId, LoadOptions,
-    ReviewBotMode,
+    ActivityPane, Config, ConfigError, EffectTag, HarnessId, LoadOptions, ReviewBotMode,
 };
 
 fn options(cwd: &Path, home: &Path, env: &[(&str, &str)]) -> LoadOptions {
@@ -656,6 +655,7 @@ fn retired_settings_load_as_unknown_keys() {
     text.push_str(
         "\n[ai]\nmodel = 'x'\n[codex]\nanimations = false\n[naming]\nharness = 'codex'\n\
          [browser]\nchrome_profile = 'Default'\n[remote]\nhost = 'legacy'\n\
+         [[remotes]]\nhost = 'worker'\n[instance]\nrole = 'worker'\n\
          [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\n[service]\nenabled = false\n\
          [issue_tracker]\n[issue_tracker.linear]\nworkspace = 'acme'\n\
          [[automations]]\nid='old'\non='rabbit.unresolved'\nrun='builtin:notify'\n",
@@ -663,7 +663,16 @@ fn retired_settings_load_as_unknown_keys() {
     text = text.replace("[paths]\n", "[paths]\nwezterm_cli = '/bin/wezterm'\n");
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
 
-    assert!(config.remotes.is_empty());
+    for retired in ["[remote]", "[remotes]", "[instance]"] {
+        assert!(
+            config
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with(&format!("{retired} is ignored"))),
+            "{retired}: {:?}",
+            config.warnings
+        );
+    }
     assert!(config.service.enabled);
     assert!(!config.github.reviewers);
     assert_eq!(config.issue_tracker.unwrap().url_template, None);
@@ -787,13 +796,20 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let text = format!(
-        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[[remotes]]\nhost = 'worker'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\norganize_new = true\n[update]\nstartup_check = false\n",
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\norganize_new = true\n[update]\nstartup_check = false\n",
         root.path().join("main").display().to_string(),
         root.path().join("worktrees").display().to_string()
     );
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
 
-    assert_eq!(config.backend.kind, BackendKind::Rift);
+    assert!(
+        config
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("[backend] is ignored")),
+        "{:?}",
+        config.warnings
+    );
     assert_eq!(
         config
             .issue_tracker
@@ -812,8 +828,6 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
         config.dev_server.as_ref().unwrap().url,
         "http://localhost:{{port}}/"
     );
-    assert_eq!(config.remotes[0].label, "worker");
-    assert_eq!(config.remotes[0].wt_path, "~/.wt/bin/wt");
     assert_eq!(
         config
             .github

@@ -1,8 +1,10 @@
 # TUI guide
 
-Run `wt` with no arguments to open the terminal interface. Press `?` for the
-live keymap; use `/` to filter help. The help text is rendered by the native
-application and is the most current reference.
+Run `wt` with no arguments to open the terminal interface. Press `?` in the
+board for every key; `/` searches it, by key, alias or purpose. Its title
+shows the running wt version and, with `[github.events]`, the events
+listener's. This guide explains what the board shows and how it behaves,
+not which key does what.
 
 ## Layout
 
@@ -18,7 +20,7 @@ glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
 Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (dim, two cells a level, drawn only on a row stacked under another row of its section: [the rail](stacked-prs.md#the-rail)), the work-status marker, one blank, the worktree's two-character ID,
 dim, and one space before the title (`◆ B4 Title`), so outside a stack every
-title starts in the same column, and a stacked row's starts one level right of its parent's ([Worktree IDs](cli.md#worktree-ids); the ID
+title starts in the same column, and a stacked row's starts one level right of its parent's ([Worktree IDs](fleet.md#worktree-ids); the ID
 blank for a row being created; a remote host's row wears the server glyph in
 its place, and its host's own ID shows in its details border, `B4 ▣ slug`,
 and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every
@@ -38,7 +40,7 @@ into them; a row whose title needs the room keeps its glyphs together
 instead. Held cells to the right of a row's first glyph are drawn as dim dots,
 so the row's glyphs read as one group; nothing is drawn to its left. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
-While the row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
+While the row's agent holds the merge (`wt babysit`)
 and its pull request is open or not opened yet, the row's work-status marker
 is a baby carriage (󰚏) in the colour the marker would have had, so the status
 still reads from the colour; the details pane's status line wears the same
@@ -61,7 +63,7 @@ red. A yellow hourglass replaces the marker while a
 worktree initializes: from the creation request until its checkout exists, and
 then while the dependency install that creation started is still running. The
 ordinary marker returns when the worktree is ready for a session. While the
-row's agent holds the merge ([`wt babysit`](cli.md#wt-babysit---slug-slug---stop))
+row's agent holds the merge (`wt babysit`)
 and its pull request is open or not opened yet, a baby carriage replaces the
 marker, in the colour the marker would have had. A row with a review stamp ([`[history] stamps`](configuration.md#history-which-skill-uses-a-worktrees-history-records)) wears a star in place of its status circle, solid while HEAD is the stamped commit and hollow once it has moved; gated, dropped, initializing and landed rows keep their own marker, and the details status line ends with the star and `<skill>`. A landed row's marker says where the change is with its shape and what the row still needs with its colour, not its asserted state. The shape is the merge glyph, or with `[branch] production` set the production glyph once the change is released. The colour is red when the row asks for a person (one of its sessions waits on one, or its status is needs-human: landing answers neither) or something it owes is overdue, yellow while something is due, blue while everything it owes waits, and green when it owes nothing. A row that ended with nothing to land keeps its own shape (the dim merge glyph of `verified`, the slash of `dropped`) and takes those colours only while it asks or owes. Landed
 means the branch's own commits reached the base: its PR merged at this HEAD,
@@ -623,8 +625,7 @@ not answered for, the details pane says so in one warn-coloured line:
 `Holds more than one PR: also draft #12 on <branch>, <branch> (PR unknown)`.
 That pull request has no row, so nothing else on the board shows its checks
 or reviews, and the worktree cannot be removed until the branch has its own
-worktree ([cli.md](cli.md#one-pr-per-worktree)).
-
+worktree ([fleet.md](fleet.md#one-pull-request-per-worktree)).
 
 ### What a row owes
 
@@ -873,23 +874,7 @@ event shown; otherwise each line shows its age under elapsed-day rules
 same summary (less the removal it already states) and timeline, wrapped to
 the pane, for a removed row that has recorded events.
 
-## Keymap
-
-| Key | Action |
-|---|---|
-| `j` / `k`, arrows | Move the selection; it stops at the first and last item |
-| `g` / `G`, `Home` / `End` | First / last visible item |
-| `PgUp` / `PgDn` | Move half of the list pane's height |
-| `Space` | Next row needing you: saved work states plus failing checks, changes requested, unresolved threads, a merge wt armed that GitHub dropped from the queue (while the `pr` row says so), and failed actions; toasts when nothing needs you |
-| `Tab` | Fold / unfold the section; unfolding lands on its first row and scrolls as many of its rows into view as fit under the cursor's three rows of context. Review requests fold too |
-| `Ctrl+D` / `Ctrl+U` | Next section / the first row of this section, then the previous section. Review requests count as a section |
-| `Ctrl+J` / `Ctrl+K` | Scroll details |
-| `V` | Show or hide long text in the details pane in full: on a section header, each row's ask, gate, failing checks, failed removal or what it owes, beneath the row; on a row, every notification with its whole headline. Closes when the cursor moves; with nothing to show it says so |
-| `Ctrl+E` / `Ctrl+Y` | Scroll the activity pane |
-| `r` / `Ctrl+R` | Refresh / ask for confirmation, then clear derived caches and refresh |
-| `?` | Open searchable help; its title shows the running wt version and, with `[github.events]`, the events listener's (`stale build` when it runs another build, so its snapshot is unused) |
-| `Esc` | Return the bottom pane to the attention feed |
-| `q` / `Ctrl+C` | Quit |
+## Actions
 
 ### Worktrees and organization
 
@@ -910,34 +895,32 @@ the later creation result from changing selection.
 Clean and delete use the host's existing GitHub data. They do not refetch PRs
 when you press the key or confirm. A merged PR must match the current worktree
 commit, or the checkout must hold only copies of the head it merged from
-([cli.md](cli.md#wt-rm-slug)). Local file changes, unpushed work, and checkout identity are checked
+([owed.md](owed.md#what-holds-cleanup)). Local file changes, unpushed work, and checkout identity are checked
 again before removal. When landing evidence comes only from Git ancestry,
 WT still checks the published base. Missing evidence does not mean merged.
 
-| Key | Action |
-|---|---|
-| `n` / `N` | Create a worktree on the last chosen host (this machine by default), filed in the Inbox / create from the selected branch on its host, below the selected row |
-| `Tab` (create prompt) | Cycle the new worktree's host |
-| `Ctrl+N` | Create on a chosen host, filed in the Inbox; toasts when `[[remotes]]` is not configured. Managed hosts that owe a sign-in say so |
-| `o` | Open the selected worktree in the configured editor |
-| `d` | Remove the selected worktree after confirmation |
-| `c` | Open cleanup review from background results. A landed row (or one whose work ended with nothing to land) that still owes something, or whose agent is not idle or closed (or has a terminal attached), is kept; rows whose work is simply unfinished are left out. One line per worktree; `V` shows every reason in full |
-| `t` | Rename the worktree. A rename is final: no agent or tracker title replaces it, until `wt next` starts new work there |
-| `#` | Set or clear the worktree's issue identity |
-| `i` / `I` | Open the preferred issue / primary tracker issue |
-| `s` | Open the dev server URL when one is running |
-| `z` | Open the row's change guide. Only with `[guides] enabled`; without it the footer says guides are not configured. See [configuration.md](configuration.md#guides--change-guides) |
-| `u` | Set or clear the work-status claim, note, or verification obligation (letters `t w r n h y v d` pick a state, `a` / `p` ready with a check owed in staging / production, `x` clears, `m` edits the note). A status picked here keeps the row's merge gate and its `--until` watch, as `wt status` does; only verified and dropped clear them. A pick that starts work a gate asserted on `todo` held back clears that gate and replies `Set B4 <slug> to working; start gate cleared (was: <gate>)`. Picking verified on a row that owes checks closes the due ones as `wt status verified` does; while one remains the reply says so (`✓ <slug> closed the check in staging: <first line>; still owes the check in production: the status stays ready until it is closed`) and the state is kept |
-| `W` | Notify me when the row is ready (`r`), checks are green (`c`), it is merged (`m`), on staging (`s`) or in production (`p`); picking one that is set cancels it. See [Waiting rows](#waiting-rows) |
-| `y` | Copy a worktree field: `b` branch, `d` dev URL, `p` path, `n` slug, `i`/`I` issues, `r` PR. Unavailable entries stay listed. On a folded section, `n` copies the section name, `s` the slugs, `b` the branches, `l` a list |
-| `l` / `L` | Move to a section / rename the section. The picker is one list: Inbox, then `on the board` (the sections on screen, in board order, with their sizes), then `recent` (up to 6 hidden sections used in the last 30 days, newest first, with when). The row's own section reads `here`. It opens on the list, where `j`/`k`, `g`/`G` and the arrows move. `/` searches: typing filters the list, and a name that matches no entry exactly adds `+ new section "<name>"`, the only row when nothing else matches, so `l / name Enter` files the row in a new section. `Enter` moves; `Esc` leaves the search, then closes |
-| `D` | Dissolve the current section after a confirmation; its worktrees move to the Inbox |
-| `J` / `K` | Reorder the selected row, stack, or folded section. The move shows at the keypress; the cursor follows the row across sections on screen, never into a hidden one: a section with no row drawn is skipped as if absent. A press that can move nothing says why and sends nothing. When the stored order differs from the one on screen, nothing is written and the reply reads `Changed since you looked: …`. Rows being removed and rows in the Landed block do not reorder, and nothing moves into the Landed block. A row passes only neighbours of its own status, and a row that crosses a section edge enters first or last among the rows of its status |
-| `b` | Record a fork base without rebasing: another worktree's branch (never the row, its descendants or a row being removed) or none; `b b` confirms |
-| `R` | Restack or rebase the selected branch. The run fetches first and decides; when it finishes, the row's `Action:` line and the activity feed say what it did (`restacked 2 of 4 worktrees`, or `nothing to do, 4 worktrees already on their base`) |
-| `S` | Restack every stack that needs it (behind or off its base, or with commits origin lacks) and no agent is working in, after confirmation; up-to-date stacks are counted, not restacked: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `S S` takes the section and never widens to the board. See [stacked-prs.md](stacked-prs.md#restacking-idle-stacks) |
-| `H` | Open the selected row's history: a timeline of how it got here. `j`/`k`, arrows, page keys and `g`/`G` scroll; `H`, `Esc` or `q` closes |
-| `h` | Open removed-worktree history; `H` there opens the selected removed row's timeline |
+A status picked from the board keeps the row's merge gate and its `--until`
+watch, as `wt status` does; only verified and dropped clear them, and a pick
+that starts the work clears a start gate. Picking verified on a row that owes
+checks closes the due ones and keeps the state while one remains.
+
+Reordering moves the selected row, stack or folded section and shows at the
+keypress. The cursor follows the row across sections on screen, never into a
+hidden one. A row passes only neighbours of its own status, and one that
+crosses a section edge enters first or last among the rows of its status.
+Rows being removed and rows in the Landed block do not reorder. When the
+stored order differs from the one on screen nothing is written and the reply
+reads `Changed since you looked: …`.
+
+The section picker is one list: the Inbox, the sections on the board in board
+order with their sizes, then up to six hidden sections used in the last 30
+days. A searched name that matches no entry offers to create that section.
+
+Recording a fork base never rebases. A restack goes to the engine, which
+fetches and then decides, and the row's `Action:` line and the feed say what
+it did (`restacked 2 of 4 worktrees`, or `nothing to do, 4 worktrees already
+on their base`). Restacking every idle stack is in
+[stacked-prs.md](stacked-prs.md#restacking-idle-stacks).
 
 ### Worktree titles
 
@@ -964,17 +947,13 @@ directory.
 Titles read in sentence case: `wt new fix calendar week` shows `Fix calendar
 week`. Only a plain lowercase first word is capitalized, so `iOS` or `wt.toml`
 stay as written, and a person's `t` rename is shown exactly as typed.
-[`wt next`](cli.md#wt-next-branch---title-title---slug-slug---issue-idnone---gh-nnone)
+`wt next`
 starts new work, so its title replaces any earlier one, even a person's.
 
 Creation selects the row after it appears in the prepared board. A row still
 being created can already be filed with `l`: it shows in the chosen section at
 once and moves there as soon as it exists. Everything else that needs a
-checkout waits, including `J`/`K`. Remote
-worktrees use the same host service for commands and sessions. On a
-[managed remote](remote.md#managed-remotes), a request that needs a missing
-sign-in (Codex for agents, GitHub for creation) first asks `Sign in on
-<host>`; confirming runs the sign-in over SSH and then continues the request. Removal and
+checkout waits, including `J`/`K`. Removal and
 cleanup revalidate current hazards; unknown state does not authorize force
 removal.
 
@@ -1072,18 +1051,6 @@ being removed use the dim foreground color for this icon.
 
 ### Pull requests
 
-| Key | Action |
-|---|---|
-| `p` | Open the selected pull request (also `Enter` on a review request) |
-| `e` | Mark a draft PR ready after confirmation; toasts when it is already ready |
-| `E` | Ship after confirmation (mark ready, arm auto-merge), listing only the steps still needed; toasts when already shipped |
-| `! m` | Toggle merge-when-ready |
-| `f` | View failing check logs |
-| `v` | Select requested reviewers |
-| `i` on a review request | Open its linked issue |
-| `w` | Check out a selected review request |
-| `d` on a review request | Dismiss that review request |
-
 Merge-when-ready uses the PR's base branch to choose merge queue or classic
 auto-merge. `! m` arms or disarms based on what the row shows, so a quick
 second press cancels even before GitHub reports the arm. Pending-check retries
@@ -1094,19 +1061,13 @@ armed or the unconfirmed attempt expires.
 
 ### Sessions and actions
 
-| Key | Action |
-|---|---|
-| `F10` / `F11` / `F12` | Enter shell / diff / agent session |
-| `Shift+F10` / `Shift+F11` | Stop shell / diff session after confirmation |
-| `C` | Close idle agent sessions, without a confirmation: `s` in the section under the cursor (a folded header, or the row's own section), `a` on the whole board; `C C` takes the section and never widens to the board. See [Closing idle sessions](#closing-idle-sessions) |
-| `Shift+F12` | Enter one harness's session on the row, starting it when it is not running, and make it the row's harness: `c` Claude, `x` Codex, `o` OpenCode, `p` Pi, or `F12` for the highlighted one |
-| `;` | Open the row's session palette, titled with the harness it targets and that session's state (`Sessions · <row> · Claude Code · working`). Inside: `Enter` (or `; ;`) attaches the harness's session, or starts it; `Tab` switches the harness the row uses (F12 follows it, and the palette stays open on the new one); `n` starts a fresh conversation and `r` goes back to the one before it; `p` switches the row between [full and normal permissions](#full-permissions) (Claude Code and Codex only); `d` closes gracefully and `x` kills the highlighted other session, else the row's own; `j`/`k` move as in every picker; `g` continue work and `c` custom prompt (the row's `!` entries), `m` compact when a row action is keyed `m`, and `z` opens the worktree in the editor. Nothing asks for confirmation. Other live sessions (named ones from before one session per harness) are listed until closed |
-| `Shift+Tab` | Cycle the primary harness, which rows with no harness used yet follow |
-| `!` | Open worktree actions: `m` merge when ready, `u`/`g` agent builtins, `d`/`s` dev server (`s` and `l` read unavailable while none runs), `l` dev logs, `c` custom prompt, and configured actions; `! <letter>` runs one by its letter |
-| `m` / `M` | Enter the manager session / open manager commands: the manager session's ops first (`Enter` attach or start, `Tab` harness, `N` fresh, `R` back, `D` close, `X` kill, `P` full or normal permissions), then the `d t o n a s` fleet plays, `r` ask about the row, `m` compact, `c` custom; `M M` confirms the highlighted row |
-| `,` / `.` | Enter the wt repo session when `paths.wt_source` is configured / the dotfiles session when the `paths.dotfiles` checkout exists |
-| `<` / `>` | Open the wt / dotfiles session's palette: the slot session's ops as on `;` (`Enter` attach or start, `Tab` harness, `n` fresh, `r` back, `d` close, `x` kill, `p` full or normal permissions), then `g` continue, `m` compact, `z` open in editor, `c` custom. Configured slot actions never take `n r d x p` or the movement keys `j k` |
-| `O` | Open the main clone in the editor |
+Each row has one session per harness. Its session palette acts on the row's
+harness: attach or start it, switch the harness the row uses, start a fresh
+conversation or go back to the one before it, switch
+[full permissions](#full-permissions), close gracefully or kill. Nothing asks
+for confirmation. The manager and the wt and dotfiles slots have palettes of
+the same shape. Closing idle sessions in bulk is described
+[below](#closing-idle-sessions).
 
 #### Full permissions
 
@@ -1526,25 +1487,14 @@ that exit successfully close normally.
 
 ### Automations and output
 
-| Key | Action |
-|---|---|
-| `Q` | Automations overlay: running, queued (with when each runs) and the last ten recorded fires, watch deliveries included; `A` pauses inside it. Its first line reads `off` when the process that runs the engine (the wt service, or an in-process board) started with `WT_AUTOMATIONS=off`. Toasts when no `[[automations]]` is configured and nothing waits |
-| `A` | Pause / resume all automations |
-| `Ctrl+A` | Pause / resume automations for the selected worktree |
-| `Ctrl+Shift+A` | Cancel queued automations |
-| `'` / `"` | Toggle attention / all activity |
-| `x` / `X` | Mark attention as seen |
+The automations overlay shows running and queued fires, with when each runs,
+and the last ten recorded fires, watch deliveries included. Its first line
+reads `off` when the process that runs the engine started with
+`WT_AUTOMATIONS=off`.
 
 ### Performance and errors
 
-| Key | Action |
-|---|---|
-| `P` | Open the process and system performance view |
-
-In the performance view, `r` takes a sample,
-`c` toggles repeated sampling, `i` sends the snapshot to the wt repo session
-and enters it, `j`/`k`, page keys, and `Ctrl+D`/`U`/`E`/`Y` scroll, and `Esc`,
-`q`, `P`, or `Ctrl+C` closes it. The same snapshot is available with [`wt perf`](cli.md#wt-perf---json).
+`wt perf` prints the same snapshot as the performance view.
 Command and source failures remain visible in the footer, source state, or
 activity/attention feed. The native TUI does not provide a full-screen
 uncaught-error recovery overlay.

@@ -7,7 +7,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -18,9 +17,7 @@ use wt_platform::lock::{
 use wt_platform::process::{CommandSpec, ProcessError, ProcessRunner};
 
 use crate::{
-    repository::{
-        GitRepository, RepositoryError, RepositoryKind, WorktreeRecord, git_metadata_paths,
-    },
+    repository::{GitRepository, RepositoryError, git_metadata_paths},
     status::common_git_env,
 };
 
@@ -112,7 +109,6 @@ pub struct FetchOriginReport {
     pub before_main_head: Option<String>,
     pub after_main_head: Option<String>,
     pub warnings: Vec<String>,
-    pub rift_refs_updated: usize,
 }
 
 /// Whether [`GitRepository::fetch_origin_refs`] ran a fetch of its own.
@@ -248,54 +244,8 @@ impl GitRepository {
             .join("wt-locks")
     }
 
-    /// Exclude background ref maintenance from one independent clone while a
-    /// lifecycle operation deletes it. Removal waits here, under its slug lock,
-    /// until any in-flight maintenance of the clone has finished; maintenance
-    /// only try-acquires and skips a held clone, so the order cannot deadlock.
-    pub async fn lock_clone_maintenance(
-        &self,
-        slug: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<FileLock, RepositoryError> {
-        let lock_dir = self.repository_lock_dir().await;
-        FileLock::acquire(
-            &lock_dir,
-            &clone_maintenance_key(slug),
-            "lock clone maintenance",
-            cancellation,
-        )
-        .await
-        .map_err(|source| {
-            if matches!(source, LockError::Cancelled) {
-                RepositoryError::Cancelled
-            } else {
-                RepositoryError::FetchLock {
-                    path: lock_dir.clone(),
-                    source,
-                }
-            }
-        })
-    }
-
-    async fn try_lock_clone_maintenance(
-        &self,
-        slug: &str,
-    ) -> Result<Option<FileLock>, RepositoryError> {
-        let lock_dir = self.repository_lock_dir().await;
-        FileLock::try_acquire(
-            &lock_dir,
-            &clone_maintenance_key(slug),
-            "lock clone maintenance",
-        )
-        .await
-        .map_err(|source| RepositoryError::FetchLock {
-            path: lock_dir.clone(),
-            source,
-        })
-    }
-
     /// Whether a worktree-root entry is a checkout that a removal has already
-    /// moved aside. Such entries are never inventory and never maintained.
+    /// moved aside. Such entries are never inventory.
     pub fn is_removal_quarantine(name: &std::ffi::OsStr) -> bool {
         name.as_encoded_bytes()
             .starts_with(Self::REMOVAL_QUARANTINE_PREFIX.as_bytes())
@@ -452,54 +402,6 @@ impl GitRepository {
             .await?;
         }
 
-        let mut rift_refs_updated = 0;
-        if let Some(tip) = self
-            .rev_parse(
-                &self.origin_config().main_clone,
-                &format!("origin/{}", self.origin_config().trunk_branch),
-                cancellation,
-            )
-            .await?
-        {
-            match self.inventory(cancellation).await {
-                Ok(worktrees) => {
-                    let outcomes = stream::iter(
-                        worktrees
-                            .into_iter()
-                            .filter(|row| !row.is_main && row.kind == RepositoryKind::RiftClone)
-                            .map(|worktree| {
-                                let tip = tip.clone();
-                                async move {
-                                    let result = self
-                                        .freshen_idle_rift_trunk(&worktree, &tip, cancellation)
-                                        .await;
-                                    (worktree.target.path, result)
-                                }
-                            }),
-                    )
-                    .buffer_unordered(4)
-                    .collect::<Vec<_>>()
-                    .await;
-                    for (path, result) in outcomes {
-                        match result {
-                            Ok(true) => rift_refs_updated += 1,
-                            Ok(false) => {}
-                            Err(error) if is_cancelled(&error) => return Err(error),
-                            Err(error) => warnings.push(format!(
-                                "could not freshen origin/{} in {}: {error}",
-                                self.origin_config().trunk_branch,
-                                path
-                            )),
-                        }
-                    }
-                }
-                Err(error) if is_cancelled(&error) => return Err(error),
-                Err(error) => warnings.push(format!(
-                    "could not list Rift clones for trunk-ref refresh: {error}"
-                )),
-            }
-        }
-
         let after_main_head = self
             .rev_parse(&self.origin_config().main_clone, "HEAD", cancellation)
             .await?;
@@ -528,13 +430,12 @@ impl GitRepository {
             before_main_head,
             after_main_head,
             warnings,
-            rift_refs_updated,
         })
     }
 
-    /// Hold off the main clone's dependency install. A backend that copies
-    /// the main clone's packages takes this for the copy, so it never reads
-    /// a tree a package manager is writing.
+    /// Hold off the main clone's dependency install. A creation that seeds
+    /// from the main clone's packages takes this for the copy, so it never
+    /// reads a tree a package manager is writing.
     pub async fn lock_main_dependency_sync(
         &self,
         cancellation: &CancellationToken,
@@ -812,116 +713,6 @@ impl GitRepository {
         Ok(())
     }
 
-    /// Freshen one clone only while no lifecycle operation owns it. A clone
-    /// being removed is skipped rather than written into mid-deletion; a
-    /// later sync catches up any clone that survives.
-    async fn freshen_idle_rift_trunk(
-        &self,
-        worktree: &WorktreeRecord,
-        target: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<bool, RepositoryError> {
-        let Some(_maintenance) = self
-            .try_lock_clone_maintenance(worktree.target.slug())
-            .await?
-        else {
-            return Ok(false);
-        };
-        // The inventory may predate a removal that finished while this task
-        // waited. Never run Git (or create anything) at a vanished path.
-        if !independent_clone_present(Path::new(&worktree.target.path)).await {
-            return Ok(false);
-        }
-        self.freshen_rift_trunk(worktree, target, cancellation)
-            .await
-    }
-
-    async fn freshen_rift_trunk(
-        &self,
-        worktree: &WorktreeRecord,
-        target: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<bool, RepositoryError> {
-        let path = Path::new(&worktree.target.path);
-        let ref_name = format!("refs/remotes/origin/{}", self.origin_config().trunk_branch);
-        let have = self.rev_parse(path, &ref_name, cancellation).await?;
-        if have.as_deref() == Some(target) {
-            return Ok(false);
-        }
-
-        if !self.commit_exists(path, target, cancellation).await? {
-            let temp_ref = format!(
-                "refs/wt/fetch-origin/{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            );
-            let fetch_result = self
-                .run_git_args_on(
-                    &self.origin_runner().bulk(),
-                    path,
-                    [
-                        "fetch".into(),
-                        "--no-tags".into(),
-                        "--quiet".into(),
-                        // A detached auto-gc would keep writing under the
-                        // clone's `.git` after the maintenance lock is released.
-                        "--no-auto-gc".into(),
-                        self.origin_config().main_clone.as_os_str().to_owned(),
-                        format!("+{ref_name}:{temp_ref}").into(),
-                    ]
-                    .to_vec(),
-                    cancellation,
-                    "fetch trunk object into Rift clone",
-                )
-                .await;
-            let fetched = if fetch_result.is_ok() {
-                self.rev_parse(path, &temp_ref, cancellation).await
-            } else {
-                Ok(None)
-            };
-            // Cleanup still runs if the caller cancels after the fetch command
-            // has created this unique temporary ref.
-            let cleanup = self
-                .run_git_status(
-                    path,
-                    ["update-ref", "-d", &temp_ref],
-                    &CancellationToken::new(),
-                    "remove temporary Rift fetch ref",
-                )
-                .await;
-            fetch_result?;
-            let fetched = fetched?;
-            let _ = cleanup;
-            if fetched.as_deref() != Some(target) {
-                return Ok(false);
-            }
-        }
-
-        if let Some(have) = have.as_deref()
-            && !self.is_ancestor(path, have, target, cancellation).await?
-        {
-            return Ok(false);
-        }
-        let expected = have.clone().unwrap_or_else(|| "".to_owned());
-        self.run_git_args(
-            path,
-            [
-                "update-ref".into(),
-                ref_name.into(),
-                target.into(),
-                expected.into(),
-            ]
-            .to_vec(),
-            cancellation,
-            "advance Rift trunk ref",
-        )
-        .await?;
-        Ok(true)
-    }
-
     async fn rev_parse(
         &self,
         cwd: &Path,
@@ -971,21 +762,6 @@ impl GitRepository {
                 message: output.stderr_text().trim().to_owned(),
             })
         }
-    }
-
-    async fn commit_exists(
-        &self,
-        cwd: &Path,
-        commit: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<bool, RepositoryError> {
-        self.run_git_status(
-            cwd,
-            ["cat-file", "-e", &format!("{commit}^{{commit}}")],
-            cancellation,
-            "check commit availability",
-        )
-        .await
     }
 
     /// A merge killed partway leaves the work tree updated with the index and
@@ -1125,16 +901,6 @@ impl GitRepository {
             })?
             .stdout)
     }
-}
-
-fn clone_maintenance_key(slug: &str) -> String {
-    format!("clone-maintenance-{slug}")
-}
-
-async fn independent_clone_present(path: &Path) -> bool {
-    let git = tokio::fs::symlink_metadata(path.join(".git")).await;
-    let marker = tokio::fs::symlink_metadata(path.join(".rift")).await;
-    git.is_ok_and(|metadata| metadata.is_dir()) && marker.is_ok_and(|metadata| metadata.is_file())
 }
 
 #[cfg(test)]
@@ -1989,134 +1755,5 @@ mod tests {
         .await
         .unwrap();
         server.join().unwrap();
-    }
-
-    #[tokio::test]
-    async fn rift_trunk_ref_fetches_missing_objects_and_never_rewinds_ahead_ref() {
-        let (_root, runner, seed, main, worktrees) = fixture().await;
-        let initial = git(&runner, &main, &["rev-parse", "origin/main"]).await;
-        let rift = worktrees.join("rift-one");
-        git(
-            &runner,
-            root_cwd(&main),
-            &["clone", main.to_str().unwrap(), rift.to_str().unwrap()],
-        )
-        .await;
-        std::fs::write(rift.join(".rift"), "fixture\n").unwrap();
-
-        commit_file(&runner, &seed, "new.txt", "new\n", "remote update").await;
-        git(&runner, &seed, &["push", "origin", "main"]).await;
-        let repository = repository(&main, &worktrees);
-        let first = repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        let fetched = git(&runner, &rift, &["rev-parse", "origin/main"]).await;
-        assert_ne!(fetched, initial);
-        assert_eq!(first.rift_refs_updated, 1);
-
-        // The tracking ref can be absent even when the target object is
-        // already present. An empty old value must create it without force.
-        git(
-            &runner,
-            &rift,
-            &["update-ref", "-d", "refs/remotes/origin/main"],
-        )
-        .await;
-        repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(
-            git(&runner, &rift, &["rev-parse", "origin/main"]).await,
-            fetched
-        );
-
-        // Put the Rift tracking ref on a local-only descendant. A later fetch
-        // whose main-clone target is behind it must keep the ahead value.
-        let ahead = commit_file(&runner, &rift, "rift.txt", "rift\n", "rift ahead").await;
-        git(
-            &runner,
-            &rift,
-            &["update-ref", "refs/remotes/origin/main", &ahead],
-        )
-        .await;
-        let behind_main_target = git(&runner, &main, &["rev-parse", "origin/main"]).await;
-        git(&runner, &seed, &["reset", "--hard", &initial]).await;
-        git(&runner, &seed, &["push", "--force", "origin", "main"]).await;
-        repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(
-            git(&runner, &rift, &["rev-parse", "origin/main"]).await,
-            ahead
-        );
-        assert_ne!(behind_main_target, ahead);
-    }
-
-    #[tokio::test]
-    async fn origin_sync_skips_a_clone_owned_by_removal_and_a_vanished_clone() {
-        let (_root, runner, seed, main, worktrees) = fixture().await;
-        let initial = git(&runner, &main, &["rev-parse", "origin/main"]).await;
-        let rift = worktrees.join("rift-busy");
-        git(
-            &runner,
-            root_cwd(&main),
-            &["clone", main.to_str().unwrap(), rift.to_str().unwrap()],
-        )
-        .await;
-        std::fs::write(rift.join(".rift"), "fixture\n").unwrap();
-        commit_file(&runner, &seed, "new.txt", "new\n", "remote update").await;
-        git(&runner, &seed, &["push", "origin", "main"]).await;
-        let repository = repository(&main, &worktrees);
-
-        let held = repository
-            .lock_clone_maintenance("rift-busy", &CancellationToken::new())
-            .await
-            .unwrap();
-        let skipped = repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(skipped.rift_refs_updated, 0);
-        assert!(skipped.warnings.is_empty(), "{:?}", skipped.warnings);
-        assert_eq!(
-            git(&runner, &rift, &["rev-parse", "origin/main"]).await,
-            initial
-        );
-
-        // A quarantined clone is not inventory, so it is never maintained.
-        drop(held);
-        let quarantine = worktrees.join(format!(
-            "{}rift-busy-1",
-            GitRepository::REMOVAL_QUARANTINE_PREFIX
-        ));
-        std::fs::rename(&rift, &quarantine).unwrap();
-        let moved = repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(moved.rift_refs_updated, 0);
-        assert!(!rift.exists(), "maintenance must not recreate the old path");
-        assert_eq!(
-            git(&runner, &quarantine, &["rev-parse", "origin/main"]).await,
-            initial
-        );
-
-        std::fs::rename(&quarantine, &rift).unwrap();
-        let resumed = repository
-            .fetch_origin(FetchOriginOptions::default(), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(resumed.rift_refs_updated, 1);
-        assert_ne!(
-            git(&runner, &rift, &["rev-parse", "origin/main"]).await,
-            initial
-        );
-    }
-
-    fn root_cwd(path: &Path) -> &Path {
-        path.parent().expect("fixture main clone has parent")
     }
 }

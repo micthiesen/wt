@@ -657,7 +657,7 @@ fn n_is_always_local_and_ctrl_n_needs_a_remote() {
         press_with(&mut model, KeyCode::Char('n'), KeyModifiers::CONTROL),
         InputResult::Draw
     );
-    assert_eq!(toast(&model), Some("[[remotes]] is not configured"));
+    assert_eq!(toast(&model), Some("No other host to create on"));
 }
 
 #[test]
@@ -1103,56 +1103,6 @@ fn failed_remote_create_keeps_host_name_and_retry_input() {
     assert!(
         model.toast.is_none(),
         "submitting a retry clears the old error"
-    );
-}
-
-#[test]
-fn deferred_remote_create_confirms_sign_in_with_original_input_and_host() {
-    let mut model = model_with(&["one"]);
-    let create = UiAction::Create {
-        placement: None,
-        input: "remote-task --no-install".into(),
-    };
-    model.begin_action(
-        92,
-        &UiAction::OnHost {
-            host: Some("maxbook".into()),
-            action: Box::new(create.clone()),
-        },
-    );
-    model.reply(UiReply {
-        operation_id: Some(92),
-        outcome: Some(crate::ReplyOutcome::Deferred),
-        modal_host: Some("maxbook".into()),
-        modal: Some(UiModal::Confirm {
-            action: ConfirmAction::ManagedSignIn {
-                provider: "github".into(),
-                then: Some(Box::new(create.clone())),
-            },
-            title: "Sign in on MaxBook".into(),
-            lines: vec!["GitHub sign-in is needed before creating this worktree.".into()],
-            cancel_key: None,
-        }),
-        ..Default::default()
-    });
-    assert!(
-        !model
-            .board
-            .rows
-            .iter()
-            .any(|row| row.key.starts_with("\0creating:"))
-    );
-    // The prompt has been on screen past its settle window.
-    model.confirm_settles_at = None;
-    assert_eq!(
-        press(&mut model, KeyCode::Enter),
-        InputResult::Action(UiAction::OnHost {
-            host: Some("maxbook".into()),
-            action: Box::new(UiAction::ManagedSignIn {
-                provider: "github".into(),
-                then: Some(Box::new(create))
-            }),
-        })
     );
 }
 

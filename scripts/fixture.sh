@@ -272,7 +272,7 @@ ENV
   # --- Clean-sweep candidates, including the one that must NOT be swept -
   # `c` keys on the BRANCH having landed; whether the checkout still
   # holds uncommitted work is an independent question, and conflating
-  # the two once destroyed a rift worktree with 16 uncommitted files in
+  # the two once destroyed a worktree with 16 uncommitted files in
   # it. Both rows land in trunk; only one is safe to remove.
   new_wt landed-clean; commit_in landed-clean "Landed work, nothing left behind"
   land_in_trunk landed-clean

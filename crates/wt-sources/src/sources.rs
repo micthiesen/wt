@@ -247,8 +247,14 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
             .then(|| context.config.clone()),
         automations.board,
     );
-    // Attached last: every later stage would copy each row's events again.
-    let board = crate::worktree_history::overlay(scope, board, row_history.view());
+    let board = crate::board_layout::overlay(
+        scope,
+        board,
+        row_history.view(),
+        local_sources.metadata.view(),
+        context.config.repo_id.clone(),
+        context.config.branch.base.clone(),
+    );
     let perf = crate::perf_source::start(scope, context, board);
     let hard_refresh = crate::hard_refresh::HardRefreshCommands::new(
         perf.board.clone(),

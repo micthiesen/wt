@@ -3091,7 +3091,6 @@ dependencies = [
  "wt-lifecycle",
  "wt-ops",
  "wt-platform",
- "wt-remote",
  "wt-runtime",
  "wt-skills",
  "wt-sources",
@@ -3238,7 +3237,6 @@ dependencies = [
  "wt-lifecycle",
  "wt-ops",
  "wt-platform",
- "wt-remote",
  "wt-runtime",
  "wt-sources",
  "wt-store",
@@ -3314,7 +3312,6 @@ dependencies = [
  "wt-launcher",
  "wt-lifecycle",
  "wt-platform",
- "wt-remote",
  "wt-runtime",
  "wt-stack",
  "wt-store",
@@ -3333,25 +3330,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "wt-remote"
-version = "0.0.0"
-dependencies = [
- "base64",
- "getrandom 0.4.3",
- "serde",
- "serde_json",
- "sha2",
- "shlex",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "wt-config",
- "wt-core",
- "wt-platform",
 ]
 
 [[package]]

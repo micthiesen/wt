@@ -277,9 +277,7 @@ the board catches up.
   handed off.
 - **Bounded.** Two idle restacks run at a time among every wt that shares a
   lock directory (one installation on a machine); the rest wait on their
-  rows (`waiting for a restack slot`) showing the restack glyph. Rows on a
-  remote host restack on that host.
-- **When the engine cannot finish.** A conflict is handed to the agent as
+  rows (`waiting for a restack slot`) showing the restack glyph.- **When the engine cannot finish.** A conflict is handed to the agent as
   `R` hands it. So are the other states an agent can settle: uncommitted
   or untracked changes (every member with them is found at once, and each
   one's agent is told), a rebase left mid-way, a branch whose fork point wt
@@ -321,4 +319,4 @@ cleans the landed worktrees and restacks the survivors (see
 
 ## GitHub stacks
 
-wt's stacks are its own fork-base records; GitHub's stacked pull requests are a separate object that wt does not create. Merging a PR in a GitHub stack lands every unmerged PR below it on the stack's base in one operation. `wt merge` and the TUI's merge keys refuse a PR whose GitHub stack is based on a different trunk than the worktree lands on, or holds a trunk branch's PR (a `staging → main` release PR, say) below it, because that merge would carry those PRs along. See [`wt merge`](cli.md#wt-merge-slug--wt-merge---cancel-slug).
+wt's stacks are its own fork-base records; GitHub's stacked pull requests are a separate object that wt does not create. Merging a PR in a GitHub stack lands every unmerged PR below it on the stack's base in one operation. `wt merge` and the TUI's merge keys refuse a PR whose GitHub stack is based on a different trunk than the worktree lands on, or holds a trunk branch's PR (a `staging → main` release PR, say) below it, because that merge would carry those PRs along. See `wt merge --help`.

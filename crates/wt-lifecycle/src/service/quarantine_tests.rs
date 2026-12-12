@@ -9,20 +9,28 @@ async fn undeletable_quarantine_is_a_warning_after_a_successful_removal() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let (_scratch, mut service, runner, main, root) = setup().await;
-    service.config.rift_binary = "/nonexistent/rift-must-not-run".into();
-    let target = retired_clone_fixture(&runner, &main, &root, "stuck-clone").await;
-    let locked = Path::new(&target.path).join(".git/locked");
+    let (_scratch, service, _runner, _main, root) = setup().await;
+    let cancellation = CancellationToken::new();
+    let target = linked(&service, "michael/ENG-38-stuck").await;
+    let locked = Path::new(&target.path).join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::write(locked.join("file"), "").unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let revision = service
+        .removal_revision(&target, false, &cancellation)
+        .await
+        .unwrap();
+    let options = RemoveOptions {
+        force: true,
+        ..RemoveOptions::default()
+    };
     let result = service
-        .remove(&target, RemoveOptions::default(), &CancellationToken::new())
+        .remove_with_revision(&target, options, &revision, &cancellation)
         .await;
     let left = quarantines(&root);
     for directory in &left {
         let _ = std::fs::set_permissions(
-            directory.join(".git/locked"),
+            directory.join("locked"),
             std::fs::Permissions::from_mode(0o700),
         );
     }
@@ -45,12 +53,12 @@ async fn undeletable_quarantine_is_a_warning_after_a_successful_removal() {
         })
         .await
         .unwrap();
-    assert!(removed.iter().any(|entry| entry.slug == "stuck-clone"));
+    assert!(removed.iter().any(|entry| entry.slug == target.slug()));
 }
 
 #[tokio::test]
 async fn quarantine_rename_refuses_a_replaced_checkout_and_inventory_ignores_quarantines() {
-    let (_scratch, service, runner, main, root) = setup().await;
+    let (_scratch, service, _runner, _main, root) = setup().await;
     let path = root.join("swapped");
     fs::create_dir(&path).await.unwrap();
     let verified = directory_identity(&std::fs::symlink_metadata(&path).unwrap());
@@ -61,7 +69,7 @@ async fn quarantine_rename_refuses_a_replaced_checkout_and_inventory_ignores_qua
         .await
         .unwrap();
     assert!(matches!(
-        quarantine_checkout(&path, verified, false).await,
+        quarantine_checkout(&path, verified).await,
         Err(LifecycleError::Refused(ref message)) if message.contains("identity changed")
     ));
     assert_eq!(
@@ -73,19 +81,13 @@ async fn quarantine_rename_refuses_a_replaced_checkout_and_inventory_ignores_qua
     assert!(quarantines(&root).is_empty());
 
     // A matching identity is moved aside, not deleted, and the moved
-    // clone is invisible to inventory and therefore to maintenance.
-    let target = retired_clone_fixture(&runner, &main, &root, "aside").await;
-    let clone = PathBuf::from(&target.path);
-    let identity = directory_identity(&std::fs::symlink_metadata(&clone).unwrap());
-    let inventory = service
-        .repository
-        .inventory(&CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(inventory.iter().any(|row| row.target.slug() == "aside"));
-    let quarantine = quarantine_checkout(&clone, identity, false).await.unwrap();
-    assert!(!clone.exists());
-    assert!(quarantine.path().join(".git/HEAD").exists());
+    // checkout is invisible to inventory.
+    let target = linked(&service, "michael/ENG-39-aside").await;
+    let checkout = PathBuf::from(&target.path);
+    let identity = directory_identity(&std::fs::symlink_metadata(&checkout).unwrap());
+    let quarantine = quarantine_checkout(&checkout, identity).await.unwrap();
+    assert!(!checkout.exists());
+    assert!(quarantine.path().join("tracked.txt").exists());
     let inventory = service
         .repository
         .inventory(&CancellationToken::new())
@@ -112,11 +114,11 @@ async fn a_quarantine_left_by_a_dead_worker_is_swept_and_its_removal_converges()
     // A worker that died right after the rename: nothing owns the
     // directory and Git still registers the checkout.
     drop(
-        quarantine_checkout(Path::new(&dead.path), identity(&dead.path), true)
+        quarantine_checkout(Path::new(&dead.path), identity(&dead.path))
             .await
             .unwrap(),
     );
-    let owned = quarantine_checkout(Path::new(&live.path), identity(&live.path), true)
+    let owned = quarantine_checkout(Path::new(&live.path), identity(&live.path))
         .await
         .unwrap();
     let stray = root.join(format!(
@@ -230,7 +232,7 @@ async fn quarantine_refuses_anything_but_the_witnessed_directory() {
         (&file, identity(&file)),
         (&link, identity(&link)),
     ] {
-        let refused = quarantine_checkout(path, expected, true).await;
+        let refused = quarantine_checkout(path, expected).await;
         assert!(
             matches!(&refused, Err(LifecycleError::Refused(message)) if message.contains("identity changed before removal")),
             "{}: {refused:?}",

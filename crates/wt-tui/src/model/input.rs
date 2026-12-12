@@ -590,7 +590,7 @@ impl Model {
                 match crate::plan_reorder(&self.board, row.as_deref(), &section, down) {
                     Ok(step) => {
                         // The cursor follows a moved row, including across a
-                        // section boundary (TS docs/tui.md "J / K").
+                        // section boundary.
                         self.pending_selection = row.clone();
                         InputResult::Action(UiAction::Reorder {
                             key: row,
@@ -717,7 +717,7 @@ impl Model {
             }
             KeyCode::Char('n') if control => {
                 if self.board.hosts.len() <= 1 {
-                    return self.refuse_menu("[[remotes]] is not configured");
+                    return self.refuse_menu("No other host to create on");
                 }
                 InputResult::Action(UiAction::PrepareCreate {
                     placement: self.inbox_placement(),

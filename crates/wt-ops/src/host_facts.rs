@@ -563,7 +563,6 @@ mod tests {
             is_main: false,
             head_sha: Some("abc".into()),
             detached: false,
-            kind: wt_vcs::RepositoryKind::LinkedWorktree,
             locked: false,
             prunable: false,
             git_dir: Some(git_dir.clone()),

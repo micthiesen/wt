@@ -4,7 +4,7 @@ wt runs one long-lived process per repository, the **wt service**, that does
 everything except draw the board: it reads Git, GitHub and the sessions,
 keeps the state database, runs the action controller, evaluates automations
 and watches (`wt wake`, `wt notify`, `--until`), runs the daily maintenance
-pass, talks to remote hosts and hosts the GitHub events listener. The board
+pass and hosts the GitHub events listener. The board
 (`wt` with no subcommand) is a client of it over a private Unix socket.
 
 Why:
@@ -84,8 +84,7 @@ have it start without a board.
 | `wt service uninstall` | Remove the login unit and stop the service; boards spawn it again as before. |
 
 `wt service run` (the service itself, in the foreground) and the hidden
-`wt service reconcile` (run after an update) are internal. The full rules are
-in [cli.md](cli.md#wt-service-sub). `wt doctor` shows one `service` row:
+`wt service reconcile` (run after an update) are internal; `wt service <command> --help` has the details. `wt doctor` shows one `service` row:
 running or not, its build, manager, environment, `keep_running` and boards.
 `wt perf` counts the service as wt's own load, not as a leaked process.
 
@@ -123,6 +122,21 @@ macOS caveats:
   repositories a managed service serves outside protected folders, or skip
   the login unit and let boards spawn the service. See
   [updates.md](updates.md#the-wt-service-at-login).
+
+The unit runs `<install root>/bin/wt service run --manager launchd` with
+`RunAtLoad`, `KeepAlive` on `SuccessfulExit` false, `ProcessType`
+Interactive, `LimitLoadToSessionType` Aqua, a 70-second `ExitTimeOut`
+(the drain's minute plus margin), the main clone as working directory,
+output to `service.log`, and `HOME`, the pinned `XDG_CONFIG_HOME`,
+`WT_CONFIG`, `WT_REPO_CONFIG` and a non-default `WT_INSTALL_ROOT` as its
+environment. Install and uninstall rewrite or remove an existing unit only
+when its label, launcher arguments, log path and pinned configuration show
+it is this repository's; another one is named and left alone. Each
+`launchctl bootout` is followed by a wait until launchd no longer lists the
+job, because a `bootstrap` while it drains fails. The login shell is read
+as `$SHELL -l -i -c` from a clean base; `TERM*`, `TMUX*` (but
+`TMUX_TMPDIR`), `SSH_*` session variables, `PWD` and wt's per-session
+variables are never imported.
 
 ## Updates
 

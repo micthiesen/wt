@@ -11,7 +11,7 @@ use wt_vcs::backup_owner;
 
 use crate::{
     chain::{RestackChain, StackStep},
-    git::{checked_git, git_sha, is_ancestor, process_message, run_git, run_git_plain},
+    git::{git_sha, is_ancestor, process_message, run_git, run_git_plain},
     service::{StackConfig, StackError, StackEvent, StackService},
 };
 
@@ -169,11 +169,6 @@ pub(crate) async fn replay_chain(
         }
     }
 
-    let path_by_branch = chain
-        .steps
-        .iter()
-        .map(|step| (step.branch.as_str(), step.worktree_path.as_str()))
-        .collect::<BTreeMap<_, _>>();
     let mut anchors = BTreeMap::new();
     for step in &chain.steps {
         let parent_ref = anchor_parent_ref(context.runner, step, trunk, cancellation).await?;
@@ -208,7 +203,6 @@ pub(crate) async fn replay_chain(
             step,
             trunk,
             &new_tip_by_branch,
-            &path_by_branch,
             cancellation,
         )
         .await?
@@ -411,66 +405,20 @@ async fn resolve_new_base(
     step: &StackStep,
     trunk: &str,
     replayed: &BTreeMap<String, String>,
-    path_by_branch: &BTreeMap<&str, &str>,
     cancellation: &CancellationToken,
 ) -> Result<Option<String>, StackError> {
     let cwd = Path::new(&step.worktree_path);
     let Some(parent) = step.parent_branch.as_deref() else {
-        let Some(main_tip) = git_sha(
+        return git_sha(
             runner,
             &config.main_clone,
             &format!("origin/{trunk}"),
             cancellation,
         )
-        .await?
-        else {
-            return Ok(None);
-        };
-        let child_tip = git_sha(runner, cwd, &format!("origin/{trunk}"), cancellation).await?;
-        if child_tip.as_deref() != Some(&main_tip) {
-            checked_git(
-                runner,
-                cwd,
-                [
-                    "fetch",
-                    "--no-tags",
-                    config.main_clone.to_string_lossy().as_ref(),
-                    &format!("+refs/remotes/origin/{trunk}:refs/remotes/origin/{trunk}"),
-                ],
-                cancellation,
-            )
-            .await?;
-        }
-        return Ok(Some(main_tip));
+        .await;
     };
     if let Some(parent_tip) = replayed.get(parent) {
-        if git_sha(runner, cwd, parent_tip, cancellation)
-            .await?
-            .is_some()
-        {
-            return Ok(Some(parent_tip.clone()));
-        }
-        if let Some(parent_path) = path_by_branch.get(parent) {
-            checked_git(
-                runner,
-                cwd,
-                [
-                    "fetch",
-                    "--no-tags",
-                    parent_path,
-                    &format!("+refs/heads/{parent}:refs/remotes/origin/{parent}"),
-                ],
-                cancellation,
-            )
-            .await?;
-            if git_sha(runner, cwd, parent_tip, cancellation)
-                .await?
-                .is_some()
-            {
-                return Ok(Some(parent_tip.clone()));
-            }
-        }
-        return Ok(None);
+        return git_sha(runner, cwd, parent_tip, cancellation).await;
     }
     for reference in [parent.to_owned(), format!("origin/{parent}")] {
         if let Some(sha) = git_sha(runner, cwd, &reference, cancellation).await? {

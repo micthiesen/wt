@@ -613,3 +613,22 @@ fn board_frame_cost() {
 fn round(duration: Duration) -> Duration {
     Duration::from_micros(duration.as_micros() as u64)
 }
+
+#[tokio::test]
+async fn fragmented_frames_are_complete_and_truncation_is_an_error() {
+    use tokio::io::AsyncWriteExt;
+    let (mut writer, reader) = tokio::io::duplex(16);
+    let task = tokio::spawn(async move {
+        for byte in encode(&serde_json::json!({"input": "quoted task"})).unwrap() {
+            writer.write_all(&[byte]).await.unwrap();
+        }
+        writer.write_all(b"{\"Hello\":").await.unwrap();
+    });
+    let mut reader = BufReader::new(reader);
+    assert_eq!(
+        read::<serde_json::Value, _>(&mut reader).await.unwrap(),
+        Some(serde_json::json!({"input": "quoted task"}))
+    );
+    assert!(read::<serde_json::Value, _>(&mut reader).await.is_err());
+    task.await.unwrap();
+}

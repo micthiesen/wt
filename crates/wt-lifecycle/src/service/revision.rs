@@ -204,14 +204,10 @@ impl LifecycleService {
             }
             // Linked worktrees can override remote.origin through worktree
             // config. Revalidate against the same object store and origin that
-            // supplied the plan; Rift clones own their independent origin.
-            let proof_repository = match self.backend_for(Path::new(&row.target.path)).await? {
-                BackendKind::GitWorktree => self.config.main_clone.as_path(),
-                BackendKind::Rift => Path::new(&row.target.path),
-            };
+            // supplied the plan.
             let advertised = self
                 .run_git_raw(
-                    proof_repository,
+                    self.config.main_clone.as_path(),
                     ["ls-remote", "--exit-code", "--refs", "origin", reference],
                     cancellation,
                     GitOp::RevalidatePublishedRemovalBase,

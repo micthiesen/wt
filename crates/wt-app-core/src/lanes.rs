@@ -112,7 +112,7 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         A::Session { key, .. } => Lane::Terminal(host, key, 0),
         A::SelectSession { selection } => Lane::Terminal(host, selection.key, 0),
         A::EnterHarness { key, .. } => Lane::Terminal(host, Some(key), 0),
-        A::PerfInvestigate { .. } | A::ManagedSignIn { .. } => Lane::Terminal(host, None, 0),
+        A::PerfInvestigate { .. } => Lane::Terminal(host, None, 0),
         A::OpenLink { .. }
         | A::OpenSlotEditor { .. }
         | A::Copy { .. }

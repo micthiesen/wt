@@ -480,9 +480,7 @@ pub async fn landing_facts(
         };
         let clean_candidate = if landing.landed() && !wt_lifecycle::checkout_missing(&row).await {
             let base_tip = if landing.on_published_base() {
-                published_bases
-                    .known(proof_repository(ctx, Path::new(&row.target.path)))
-                    .await
+                published_bases.known(proof_repository(ctx)).await
             } else {
                 None
             };
@@ -1065,7 +1063,6 @@ async fn plan_row(
     published_bases: &PublishedBases,
     warning: &mut Option<String>,
 ) -> Result<RemovalPlan> {
-    let path = Path::new(&row.target.path);
     let stored = &state["slugs"][row.target.slug()];
     let landing = landing_evidence(ctx, &row, stored, github, published_bases, warning).await?;
     let landed = landing.landed();
@@ -1140,7 +1137,7 @@ async fn plan_row(
         extra,
     };
     let base_tip = if landing.on_published_base() {
-        published_bases.known(proof_repository(ctx, path)).await
+        published_bases.known(proof_repository(ctx)).await
     } else {
         None
     };
@@ -1197,7 +1194,7 @@ async fn published_base_contains(
     if !cached.status.success() {
         return Ok(false);
     }
-    let Some(tip) = published_tip(ctx, path, published, warning).await? else {
+    let Some(tip) = published_tip(ctx, published, warning).await? else {
         return Ok(false);
     };
     // A newly advertised object may not have been fetched yet. Missing objects
@@ -1238,7 +1235,7 @@ async fn published_base_holds_patches(
     published: &PublishedBases,
     warning: &mut Option<String>,
 ) -> Result<bool> {
-    let Some(tip) = published_tip(ctx, path, published, warning).await? else {
+    let Some(tip) = published_tip(ctx, published, warning).await? else {
         return Ok(false);
     };
     let held = wt_vcs::base_holds_everything(&tip, head, None, |args| async {
@@ -1253,23 +1250,19 @@ async fn published_base_holds_patches(
 }
 
 /// The object store whose origin a landing proof is read from and rechecked
-/// against: linked worktrees share the main clone's, a Rift clone has its own.
-fn proof_repository<'a>(ctx: &'a AppContext, path: &'a Path) -> &'a Path {
-    match ctx.config.backend.kind {
-        wt_config::BackendKind::GitWorktree => ctx.config.paths.main_clone.as_path(),
-        wt_config::BackendKind::Rift => path,
-    }
+/// against: linked worktrees share the main clone's.
+fn proof_repository(ctx: &AppContext) -> &Path {
+    ctx.config.paths.main_clone.as_path()
 }
 
 /// The base tip of this batch (see [`PublishedBases`]), read once per object
 /// store. `None` when it could not be read.
 async fn published_tip(
     ctx: &AppContext,
-    path: &Path,
     published: &PublishedBases,
     warning: &mut Option<String>,
 ) -> Result<Option<String>> {
-    let repository = proof_repository(ctx, path);
+    let repository = proof_repository(ctx);
     // Held across the read, so rows asking at once share one answer.
     let mut tips = published.tips.lock().await;
     if !tips.contains_key(repository) {

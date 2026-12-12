@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,13 +26,6 @@ pub struct RepositoryConfig {
     pub trunk_branch: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RepositoryKind {
-    LinkedWorktree,
-    RiftClone,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRecord {
@@ -41,7 +33,6 @@ pub struct WorktreeRecord {
     pub is_main: bool,
     pub head_sha: Option<String>,
     pub detached: bool,
-    pub kind: RepositoryKind,
     pub locked: bool,
     pub prunable: bool,
     /// Git's administration directory (the `.git` directory for the main clone).
@@ -192,7 +183,7 @@ impl GitRepository {
         }
     }
 
-    /// Enumerate linked worktrees and independently cloned `.rift` checkouts.
+    /// Enumerate the main clone and its linked worktrees.
     /// Enumeration errors fail the call; individual checkout status is a separate operation.
     pub async fn inventory(
         &self,
@@ -206,8 +197,7 @@ impl GitRepository {
                 "list Git worktrees",
             )
             .await?;
-        let mut records = parse_worktree_list(&bytes, &self.config.main_clone)?;
-        self.append_rift_clones(&mut records, cancellation).await?;
+        let records = parse_worktree_list(&bytes, &self.config.main_clone)?;
         let root = self.config.worktree_root.clone();
         let main_clone = self.config.main_clone.clone();
         // The listing runs with every read of the fleet, however small. One
@@ -320,187 +310,6 @@ impl GitRepository {
         read_status(&self.runner, Path::new(&worktree.target.path), cancellation).await
     }
 
-    async fn append_rift_clones(
-        &self,
-        records: &mut Vec<WorktreeRecord>,
-        cancellation: &CancellationToken,
-    ) -> Result<(), RepositoryError> {
-        let root = self.config.worktree_root.clone();
-        let listed: Vec<PathBuf> = records
-            .iter()
-            .map(|record| PathBuf::from(&record.target.path))
-            .collect();
-        // One hop to the blocking pool finds the few directories that could
-        // be clones; see `inventory`.
-        type Scanned = (HashSet<PathBuf>, Vec<PathBuf>);
-        let scanned = tokio::task::spawn_blocking(move || -> Result<Scanned, RepositoryError> {
-            let io = |operation, path: &Path| {
-                let path = path.to_path_buf();
-                move |source| RepositoryError::Io {
-                    operation,
-                    path,
-                    source,
-                }
-            };
-            // A root nothing has been created in yet holds no clones; the
-            // first `wt new` creates it. One Git still lists worktrees under
-            // is missing for another reason (an unmounted volume): an
-            // inventory without its clones would read as complete and let
-            // their rows go, so that stays an error.
-            let entries = match std::fs::read_dir(&root) {
-                Err(source)
-                    if source.kind() == std::io::ErrorKind::NotFound && {
-                        let root = normalize_missing_blocking(&root);
-                        !listed
-                            .iter()
-                            .any(|path| normalize_missing_blocking(path).starts_with(&root))
-                    } =>
-                {
-                    return Ok((HashSet::new(), Vec::new()));
-                }
-                entries => entries.map_err(io("scan worktree root", &root))?,
-            };
-            let known: HashSet<PathBuf> = listed
-                .iter()
-                .map(|path| normalize_path_blocking(path))
-                .collect();
-            let mut candidates = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(io("read worktree root", &root))?;
-                if Self::is_removal_quarantine(&entry.file_name()) {
-                    continue;
-                }
-                let path = normalize_path_blocking(&entry.path());
-                if known.contains(&path) {
-                    continue;
-                }
-                // Removal deletes clones while this scan runs. An entry that
-                // vanished is not part of the inventory; it must not fail it.
-                match entry.file_type() {
-                    Ok(kind) if kind.is_dir() => {}
-                    Ok(_) => continue,
-                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(source) => {
-                        return Err(io("inspect worktree root entry", &path)(source));
-                    }
-                }
-                let marker = path.join(".rift");
-                if marker
-                    .try_exists()
-                    .map_err(io("inspect Rift marker", &marker))?
-                {
-                    candidates.push(path);
-                }
-            }
-            Ok((known, candidates))
-        })
-        .await
-        .map_err(|source| RepositoryError::Io {
-            operation: "scan worktree root",
-            path: self.config.worktree_root.clone(),
-            source: std::io::Error::other(source),
-        })?;
-        let (mut known, candidates) = scanned?;
-        for path in candidates {
-            if known.contains(&path) {
-                continue;
-            }
-            let top = match self
-                .run_git(
-                    &path,
-                    ["rev-parse", "--show-toplevel"],
-                    cancellation,
-                    "identify Rift clone",
-                )
-                .await
-            {
-                Ok(top) => {
-                    normalize_path(&PathBuf::from(String::from_utf8_lossy(&top).trim())).await
-                }
-                Err(error) if cancellation.is_cancelled() => return Err(error),
-                Err(RepositoryError::Cancelled) => return Err(RepositoryError::Cancelled),
-                Err(_) => {
-                    // One broken or half-deleted clone is that row's problem.
-                    // Keep it listed so its status read reports the error,
-                    // unless it has disappeared entirely.
-                    if matches!(fs::try_exists(&path).await, Ok(false)) {
-                        continue;
-                    }
-                    known.insert(path.clone());
-                    records.push(
-                        self.make_record(path, None, None, false, false, RepositoryKind::RiftClone)
-                            .await?,
-                    );
-                    continue;
-                }
-            };
-            if known.contains(&top) {
-                continue;
-            }
-            let head = self
-                .run_git(
-                    &top,
-                    ["rev-parse", "--verify", "HEAD"],
-                    cancellation,
-                    "read Rift clone HEAD",
-                )
-                .await
-                .ok()
-                .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
-            let branch = self
-                .run_git(
-                    &top,
-                    ["symbolic-ref", "--quiet", "--short", "HEAD"],
-                    cancellation,
-                    "read Rift clone branch",
-                )
-                .await
-                .ok()
-                .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
-            known.insert(top.clone());
-            records.push(
-                self.make_record(top, head, branch, false, false, RepositoryKind::RiftClone)
-                    .await?,
-            );
-        }
-        Ok(())
-    }
-
-    async fn make_record(
-        &self,
-        path: PathBuf,
-        head_sha: Option<String>,
-        branch: Option<String>,
-        detached: bool,
-        locked: bool,
-        kind: RepositoryKind,
-    ) -> Result<WorktreeRecord, RepositoryError> {
-        let path = normalize_path(&path).await;
-        let main = normalize_path(&self.config.main_clone).await;
-        let is_main = path == main;
-        let slug = if is_main {
-            "main".to_owned()
-        } else {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        let branch = branch.unwrap_or_default();
-        let target = local_worktree_target(slug, branch, path.to_string_lossy());
-        let (git_dir, common_dir) = git_metadata_paths(&path).await;
-        Ok(WorktreeRecord {
-            target,
-            is_main,
-            head_sha,
-            detached,
-            kind,
-            locked,
-            prunable: false,
-            git_dir,
-            common_dir,
-        })
-    }
-
     async fn run_git<const N: usize>(
         &self,
         cwd: &Path,
@@ -598,7 +407,6 @@ fn parse_worktree_list(
             is_main: main,
             head_sha: item.head_sha,
             detached: item.detached,
-            kind: RepositoryKind::LinkedWorktree,
             locked: item.locked,
             prunable: item.prunable,
             git_dir: None,
@@ -697,21 +505,10 @@ fn rebase_branch(git_dir: Option<&Path>) -> Option<String> {
     None
 }
 
-async fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path)
-        .await
-        .unwrap_or_else(|_| path.to_path_buf())
-}
-
+/// Canonicalize the nearest existing ancestor, so a missing root (an
+/// unmounted volume) and the worktrees Git still lists under it resolve
+/// through the same symlinks and keep their rows.
 fn normalize_path_blocking(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// [`normalize_path_blocking`] for a path that may not exist: its nearest
-/// existing ancestor resolved, the rest appended, so a missing path and one
-/// Git recorded through another spelling (`/var` and `/private/var`)
-/// still compare.
-fn normalize_missing_blocking(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut base = path;
     loop {

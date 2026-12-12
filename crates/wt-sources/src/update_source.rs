@@ -138,11 +138,9 @@ pub fn overlay(
     output
 }
 
-/// Workers run the build their controller installs, and `WT_UPDATE=off`
-/// disables release checks entirely.
-pub fn enabled(context: &AppContext) -> bool {
-    context.config.instance.role != wt_config::InstanceRole::Worker
-        && std::env::var("WT_UPDATE").as_deref() != Ok("off")
+/// `WT_UPDATE=off` disables release checks entirely.
+pub fn enabled(_context: &AppContext) -> bool {
+    std::env::var("WT_UPDATE").as_deref() != Ok("off")
 }
 
 async fn check() -> anyhow::Result<UpdateNotice> {

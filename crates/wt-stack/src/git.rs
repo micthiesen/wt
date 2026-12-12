@@ -41,18 +41,6 @@ pub(crate) async fn run_git_plain(
         .map_err(StackError::Process)
 }
 
-pub(crate) async fn checked_git(
-    runner: &ProcessRunner,
-    cwd: &Path,
-    args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
-    cancellation: &CancellationToken,
-) -> Result<ProcessOutput, StackError> {
-    run_git(runner, cwd, args, cancellation)
-        .await?
-        .checked("git")
-        .map_err(StackError::Process)
-}
-
 pub(crate) async fn git_sha(
     runner: &ProcessRunner,
     cwd: &Path,

@@ -1,8 +1,8 @@
 # What a worktree owes
 
 A worktree has **one owed list**: everything it still has to do, or wait for,
-before it is finished. This page is the model. The commands are in
-[cli.md](cli.md#wt-owed---all---json---slug-slug), the rendering in
+before it is finished. This page is the model. The commands are `wt owed`, `wt status`, `wt wake` and `wt done`
+(each with `--help`), the rendering is in
 [tui.md](tui.md#what-a-row-owes), and the reasons the pieces exist in
 [fleet.md](fleet.md#the-design-responses).
 
@@ -33,8 +33,7 @@ state, `waiting` or `due`.
 - A gate is always `waiting` and is owed only until the row's own work
   lands: a landed row lists no gate. A status change keeps it. A gate
   asserted on `todo` is a start gate, why the work has not started, and the
-  status that starts the work clears it
-  ([cli.md](cli.md#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps)). Its `--then` wake is part of the gate
+  status that starts the work clears it. Its `--then` wake is part of the gate
   item until then, and a step of its own after.
 - A check is `due` once the change is deployed to its stage (the landing
   reached the stage's branch and, where the stage has a deploy probe, the
@@ -42,6 +41,15 @@ state, `waiting` or `due`.
   first saw the check due (`due_at` in JSON, an `owed` history event) and
   the check is `overdue` the configured days after that, however often the
   status is asserted again.
+- A check's text has a shape and no length budget: an opening line that
+  stands alone as a headline, optionally why a local run cannot prove the
+  claim, then `STEPS: 1. ... 2. ...` numbered from 1. Line breaks are kept.
+  The details pane, the prompt that brings it due and `wt owed --json`
+  show it whole; one-line surfaces (`wt owed`, `wt status`, the feed,
+  history) show the first line. It is the one field allowed to be verbose,
+  because the literal strings (an identity format, a log line, an error
+  code) are the payload, and nothing in wt summarizes it. Unlike a gate it
+  changes nothing before the merge: the row sorts and renders as `ready`.
 - Each stage holds one check: the current pull request's. A worktree can
   carry several pull requests (`wt next`), and a check an earlier one still
   owes is never replaced unseen. A check left that way that was already
@@ -67,8 +75,7 @@ state, `waiting` or `due`.
   only waiting for delivery.
 - Watches that only tell the person (`wt notify`, `W`) are **not owed**. They
   never hold cleanup and are listed apart (`wt watch`).
-- A [`wt wait`](cli.md#wt-wait-condition---any---timeout-duration---slug-slug---json)
-  is not owed either: it blocks the session that runs it and stores nothing.
+- A `wt wait` is not owed either: it blocks the session that runs it and stores nothing.
   It is for what resolves while the session is still working; a wake is for
   what outlives it.
 
@@ -127,8 +134,7 @@ After landing, the row's **phase** is derived, never asserted:
 | `waiting` | something is open, nothing is due |
 | `done` | nothing is open |
 
-A command that cannot establish the landing ([how it is
-read](cli.md#wt-owed---all---json---slug-slug)) reports it as `unknown`:
+A command that cannot establish the landing reports it as `unknown`:
 nothing is called due and the phase is null. No work state was added for
 phases, because an older build reads an unknown state as no status. The
 effective state still reads `needs-testing` while any check is due, so
@@ -147,7 +153,7 @@ and so is a row whose work [ended with nothing to land](#the-landed-block).
 Not owed, but held the same way: a worktree whose checkout has been on
 another branch that carries an open pull request, or one GitHub has not
 answered for, stays until that branch has its own worktree
-([cli.md](cli.md#one-pr-per-worktree)). So does one with commits origin has
+([fleet.md](fleet.md#one-pull-request-per-worktree)). So does one with commits origin has
 nowhere (`N unpushed commits`); removal forgives commits that are copies of
 ones the pushed branch has or that came from the base, so a branch rebased
 after its last push is not held for those. The board cannot count that way,
@@ -214,7 +220,7 @@ pause, `stack.parent_merged` and `wt restack` keep reading the full chain.
 ## The Landed block
 
 Sections are asserted by people and agents. Landed rows are the exception:
-the board draws every landed local row in **one** derived block, **Landed** ([tui.md](tui.md)), in landing order.
+the board draws every landed local row in **one** derived block, **Landed** ([tui.md](tui.md#the-landed-blocks-pane)), in landing order.
 So is a row whose work **ended with nothing to land**: asserted
 `verified` or `dropped` with no commits beyond its base, no uncommitted
 changes and no open pull request, as a task that needed no code does

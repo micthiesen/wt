@@ -158,9 +158,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::DiscoverSessions { .. }
         | UiAction::ReadPullRequest { .. } => Effect::ReadOnly,
-        // Credentials and any resumed action are handled by the interactive
-        // sign-in flow; there is no sign-in board mutation to confirm.
-        UiAction::ManagedSignIn { .. } => Effect::ReadOnly,
         UiAction::HardRefresh => unprojected(host, None, "refreshing", &[]),
         UiAction::SetAttentionSeen { at_ms } => {
             on_board(host, LayoutChange::AttentionSeen { at_ms: *at_ms })

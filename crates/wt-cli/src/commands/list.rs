@@ -196,39 +196,6 @@ pub async fn run(ctx: &AppContext, args: &ListArgs) -> Result<i32> {
             for row in &mut rows {
                 row["host"] = json!("local");
             }
-            // No cached snapshots: an unavailable host is not proof that an
-            // issue has no active follow-up there. Never publish a partial list.
-            for remote in &ctx.config.remotes {
-                // Inventory is read-only: use the already provisioned runtime.
-                // run_worker validates its role/protocol and fails closed when
-                // it is missing; listing must never install or rewrite a host.
-                let client = wt_remote::RemoteClient::new(ctx.processes.clone(), remote.clone())
-                    .with_expected_build_id(wt_app_core::build_info::build_id().into());
-                let mut worker_args = vec!["ls".to_owned(), "--json".to_owned()];
-                if args.fresh {
-                    worker_args.push("--fresh".to_owned());
-                }
-                let output = client.run_worker(&worker_args, &ctx.cancellation).await?;
-                if output.exit_code != Some(0) {
-                    anyhow::bail!(
-                        "inventory unavailable on {}: {}",
-                        remote.label,
-                        output.stderr
-                    );
-                }
-                let mut remote_rows: Vec<Value> = serde_json::from_str(&output.stdout)
-                    .with_context(|| format!("invalid inventory from {}", remote.label))?;
-                for row in &mut remote_rows {
-                    if !row.is_object() {
-                        anyhow::bail!("invalid inventory row from {}", remote.label);
-                    }
-                    row["host"] = json!(remote.key());
-                    // That host numbers its worktrees from its own store; a
-                    // number here names this controller's worktrees only.
-                    row["id"] = Value::Null;
-                }
-                rows.extend(remote_rows);
-            }
         }
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(0);
@@ -576,7 +543,7 @@ fn live_json(
         "path": target.path,
         "kind": "live",
         "other_prs": wt_core::other_prs_json(entry.unwrap_or(&Value::Null)),
-        "section": if ctx.config.instance.role == wt_config::InstanceRole::Worker { None } else { entry.and_then(|entry| entry.get("section")).and_then(Value::as_str) },
+        "section": entry.and_then(|entry| entry.get("section")).and_then(Value::as_str),
         "base": base,
         "exists": true,
         "status": status.0,

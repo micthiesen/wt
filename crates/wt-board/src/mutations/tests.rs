@@ -447,18 +447,6 @@ fn interactive_entry_never_waits_for_a_board_mutation_stamp() {
         key: "a".into(),
         harness: wt_core::HarnessId::Codex,
     });
-    for then in [
-        None,
-        Some(Box::new(UiAction::Session {
-            key: Some("a".into()),
-            target: SessionTarget::Harness,
-        })),
-    ] {
-        actions.push(UiAction::ManagedSignIn {
-            provider: "codex".into(),
-            then,
-        });
-    }
     for action in actions {
         assert_eq!(action.effect(&board()), Effect::ReadOnly);
         let remote = UiAction::OnHost {

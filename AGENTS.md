@@ -10,7 +10,7 @@ workspace is under `crates/`; the production binary is `wt-app`, a shim over
 the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
 `wt-host`, `wt-cli`), and its presentation model and terminal driver live in
 `wt-tui` over the board model and action protocol in `wt-board`. The engine (state database, sources, controller, automations,
-maintenance, remote hosts, events listener) runs in one wt service process
+maintenance, events listener) runs in one wt service process
 per repository; the board is a client of it over a Unix socket, or composes
 the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
 `docs/architecture.md` "Terminal service").
@@ -27,14 +27,15 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   lifecycle, idle detection, skills distribution) or grows the always-loaded
   instructions block or worker protocol.
 - Keep the source of truth current: `docs/configuration.md` mirrors
-  `wt-config`; `docs/tui.md` mirrors keybindings and panes; `docs/cli.md`
-  mirrors Clap commands and flags; `cargo xtask docs-check` (in the gate)
-  fails when they drift. Feature semantics live in
+  `wt-config`, and `cargo xtask docs-check` (in the gate) fails when it
+  drifts. A command's behaviour lives in its Clap help and a key's in the
+  board's `?` table; `docs/tui.md` explains panes and concepts, not keys.
+  Feature semantics live in
   `docs/automations.md`, `docs/github-events.md`, `docs/stacked-prs.md`,
   `docs/owed.md` (what a worktree still owes), and `docs/manager.md`.
-- Changes to update/recovery, skills distribution, backends, or Discord
-  integration also update `docs/updates.md`, `docs/skills.md`,
-  `docs/backends.md`, or `docs/discord.md`, respectively. Bundled skills are
+- Changes to update/recovery, skills distribution, worktree checkouts, or
+  Discord integration also update `docs/updates.md`, `docs/skills.md`,
+  `docs/worktrees.md`, or `docs/discord.md`, respectively. Bundled skills are
   brand-neutral because wt is OSS. Edit bundled sources in this repository and
   distribute them with `wt skills sync`; do not edit installed copies. Replace
   the managed `instructions.md` block instead of appending; worktree rules go
@@ -78,7 +79,7 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   mutations through shutdown drains.
 - Run focused Cargo tests for changed crates, then the relevant workspace gate
   when shared contracts are stable. Before pushing to `main` or a release tag,
-  commit and run `cargo xtask preflight` (about 6 minutes; the gate, packaging
+  commit and run `cargo xtask preflight` (about 3 minutes; the gate, packaging
   tests and native suite), the release gate: it stamps the commit, which the
   pre-push hook and `cargo xtask release` require (a version-only release
   commit inherits its parent's). Keep fixtures isolated from live worktrees,
@@ -128,13 +129,11 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   startup dialog, which wt answers with the summary
   (`claude/resume_prompt.rs`).
 - A session belongs to a host and a persisted harness identity, not merely to a
-  display name or slot. Do not assign one session to multiple owners or forward
-  a remote host's local control socket through SSH.
+  display name or slot. Do not assign one session to multiple owners.
   Pin configuration selectors and the running wt directory in each new tmux
   session; server-global environment can belong to another configuration.
 - Release updates install immutable, checksum-verified native builds and probe
-  the candidate before activation. Remote workers must run the exact matching
-  build/runtime. Never describe source-clone fast-forwarding as the update path.
+  the candidate before activation. Never describe source-clone fast-forwarding as the update path.
 - Creation may record a pending selection, but select the new row only after it
   appears in the prepared visible rows. A refresh completing alone is not proof
   that the UI has rendered that row.

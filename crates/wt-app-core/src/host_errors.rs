@@ -41,8 +41,7 @@ pub fn stale(message: impl Into<String>) -> anyhow::Error {
     Stale(message.into()).into()
 }
 
-/// The reply for a failed host request. Every host, local or remote, maps
-/// errors here so a stale refusal keeps its meaning across SSH.
+/// The reply for a failed host request, so a stale refusal keeps its meaning.
 pub fn error_reply(error: &anyhow::Error) -> UiReply {
     if error.chain().any(|cause| cause.is::<Stale>()) {
         UiReply::stale(format!("Changed since you looked: {error:#}"))

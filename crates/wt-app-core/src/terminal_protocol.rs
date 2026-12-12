@@ -1,7 +1,6 @@
 //! The terminal protocol: a board process (the terminal) and the wt service
 //! (the engine with its controller and terminal hub) on one machine, over a
-//! Unix stream socket. NDJSON frames with the worker protocol's framing and
-//! bound ([`host_protocol::encode`], [`host_protocol::read`]). See
+//! Unix stream socket, as bounded NDJSON frames ([`encode`], [`read`]). See
 //! docs/architecture.md ("Terminal service").
 //!
 //! The terminal presents what it hears as the same `SourceHandle<Board>`
@@ -18,23 +17,50 @@ use wt_board::{
 };
 use wt_runtime::{Demand, DomainMap, SourceState};
 
-/// The bound on one frame over the terminal socket. Remote host streams
-/// keep 8 MiB, which guards against a damaged SSH stream; this socket is
-/// local and private to the user, and a board with long log tails and
-/// session menus on a large fleet can pass 8 MiB, so the bound here only
-/// keeps a runaway frame from taking unbounded memory.
+/// The bound on one frame over the terminal socket. The socket is local and
+/// private to the user, and a board with long log tails and session menus
+/// on a large fleet can pass 8 MiB, so the bound only keeps a runaway frame
+/// from taking unbounded memory.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// One NDJSON frame for the terminal socket, within [`MAX_FRAME_BYTES`].
 pub fn encode<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
-    crate::host_protocol::encode_within(value, MAX_FRAME_BYTES)
+    encode_within(value, MAX_FRAME_BYTES)
+}
+
+/// [`encode`] within `limit` bytes.
+pub fn encode_within<T: Serialize>(value: &T, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(value)?;
+    if bytes.len() >= limit {
+        anyhow::bail!(
+            "a protocol frame of {} MiB exceeds the {} MiB limit",
+            bytes.len().div_ceil(1024 * 1024),
+            limit / (1024 * 1024)
+        );
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// The next frame from the terminal socket, within [`MAX_FRAME_BYTES`].
+/// `read_until` alone would allocate without bound on a runaway frame, so
+/// the read goes through `take` and a truncated frame is an error.
 pub async fn read<T: serde::de::DeserializeOwned, R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> anyhow::Result<Option<T>> {
-    crate::host_protocol::read_within(reader, MAX_FRAME_BYTES).await
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let mut bytes = Vec::new();
+    let length = reader
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .await?;
+    if length == 0 {
+        return Ok(None);
+    }
+    if length > MAX_FRAME_BYTES || bytes.last() != Some(&b'\n') {
+        anyhow::bail!("truncated or oversized protocol frame");
+    }
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 /// 1: the first terminal protocol. A terminal and a service of different

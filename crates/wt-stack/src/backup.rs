@@ -5,7 +5,6 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 use wt_platform::process::ProcessRunner;
-use wt_vcs::{GitRepository, RepositoryKind};
 
 use crate::{
     git::run_git,
@@ -20,7 +19,6 @@ pub struct PruneBackupsResult {
 
 pub(crate) async fn prune_backups(
     config: &StackConfig,
-    repository: &GitRepository,
     processes: &ProcessRunner,
     older_than_days: u64,
     cancellation: &CancellationToken,
@@ -42,21 +40,6 @@ pub(crate) async fn prune_backups(
         &mut result,
     )
     .await?;
-    let rows = repository.inventory(cancellation).await?;
-    for row in rows
-        .into_iter()
-        .filter(|row| !row.is_main && row.kind == RepositoryKind::RiftClone)
-    {
-        prune_in(
-            processes,
-            Path::new(&row.target.path),
-            cutoff,
-            cancellation,
-            on_event,
-            &mut result,
-        )
-        .await?;
-    }
     Ok(result)
 }
 

@@ -22,12 +22,6 @@ pub enum UiAction {
     CreateResolved {
         plan: CreatePlan,
     },
-    /// Sign in on a managed host through an interactive SSH session, then
-    /// continue the request that needed it.
-    ManagedSignIn {
-        provider: String,
-        then: Option<Box<UiAction>>,
-    },
     PrepareHardRefresh,
     HardRefresh,
     SetAttentionSeen {
@@ -605,10 +599,6 @@ pub enum ConfirmAction {
     DeleteSection {
         section: String,
         seen: Seen<Vec<String>>,
-    },
-    ManagedSignIn {
-        provider: String,
-        then: Option<Box<UiAction>>,
     },
     CleanupTargets {
         targets: Vec<CleanupTarget>,

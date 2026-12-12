@@ -101,10 +101,6 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
 - **First push.** If `git push` says the upstream branch does not match the
   current branch, run `git push -u origin HEAD`. Never push to the
   `HEAD:<trunk>` it suggests.
-- **Rift backend.** Under `[backend] kind = "rift"` each worktree is a separate
-  clone with its own stale remote refs, which `wt doctor`'s sync column also
-  reads. Run `git fetch` in that worktree before any ahead/behind or
-  `origin/<base>` comparison.
 - **Sections.** Sections are the human's grouping. Write them to record a
   grouping decision you were part of, never to tidy the board.
 - **Cleanup.** The human sweeps merged worktrees. Never suggest `wt clean` or

@@ -20,22 +20,14 @@ import shutil
 import subprocess
 import tarfile
 
-# Every target wt builds and its end-to-end checks package fixtures for.
-TARGETS = {
-    "aarch64-apple-darwin",
-    "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-gnu",
-}
-# The targets a release publishes. Linux is built only for remote-worker
-# checks; adding a target here makes every release require its archive.
+# The targets wt packages and a release publishes; adding one here makes
+# every release require its archive.
 RELEASE_TARGETS = {"aarch64-apple-darwin"}
 
-# How each target's executables begin: Mach-O 64-bit or ELF 64-bit
-# little-endian, and the CPU type the header names.
+# How each target's executables begin: the Mach-O 64-bit magic and the CPU
+# type the header names.
 EXECUTABLE_HEADERS = {
     "aarch64-apple-darwin": (b"\xcf\xfa\xed\xfe", 4, (0x0100000C).to_bytes(4, "little")),
-    "aarch64-unknown-linux-gnu": (b"\x7fELF\x02\x01", 18, (183).to_bytes(2, "little")),
-    "x86_64-unknown-linux-gnu": (b"\x7fELF\x02\x01", 18, (62).to_bytes(2, "little")),
 }
 ARCHIVE_MEMBERS = ("wt", "wt-launcher", "wt-build-info.json")
 
@@ -45,7 +37,7 @@ def identity(release, build_id, target=None):
         raise ValueError("release must be a safe, nonempty filename component")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", build_id):
         raise ValueError("build ID must be the complete Git commit SHA")
-    if target is not None and target not in TARGETS:
+    if target is not None and target not in RELEASE_TARGETS:
         raise ValueError(f"unsupported native release target: {target}")
 
 
@@ -204,7 +196,7 @@ def main():
         command.add_argument("--build-id", required=True)
         command.add_argument("--output", type=Path, required=True)
         if name == "package":
-            command.add_argument("--target", required=True, choices=sorted(TARGETS))
+            command.add_argument("--target", required=True, choices=sorted(RELEASE_TARGETS))
             command.add_argument("--bin-dir", type=Path, required=True)
         else:
             command.add_argument("--installer", type=Path)

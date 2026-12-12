@@ -42,7 +42,6 @@ wt-lifecycle.workspace = true
 wt-launcher.workspace = true
 wt-platform.workspace = true
 wt-runtime.workspace = true
-wt-remote.workspace = true
 wt-stack.workspace = true
 wt-store.workspace = true
 wt-skills.workspace = true

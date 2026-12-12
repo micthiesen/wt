@@ -79,8 +79,8 @@ control over them is 1.83 to 1.99 USD.
   the `--brief` text); `wt next` moves to a fresh branch from
   `origin/main`; a scripted `wt restack` with `push_branch` really replays
   onto `origin/main` and pushes, bailing on a conflict. `fleet` gives
-  several rows (manager, shepherd, handoff); `wt <cmd> --help` prints that
-  command's section of `docs/cli.md`. Repo options add trunk commits after
+  several rows (manager, shepherd, handoff); `wt <cmd> --help` prints the real
+  help of the repository's built `target/debug/wt` (or `release`). Repo options add trunk commits after
   the fork (`main_commits`), a squash-merged PR (`merged_into_main`),
   uncommitted files, extra refs and an origin `pre-receive` hook.
 

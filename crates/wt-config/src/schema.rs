@@ -2,28 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BackendKind {
-    #[default]
-    GitWorktree,
-    Rift,
-}
-
 pub use wt_core::HarnessId;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum InstanceRole {
-    #[default]
-    Controller,
-    Worker,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InstanceConfig {
-    pub role: InstanceRole,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -117,41 +96,6 @@ impl Default for ReviewBotConfig {
             pending_marker: None,
             rerun_command: None,
             gate: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RemoteConfig {
-    pub host: String,
-    pub label: String,
-    pub wt_path: String,
-    /// Select exactly one worker configuration through WT_CONFIG. Relative
-    /// paths are not accepted; `~/` is expanded on the worker, not here.
-    pub config: Option<String>,
-    /// The controller provisions this worker: it generates the worker config,
-    /// clones the repository, and supplies credentials on every connection.
-    pub managed: bool,
-    /// Home-relative directory that holds everything a managed worker owns.
-    /// Derived from the controller repository identity; never configured.
-    #[serde(skip)]
-    pub managed_root: Option<String>,
-}
-
-impl RemoteConfig {
-    /// The POSIX environment file a managed worker sources before every
-    /// command, so sessions, actions and git see the managed credentials.
-    pub fn env_file(&self) -> Option<String> {
-        self.managed_root
-            .as_ref()
-            .map(|root| format!("~/{root}/env.sh"))
-    }
-
-    pub fn key(&self) -> String {
-        match &self.config {
-            Some(config) => format!("{} [config: {config}]", self.host),
-            None => self.host.clone(),
         }
     }
 }
@@ -811,22 +755,6 @@ pub struct MaintenanceConfig {
     /// worktrees from the repository state.
     pub state_records: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BackendConfig {
-    pub kind: BackendKind,
-}
-
-/// Settings shared by every managed remote. `env` maps a variable name to a
-/// shell command run on the controller; its output becomes that variable on
-/// each managed worker.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ManagedConfig {
-    pub env: BTreeMap<String, String>,
-    /// Controller-only, explicitly exposed service names and executable argv.
-    pub services: BTreeMap<String, Vec<String>>,
-    /// Worker files-root relative destination to resolved controller source.
-    pub files: BTreeMap<String, PathBuf>,
-}
 
 /// Fully resolved, validated configuration. Optional integrations remain
 /// `None` when their section is absent; generic settings always have a value.
@@ -834,7 +762,6 @@ pub struct ManagedConfig {
 pub struct Config {
     /// Selected repository `.wt.toml`, when one was found.
     pub repository_config: Option<PathBuf>,
-    pub instance: InstanceConfig,
     pub repo_id: String,
     pub repo_path: PathBuf,
     pub paths: PathsConfig,
@@ -849,13 +776,9 @@ pub struct Config {
     /// `[history]`: which skill uses a worktree's history records.
     pub history: HistoryConfig,
     pub lifecycle: LifecycleConfig,
-    pub backend: BackendConfig,
     pub issue_tracker: Option<IssueTrackerConfig>,
     pub review_bot: ReviewBotConfig,
     pub dev_server: Option<DevServerConfig>,
-    /// All SSH hosts, from `[[remotes]]`.
-    pub remotes: Vec<RemoteConfig>,
-    pub managed: ManagedConfig,
     pub harness: HarnessConfig,
     pub diff: DiffConfig,
     pub editor: EditorConfig,

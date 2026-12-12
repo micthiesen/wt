@@ -606,11 +606,27 @@ pub(crate) fn take_successor() -> Option<Successor> {
     lock_successor().take()
 }
 
+/// Bind `socket` readable by this user only, replacing a stale socket but
+/// never another kind of file.
+async fn bind_private_socket(socket: &Path) -> Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    match tokio::fs::symlink_metadata(socket).await {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() {
+                bail!("refusing to replace non-socket path {}", socket.display());
+            }
+            tokio::fs::remove_file(socket).await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let listener = tokio::net::UnixListener::bind(socket)?;
+    tokio::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).await?;
+    Ok(listener)
+}
+
 async fn bind(socket: &Path) -> Result<(tokio::net::UnixListener, BoundSocket)> {
-    let (listener, guard) = super::controller_bridge::bind_private_socket(socket).await?;
-    // This process's own guard removes the socket, and only while it is
-    // still this one.
-    std::mem::forget(guard);
+    let listener = bind_private_socket(socket).await?;
     let identity = identity(socket).context("the bound socket is gone")?;
     Ok((
         listener,

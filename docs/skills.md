@@ -8,12 +8,6 @@ symlink or rulesync topology your dotfiles use. The point is that you never
 hand-maintain wt-related agent config: bundled updates ship in the native
 release and are offered on the next launch.
 
-Managed SSH workers also mirror the controller's Codex and shared skills,
-including bundled executable dependencies. Mirrors allow 64 MiB per file and
-128 MiB per tree. Unreadable, oversized, or excessively nested trees produce
-a notice and keep the previous complete worker mirror; they are not published
-with individual dependencies missing. See [managed remotes](remote.md#managed-remotes).
-
 The native Rust binary embeds these files at compile time and does not need a
 source checkout at runtime. `wt skills` tracks installed hashes and saved
 template answers in `~/.cache/wt/skills.json`.
@@ -292,23 +286,17 @@ Naming a unit explicitly (`wt skills sync start`) overrides a remembered
 decline — asking for it by name IS the re-ask. `wt doctor` shows a one-line
 banner when updates are pending.
 
-## Remote worker provisioning
+## Agent start
 
-`wt remote agent start <slug>` provisions the worker before it sends `/start`
-or `$start`: the controller first runs `wt skills sync --yes` on the worker,
-which installs missing/current bundled skills and the managed instructions
-block. The ordinary modified-copy rule still applies, so remote provisioning
-does not overwrite a personal skill. After provisioning, `wt agent start`
-checks the selected harness's actual skill lookup paths and fails without typing
-anything if `start` is still unavailable. This second guard also covers direct
-worker invocations and provisioning failures.
+`wt agent start` checks the selected harness's actual skill lookup paths and
+fails without typing anything if `start` is unavailable.
 
 Session creation prepends the running native wt directory to every harness's
 `PATH` and pins the process's absolute config selectors in that session.
 These values belong to the session, so a pre-existing tmux server cannot lend
 it another configuration's environment. wt's shim directory (the `gh` and `git`
-guards and the inspection shims) goes first on every harness session's PATH. A provisioned worker can therefore launch an agent that runs bare
-`wt status` even when the runtime directory is absent from SSH's initial PATH.
+guards and the inspection shims) goes first on every harness session's PATH. An agent can therefore run bare `wt status` even when the runtime
+directory is absent from the login PATH.
 
 ## Keeping your own versions
 

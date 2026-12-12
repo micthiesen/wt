@@ -69,25 +69,6 @@ It resolves and validates the user config and repository `.wt.toml` once when
 the process starts. Malformed values produce validation errors instead of
 silently falling back to a default.
 
-## `[instance]`
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `role` | no | `"controller"` | `controller` owns the TUI/layout. `worker` accepts SSH execution and agent-status commands but disables the TUI and `wt section`. |
-
-Use the same wt installation on both machines. A remote execution host opts
-into worker mode in its user config:
-
-```toml
-[instance]
-role = "worker"
-```
-
-The controller verifies this role, the worker protocol version, and the
-running build during its SSH handshake. Protocol compatibility controls
-whether commands may run; a differing build remains usable but is shown as a
-version warning so development snapshots can be synchronized deliberately.
-
 ## `[paths]`
 
 | key | required | default | meaning |
@@ -95,7 +76,7 @@ version warning so development snapshots can be synchronized deliberately.
 | `main_clone` | **yes** | — | The primary clone of the repo the worktrees belong to. |
 | `worktree_root` | **yes** | — | Directory where worktrees are created (`<worktree_root>/<slug>`). |
 | `log_dir` | no | `<cache root>/logs` | Per-worktree destroy logs live here; daily structured app logs go to the derived `<log_dir>/app` subdirectory. |
-| `lock_dir` | no | `<cache root>/locks` | Per-slug operation locks (what drives the "setting up…" busy state). Also holds the limits shared by every wt process that uses this directory, each a set of numbered lock files: `__process-heavy-<n>.lock` (heavy commands such as `git worktree add` and remove, Rift create and remove, the destroy hook), `__fleet-scan-<n>.lock` (reads of every checkout's Git status), `__dependency-install-<n>.lock` (3 dependency installs at a time, the main clone's included) and `__quarantine-delete-<n>.lock` (2 deletions of removed checkouts at a time). The heavy and fleet-scan counts follow the core count (2 to 4 and 1 to 4). Action runs lock here too: `action-<hash>.lock` (serializes starting, killing and reconciling one worktree's actions), `action-worker-<hash>.lock` (held by that worktree's running action worker), and `action-state-00.lock` to `action-state-3f.lock`, 64 shared names for run state. |
+| `lock_dir` | no | `<cache root>/locks` | Per-slug operation locks (what drives the "setting up…" busy state). Also holds the limits shared by every wt process that uses this directory, each a set of numbered lock files: `__process-heavy-<n>.lock` (heavy commands such as `git worktree add` and remove, the destroy hook), `__fleet-scan-<n>.lock` (reads of every checkout's Git status), `__dependency-install-<n>.lock` (3 dependency installs at a time, the main clone's included) and `__quarantine-delete-<n>.lock` (2 deletions of removed checkouts at a time). The heavy and fleet-scan counts follow the core count (2 to 4 and 1 to 4). Action runs lock here too: `action-<hash>.lock` (serializes starting, killing and reconciling one worktree's actions), `action-worker-<hash>.lock` (held by that worktree's running action worker), and `action-state-00.lock` to `action-state-3f.lock`, 64 shared names for run state. |
 | `cache_db` | no | repository with a `.wt.toml`: `~/.cache/wt/<repo-id>/cache.sqlite`; otherwise `~/.cache/wt/cache.sqlite` | Cache-root path setting. The native app uses its parent as the **cache root** for rebuildable/runtime files: session registries, automation delivery files, manager reports, logs, locks, generated `tmux.conf`, message sockets, shims, and the per-source query cache under `query/` (last known board data shown at launch; deleted and rebuilt whenever the repository, the configuration or the cache schema changes, and for a development build whenever the build changes). Durable section and status state lives in the SQLite state database, not this cache root. |
 | `state_db` | no | repository with a `.wt.toml`: `~/.local/state/wt/wt.sqlite`; user-config-only compatibility mode: `<cache root>/wt.sqlite` | Authoritative SQLite state shared by local repositories and partitioned by `repo_id`. Normally leave this unset. The canonical repository path stored with each id is a collision guard. |
 | `wt_source` | no | absent | Optional wt source checkout for the `,` developer session and `<` palette. Supports `~`. Native installs do not require a checkout. When it is unset or the directory is missing, the footer still shows `[,]`, `,` answers that the wt source session is unavailable and names this key, and the `<` palette opens with every entry greyed and the reason beside it (`paths.wt_source not set`, `wt source checkout missing`). |
@@ -107,7 +88,7 @@ Every default above keys on `<repo-id>`, and that id comes from the repository
 the command acts on — `paths.main_clone`, or the directory of a `.wt.toml`
 outside `worktree_root`. It deliberately does **not** come from whichever
 `.wt.toml` happens to be nearest the working directory. A worktree carries a
-copy of its repository's `.wt.toml` (the backends clone the whole tree) and a
+copy of its repository's `.wt.toml` (a checkout holds the whole tree) and a
 shell outside the repository finds none at all, so a cwd-derived id gives one
 repository several namespaces: several state databases, several cache roots and
 several tmux servers, each internally consistent and blind to the others. A
@@ -195,9 +176,7 @@ until the condition clears. A main clone with local changes stays behind the
 same way, and says so.
 This runs unattended; the one thing it must never do is pick a winner.
 
-Only the main clone is touched. Under the `rift` backend each worktree
-is an independent clone with its own refs — see
-[backends.md](backends.md#stale-remote-tracking-refs).
+Only the main clone is touched; linked worktrees share its refs.
 
 ## `[environments.staging]` and `[environments.production]`: optional deploy probes
 
@@ -223,7 +202,7 @@ every_seconds = 120
 | `timeout_seconds` | no | `20` | A probe still running after this long is stopped and counts as a failure. |
 
 Only `staging` and `production` exist, the two stages a
-[`--verify-in-*` check](cli.md#the-check-that-can-only-run-once-it-ships) can
+[`--verify-in-*` check](owed.md#items) can
 name; any other table is a load error. Each stage is independent: configure
 one, both or neither.
 
@@ -255,7 +234,7 @@ A failing probe keeps the last recorded commit. A failure that outlasts
 three intervals is reported in the attention feed, once per distinct error
 (a non-zero exit, output that is not a SHA, a commit that is neither in the
 clone nor on origin). While it is reported, every
-[watch](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)
+[watch](automations.md#watches)
 still waiting for a deploy to that stage records it as its problem, which
 `wt watch` shows. A watch's `+<duration>` after a stage counts from the
 first pass that saw the stage's recorded commit contain the change, so a
@@ -264,7 +243,7 @@ that loads this configuration, with that host's credentials.
 
 ## `[[checks]]`: probes a watch can wait on
 
-A [watch](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug) can wait on anything a
+A [watch](automations.md#watches) can wait on anything a
 command can answer: a secret being set, a feature flag, a migration having
 run. Each `[[checks]]` entry names such a command; a watch refers to it as
 `check:<id>` or `check:<id>=<arg>`.
@@ -348,163 +327,26 @@ assertion, so a round that is interrupted never stamps. A stamped row's
 status marker is a star, solid while HEAD is the stamped commit and hollow
 once it has moved (`✦` and `✧` in CLI output). The stamp stays when the head moves or the status is asserted
 again; a new round replaces it, and `wt status --clear` and `wt next` remove it.
-[`wt mark --stamp <name>`](cli.md#wt-mark-text---slug-slug--wt-mark---claude-hook)
-stamps by hand.
+`wt mark --stamp <name>` stamps by hand.
 
-wt learns of a use from the session's harness through
-[`wt mark --claude-hook`](cli.md#wt-mark-text---slug-slug--wt-mark---claude-hook),
-a Claude Code hook you add yourself; no other harness reports skill uses.
+wt learns of a use from the session's harness through `wt mark
+--claude-hook`, a Claude Code hook you add yourself to the settings the
+sessions read (`~/.claude/settings.json` or the repository's
+`.claude/settings.json`); no other harness reports skill uses:
+
+```json
+"hooks": {
+  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 5 }] }],
+  "PreToolUse": [{ "matcher": "Skill", "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 5 }] }]
+}
+```
+
+A `UserPromptSubmit` prompt starting `/<name>` is a command the person
+typed; a `PreToolUse` for `Skill` is one the agent invoked. Keep the `||
+true`: an older wt exits 2 on the flag, and Claude Code reads exit 2 from a
+`UserPromptSubmit` hook as refusing the prompt.
 Builds older than the one that added this table ignore it and skip the
 events it records.
-
-## `[[remotes]]` — optional SSH worktree hosts
-
-Configure one or more machines whose clone, config, and worktree root remain
-authoritative for execution. Set `[instance] role =
-"worker"` on that machine. The controller TUI polls the worker's worktree
-summaries and renders them in the same sections as local worktrees, with a
-small remote indicator on each row. `Ctrl+N` forwards the normal `wt new`
-lifecycle over SSH; F10/F11/F12 on one of those rows attach to that
-worktree's remote tmux shell, diff, or AI session. The `!` picker is identical
-for local and remote rows: requirements/templates use one normalized row model,
-while tracked commands, custom prompts, dev controls/logs, and cancellation run
-against the selected checkout through SSH. `n` creates on this machine
-until `Tab` in its prompt picks another host, which `n` then remembers; `N`
-creates beside the selected branch on that row's host.
-
-The controller checks the worker platform, protocol, and build identity before
-forwarding commands. It provisions an immutable, checksum-verified native
-runtime matching the controller build, then binds commands to that executable.
-Same-platform hosts can use the verified running binary; cross-platform hosts
-need the exact published native artifact. Source files and project dependencies
-are not uploaded. Each worker process resolves one configuration of its own.
-
-The last successful remote inventory is persisted with the rest of wt's query
-cache (`<cache root>/query/host-<id>.json`). At launch those rows appear at once
-with the list marked `cached`; if the host sleeps or becomes unreachable, they
-remain visible as last-known state and are marked `host unavailable`. They are
-never interpreted as deleted worktrees and never authorize an action on that
-host. The inventory carries agent work-status assertions and the
-worker's full dev-server health snapshot, so the controller renders the same
-status dot, live bolt, URL, startup/restart/queue state, and crash diagnostics
-as it does for local rows.
-
-The controller fetches this through the versioned hidden `_snapshot` contract,
-not by treating the human-facing `wt ls --json` schema as an RPC. Local and
-remote adapters therefore produce the same nested application state; SSH
-location changes execution routing and adds the server glyph, not feature or
-badge behavior.
-
-Section assignment, ordering and fold state all belong to the
-controller. A worker-reported section is ignored; a newly discovered remote row
-starts in the controller's Inbox. Moving it records a host-qualified (`host` +
-`slug`) layout entry in the controller's SQLite state and never mutates the
-worker checkout or database.
-Filesystem, Git, tmux, and destructive operations continue to execute remotely.
-Use repeated `[[remotes]]` tables to configure multiple hosts.
-Each SSH host may be configured once; remote row identity includes the host
-and selected worker config, so same-named worktrees on different hosts remain
-distinct even when their display labels match.
-
-```toml
-[[remotes]]
-host = "cachy"                 # SSH host or ~/.ssh/config alias
-label = "cachy"                # optional; defaults to host
-wt_path = "~/.wt/bin/wt"       # optional
-
-[[remotes]]
-host = "linux-worker"
-config = "~/.config/wt/project.toml" # optional worker config selector
-```
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `host` | **yes** | — | SSH destination or alias used by `ssh`. |
-| `label` | no | `host` | Short name in the prompt and event log. |
-| `wt_path` | no | `~/.wt/bin/wt` | Configured remote executable. The `~/` prefix expands in the remote account. Controller commands use the separately prepared build-matched native runtime. |
-| `config` | no | worker's default config | Worker config selected for this connection. Must be an absolute path or start with `~/`; tilde expansion happens on the worker. |
-| `managed` | no | `false` | The controller provisions this worker: config, clone, git and GitHub credentials, Codex settings, and `[managed.env]` secrets. Cannot be combined with `config` or `wt_path`. See [managed remotes](remote.md#managed-remotes). |
-
-A managed remote needs no worker config, clone, or wt install. The controller
-derives its directory, `~/.local/share/wt/managed/<repo-id>/`, from this
-repository's identity and rewrites it on each connection. Sign-ins the worker
-still needs are requested in the TUI when a request first needs them.
-Managed workers use `git-worktree` storage even when the controller uses Rift,
-so the worker does not require a separate Rift installation.
-
-```toml
-[[remotes]]
-host = "beast"
-label = "Beast"
-managed = true
-```
-
-## `[managed]` — settings for every managed remote
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `env` | no | `{}` | Map of uppercase variable name to a shell command run on the controller (in the main clone, 30-second limit). Its output, minus one trailing newline, becomes that variable on every managed worker, in wt commands and agent sessions. A failing command leaves the variable unset and shows a warning. |
-| `services` | no | `{}` | Named executable argv arrays served on the controller by `wt controller serve`. Callers select a name and send JSON stdin; they cannot change the program, arguments, working directory, or environment. |
-| `files` | no | `{}` | Map of worker-relative destination to a controller source file. Files are mirrored beneath `$WT_MANAGED_FILES` (`$WT_MANAGED_ROOT/files`) on each connection. Sources beginning with `~/` use the controller home; relative sources use the main clone. |
-
-```toml
-[managed.env]
-CLOUDFLARE_API_TOKEN = "op read op://Dev/Cloudflare/token"
-
-[managed.files]
-"scripts/cleanup.py" = "~/.dotfiles/scripts/cleanup.py"
-
-[managed.services]
-tracker = ["/absolute/path/to/tracker-bridge", "serve-request"]
-```
-
-Service names use ASCII letters, digits, hyphens, or underscores; the `__wt_`
-prefix is reserved. Arguments are literal, without shell or `~` expansion.
-The service runs in `paths.main_clone`, with controller credentials, and with
-`WT_CONTROLLER_BRIDGE`, `WT_CONTROLLER_SOCKET`, `WT_MANAGED_ROOT`, and
-`WT_MANAGED_FILES` removed to prevent proxy loops.
-Run the controller daemon independently of the TUI, under the host service
-manager. Restart it after changing service definitions. `wt controller status`
-checks its loaded configuration and native build against the current selection. The daemon
-supervises SSH forwards to managed hosts; those hosts receive a private Unix
-socket address in `WT_CONTROLLER_SOCKET`. The controller must be reachable.
-
-Requests have a 2 MiB JSON input limit, a 2 MiB limit per output stream, a
-120-second subprocess deadline, and four concurrent slots. Busy requests are
-rejected before execution. A lost reply is an uncertain outcome, never an
-instruction to replay a mutation. Shutdown stops admission and drains accepted
-requests under their existing deadlines.
-
-Hooks can use `"${WT_MANAGED_FILES:-$HOME/.dotfiles}/scripts/cleanup.py"`
-to share the same command locally and on managed workers. Destinations must
-be relative without `.` or `..` components; internal tree manifest names are
-reserved. Declared sources must be readable regular files. Missing sources
-fail provisioning before any worker update is sent. Executable files stay
-executable; worker copies are private (0700 or 0600). Limits are 64 MiB per
-file and 128 MiB total. Contents are copied byte for byte; missing, modified,
-or incorrectly permissioned copies are repaired on the next connection.
-Removing a declaration removes its previously
-provisioned copy on the next connection. Commands are never scanned for
-undeclared dependencies.
-
-wt owns `PATH`, `HOME`, `WT_CONFIG`, `WT_REPO_CONFIG`, `WT_MANAGED_ROOT`,
-`WT_MANAGED_FILES`, `WT_SESSION_ENV`, `WT_SESSION_SOURCE`, `CODEX_HOME`, `GH_CONFIG_DIR`, `GIT_CONFIG_GLOBAL`, and
-`GIT_TERMINAL_PROMPT` on managed workers; these names are rejected.
-
-An unmanaged remote machine needs its own `~/.config/wt/config.toml`, including
-`[instance] role = "worker"`; do not point the local process at a mounted
-remote filesystem. `wt remote agent start <slug>` first runs a non-interactive
-remote `wt skills sync --yes`, provisioning missing/current bundled skills and
-the managed instructions block before any harness command is typed. Personal
-or modified copies keep the normal skills-sync protection and are not
-overwritten. The worker then fails closed if the selected harness still cannot
-resolve `start`. Every spawned harness also receives the selected runtime
-launcher's directory at the front of `PATH`, so the skill can call
-`wt status` even when that directory is absent from the SSH login PATH.
-
-`wt remote [args…]` remains a
-diagnostic/admin escape hatch, but normal work happens from the unified local
-Inbox.
 
 ## `[lifecycle]`
 
@@ -512,9 +354,9 @@ Inbox.
 |---|---|---|---|
 | `env_files_to_copy` | no | `[".env"]` | Files copied from the main clone into each new worktree during setup. |
 | `copy_globs` | no | `[]` | Glob patterns resolved relative to the main clone and copied into each new worktree with their paths preserved. Dotfiles are included except root `.git` metadata, existing destinations are not overwritten, and patterns must be relative without `..` segments. Example: `[".agents/**"]`. |
-| `install_command` | no | *(auto-detect)* | Dependency install run in a fresh `git-worktree` checkout, via `$SHELL -lc`. Unset ⇒ detect the project's package manager from its lockfile; no recognized lockfile skips the install with a note. The `rift` backend never installs — files arrive through the copy-on-write clone. This setting concerns the managed project, not wt's own runtime. |
+| `install_command` | no | *(auto-detect)* | Dependency install run in a fresh `git-worktree` checkout, via `$SHELL -lc`. Unset ⇒ detect the project's package manager from its lockfile; no recognized lockfile skips the install with a note. This setting concerns the managed project, not wt's own runtime. |
 | `seed_from_main_clone` | no | `false` | macOS, detected pnpm installs only (no `install_command`). Before a new checkout's install, clone the main clone's `node_modules` into it copy-on-write (pnpm's own entries, for the root and each workspace project; not tool caches such as `.vite` or pnpm's leftover `.old_modules-*`), then run `pnpm install` as usual, which relinks the checkout to its own paths and reconciles any difference. It helps when the checkout's lockfile equals the main clone's, the usual case for a branch fresh off the trunk the main clone follows: on a 33-project workspace, about 18 s instead of 55 s. With a different lockfile the gain is small (73 s instead of 88 s measured). It seeds only from a settled main clone (the lockfile pnpm last installed equals its lockfile), waits for wt's own main-clone install, discards the copy and installs in full when pnpm's state in the main clone changed during the copy or a copy fails, and lets pnpm empty the seed if the branch changes pnpm's layout settings. Not guarded: `pnpm install` run by hand in the main clone, with an unchanged lockfile, that is still writing packages through the whole copy. |
-| `destroy_command` | no | *(none)* | Teardown run at destroy, inside the checkout, via `$SHELL -lc`, just before the process reaper and the backend remove. `{{path}}` and `{{slug}}` substitute; `{{port}}` is not substituted here (a teardown that needs the dev port belongs in [`[dev_server] stop_command`](#stop_command--because-stopping-a-process-releases-only-a-process), which runs on every removal). Never blocks the destroy: a non-zero exit or a hang past 5 minutes is logged and the removal proceeds, but it also raises an attention-level warning, because a failed *destroy* teardown never retries — the trigger was the removal that just happened, so whatever it owned is orphaned with no future sweep. |
+| `destroy_command` | no | *(none)* | Teardown run at destroy, inside the checkout, via `$SHELL -lc`, just before the process reaper and `git worktree remove`. `{{path}}` and `{{slug}}` substitute; `{{port}}` is not substituted here (a teardown that needs the dev port belongs in [`[dev_server] stop_command`](#stop_command--because-stopping-a-process-releases-only-a-process), which runs on every removal). Never blocks the destroy: a non-zero exit or a hang past 5 minutes is logged and the removal proceeds, but it also raises an attention-level warning, because a failed *destroy* teardown never retries — the trigger was the removal that just happened, so whatever it owned is orphaned with no future sweep. |
 
 ### `destroy_command` — what it is for
 
@@ -552,27 +394,7 @@ Whatever you match on, confirm with a read-only `docker ps -a --filter … --for
 
 Two behaviors worth knowing. It **never fails a destroy** — a broken teardown script leaving a worktree undeletable would be a worse leak than the one this fixes, so a non-zero exit is reported as a warning and removal continues, and a command still running after 5 minutes is killed. And it runs on every removal, whether or not a dev server ever ran there: the command gets only the checkout path and the slug, so it must tolerate having nothing to tear down.
 
-`install_command` caveats: the same command is also used verbatim for the main-clone dependency sync ([backends.md](backends.md)), so it must not rewrite the committed lockfile (use a frozen/`ci` variant) — auto-detection picks frozen variants for that path on its own. The command string is echoed into logs and the activity pane, so don't embed secrets in it. And like `[[actions]]`/`[[automations]]`, it executes automatically — a `.wt.toml` is trusted config, so don't point `wt` at repository config you don't control.
-
-## `[backend]` — optional
-
-Selects how a new worktree is materialized on disk. Omit the whole section for the default. See [backends.md](backends.md) for the full semantics.
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `kind` | no | `"git-worktree"` | `"git-worktree"` uses `git worktree` (one shared object db). `"rift"` uses copy-on-write clones via the [`rift`](https://github.com/anomalyco/rift) binary; each checkout is an independent clone. |
-
-```toml
-[backend]
-kind = "rift"
-```
-
-The `rift` backend needs the `rift` executable on `PATH`; wt initializes the
-main clone lazily on first create. Existing checkouts of the other kind keep
-working after a backend change because ownership is detected from disk (a
-`.rift` marker), not stored in configuration. Under `rift`, files arrive
-through the copy-on-write clone, so wt skips its install step and
-`--no-install` has no effect.
+`install_command` caveats: the same command is also used verbatim for the main-clone dependency sync ([worktrees.md](worktrees.md#creation)), so it must not rewrite the committed lockfile (use a frozen/`ci` variant) — auto-detection picks frozen variants for that path on its own. The command string is echoed into logs and the activity pane, so don't embed secrets in it. And like `[[actions]]`/`[[automations]]`, it executes automatically — a `.wt.toml` is trusted config, so don't point `wt` at repository config you don't control.
 
 ## `[dev_server]` — optional per-worktree dev server
 
@@ -602,7 +424,7 @@ Semantics:
 
 - **Survives wt restarts.** The server runs in a tmux session (`<slug>-dev`) on the wt-private server, independent of the board and the wt service.
 - **Crash restart without thrash.** A supervisor loop restarts the command after an exit, backing off 2s, 4s, 8s… to a 60s ceiling; three runs in a row that fail to last **5 minutes** park it as `crashed`. That window used to be 10 seconds, which made the give-up unreachable for exactly the projects where looping costs most: a command that brings up a container stack and then fails on a migration takes far longer than ten seconds to get there, so every attempt read as a long healthy run, the counter reset every pass, and a deterministically-broken twelve-container stack restarted forever — degrading every other worktree's test runs while its row said `starting`. A fast-failing `vite` parked in six seconds; the slow-failing stack never parked at all. While it is retrying, the row and `wt dev status` say **restarting** with the attempt count and last exit rather than `starting`, and `wt dev status` prints the tail of the failure output inline once it parks. The row turns red and the logs stay readable via `wt dev logs` or by attaching to the pane. When the TUI observes that transition, the attention feed and toast show the last useful application-error line plus the `wt dev logs` command, so a startup dependency failure cannot hide behind a red row. A SIGINT/SIGTERM exit counts as an intentional stop, not a crash.
-- **Start is restart.** Starting an already-running server kills and relaunches it (picking up config edits), with the extra arguments it last ran with. Asking for different ones while it is up is refused rather than replacing a server someone may be using ([cli.md](cli.md#wt-dev-startresetstopstatusqueuelogs-slug)).
+- **Start is restart.** Starting an already-running server kills and relaunches it (picking up config edits), with the extra arguments it last ran with. Asking for different ones while it is up is refused rather than replacing a server someone may be using (`wt dev start --help`).
 - **Cleanup is automatic.** The session is killed with the worktree (`wt rm`, `wt clean`) and swept by the startup orphan reaper; the port reservation is freed with the slug's state.
 - Vite note: if `vite.config` hardcodes `server.hmr.port`, remove it — HMR then follows `--port` automatically, which is what makes per-worktree instances hot-reload correctly.
 
@@ -670,7 +492,7 @@ max_concurrent = 4
 - **Reap-on-acquire.** When a start finds the fleet full, dev sessions belonging to no live worktree are killed (running their `stop_command`) and the count retaken before refusing. Scope is deliberately narrow: a dev server whose worktree still exists is somebody's, even with no agent attached.
 - **It is a governor, not a mutex.** Two starts racing at the same instant can both see the last slot. That overshoot is one extra dev server; a real lock would have to be *released*, and a lock that must be released is the drifting counter this design exists to avoid.
 
-Refusal is exit `75` (sysexits `EX_TEMPFAIL`), distinct from `1` so a looping agent can tell "try later" from "the dev server is broken". `wt dev start --wait` queues instead of refusing, and `wt dev queue <slug> --first` moves one waiter ahead of the rest when somebody with fleet context says it goes first — see [cli.md](cli.md#wt-dev-startresetstopstatusqueuelogs-slug).
+Refusal is exit `75` (sysexits `EX_TEMPFAIL`), distinct from `1` so a looping agent can tell "try later" from "the dev server is broken". `wt dev start --wait` queues instead of refusing, and `wt dev queue <slug> --first` moves one waiter ahead of the rest when somebody with fleet context says it goes first (`wt dev queue --help`).
 
 ## `[issue_tracker]` — optional integration
 
@@ -687,7 +509,7 @@ incomplete context. Ordinary issue-link lookup never starts the reader.
 
 `status_command = ["tracker", "task", "statuses", "{ids}", "--json"]` adds
 external tracker status to the issue row. Exactly one standalone `{ids}` argument
-expands into unique, sorted task IDs from local and remote inventory, resolving
+expands into unique, sorted task IDs from the inventory, resolving
 stored overrides before slug IDs and omitting explicitly detached issues. The
 batch excludes `GH-*` notes issues and, when `prefix` is configured, IDs outside
 that tracker prefix. The command runs once in the main clone, without a shell,
@@ -777,7 +599,7 @@ Id parsing itself is driven by the slug shape, independent of `[branch] id_patte
 
 **Built-in `GH-` convention:** an id with the `gh` prefix (`yourname/gh-970-fix-typo` → `GH-970`) is taken to mean a GitHub issue on this repo and links to `<origin repo>/issues/970`, bypassing `url_template`. The repo URL is derived from the main clone's `origin` remote (ssh, scp, or https forms; bare ssh-config aliases can't be resolved, so those ids render unlinked). No configuration — this works even with a bare `[issue_tracker]` section. (With `prefix` set, GH-led ids can't *create* worktrees — the supported shape there is the secondary id below.)
 
-**Secondary GitHub issue:** independent of the slug id, a worktree can carry an attached GitHub issue number (`wt new … --gh 970`, `wt issue <slug> --gh 970` — see [cli.md](cli.md)). The issue row shows it after the primary (`#ENG-1935 ← #970`). `i` / `y i` prefer the primary tracker URL and fall back to this GitHub issue when no primary URL is available; `I` / `y I` target only the primary.
+**Secondary GitHub issue:** independent of the slug id, a worktree can carry an attached GitHub issue number (`wt new … --gh 970`, `wt issue <slug> --gh 970`). The issue row shows it after the primary (`#ENG-1935 ← #970`). `i` / `y i` prefer the primary tracker URL and fall back to this GitHub issue when no primary URL is available; `I` / `y I` target only the primary.
 
 ## `[harness]` — coding-agent default
 
@@ -822,7 +644,7 @@ CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "1"
 |---|---|---|---|
 | `primary` | no | `"claude"` | `"claude"`, `"codex"`, `"opencode"`, or `"pi"`. Used when this repository has no persisted override. |
 | `hidden` | no | `[]` | Harnesses omitted from Tab cycling, automatic live-session routing, TUI session discovery, picker entries, and activity polling. Messaging has no harness override, so a hidden harness is not selected for a new send. The configured `primary` cannot be hidden, and at least one harness must remain visible. |
-| `wt_session` | no | *(unset)* | Opt-in harness for the `wt` special session (the `paths.wt_source` checkout) only: `"claude"`, `"codex"`, `"opencode"`, or `"pi"`. When set, every path that starts, attaches to, routes to, or messages that slot (its slot key, `wt agent send wt`, slot prompt actions and automations, cold start) uses this harness regardless of `primary`, the saved Tab selection, or a live session of another harness in the slot. That other session is left running and still listed as active by `wt agent ls`, which reports the selection as `pinned`; slot prompts render with this harness's skill prefix. It cannot name a `hidden` harness, because hidden harnesses are omitted from TUI session discovery and activity polling and the wt session would never appear on the board. Unset keeps the ordinary selection. An explicit harness passed to `wt _session` still wins. |
+| `wt_session` | no | *(unset)* | Opt-in harness for the `wt` special session (the `paths.wt_source` checkout) only: `"claude"`, `"codex"`, `"opencode"`, or `"pi"`. When set, every path that starts, attaches to, routes to, or messages that slot (its slot key, `wt agent send wt`, slot prompt actions and automations, cold start) uses this harness regardless of `primary`, the saved Tab selection, or a live session of another harness in the slot. That other session is left running and still listed as active by `wt agent ls`, which reports the selection as `pinned`; slot prompts render with this harness's skill prefix. It cannot name a `hidden` harness, because hidden harnesses are omitted from TUI session discovery and activity polling and the wt session would never appear on the board. Unset keeps the ordinary selection. |
 | `wt_session_claude_token_command` | no | *(unset)* | Argv of a helper that prints the Claude account token for the `wt` special session. It selects the account, not the harness: it applies whenever wt creates a Claude process in that slot, whichever way Claude was chosen there. See [Claude account for the wt session](#claude-account-for-the-wt-session). |
 | `wt_session_claude_args` | no | `[]` | Extra arguments appended, after wt's own flags, to each `claude` wt creates in the `wt` special session, such as `--permission-mode`, `--dangerously-skip-permissions`, `--model`, `--allowedTools`, or `--settings`. Each list entry is one argument, so values need no shell quoting. Like the token command it applies whenever wt creates a Claude process in that slot, and a running session keeps the arguments it started with until it is stopped and started again. Flags wt sets itself or that would make the slot non-interactive are refused: `--name`/`-n`, `--resume`/`-r`, `--session-id`, `--continue`/`-c`, `--fork-session`, `--print`/`-p`, and `--bare` (which would also ignore the selected account's token). Claude Code reads only its last `--settings`, so wt folds one passed here into the file that carries its own hooks: your keys win, and hooks add up. The contents of a `--settings` file passed here are not checked against the account selection below. A slot switched to [full permissions](tui.md#full-permissions) gets `--permission-mode bypassPermissions` after these, so it overrides a mode named here. |
 | `close_idle_landed_after` | no | *(unset)* | How long an agent session of a row in the Landed block must stay idle before wt closes it, as `30m`, `2h` or `1d` (seconds `s` also work; more than zero, at most a year; anything else fails the load). Idle is what `C` closes, and the close is `C`'s, rechecked by the owning host. A session is kept while an automation for its row is pending or running, while a wake on the row comes due within this time, and while automations are paused. Unset closes nothing. Claude Code compacts a conversation idle for about 54 minutes, while its prompt cache is still warm; a time under about an hour would close the session before that, so with `compact_before_close` on wt asks a conversation worth it to compact first and closes it once that finishes, and any time works. See [Closing idle sessions](tui.md#closing-idle-sessions). |
@@ -1114,10 +936,10 @@ Rows inside each section are always ordered by work status, and landed rows are 
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board run with `WT_SERVICE=off`) holds off the machine's idle sleep with a `caffeinate -i -w <its pid>` child, and lets go once none is. It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([cli.md](cli.md#wt-wake-condition--m-prompt---before-release---slug-slug)). Unset holds nothing. |
+| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board run with `WT_SERVICE=off`) holds off the machine's idle sleep with a `caffeinate -i -w <its pid>` child, and lets go once none is. It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([watches](automations.md#watches)). Unset holds nothing. |
 | `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. A service run by a login unit (`wt service install`) keeps running whatever this says, since its manager would start it again. |
 
-Boards connect to this repository's wt service, starting it when none runs, so wakes, watches, automations and the GitHub events listener run with no board open ([service.md](service.md), [cli.md](cli.md#wt-service-sub)). `WT_SERVICE=off` runs the engine inside that board instead; another value than `on` or `off` is ignored with a warning. Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.
+Boards connect to this repository's wt service, starting it when none runs, so wakes, watches, automations and the GitHub events listener run with no board open ([service.md](service.md)). `WT_SERVICE=off` runs the engine inside that board instead; another value than `on` or `off` is ignored with a warning. Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.
 
 ## `[[actions]]` — the `!` menu
 

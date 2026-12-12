@@ -3,8 +3,7 @@
 wt keeps a small durable log of what happened to each worktree, so "how did
 this row get here?" has an answer without reading logs: when it went ready,
 whether the nudge went out, how many review rounds it took. The TUI shows it
-as a timeline (`H`, see [tui.md](tui.md)); `wt history` prints it
-([cli.md](cli.md#wt-history-slug---json---limit-n)).
+as a timeline (`H`, see [tui.md](tui.md)); `wt history` prints it.
 
 The log is history, not authority. Nothing reads it to decide whether a write
 is safe, and clearing a status or a layout never "refreshes" it. It also never
@@ -147,8 +146,6 @@ changed. CLI invocations never observe.
 A fact a read does not know keeps its last known value, so GitHub failing or
 refreshing and coming back is not a change on every row.
 
-Rows of remote hosts are observed by the remote host, in its own database.
-
 ## Storage
 
 Events live in `worktree_events(id, repo_id, slug, at_ms, kind, data)` in the
@@ -212,9 +209,7 @@ the way a status does. A read is skipped when the log has not grown. A read
 that fails publishes an empty history and warns: the timeline is blank, and
 the removed-rows pane, which shares the History domain, is unaffected.
 
-A remote row's history comes from the remote host's own board and is re-keyed
-with the row. The same slug on two hosts is two worktrees and never shares a
-history. Event text is stripped of terminal control sequences before it
+Event text is stripped of terminal control sequences before it
 reaches the board.
 
 The controller prepares `Board::history_times`, a day and clock label in its

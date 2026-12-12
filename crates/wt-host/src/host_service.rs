@@ -1,5 +1,5 @@
-//! The host-local application boundary. Both an in-process controller and the
-//! SSH worker call this service, so commands and sources have one implementation.
+//! The host-local application boundary: the controller calls this service for
+//! every host-owned command, so commands and sources have one implementation.
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
@@ -54,40 +54,13 @@ const WRITE_EVIDENCE_AGE: std::time::Duration = wt_sources::action_source::PR_EV
 const ACTION_GITHUB_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 impl HostService {
-    /// The host's current board and row layout, as the wire protocol sends it.
-    pub fn snapshot(&self) -> wt_app_core::host_protocol::HostSnapshot {
-        let snapshot = self.sources.board.snapshot();
-        let metadata = self.sources.metadata.snapshot();
-        let mut layout = std::collections::BTreeMap::new();
-        if let Some(board) = snapshot.data() {
-            for row in &board.rows {
-                let entry = metadata.data().map(|data| &data["slugs"][&row.key]);
-                layout.insert(
-                    row.key.clone(),
-                    wt_app_core::host_protocol::RowLayout {
-                        base_branch: entry
-                            .and_then(|e| e["baseBranch"].as_str())
-                            .map(str::to_owned),
-                        work: entry.and_then(|e| wt_core::parse_work_status(&e["work"])),
-                    },
-                );
-            }
-        }
-        wt_app_core::host_protocol::HostSnapshot {
-            board: snapshot.data().map(|board| (**board).clone()),
-            state: snapshot.state().into(),
-            domains: snapshot.domains().clone(),
-            layout,
-        }
-    }
-
     pub async fn shutdown_automations(&self) -> Result<()> {
         self.sources.automation_drain.shutdown().await
     }
 
     pub fn start(scope: &TaskScope, mut context: AppContext, commands: CancellationToken) -> Self {
         // Closing the view stops reads. An accepted mutation instead belongs to
-        // its command drain, including when an SSH connection disappears.
+        // its command drain.
         context.cancellation = commands;
         let sources = wt_sources::sources::start(scope, &context);
         sources.board.refresh();

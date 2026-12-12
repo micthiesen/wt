@@ -53,9 +53,7 @@ impl EventSource for AppEventSource {
         &'a self,
         _cancel: &'a CancellationToken,
     ) -> EventFuture<'a, Result<Option<Vec<String>>, String>> {
-        // Each host owns the complete source pipeline for its own inventory.
-        // Reaching through SSH here duplicates that work and makes a slow
-        // remote delay webhook updates for otherwise healthy local rows.
+        // Every worktree is local, so the local inventory is the whole set.
         Box::pin(async { Ok(None) })
     }
 

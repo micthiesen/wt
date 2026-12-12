@@ -1,6 +1,6 @@
 # The manager session
 
-A singleton fleet-coordinator session: one persistent AI harness conversation whose job is the *fleet*, not any single worktree — triage what needs the human, nudge stalled worktree agents, plan merge order, answer fleet-level questions from workers. It complements the [work-status](cli.md#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps) system: statuses answer "what needs me" at a glance; the manager is for the judgment work above that.
+A singleton fleet-coordinator session: one persistent AI harness conversation whose job is the *fleet*, not any single worktree — triage what needs the human, nudge stalled worktree agents, plan merge order, answer fleet-level questions from workers. It complements the work-status system (`wt status --help`): statuses answer "what needs me" at a glance; the manager is for the judgment work above that.
 
 Deliberately thin: wt ships no manager-specific engine. The manager is an ordinary session slot (like the `,` and `.` slots) named `manager`, running in the main clone, whose *role* comes from its playbook (a skill in your harness config) plus the things wt points at it.
 
@@ -110,12 +110,12 @@ The report lands on the TUI's **attention feed** (source `manager`, with a toast
 
 Everything is ordinary CLI surface, so any harness can drive it:
 
-- `wt fleet --json` — **the primary sense**: one audit command joining each worktree's asserted status with reality — session liveness (`busy`/`last_activity`) and PR truth (number, draft, merge state, mergeability, CI rollup) — from a single batched GitHub query, recently-removed rows appended ([cli.md](cli.md#wt-fleet)). Rows also carry `section`, the human's manual TUI grouping — treat a name like "Merge after Release" as asserted merge-ordering intent, on par with a status note. `work.by` names who asserted the status: the worktree's own slug normally, `manager` when triage did, `null` for the human — which is how "already triaged" is readable at all. Note the path: nested `.work.by` here, flat `.by` on `wt status --all --json`, and a query against the wrong one answers `null` — the same `null` that means "unattributed". Rows also carry `base` — the effective merge target, never null — and `edges`, the merge edges touching that slug in either direction with `stale` computed: the stack and its ordering, in the row, so building a merge order needs no second command. A `base` naming another row's branch IS a chain. Merge fields read `"computing"` while GitHub lazily calculates; re-run, never poll.
+- `wt fleet --json` — **the primary sense**: one audit command joining each worktree's asserted status with reality — session liveness (`busy`/`last_activity`) and PR truth (number, draft, merge state, mergeability, CI rollup) — from a single batched GitHub query, recently-removed rows appended (`wt fleet --help` says how to read each field). Rows also carry `section`, the human's manual TUI grouping — treat a name like "Merge after Release" as asserted merge-ordering intent, on par with a status note. `work.by` names who asserted the status: the worktree's own slug normally, `manager` when triage did, `null` for the human — which is how "already triaged" is readable at all. Note the path: nested `.work.by` here, flat `.by` on `wt status --all --json`, and a query against the wrong one answers `null` — the same `null` that means "unattributed". Rows also carry `base` — the effective merge target, never null — and `edges`, the merge edges touching that slug in either direction with `stale` computed: the stack and its ordering, in the row, so building a merge order needs no second command. A `base` naming another row's branch IS a chain. Merge fields read `"computing"` while GitHub lazily calculates; re-run, never poll.
 - `wt status --all --json` — the status-only view (state, risk, note, staleness per worktree), plus recently-removed rows (≤48h) so an all-merged fleet doesn't read as an empty one. `kind` discriminates on all three appending surfaces (this one, `wt fleet --json`, `wt ls --json`) with the same values: `"live"` for worktrees that exist, `"merged"`/`"removed"` for history, and only live rows carry `state`/`risk`/`note`. Filter on the value rather than counting rows against `wt section ls` or `wt doctor` — those list live worktrees only, so they legitimately disagree, and reading that gap as a failed prune costs a cross-check every time.
 - `wt status <slug> <state> …` — assert on a worktree's behalf after acting on it (`--note-only` sharpens a note without touching state or timestamp).
-- `wt edge <from> <before|conflicts|enables> <to> [--blocks|--prefer] [-m why]` — record merge sequencing as structured state instead of prose ([cli.md](cli.md#wt-edge-from-kind-to)); `wt edge --json` reads it back with staleness computed, and each endpoint's `wt fleet --json` row carries the same objects inline. Edges self-expire when either branch moves — re-assert what still matters, never audit the list. Worktrees assert their own first-hand dependencies; cross-branch edges are yours to assert.
+- `wt edge <from> <before|conflicts|enables> <to> [--blocks|--prefer] [-m why]` — record merge sequencing as structured state instead of prose; `wt edge --json` reads it back with staleness computed, and each endpoint's `wt fleet --json` row carries the same objects inline. Edges self-expire when either branch moves — re-assert what still matters, never audit the list. Worktrees assert their own first-hand dependencies; cross-branch edges are yours to assert.
 - `wt dev queue` / `wt dev queue <slug> --first` — the dev-slot wait queue, and the one lever for saying a worktree goes first. Promotion edits that waiter's own entry, so it takes effect on the waiter's next poll with no message and no cooperation; asking an agent to stand aside instead loses to a slot that frees instantly (it did, once, with three agents all cooperating correctly). Only a queued worktree can be moved (`wt dev start --wait` first), the tier lasts exactly as long as that wait, and worktrees cannot promote themselves — this is the fleet call they are told to bring here.
-- `wt agent send <target> "<text>"` — nudge a worktree, branch alias, or the `wt`/`dotfiles`/`manager` special sessions. wt chooses that target's active harness, or the configured primary when none is active, and cold-starts it. When `[harness] wt_session` is set, the `wt` session always uses that harness instead (see [configuration.md](configuration.md#harness--coding-agent-default)). `wt agent start <slug>` invokes a worktree's bundled start skill with the selected harness's native prefix. For a remote worker, use `wt remote agent start <slug>`.
+- `wt agent send <target> "<text>"` — nudge a worktree, branch alias, or the `wt`/`dotfiles`/`manager` special sessions. wt chooses that target's active harness, or the configured primary when none is active, and cold-starts it. When `[harness] wt_session` is set, the `wt` session always uses that harness instead (see [configuration.md](configuration.md#harness--coding-agent-default)). `wt agent start <slug>` invokes a worktree's bundled start skill with the selected harness's native prefix.
 - `wt agent ls --json` — the matching harness-neutral address book, including special sessions, active harnesses, selected harness, and selection source (`live`, `primary`, `pinned` for a `wt_session` pin, `unavailable`, or `remote-unavailable`). An inaccessible tmux registry fails closed rather than appearing empty.
 - `wt claude ls --json` / `wt claude selftest` — Claude-only diagnostics. The deprecated `wt claude send` spelling delegates to `wt agent send` and cannot force Claude.
 - `wt manager report [--ok|--warn|--err|--info] "<text>"` — surface a terse result on the TUI's attention feed (the palette's report-back channel).
@@ -164,8 +164,7 @@ screen fails at once with "Nothing was sent", so a retry is safe; resume the con
 so wt records its UUID. Only an empty new-conversation composer
 (`Ask Codex to do anything`) accepts typed input without a UUID. Exact-thread
 terminal input accepts either empty composer, including Codex 0.163's
-`Ask a follow-up question`. A remote send runs on the remote host over SSH rather than
-forwarding a socket. An uncertain add is reconciled by its client id and is
+`Ask a follow-up question`. An uncertain add is reconciled by its client id and is
 never blindly retried. A `/command` uses guarded tmux input instead: the app
 server queue accepts it as user text rather than executing Codex's TUI command.
 `wt codex selftest` checks the native queue surface without sending.
@@ -337,7 +336,7 @@ Entering a Claude session from the board creates the slot and attaches without w
 
 The manager is not a relay for reports about wt. Every session, the manager
 included, reports what it hit itself with
-[`wt mark --problem`](cli.md#wt-mark---problem), which records it and, where a
+`wt mark --problem`, which records it and, where a
 wt session is configured, sends it there. The manager passes on a report only
 when the person asks it to.
 
@@ -364,7 +363,7 @@ them. Off by default.
 
 ## Transient maintenance holds
 
-Use [`wt hold`](cli.md#wt-hold) for a bounded resource window owned by one agent.
+Use `wt hold` (`wt hold --help`) for a bounded resource window owned by one agent.
 `wt agent send <target> --hold <id>` (also `wt manager send --hold <id>`) checks
 the existing reference and sends its original scope, owner, event time and
 deadline. Sending never extends the window. The recipient must run the embedded

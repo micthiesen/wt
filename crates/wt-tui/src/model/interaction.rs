@@ -532,12 +532,6 @@ impl Model {
                                 seen: seen.clone(),
                             }
                         }
-                        ConfirmAction::ManagedSignIn { provider, then } => {
-                            UiAction::ManagedSignIn {
-                                provider: provider.clone(),
-                                then: then.clone(),
-                            }
-                        }
                         ConfirmAction::CleanupTargets { targets } => UiAction::CleanupTargets {
                             targets: targets.clone(),
                         },

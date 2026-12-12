@@ -31,7 +31,6 @@ wt-github.workspace = true
 wt-lifecycle.workspace = true
 wt-platform.workspace = true
 wt-runtime.workspace = true
-wt-remote.workspace = true
 wt-store.workspace = true
 wt-tui.workspace = true
 wt-tmux.workspace = true

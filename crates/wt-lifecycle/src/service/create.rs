@@ -1,5 +1,5 @@
-//! Creating a worktree: the transaction under its slug lock, the backend
-//! checkout, copied files, install, and rollback of a failed creation.
+//! Creating a worktree: the transaction under its slug lock, the Git
+//! worktree checkout, copied files, install, and rollback of a failed creation.
 
 use super::*;
 
@@ -63,8 +63,8 @@ pub(super) struct Created {
 
 impl LifecycleService {
     /// The ref maintenance a creation that fetched origin owes: local base
-    /// branches, the main clone's checkout and dependencies, Rift trunk
-    /// refs. It works on the refs as last fetched and fetches nothing.
+    /// branches and the main clone's checkout and dependencies. It works on
+    /// the refs as last fetched and fetches nothing.
     pub async fn maintain_origin(
         &self,
         cancellation: &CancellationToken,
@@ -382,35 +382,18 @@ impl LifecycleService {
             };
             (existing, base, None)
         };
-        let base_source = match (base_ref.as_deref(), review_head.is_some()) {
-            (Some(base), false) if !base.starts_with("origin/") => {
-                let branch_name = base.strip_prefix("refs/heads/").unwrap_or(base);
-                let parent = root.join(self.dir_slug(branch_name));
-                fs::try_exists(&parent)
-                    .await
-                    .ok()
-                    .filter(|exists| *exists)
-                    .map(|_| parent)
-            }
-            _ => None,
-        };
         if let Some(base) = &base_ref {
             let mut in_main = self.ref_exists(&main, base, cancellation).await?;
-            let in_parent = if let Some(source) = &base_source {
-                self.ref_exists(source, base, cancellation).await?
-            } else {
-                false
-            };
-            if !in_main && !in_parent && reused_fetch {
+            if !in_main && reused_fetch {
                 // The reused fetch may predate the base: ask origin itself
                 // before refusing it.
                 owes_maintenance |= self.fetch_refs(&path, Duration::ZERO, cancellation).await?
                     == wt_vcs::FetchedRefs::Fetched;
                 in_main = self.ref_exists(&main, base, cancellation).await?;
             }
-            if !in_main && !in_parent {
+            if !in_main {
                 return Err(LifecycleError::Refused(format!(
-                    "base ref {base:?} does not resolve in the main clone or configured parent checkout"
+                    "base ref {base:?} does not resolve in the main clone"
                 )));
             }
         }
@@ -422,7 +405,6 @@ impl LifecycleService {
                 &path,
                 &main,
                 base_ref.as_deref(),
-                base_source.as_deref(),
                 existing,
                 logical_base
                     .as_ref()
@@ -524,15 +506,11 @@ impl LifecycleService {
     }
 
     /// Whether the checkout is made from something ref maintenance updates,
-    /// so maintenance has to finish first. A Rift clone copies the main
-    /// clone, packages included. A base named as the trunk's or a kept-fresh
+    /// so maintenance has to finish first. A base named as the trunk's or a kept-fresh
     /// local branch forks from that branch, which only maintenance advances.
     /// Every other checkout forks from a remote-tracking ref or a stacked
     /// parent, which the fetch alone settles.
     fn maintains_before_checkout(&self, base: Option<&str>) -> bool {
-        if self.config.backend == BackendKind::Rift {
-            return true;
-        }
         let Some(base) = base.filter(|base| !base.starts_with("origin/")) else {
             return false;
         };
@@ -586,7 +564,6 @@ impl LifecycleService {
         path: &Path,
         main: &Path,
         base_ref: Option<&str>,
-        base_source: Option<&Path>,
         existing: bool,
         logical_base: Option<(&str, &str)>,
         options: &CreateOptions,
@@ -634,17 +611,8 @@ impl LifecycleService {
             })
             .await?;
         }
-        self.create_backend(
-            branch,
-            slug,
-            path,
-            main,
-            base_ref,
-            base_source,
-            progress,
-            cancellation,
-        )
-        .await?;
+        self.add_git_worktree(branch, path, main, base_ref, progress, cancellation)
+            .await?;
         let head = self
             .checked_text(
                 path,
@@ -698,7 +666,7 @@ impl LifecycleService {
         let copied = self.copy_files(main, path, cancellation).await;
         phase.lifecycle(&copied);
         copied?;
-        if self.backend_for(path).await? == BackendKind::GitWorktree && options.run_install {
+        if options.run_install {
             self.install(path, cancellation).await?;
         }
         let created_at = now_iso();
@@ -813,183 +781,40 @@ impl LifecycleService {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn create_backend(
+    async fn add_git_worktree(
         &self,
         branch: &str,
-        slug: &str,
         path: &Path,
         main: &Path,
         base_ref: Option<&str>,
-        base_source: Option<&Path>,
         progress: &mut CreateProgress,
         cancellation: &CancellationToken,
     ) -> Result<(), LifecycleError> {
-        let backend = self.config.backend;
-        match backend {
-            BackendKind::GitWorktree => {
-                progress.path_was_absent = matches!(fs::try_exists(path).await, Ok(false));
-                progress.checkout_attempted = true;
-                let mut args: Vec<OsString> = vec!["worktree".into(), "add".into()];
-                if let Some(base) = base_ref {
-                    args.extend([
-                        "--no-track".into(),
-                        "-b".into(),
-                        branch.into(),
-                        path.to_string_lossy().into_owned().into(),
-                        base.into(),
-                    ]);
-                    progress.branch_created = true;
-                } else {
-                    args.extend([path.to_string_lossy().into_owned().into(), branch.into()]);
-                }
-                self.run_git(main, args, cancellation, GitOp::CreateGitWorktree)
-                    .await?;
-                progress.checkout_created = true;
-            }
-            BackendKind::Rift => {
-                progress.checkout_attempted = true;
-                let rift = self.rift_binary(cancellation).await?;
-                if !fs::try_exists(main.join(".rift")).await.map_err(|source| {
-                    LifecycleError::Io {
-                        operation: "check Rift registration",
-                        path: main.join(".rift"),
-                        source,
-                    }
-                })? && let Err(error) = self
-                    .run_external(
-                        &rift,
-                        main,
-                        ["init", "--here"],
-                        cancellation,
-                        "initialize Rift repository",
-                    )
-                    .await
-                    && !fs::try_exists(main.join(".rift")).await.unwrap_or(false)
-                {
-                    return Err(error);
-                }
-                // The clone copies the main clone's installed packages, so
-                // the main clone's own install is held off for the copy: a
-                // tree a package manager is writing would be copied half
-                // done. Taken under the slug lock and released before
-                // anything else is locked; the install takes it holding
-                // neither the slug lock nor the fetch lock, so the order
-                // slug, then this, has no way back.
-                let packages = self
-                    .repository
-                    .lock_main_dependency_sync(cancellation)
-                    .await
-                    .map_err(|error| match error {
-                        wt_vcs::RepositoryError::Cancelled => LifecycleError::Cancelled,
-                        error => error.into(),
-                    })?;
-                let mut output = self.run_rift_create(main, path, slug, cancellation).await?;
-                if !output.status.success()
-                    && is_stale_rift_registry_error(&output.stderr, &output.stdout)
-                    && !fs::try_exists(path).await.unwrap_or(false)
-                {
-                    self.run_rift_gc(main, cancellation).await?;
-                    output = self.run_rift_create(main, path, slug, cancellation).await?;
-                }
-                drop(packages);
-                output
-                    .checked("rift")
-                    .map_err(|source| process_error("create Rift clone", main, source))?;
-                progress.checkout_created = fs::try_exists(path).await.unwrap_or(false);
-                if !progress.checkout_created {
-                    return Err(LifecycleError::Refused(format!(
-                        "rift create did not produce {}",
-                        path.display()
-                    )));
-                }
-                let refreshed = self
-                    .run_git_raw(
-                        path,
-                        ["update-index", "--refresh"],
-                        cancellation,
-                        GitOp::RefreshCopiedGitIndex,
-                    )
-                    .await?;
-                if !matches!(refreshed.status.code(), Some(0 | 1)) {
-                    return Err(process_error(
-                        GitOp::RefreshCopiedGitIndex.text(),
-                        path,
-                        refreshed.checked("git").unwrap_err(),
-                    ));
-                }
-                if let Some(source) = base_source {
-                    let base = base_ref.expect("stacked base source requires a base ref");
-                    let fetch = self
-                        .run_git_raw(
-                            path,
-                            vec![
-                                "fetch".into(),
-                                "--no-tags".into(),
-                                source.as_os_str().to_os_string(),
-                                normalize_head_ref(base).into(),
-                            ],
-                            cancellation,
-                            GitOp::FetchStackedBaseIntoRiftClone,
-                        )
-                        .await?;
-                    if !fetch.status.success()
-                        && !self
-                            .ref_exists(path, base_ref.unwrap_or_default(), cancellation)
-                            .await?
-                    {
-                        return Err(process_error(
-                            GitOp::FetchStackedBaseIntoRiftClone.text(),
-                            path,
-                            fetch.checked("git").unwrap_err(),
-                        ));
-                    }
-                }
-                match base_ref {
-                    None => {
-                        self.run_git(
-                            path,
-                            ["switch", "--discard-changes", branch],
-                            cancellation,
-                            GitOp::SwitchRiftCloneBranch,
-                        )
-                        .await?
-                    }
-                    Some(_) if base_source.is_some() => {
-                        self.run_git(
-                            path,
-                            [
-                                "switch",
-                                "--discard-changes",
-                                "--no-track",
-                                "-c",
-                                branch,
-                                "FETCH_HEAD",
-                            ],
-                            cancellation,
-                            GitOp::CreateBranchInRiftClone,
-                        )
-                        .await?
-                    }
-                    Some(base) => {
-                        self.run_git(
-                            path,
-                            [
-                                "switch",
-                                "--discard-changes",
-                                "--no-track",
-                                "-c",
-                                branch,
-                                base,
-                            ],
-                            cancellation,
-                            GitOp::CreateBranchInRiftClone,
-                        )
-                        .await?
-                    }
-                };
-            }
+        progress.path_was_absent = matches!(fs::try_exists(path).await, Ok(false));
+        progress.checkout_attempted = true;
+        // Parallel checkout: 4 workers took a 14,500-file checkout from 1.4 s
+        // to 0.75 s on a 12-core Mac; more workers were no faster.
+        let mut args: Vec<OsString> = vec![
+            "-c".into(),
+            "checkout.workers=4".into(),
+            "worktree".into(),
+            "add".into(),
+        ];
+        if let Some(base) = base_ref {
+            args.extend([
+                "--no-track".into(),
+                "-b".into(),
+                branch.into(),
+                path.to_string_lossy().into_owned().into(),
+                base.into(),
+            ]);
+            progress.branch_created = true;
+        } else {
+            args.extend([path.to_string_lossy().into_owned().into(), branch.into()]);
         }
+        self.run_git(main, args, cancellation, GitOp::CreateGitWorktree)
+            .await?;
+        progress.checkout_created = true;
         Ok(())
     }
 
@@ -1382,20 +1207,14 @@ impl LifecycleService {
         let checkout_is_ours = if progress.checkout_created {
             true
         } else if progress.checkout_attempted {
-            match self.config.backend {
-                BackendKind::GitWorktree => {
-                    let inventory = self.repository.inventory(cancellation).await?;
-                    let registered = inventory
-                        .iter()
-                        .find(|record| Path::new(&record.target.path) == path);
-                    interrupted_add = true;
-                    unregistered_leftover = registered.is_none() && progress.path_was_absent;
-                    registered.is_some_and(|record| {
-                        record.target.branch == branch || progress.path_was_absent
-                    })
-                }
-                BackendKind::Rift => fs::try_exists(path.join(".rift")).await.unwrap_or(false),
-            }
+            let inventory = self.repository.inventory(cancellation).await?;
+            let registered = inventory
+                .iter()
+                .find(|record| Path::new(&record.target.path) == path);
+            interrupted_add = true;
+            unregistered_leftover = registered.is_none() && progress.path_was_absent;
+            registered
+                .is_some_and(|record| record.target.branch == branch || progress.path_was_absent)
         } else {
             false
         };
@@ -1416,33 +1235,26 @@ impl LifecycleService {
             .await?;
         }
         if checkout_is_ours {
-            match self.backend_for(path).await.unwrap_or(self.config.backend) {
-                BackendKind::GitWorktree => {
-                    // Only the lock `git worktree add` holds while it runs
-                    // is this creation's to clear; any other is a person's.
-                    if interrupted_add
-                        && self
-                            .git_lock_reason(path, main, cancellation)
-                            .await
-                            .as_deref()
-                            == Some(GIT_ADD_LOCK_REASON)
-                    {
-                        let _ = self
-                            .run_git_raw(
-                                main,
-                                vec![OsString::from("worktree"), "unlock".into(), path.into()],
-                                cancellation,
-                                GitOp::UnlockInterruptedGitWorktree,
-                            )
-                            .await;
-                    }
-                    self.remove_git_worktree(path, main, true, cancellation)
-                        .await?
-                }
-                BackendKind::Rift => {
-                    let _ = self.remove_rift(path, main, true, cancellation).await?;
-                }
+            // Only the lock `git worktree add` holds while it runs is this
+            // creation's to clear; any other is a person's.
+            if interrupted_add
+                && self
+                    .git_lock_reason(path, main, cancellation)
+                    .await
+                    .as_deref()
+                    == Some(GIT_ADD_LOCK_REASON)
+            {
+                let _ = self
+                    .run_git_raw(
+                        main,
+                        vec![OsString::from("worktree"), "unlock".into(), path.into()],
+                        cancellation,
+                        GitOp::UnlockInterruptedGitWorktree,
+                    )
+                    .await;
             }
+            self.remove_git_worktree(path, main, true, cancellation)
+                .await?
         }
         if progress.branch_created
             && self
@@ -1458,35 +1270,6 @@ impl LifecycleService {
             .await?;
         }
         Ok(())
-    }
-
-    async fn run_rift_create(
-        &self,
-        main: &Path,
-        path: &Path,
-        slug: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<wt_platform::process::ProcessOutput, LifecycleError> {
-        let mut spec = CommandSpec::new(self.rift_binary(cancellation).await?);
-        spec.args = ["create", "--name", slug, "--into"]
-            .into_iter()
-            .map(OsString::from)
-            .chain([path
-                .parent()
-                .unwrap_or(&self.config.worktree_root)
-                .as_os_str()
-                .to_os_string()])
-            .chain([OsString::from("--copy-all")])
-            .collect();
-        spec.cwd = Some(main.to_path_buf());
-        spec.timeout = PROCESS_TIMEOUT;
-        spec.output_limit = PROCESS_OUTPUT_LIMIT;
-        // Rift owns its internal postcreate hooks, so this measures its whole
-        // command, not just the kernel clonefile call.
-        let phase = crate::creation_trace::CreationPhase::new(path, "rift-create-including-hooks");
-        let result = self.runner.heavy().run(spec, cancellation).await;
-        phase.process(&result, false);
-        result.map_err(|source| process_error("create Rift clone", main, source))
     }
 
     /// An existing branch adopted into a worktree forked from somewhere wt
@@ -1614,26 +1397,6 @@ fn restore_slug_record(
         store.restore_removed_worktree_if_absent(slug, removed)?;
     }
     Ok(())
-}
-
-fn normalize_head_ref(reference: &str) -> String {
-    if reference.starts_with("refs/heads/") {
-        reference.to_owned()
-    } else {
-        format!("refs/heads/{reference}")
-    }
-}
-
-fn is_stale_rift_registry_error(stderr: &[u8], stdout: &[u8]) -> bool {
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(stderr),
-        String::from_utf8_lossy(stdout)
-    );
-    let lower = text.to_ascii_lowercase();
-    lower.contains("unique constraint")
-        || lower.contains("already registered")
-        || lower.contains("already exists")
 }
 
 #[cfg(test)]

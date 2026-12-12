@@ -81,12 +81,9 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
         check("dev-server lifecycle", "dev", "--binary", binary),
         check("durable action workers", "actions", "--binary", binary,
               "--output", str(output / "wt-native-actions")),
-        check("controller service RPC and accepted shutdown drain", "controller", "--binary", binary),
         *(check(f"wt service: {subject}", "service", "--binary", binary, "--launcher", launcher,
                 "--part", part, "--output", str(output / f"wt-native-service-{part}"))
           for part, subject in SERVICE_PARTS),
-        check("worker protocol and SSH forwarding", "remote", "--binary", binary),
-        check("host reconnect and runtime updates", "host", "--binary", binary),
         check("CLI commands and diagnostics", "command", binary),
         check("optimistic creation and navigation", "ui", "--binary", binary, "--create", "--create-section",
               "--output", str(output / "wt-native-create"), exclusive=True),

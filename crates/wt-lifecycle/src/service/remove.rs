@@ -319,40 +319,19 @@ impl LifecycleService {
             }
             warnings.push(error.to_string());
         }
-        let backend = self.backend_for(&path).await?;
-        // Quiesce wt's own writers before the final witness. Background origin
-        // sync skips this clone from here on and any in-flight sync of it
-        // finishes first, so the verified state is also the deleted state.
-        let _clone_maintenance = if backend == BackendKind::Rift {
-            Some(
-                timed(trace, "clone-maintenance-lock-wait", async {
-                    self.repository
-                        .lock_clone_maintenance(slug, cancellation)
-                        .await
-                        .map_err(|error| match error {
-                            wt_vcs::RepositoryError::Cancelled => LifecycleError::Cancelled,
-                            error => error.into(),
-                        })
-                })
-                .await?,
-            )
-        } else {
-            None
-        };
         // Only a caller's witness may stand in for Git's own dirty check, so
         // only then is the checkout moved aside instead of unlinked by Git.
         // Its identity is pinned before the final witness: the directory
         // moved aside is the one that witness verified.
-        let witnessed_identity =
-            if backend == BackendKind::GitWorktree && expected_revision.is_some() {
-                fs::symlink_metadata(&path)
-                    .await
-                    .ok()
-                    .filter(std::fs::Metadata::is_dir)
-                    .map(|metadata| directory_identity(&metadata))
-            } else {
-                None
-            };
+        let witnessed_identity = if expected_revision.is_some() {
+            fs::symlink_metadata(&path)
+                .await
+                .ok()
+                .filter(std::fs::Metadata::is_dir)
+                .map(|metadata| directory_identity(&metadata))
+        } else {
+            None
+        };
         // Git's own refusals are applied before the final witness, so that
         // nothing but the rename stands between that witness and the move.
         let movable = self
@@ -377,65 +356,51 @@ impl LifecycleService {
                 .quarantine_linked_worktree(&path, identity, cancellation)
                 .await?;
         }
-        match backend {
-            BackendKind::GitWorktree => {
-                if let Some(moved) = quarantined.as_ref() {
-                    // The rename was the commit point. The daemon is stopped
-                    // through the moved checkout while its `.git` pointer
-                    // still resolves; the pointer then goes, so nothing left
-                    // running in the old files can reach the administration
-                    // directory a recreated slug will reuse.
-                    self.stop_fsmonitor(&row, moved.path(), &CancellationToken::new())
-                        .await;
-                    if let Err(error) = fs::remove_file(moved.path().join(".git")).await {
-                        tracing::warn!(target: "wt::removal", path = %moved.path().display(), %error,
-                            "could not detach the moved checkout from its Git directory");
-                    }
-                    // With the checkout gone Git only drops this worktree's
-                    // own registration, which `git worktree prune` would do
-                    // for every missing checkout in the repository. A failure
-                    // here is settled by the registration check below.
-                    let _ = timed(
-                        trace,
-                        "git-worktree-remove",
-                        self.remove_git_worktree(&path, &main, false, &CancellationToken::new()),
-                    )
-                    .await;
-                } else {
-                    // Status reads above may have started an fsmonitor
-                    // daemon; it writes cookies under the Git dir and makes
-                    // a concurrent `rm` fail.
-                    self.stop_fsmonitor(&row, &path, cancellation).await;
-                    timed(
-                        trace,
-                        "git-worktree-remove",
-                        self.remove_git_worktree(&path, &main, force, cancellation),
-                    )
-                    .await?;
-                }
-                // Git can exit 0 with the checkout gone and its metadata still
-                // registered; that row would stay on the board as live.
-                if let Err(error) = self
-                    .prune_registration(&row, &main, &CancellationToken::new())
-                    .await
-                {
-                    warnings.push(error.to_string());
-                }
+        if let Some(moved) = quarantined.as_ref() {
+            // The rename was the commit point. The daemon is stopped
+            // through the moved checkout while its `.git` pointer
+            // still resolves; the pointer then goes, so nothing left
+            // running in the old files can reach the administration
+            // directory a recreated slug will reuse.
+            self.stop_fsmonitor(&row, moved.path(), &CancellationToken::new())
+                .await;
+            if let Err(error) = fs::remove_file(moved.path().join(".git")).await {
+                tracing::warn!(target: "wt::removal", path = %moved.path().display(), %error,
+                    "could not detach the moved checkout from its Git directory");
             }
-            BackendKind::Rift => warnings.extend(
-                timed(
-                    trace,
-                    "rift-remove",
-                    self.remove_rift(&path, &main, force, cancellation),
-                )
-                .await?,
-            ),
+            // With the checkout gone Git only drops this worktree's
+            // own registration, which `git worktree prune` would do
+            // for every missing checkout in the repository. A failure
+            // here is settled by the registration check below.
+            let _ = timed(
+                trace,
+                "git-worktree-remove",
+                self.remove_git_worktree(&path, &main, false, &CancellationToken::new()),
+            )
+            .await;
+        } else {
+            // Status reads above may have started an fsmonitor
+            // daemon; it writes cookies under the Git dir and makes
+            // a concurrent `rm` fail.
+            self.stop_fsmonitor(&row, &path, cancellation).await;
+            timed(
+                trace,
+                "git-worktree-remove",
+                self.remove_git_worktree(&path, &main, force, cancellation),
+            )
+            .await?;
+        }
+        // Git can exit 0 with the checkout gone and its metadata still
+        // registered; that row would stay on the board as live.
+        if let Err(error) = self
+            .prune_registration(&row, &main, &CancellationToken::new())
+            .await
+        {
+            warnings.push(error.to_string());
         }
         // The checkout removal is the irreversible commit point. Finish branch
         // cleanup and durable bookkeeping even if cancellation arrives now.
-        let result = self
-            .finish_removal(&row, &main, backend, &options, warnings)
-            .await;
+        let result = self.finish_removal(&row, &main, &options, warnings).await;
         Ok((result, quarantined))
     }
 
@@ -494,7 +459,7 @@ impl LifecycleService {
         match timed(
             path,
             "quarantine-rename",
-            quarantine_checkout(path, identity, true),
+            quarantine_checkout(path, identity),
         )
         .await
         {
@@ -517,7 +482,6 @@ impl LifecycleService {
         &self,
         row: &WorktreeRecord,
         main: &Path,
-        backend: BackendKind,
         options: &RemoveOptions,
         mut warnings: Vec<String>,
     ) -> RemoveResult {
@@ -525,10 +489,7 @@ impl LifecycleService {
         let durable_write = CancellationToken::new();
         let mut deleted_branch = false;
         let mut kept_branch = None;
-        if options.delete_branch
-            && backend == BackendKind::GitWorktree
-            && !row.target.branch.is_empty()
-        {
+        if options.delete_branch && !row.target.branch.is_empty() {
             match self.kept_branch(row, options.force, &durable_write).await {
                 Ok(Some(kept)) => kept_branch = Some(kept),
                 Ok(None) => match self
@@ -547,8 +508,6 @@ impl LifecycleService {
                     ))
                 }
             }
-        } else if backend == BackendKind::Rift && !row.target.branch.is_empty() {
-            deleted_branch = true;
         }
         // An unmerged parent that origin still carries keeps its children:
         // moving them to its base would make the next restack drop its
@@ -739,9 +698,7 @@ impl LifecycleService {
             self.prune_registration(row, main, cancellation),
         )
         .await?;
-        Ok(self
-            .finish_removal(row, main, BackendKind::GitWorktree, &options, warnings)
-            .await)
+        Ok(self.finish_removal(row, main, &options, warnings).await)
     }
 
     /// Make sure Git no longer registers `row`'s checkout, pruning metadata
@@ -865,132 +822,6 @@ impl LifecycleService {
             path: path.to_owned(),
             source: result.checked("git").unwrap_err(),
         })
-    }
-
-    pub(super) async fn remove_rift(
-        &self,
-        path: &Path,
-        main: &Path,
-        force: bool,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<String>, LifecycleError> {
-        // A leftover quarantine is past the commit point: the removal
-        // succeeded and its path is a warning, not a failure to retry.
-        if self.config.backend == BackendKind::GitWorktree {
-            return self.remove_retired_clone(path, cancellation).await;
-        }
-        let mut spec = CommandSpec::new(self.rift_binary(cancellation).await?);
-        spec.args = if force {
-            vec![
-                "remove".into(),
-                "--force".into(),
-                path.as_os_str().to_os_string(),
-            ]
-        } else {
-            vec!["remove".into(), path.as_os_str().to_os_string()]
-        };
-        spec.cwd = Some(main.to_path_buf());
-        spec.timeout = PROCESS_TIMEOUT;
-        let output = self
-            .runner
-            .heavy()
-            .run(spec, cancellation)
-            .await
-            .map_err(|source| process_error("remove Rift worktree", main, source))?;
-        if !output.status.success() && fs::try_exists(path).await.unwrap_or(false) {
-            return Err(process_error(
-                "remove Rift worktree",
-                main,
-                output.checked("rift").unwrap_err(),
-            ));
-        }
-        Ok(self
-            .run_rift_gc(main, cancellation)
-            .await
-            .err()
-            .map(|error| format!("Rift garbage collection failed: {error}")))
-    }
-
-    /// Retiring Rift must not make previously created independent checkouts
-    /// undeletable. The caller holds the same lock and removal witnesses as the
-    /// Rift executable path. Never interpret a linked worktree as a clone.
-    ///
-    /// The verified checkout is first renamed to a quarantine sibling (one
-    /// atomic step on the same filesystem); that rename is the commit point.
-    /// Deleting the quarantine retries only `Directory not empty`, which means
-    /// some process created entries after `rm` listed a directory. Returns a
-    /// warning naming the quarantine when it could not be deleted.
-    async fn remove_retired_clone(
-        &self,
-        path: &Path,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<String>, LifecycleError> {
-        let root = canonicalize(&self.config.worktree_root, "resolve worktree root").await?;
-        self.ensure_managed_path(path, &root)?;
-        let mut identity = None;
-        for (candidate, directory) in [
-            (path.to_path_buf(), true),
-            (path.join(".git"), true),
-            (path.join(".rift"), false),
-        ] {
-            let metadata =
-                fs::symlink_metadata(&candidate)
-                    .await
-                    .map_err(|source| LifecycleError::Io {
-                        operation: "validate retired independent clone",
-                        path: candidate.clone(),
-                        source,
-                    })?;
-            if metadata.file_type().is_symlink()
-                || (directory && !metadata.is_dir())
-                || (!directory && !metadata.is_file())
-            {
-                return Err(LifecycleError::Refused(format!(
-                    "retired clone identity changed: {}",
-                    candidate.display()
-                )));
-            }
-            identity.get_or_insert_with(|| directory_identity(&metadata));
-        }
-        if cancellation.is_cancelled() {
-            return Err(LifecycleError::Cancelled);
-        }
-        let identity = identity.expect("checkout metadata was read");
-        let quarantined = timed(
-            path,
-            "quarantine-rename",
-            quarantine_checkout(path, identity, false),
-        )
-        .await?;
-        tracing::info!(target: "wt::removal", path = %path.display(), quarantine = %quarantined.quarantine.display(),
-            "retired independent clone moved aside for deletion");
-        let warning = self.delete_quarantined(quarantined, cancellation).await;
-        if warning.is_none() {
-            tracing::info!(target: "wt::lifecycle", path = %path.display(),
-                "retired independent clone removed; Rift registry unchanged");
-        }
-        Ok(warning)
-    }
-
-    pub(super) async fn run_rift_gc(
-        &self,
-        main: &Path,
-        cancellation: &CancellationToken,
-    ) -> Result<(), LifecycleError> {
-        let mut spec = prioritized_rift_gc(&self.rift_binary(cancellation).await?);
-        spec.cwd = Some(main.to_path_buf());
-        spec.timeout = Duration::from_secs(20 * 60);
-        spec.output_limit = PROCESS_OUTPUT_LIMIT;
-        let output = self
-            .runner
-            .heavy()
-            .run(spec, cancellation)
-            .await
-            .map_err(|source| process_error("reclaim Rift clone storage", main, source))?;
-        output
-            .checked("rift gc")
-            .map_err(|source| process_error("reclaim Rift clone storage", main, source))?;
-        Ok(())
     }
 
     /// Why removal keeps the branch `row`'s checkout is on instead of

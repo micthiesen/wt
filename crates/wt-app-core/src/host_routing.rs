@@ -1,5 +1,5 @@
 //! Central, exhaustive routing for host-owned requests. A new action must
-//! choose its ownership here; local and SSH dispatch share the same handler.
+//! choose its ownership here.
 use anyhow::{Result, bail};
 use wt_board::{ActionSurface, UiAction};
 
@@ -23,8 +23,7 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::Reorder { .. }
         | UiAction::RenameSection { .. }
         | UiAction::PrepareDeleteSection { .. }
-        | UiAction::DeleteSection { .. }
-        | UiAction::ManagedSignIn { .. } => true,
+        | UiAction::DeleteSection { .. } => true,
         UiAction::OnHost { action, .. } => controller_owned(action),
         UiAction::PrepareHardRefresh
         | UiAction::HardRefresh
@@ -241,7 +240,6 @@ fn visit_keys(
         | UiAction::ResolveCreation { .. }
         | UiAction::CreateResolved { .. }
         | UiAction::Create { .. }
-        | UiAction::ManagedSignIn { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::PrepareRestackIdle { .. }

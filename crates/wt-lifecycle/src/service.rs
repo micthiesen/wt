@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
-use wt_config::{BackendKind, Config};
+use wt_config::Config;
 use wt_core::{WorktreeTarget, configured_base, local_worktree_target, logical_base_branch};
 use wt_platform::{
     lock::{FileLock, LockError},
@@ -72,7 +72,6 @@ pub struct ServiceConfig {
     pub production_branch: Option<String>,
     pub branch_id_pattern: String,
     pub slug_max_len: usize,
-    pub backend: BackendKind,
     pub copy_files: Vec<String>,
     pub copy_globs: Vec<String>,
     pub install_command: Option<String>,
@@ -80,7 +79,6 @@ pub struct ServiceConfig {
     pub seed_from_main_clone: bool,
     pub destroy_command: Option<String>,
     pub reserved_slugs: BTreeSet<String>,
-    pub rift_binary: OsString,
     pub shell: OsString,
 }
 
@@ -103,7 +101,6 @@ impl ServiceConfig {
             production_branch: config.branch.production.clone(),
             branch_id_pattern: config.branch.id_pattern.clone(),
             slug_max_len: config.branch.slug_max_len.max(1.0) as usize,
-            backend: config.backend.kind,
             copy_files: config.lifecycle.env_files_to_copy.clone(),
             copy_globs: config.lifecycle.copy_globs.clone(),
             install_command: config.lifecycle.install_command.clone(),
@@ -113,7 +110,6 @@ impl ServiceConfig {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            rift_binary: "rift".into(),
             shell: std::env::var_os("SHELL")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "bash".into()),
@@ -278,7 +274,6 @@ pub struct LifecycleService {
     before_remove: Option<BeforeRemoveHook>,
     idle_agent_check: Option<IdleAgentCheck>,
     deferred_maintenance: Option<Arc<dyn Fn() + Send + Sync>>,
-    resolved_rift: Arc<tokio::sync::OnceCell<OsString>>,
 }
 
 type BeforeRemoveHook = Arc<
@@ -322,7 +317,6 @@ impl LifecycleService {
             before_remove: None,
             idle_agent_check: None,
             deferred_maintenance: None,
-            resolved_rift: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -441,44 +435,6 @@ impl LifecycleService {
             ));
         }
         Ok(())
-    }
-
-    async fn backend_for(&self, path: &Path) -> Result<BackendKind, LifecycleError> {
-        let marker = path.join(".rift");
-        fs::try_exists(&marker)
-            .await
-            .map(|exists| {
-                if exists {
-                    BackendKind::Rift
-                } else {
-                    BackendKind::GitWorktree
-                }
-            })
-            .map_err(|source| LifecycleError::Io {
-                operation: "detect worktree backend",
-                path: marker,
-                source,
-            })
-    }
-
-    async fn rift_binary(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<OsString, LifecycleError> {
-        self.resolved_rift
-            .get_or_try_init(|| async {
-                crate::rift_binary::resolve(
-                    &self.config.rift_binary,
-                    &self.config.shell,
-                    &self.config.main_clone,
-                    &std::env::var_os("PATH").unwrap_or_default(),
-                    &self.runner,
-                    cancellation,
-                )
-                .await
-            })
-            .await
-            .cloned()
     }
 
     #[cfg(test)]

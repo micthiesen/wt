@@ -1207,7 +1207,6 @@ mod tests {
                 is_main,
                 head_sha: None,
                 detached: false,
-                kind: wt_vcs::RepositoryKind::LinkedWorktree,
                 locked: false,
                 prunable: false,
                 git_dir: None,

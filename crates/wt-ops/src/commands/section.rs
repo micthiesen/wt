@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
-use wt_config::InstanceRole;
 use wt_core::{ChainMember, build_display_stack_index};
 
 use crate::commands::resolve::resolve_from_inventory;
@@ -65,10 +64,6 @@ pub enum SectionCommand {
 /// only by its pull request, which this crate does not read). A worktree
 /// not named, its landing unknown included, moves with its stack.
 pub async fn run(ctx: &AppContext, args: &SectionArgs, landed: &BTreeSet<String>) -> Result<i32> {
-    if ctx.config.instance.role == InstanceRole::Worker {
-        eprintln!("sections are controller-owned; run this command on the controller");
-        return Ok(1);
-    }
     let state = ctx
         .database
         .call(|store| Ok(store.read_wt_state()?))

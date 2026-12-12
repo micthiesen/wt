@@ -172,7 +172,7 @@ mod tests {
 
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path().join("rift checkout");
+        let root = scratch.path().join("linked checkout");
         fs::create_dir_all(root.join(".git")).unwrap();
         let root = fs::canonicalize(root).unwrap();
         let config = scratch.path().join("codex/config.toml");

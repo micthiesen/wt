@@ -1,6 +1,6 @@
 # Fleet: minimal human work
 
-wt's intent doc for the fleet. Why wt exists beside the harness, and where its boundary with the harness lies, is [philosophy.md](philosophy.md). The mechanics live in [cli.md](cli.md#wt-status-slug-state--m-note---risk-r---blocked-on-gate---verify-in-staging-steps---verify-in-production-steps) (`wt status`), [automations.md](automations.md) (triggers, notify), [manager.md](manager.md) (the coordinator session), [owed.md](owed.md) (the one list of what a worktree still owes), and [configuration.md](configuration.md#ui) (sort, rows, badges). This page records **the principle, the user problem, the design intent, and the agency levels** so future work stays aligned with them. When a change would bend one of these, this is the doc to update deliberately — not drift past.
+wt's intent doc for the fleet. Why wt exists beside the harness, and where its boundary with the harness lies, is [philosophy.md](philosophy.md). The mechanics live in `wt status --help`, [automations.md](automations.md) (triggers, notify), [manager.md](manager.md) (the coordinator session), [owed.md](owed.md) (the one list of what a worktree still owes), and [configuration.md](configuration.md#ui) (sort, rows, badges). This page records **the principle, the user problem, the design intent, and the agency levels** so future work stays aligned with them. When a change would bend one of these, this is the doc to update deliberately — not drift past.
 
 ## The principle
 
@@ -49,7 +49,7 @@ None of that was visible without opening each session and reading scrollback. Ag
 | a branch that will never land has no honest state | **`dropped`** — the other terminal state. `ready` and `dropped` are both end-of-life but want opposite things from the human: one wants merge attention, the other wants to disappear from the queue. Before it existed, an abandoned worktree (a duplicate tracker id whose twin merged) had to wear `ready --risk low` with a "nothing to merge" note — defeating the risk field's whole triage-without-reading-notes purpose. `dropped` takes no risk (risk is a merge concept), requires the why, sinks below `todo`, and stays asserted rather than derived: a closed PR isn't proof of abandonment (branches are dropped pre-PR; closed PRs reopen) — intent is exactly what the machine cannot know. Destroying the worktree remains the human's call |
 | agents end without a verdict | the **ownership conventions** (the [worker protocol](skills.md#the-worker-protocol) wt gives each worktree session + the bundled skills): never end a task without an asserted status |
 | rules buried in always-on prose get skipped | **the CLI states a rule where it applies**: an agent obeys an error that names the fix more reliably than a paragraph it read an hour ago, so what wt can check it refuses at the point of use, each refusal naming the command to run instead (the worktree's own `ready` without `REVERT:` and `IF WRONG:`, its `needs-human` without `ASK:`, `RECOMMEND:` and `WHY:`, `gh pr merge --auto` in favour of `wt merge`), and bare `wt status` ends with the one next step wt can derive (something due, an unwatched gate, testing still owed, a guide missing). What wt cannot see stays in the [worker protocol](skills.md#the-worker-protocol). The shapes bind only the worktree's own agent: the manager and the person write what they like |
-| a quick `git stash` or `checkout` changes files under someone else | **the `git` shim refuses the forms that discard or replace files in any checkout wt manages** ([cli.md](cli.md#one-pr-per-worktree)). Historical: two reviewer subagents each stashed a file, checked a test failed, and popped it back within seconds, while the worktree's owner had experiment changes applied to the same tree; two measurement runs silently recorded the wrong arm. The window is the damage, so a symmetric stash and pop is no safer, and the stash list is shared by every worktree. wt cannot see subagents, a person's editor or a browser test come and go, so every checkout it manages counts as shared, and the refusal names the copy to test on instead (`git worktree add <scratch dir> <ref>`) |
+| a quick `git stash` or `checkout` changes files under someone else | **the `git` shim refuses the forms that discard or replace files in any checkout wt manages** ([how](#one-pull-request-per-worktree)). Historical: two reviewer subagents each stashed a file, checked a test failed, and popped it back within seconds, while the worktree's owner had experiment changes applied to the same tree; two measurement runs silently recorded the wrong arm. The window is the damage, so a symmetric stash and pop is no safer, and the stash list is shared by every worktree. wt cannot see subagents, a person's editor or a browser test come and go, so every checkout it manages counts as shared, and the refusal names the copy to test on instead (`git worktree add <scratch dir> <ref>`) |
 | agent config drifts per machine/teammate | wt **distributes its own skills + instructions** ([skills.md](skills.md)): startup y/n updates, rulesync/symlink-aware installs, so nobody hand-maintains agent setup |
 | agents punt testing to the human | agents **own manual testing** — dev env + browser themselves; `needs-testing` means "I still have to verify", never "please test this for me" |
 | agents start dev servers by hand | **the dev server belongs to wt**: the [worker protocol](skills.md#the-worker-protocol) claims it (`wt dev start`, reuse what `wt dev status` reports, never another slug's). It has to live in that layer rather than the `wt` skill — a shared repo's own always-loaded agent docs tell everyone to run the bare dev command, and can't be edited for the wt minority ([skills.md](skills.md#the-worker-protocol)). A hand-started server has no row, no logs, and no supervision |
@@ -64,7 +64,7 @@ None of that was visible without opening each session and reading scrollback. Ag
 | agents leave browser tabs behind | **tabs are destroyed with their worktree**, and the dev server's tabs with the server: every harness session carries `BROWSER_CONTROL_SESSION=wt-<slug>`, so an agent that browses is already attributed without being told, and worktree removal deletes that browser session plus anything on the worktree's dev port; `wt dev stop` closes the port's tabs alone (the native lifecycle cleanup path). Deleting the session only closes its tab while browser-control still holds a live CDP target, which one DevTools open silently ends — so the port rule is enforced a second time against the browser itself over AppleScript, which is what actually closes the tab (only from the GUI login session; from tmux or ssh that pass would bring the browser to the front, so it is skipped). Both rules match something wt handed out (a name it set, a port it allocated), never a guess; off the dev port a hand-attached tab is still released rather than closed |
 | fleet-level judgment lands on me | the **manager session** (`m`): digests, merge-order calls, unblocking workers, triaging needs-human before the human sees it — its primary sense is `wt fleet --json`, the one audit joining asserted statuses with session + PR reality |
 | merged rows vanish, so "all landed" reads like "nothing exists" | **recently-merged visibility**: destroyed rows stay on the fleet surfaces for 48h (`wt ls` / `wt status --all --json` append them as `kind: "merged"`; empty states count them: "No active worktrees (2 removed today: …)"), and the merge-cleanup itself lands on the attention feed ("slug merged (#N) — worktree removed"). Derived from the existing removed history — no new store |
-| slugs are long, so a person cannot say or type one, and narrow panes cut them to a prefix that names nothing | **worktree IDs**: each live worktree has a two-character ID (`B4`, written bare in text and on the board) from an alphabet with no look-alikes, issued at creation in a scrambled order so neighbours never look alike, kept across `wt next`, and held for 30 days after removal so an ID written down never names a different worktree soon after. It is the short name everywhere: narrow columns (the list, the attention and activity feeds, cleanup and history) show the ID and never a cut slug, and text with room says `B4 <slug>`. Every command that takes a worktree takes `b4` or `B4`, removal included, and an ID with no live worktree is refused rather than guessed. Agents get theirs as `$WT_ID` and use it in notes and messages; their messages arrive stamped `[B4 <slug>]`. Mechanics in [cli.md](cli.md#worktree-ids) |
+| slugs are long, so a person cannot say or type one, and narrow panes cut them to a prefix that names nothing | **worktree IDs**: each live worktree has a two-character ID (`B4`, written bare in text and on the board) from an alphabet with no look-alikes, issued at creation in a scrambled order so neighbours never look alike, kept across `wt next`, and held for 30 days after removal so an ID written down never names a different worktree soon after. It is the short name everywhere: narrow columns (the list, the attention and activity feeds, cleanup and history) show the ID and never a cut slug, and text with room says `B4 <slug>`. Every command that takes a worktree takes `b4` or `B4`, removal included, and an ID with no live worktree is refused rather than guessed. Agents get theirs as `$WT_ID` and use it in notes and messages; their messages arrive stamped `[B4 <slug>]`. Mechanics in [Worktree IDs](#worktree-ids) |
 
 Post-merge verification is classified against the current unmerged PR. When a
 worktree is reused for a follow-up, a carried check is
@@ -110,7 +110,7 @@ The current contract. These are deliberate, not accidental — expanding one (sa
 
 **wt itself** stays deterministic: automations fire once per instance (ledger), notifications only for the two states that mean "look at me" (`needs_human`, `ready` — the human merges manually unless `[branch] babysit_ready` covers its risk, so ready IS actionable), and nothing edge-triggered or bespoke. Watches add no agency of wt's own: each one is something an agent or the human asked for, runs through that same engine as one fire per action, and does only what it was set to do (clear the gate it witnessed, send the recorded prompt, raise the banner).
 
-Transient maintenance uses [`wt hold`](cli.md#wt-hold) references with one owner,
+Transient maintenance uses [`wt hold`](manager.md#transient-maintenance-holds) references with one owner,
 explicit resource/operations, original event time and a bounded window. Release
 or a newer event defeats delayed delivery; an acknowledgment cannot renew it.
 Only affected operations pause during actual mutation. Retained sessions alone
@@ -129,17 +129,73 @@ delegates only the configured transitions to wt's normal action pipeline, not
 general tracker authority to worker agents. Providers and status labels remain
 outside wt; branch advancement alone is not proof of a successful deployment.
 
+## Worktree IDs
+
+An ID is two characters from A to Z without I, L and O and the digits 2 to
+9 (961 IDs). It is an alias: the slug stays the identity, and `--json`
+keeps `slug` as the key, with `id` beside it (`null` for a row with none).
+A slug or branch spelled exactly as given wins over an ID; an ID no live
+worktree holds is refused and never read as a slug prefix.
+
+IDs are issued at creation in a fixed scrambled order, skipping any live
+ID and any freed in the last 30 days (when all are taken, the one retired
+longest ago is reused). Only removal frees one. A worktree with none (made
+outside wt or by an older build) gets one from the engine the first time
+it lists it; creation, removal and that backfill are the only writers, so
+`wt ls` and other reads never issue one. IDs live in the state database
+(`worktreeIds`), not a cache. A feed line in the app log carries
+`event_id` and `event_worktree` (`B4 <slug>`), so the log greps by
+either, and a removal record keeps the ID it held.
+
+## One pull request per worktree
+
+Other branches come from the checkout's HEAD reflog (`checkout: moving from
+A to B`), keeping names that are a local or origin branch, leaving out
+base branches and branches another worktree has checked out. They are
+recorded in the worktree's state, so they outlive the reflog. The board's
+batched GitHub read and the events snapshot ask about them with the row's
+own branch and record each answer with the time GitHub was read; an older
+answer never replaces a newer one. An other branch that gets a worktree of
+its own is dropped from the first record once one inventory listing shows
+both.
+
+Every harness session wt starts (the manager and special sessions
+included; not shell or diff sessions) gets a `gh` and a `git` shim first
+on `PATH`. Each asks the installed launcher (`<install root>/bin/wt`),
+falling back to the `wt` on `PATH`, and fails open: no `wt`, a failing
+or too old one, or a GitHub read slower than about 3 seconds lets the
+command run (after a one-line warning when wt answered).
+
+- The `gh` shim refuses `gh pr merge --auto` (use `wt merge`, which
+  enqueues on a merge-queue base) and a `gh pr create` from a branch other
+  than the worktree's recorded one, or from a branch that already has an
+  open or merged pull request. In the main checkout it allows only a branch
+  some worktree records (`--head <branch>`) or a base removal never
+  deletes (trunk, `[branch] production`, a `keep_fresh` base, origin's
+  default), so a release PR such as `--head staging --base main` opens.
+  A pull request for another repository (`--repo`, `-R`, `GH_REPO` naming
+  none of the checkout's remotes) is not checked. `wt _gh-guard` exits 83
+  for a refusal. The shim also turns `gh pr checks --watch` without an
+  interval into `--interval 30`, and appends each call's time, session and
+  subcommand words (never arguments) to `<cache root>/logs/gh-calls.log`,
+  rotated at 512 KiB.
+- The `git` shim refuses, in any checkout wt manages, `stash` (except
+  `list`, `show`, `create`, `store`), `checkout` and `switch` (except
+  `--ours`/`--theirs`), `restore` (except `--staged` alone) and `reset
+  --hard`, `--merge` or `--keep`. The refusal names the alternative and
+  the override for a step the person asked for, `WT_GIT_GUARD=off git ...`;
+  `wt _git-guard` exits 84. wt's own Git calls carry that override, and a
+  call from inside a Git hook (`GIT_DIR` or `GIT_INDEX_FILE` set),
+  `--git-dir`/`--work-tree`, or a directory outside every listed checkout is
+  not checked. Git aliases are not recognised.
+
+Each refusal and each unchecked `gh pr create` is one `warn` line in the
+application log. OpenCode's tool shells are not behind the shims: OpenCode
+runs commands in its shared background service, whose `PATH` wt does not
+set. The off-branch notice and the removal hold still apply there.
+
 ## Known deliberate omissions
 
 - `auto-address-codex` (dispatch a fix session whenever the review bot has findings) exists as a commented-out automation — off until the status system has earned trust.
-- Remote runtime setup belongs to the controller: before using a worker it
-  provisions and verifies an immutable native runtime matching its own build,
-  and the human supplies SSH access and worker configuration once
-  ([remote.md](remote.md)).
-- Remote worktrees use the worker's ordinary status, action, and automation
-  pipeline. Assertions and durable state stay on the owning host and are
-  projected to the controller; the controller does not perform those writes
-  against remote storage.
 - Watches are evaluated by wt's engine, like every automation: the [wt service](service.md), which keeps running with no board open by default, or an open board run with `WT_SERVICE=off`. While nothing runs it nothing is checked or delivered (the commands say so), and a watch met meanwhile fires when it starts again, saying how late. The engine reads the board it prepares; nothing else evaluates watches.
-- A watch on a remote worker's worktree is evaluated by that worker's engine while the controller is connected, and a notification raised there shows on the worker, not on the human's desktop. `[notify] command` on the worker is the only way it reaches them.
 - No asserted `done` state: merged/gone is derived and always wins, and after landing so is the row's phase (`due`, `waiting`, `done`), from what it still owes. (`dropped` is not `done` — it asserts the branch will *never* land, which is intent the machine can't derive; landing remains derived-only.)

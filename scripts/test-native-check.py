@@ -136,7 +136,7 @@ class NativeCheckTests(unittest.TestCase):
     def test_complete_order_and_macos_only(self):
         checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
         expected = ["install", "ui", "ui", "ui", "session", "lifecycle", "cleanup", "resource-cleanup", "dev",
-                    "actions", "controller", "service", "service", "service", "remote", "host", "command",
+                    "actions", "service", "service", "service", "command",
                     "ui", "ui", "events"]
         self.assertEqual([check.args[1] for check in checks],
                          [f"scripts/native-{name}-check.py" for name in expected])
@@ -155,7 +155,7 @@ class NativeCheckTests(unittest.TestCase):
         self.assertIn("--removal", checks[-2].args)
         self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
         for index, leaf in [(1, "ui"), (2, "ui-in-process"), (4, "session"), (9, "actions"),
-                            (17, "create"), (18, "removal")]:
+                            (14, "create"), (15, "removal")]:
             self.assertEqual(checks[index].args[-1], f"/diagnostic path/wt-native-{leaf}")
 
     def test_service_check_runs_as_independent_parts(self):

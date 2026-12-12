@@ -19,10 +19,6 @@ pub(super) enum GitOp {
     RecordReviewBranchForkPoint,
     RecordAdoptedBranchForkPoint,
     CreateGitWorktree,
-    RefreshCopiedGitIndex,
-    FetchStackedBaseIntoRiftClone,
-    SwitchRiftCloneBranch,
-    CreateBranchInRiftClone,
     CheckBranchUpstream,
     SetBranchUpstream,
     ReadGitHubMergeBase,
@@ -68,10 +64,6 @@ impl GitOp {
             Self::RecordReviewBranchForkPoint => "record review branch fork point",
             Self::RecordAdoptedBranchForkPoint => "record adopted branch fork point",
             Self::CreateGitWorktree => "create Git worktree",
-            Self::RefreshCopiedGitIndex => "refresh copied Git index",
-            Self::FetchStackedBaseIntoRiftClone => "fetch stacked base into Rift clone",
-            Self::SwitchRiftCloneBranch => "switch Rift clone branch",
-            Self::CreateBranchInRiftClone => "create branch in Rift clone",
             Self::CheckBranchUpstream => "check branch upstream",
             Self::SetBranchUpstream => "set branch upstream",
             Self::ReadGitHubMergeBase => "read GitHub merge base",
@@ -92,12 +84,8 @@ impl GitOp {
 
     pub(super) const fn lane(self) -> GitLane {
         match self {
-            Self::CreateGitWorktree
-            | Self::SwitchRiftCloneBranch
-            | Self::CreateBranchInRiftClone => GitLane::Heavy,
-            Self::FetchStackedBaseIntoRiftClone | Self::FetchReviewedPullRequestHead => {
-                GitLane::Bulk
-            }
+            Self::CreateGitWorktree => GitLane::Heavy,
+            Self::FetchReviewedPullRequestHead => GitLane::Bulk,
             _ => GitLane::Shared,
         }
     }
@@ -111,12 +99,7 @@ impl GitOp {
 
     pub(super) const fn phase(self) -> Option<TracePhase> {
         let (name, exit_one_succeeds) = match self {
-            Self::RefreshCopiedGitIndex => ("copied-index-refresh", true),
-            Self::SwitchRiftCloneBranch | Self::CreateBranchInRiftClone => {
-                ("rift-branch-checkout", false)
-            }
             Self::CreateGitWorktree => ("git-worktree-checkout", false),
-            Self::FetchStackedBaseIntoRiftClone => ("rift-stacked-base-fetch", false),
             _ => return None,
         };
         Some(TracePhase {
@@ -212,29 +195,6 @@ impl LifecycleService {
             phase.process(&result, exit_one_succeeds);
         }
         result.map_err(|source| process_error(operation.text(), cwd, source))
-    }
-
-    pub(super) async fn run_external<const N: usize>(
-        &self,
-        program: &OsString,
-        cwd: &Path,
-        args: [&str; N],
-        cancellation: &CancellationToken,
-        operation: &'static str,
-    ) -> Result<(), LifecycleError> {
-        let mut spec = CommandSpec::new(program.clone()).args(args);
-        spec.cwd = Some(cwd.to_path_buf());
-        spec.timeout = PROCESS_TIMEOUT;
-        spec.output_limit = PROCESS_OUTPUT_LIMIT;
-        let output = self
-            .runner
-            .run(spec, cancellation)
-            .await
-            .map_err(|source| process_error(operation, cwd, source))?;
-        output
-            .checked(program)
-            .map(|_| ())
-            .map_err(|source| process_error(operation, cwd, source))
     }
 }
 

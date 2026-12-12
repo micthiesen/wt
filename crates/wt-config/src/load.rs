@@ -11,23 +11,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_ROWS: &[&str] = &["branch", "issue", "dev", "pr", "claude", "git"];
-/// Variables a managed worker's environment file sets itself.
-pub const RESERVED_MANAGED_ENV: &[&str] = &[
-    "WT_CONTROLLER_BRIDGE",
-    "WT_CONTROLLER_SOCKET",
-    "WT_MANAGED_FILES",
-    "PATH",
-    "HOME",
-    "WT_CONFIG",
-    "WT_REPO_CONFIG",
-    "WT_MANAGED_ROOT",
-    "WT_SESSION_ENV",
-    "WT_SESSION_SOURCE",
-    "CODEX_HOME",
-    "GH_CONFIG_DIR",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_TERMINAL_PROMPT",
-];
 const BADGE_SLOTS: &[&str] = &[
     "watch",
     "action",
@@ -117,21 +100,6 @@ impl Config {
             source_path = repository_path.clone();
         }
         Self::from_raw_at(merged, options, repository, source_path)
-    }
-
-    /// Re-read the user and repository layers this config resolved from and
-    /// merge them, for generating a managed worker's configuration.
-    pub fn raw_layers(&self, options: &LoadOptions) -> Result<toml::Value, ConfigError> {
-        let user = user_config_path(options);
-        let mut merged = if user.is_file() {
-            read_toml(&user)?
-        } else {
-            toml::Value::Table(Default::default())
-        };
-        if let Some(repository) = &self.repository_config {
-            merge(&mut merged, &read_toml(repository)?);
-        }
-        Ok(merged)
     }
 
     /// Build a resolved config from an already parsed, merged TOML value.
@@ -239,7 +207,6 @@ impl Config {
                 .map(|value| expand_home(value, &options.home)),
         };
 
-        let instance_raw: InstanceRaw = section(&raw, "instance", &mut errors);
         let harness_raw: HarnessRaw = section(&raw, "harness", &mut errors);
         let mut hidden = BTreeSet::new();
         for value in harness_raw.hidden {
@@ -374,7 +341,6 @@ impl Config {
                 "lifecycle.copy_globs entries must be relative paths without '..' segments".into(),
             );
         }
-        let backend_raw: BackendRaw = section(&raw, "backend", &mut errors);
 
         let issue_tracker_raw =
             optional_section::<RawIssueTracker>(&raw, "issue_tracker", "", &mut errors);
@@ -527,135 +493,6 @@ impl Config {
                 dev
             });
 
-        let mut remote_entries = Vec::new();
-        if let Some(value) = raw.get("remotes") {
-            match value.clone().try_into::<Vec<RawRemote>>() {
-                Ok(entries) => remote_entries.extend(
-                    entries
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, remote)| (format!("remotes[{index}]"), remote)),
-                ),
-                Err(error) => errors.push(format!("remotes: {error}; use [[remotes]] tables")),
-            }
-        }
-        let mut hosts = BTreeSet::new();
-        let remotes = remote_entries
-            .into_iter()
-            .map(|(field, r)| {
-                required(&r.host, &format!("{field}.host"), &mut errors);
-                if r.host.starts_with('-')
-                    || r.host.chars().any(char::is_whitespace)
-                    || r.host.chars().any(char::is_control)
-                {
-                    errors.push(format!(
-                        "{field}.host must be an SSH destination or alias, not options"
-                    ));
-                }
-                if !hosts.insert(r.host.clone()) {
-                    errors.push(format!("{field}.host duplicates SSH host {:?}", r.host));
-                }
-                let mut config = nonempty(r.config);
-                let mut wt_path = nonempty(r.wt_path);
-                let managed_root = r.managed.then(|| format!(".local/share/wt/managed/{repo_id}"));
-                if let Some(root) = &managed_root {
-                    if config.is_some() || wt_path.is_some() {
-                        errors.push(format!(
-                            "{field}: managed remotes generate their worker config and runtime; remove config and wt_path"
-                        ));
-                    }
-                    config = Some(format!("~/{root}/config.toml"));
-                    wt_path = Some(format!("~/{root}/bin/wt"));
-                }
-                if let Some(path) = &config
-                    && (!(path.starts_with('/') || path.starts_with("~/"))
-                        || path.chars().any(char::is_control))
-                {
-                    errors.push(format!(
-                        "{field}.config must be an absolute worker path or start with ~/"
-                    ));
-                }
-                RemoteConfig {
-                    label: nonempty(r.label).unwrap_or_else(|| r.host.clone()),
-                    wt_path: wt_path.unwrap_or_else(|| "~/.wt/bin/wt".into()),
-                    host: r.host,
-                    config,
-                    managed: r.managed,
-                    managed_root,
-                }
-            })
-            .collect();
-
-        let managed_raw: RawManaged = section(&raw, "managed", &mut errors);
-        for (name, command) in &managed_raw.env {
-            let valid_name = name
-                .chars()
-                .next()
-                .is_some_and(|first| first.is_ascii_uppercase() || first == '_')
-                && name
-                    .chars()
-                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
-            if !valid_name {
-                errors.push(format!(
-                    "managed.env.{name}: names must be uppercase shell variables like CLOUDFLARE_API_TOKEN"
-                ));
-            }
-            if RESERVED_MANAGED_ENV.contains(&name.as_str()) {
-                errors.push(format!(
-                    "managed.env.{name}: wt owns this variable on managed workers"
-                ));
-            }
-            if command.trim().is_empty() {
-                errors.push(format!("managed.env.{name}: the command is empty"));
-            }
-        }
-        for (name, argv) in &managed_raw.services {
-            if name.is_empty()
-                || name.starts_with("__wt_")
-                || !name
-                    .bytes()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
-            {
-                errors.push(format!(
-                    "managed.services.{name}: use letters, digits, hyphens or underscores"
-                ));
-            }
-            if argv.first().is_none_or(|program| program.trim().is_empty())
-                || argv.iter().any(|arg| arg.contains('\0'))
-            {
-                errors.push(format!(
-                    "managed.services.{name}: expected a nonempty executable argv without NUL bytes"
-                ));
-            }
-        }
-        let managed = ManagedConfig {
-            services: managed_raw.services,
-            env: managed_raw.env,
-            files: managed_raw.files.into_iter().map(|(destination, source)| {
-                if destination.split('/').any(|part| matches!(part, "" | "." | ".."))
-                    || destination.contains('\\')
-                    || destination.chars().any(char::is_control)
-                    || matches!(destination.split('/').next(), Some(".wt-tree-sha256" | ".wt-tree-files"))
-                {
-                    errors.push(format!("managed.files.{destination}: destination must be a plain relative file path without `..` or reserved manifest names"));
-                }
-                if source.trim().is_empty() {
-                    errors.push(format!("managed.files.{destination}: source path is empty"));
-                }
-                let source = absolute(&expand_home(&source, &options.home), &absolute(&paths.main_clone, &options.cwd));
-                (destination, source)
-            }).collect(),
-        };
-        for destination in managed.files.keys() {
-            if managed
-                .files
-                .keys()
-                .any(|other| other != destination && other.starts_with(&format!("{destination}/")))
-            {
-                errors.push(format!("managed.files.{destination}: destination is also a directory for another declared file"));
-            }
-        }
-
         let mut diff: DiffConfig = section(&raw, "diff", &mut errors);
         if diff.command.is_empty() {
             diff.command = DiffConfig::default().command;
@@ -751,9 +588,6 @@ impl Config {
         }
         Ok(Config {
             repository_config: repository,
-            instance: InstanceConfig {
-                role: instance_raw.role,
-            },
             repo_id,
             repo_path,
             paths,
@@ -764,14 +598,9 @@ impl Config {
             notify,
             history,
             lifecycle,
-            backend: BackendConfig {
-                kind: backend_raw.kind,
-            },
             issue_tracker,
             review_bot,
             dev_server,
-            remotes,
-            managed,
             harness: HarnessConfig {
                 primary: harness_raw.primary,
                 hidden,
@@ -932,9 +761,6 @@ fn required(value: &str, label: &str, errors: &mut Vec<String>) {
     if value.is_empty() {
         errors.push(format!("{label} is required"));
     }
-}
-fn nonempty(value: String) -> Option<String> {
-    (!value.is_empty()).then_some(value)
 }
 fn path_value(value: &Option<String>, default: PathBuf, home: &Path) -> PathBuf {
     value
@@ -1450,8 +1276,11 @@ pub fn reserved_action_key(
 /// Keys that used to change behaviour and are now ignored. A configuration
 /// that relied on one changes meaning, so its warning says the feature was
 /// removed rather than that the key is unknown.
-const RETIRED_KEYS: [(&str, &str); 11] = [
+const RETIRED_KEYS: [(&str, &str); 15] = [
     ("remote", ""),
+    ("remotes", ""),
+    ("managed", ""),
+    ("instance", ""),
     ("issue_tracker", "linear"),
     ("deploy", "sst"),
     ("stage", ""),
@@ -1462,6 +1291,7 @@ const RETIRED_KEYS: [(&str, &str); 11] = [
     ("manager", "wt_feedback"),
     ("service", "enabled"),
     ("resources", ""),
+    ("backend", ""),
 ];
 
 fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
@@ -1997,11 +1827,6 @@ struct RawPaths {
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct InstanceRaw {
-    role: InstanceRole,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
 struct HarnessRaw {
     primary: HarnessId,
     hidden: Vec<String>,
@@ -2066,27 +1891,6 @@ const RESERVED_CLAUDE_FLAGS: &[&str] = &[
     "-p",
     "--bare",
 ];
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct BackendRaw {
-    kind: BackendKind,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawRemote {
-    host: String,
-    label: String,
-    wt_path: String,
-    config: String,
-    managed: bool,
-}
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct RawManaged {
-    env: BTreeMap<String, String>,
-    services: BTreeMap<String, Vec<String>>,
-    files: BTreeMap<String, String>,
-}
 #[derive(Deserialize)]
 #[serde(default)]
 struct RawReviewBot {

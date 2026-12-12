@@ -277,7 +277,6 @@ pub async fn execute_with_shutdown(
             }))
         }
         UiAction::OnHost { .. } => bail!("host routing must be resolved before local dispatch"),
-        UiAction::ManagedSignIn { .. } => bail!("sign-in belongs to a managed remote host"),
         UiAction::KillAction { action_key, run_id } => {
             let killed = wt_app_core::actions::service(ctx)?
                 .kill_run(&action_key, &run_id, &ctx.cancellation)
@@ -685,7 +684,7 @@ async fn resolve_creation(ctx: &AppContext, input: &str) -> Result<wt_tui::Creat
             .unwrap_or(lifecycle_ops::service(ctx)?.creation_key(&branch)),
         branch,
         base: args.base,
-        install: !args.no_install && ctx.config.backend.kind == wt_config::BackendKind::GitWorktree,
+        install: !args.no_install,
         open: args.open && !args.no_open,
         github_issue: args.gh,
         title,

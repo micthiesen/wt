@@ -126,14 +126,13 @@ impl Controller {
 pub fn start(
     scope: &TaskScope,
     mut context: AppContext,
-    fleet: crate::remote_board::Fleet,
+    host: Arc<crate::host_service::HostService>,
 ) -> Controller {
     let shutdown = scope.token();
-    let cancel = fleet.local.context.cancellation.clone();
-    let automations = fleet.local.sources.automation_drain.clone();
+    let cancel = host.context.cancellation.clone();
+    let automations = host.sources.automation_drain.clone();
     context.cancellation = cancel.clone();
     let context = Arc::new(context);
-    let fleet = Arc::new(fleet);
     let (hub, port) = TerminalHub::new();
     let task_hub = hub.clone();
     let task = scope.spawn(async move {
@@ -169,11 +168,6 @@ pub fn start(
                 drop(_room);
                 let wt_tui::UiRequest { id, generation, action: command, cancellation } = request;
                 let hold = busy.insert(lane.clone());
-                // A remote host's worker schedules the planning of its own
-                // removals; here the request only waits for that worker.
-                if remote_only(&lane) {
-                    hold.durable();
-                }
                 let operation_cancellation = command
                     .is_cancellable()
                     .then(|| cancellation.unwrap_or_else(|| shutdown.child_token()));
@@ -182,7 +176,7 @@ pub fn start(
                     request_context.cancellation = cancellation.clone();
                 }
                 let context = Arc::new(request_context);
-                let fleet = fleet.clone();
+                let host = host.clone();
                 let replies = terminal.clone();
                 let router = router.clone();
                 let shutdown = shutdown.clone();
@@ -197,7 +191,7 @@ pub fn start(
                     let request_replies = RequestReplies::new(replies, router, id, generation);
                     let execution = crate::host_dispatch::execute(
                         &context,
-                        &fleet,
+                        &host,
                         command,
                         &request_replies,
                         &shutdown,
@@ -377,7 +371,7 @@ pub fn start(
                         if !background && task_lanes.is_empty() && pending.is_empty() {
                             progress_tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3));
                         }
-                        let snapshot = (!background).then(|| fleet.board.snapshot());
+                        let snapshot = (!background).then(|| host.sources.board.snapshot());
                         let board = snapshot.as_ref().and_then(|board| board.data()).map(|board| board.as_ref());
                         enqueue(&mut pending, &failed_lanes, link, request, background, permit, board).await;
                     },
@@ -413,7 +407,7 @@ pub fn start(
                 changed = merged_views.changed() => {
                     if changed.is_ok() {
                         let views = merged_views.borrow_and_update().clone();
-                        crate::host_dispatch::apply_views(&fleet, views, &mut perf_revision);
+                        crate::host_dispatch::apply_views(&host, views, &mut perf_revision);
                     }
                 },
                 _ = &mut progress_tick, if !task_lanes.is_empty() || !pending.is_empty() => {
@@ -454,18 +448,6 @@ pub fn start(
         cancel,
         automations,
         hub,
-    }
-}
-
-/// A removal, or a cleanup, whose every checkout is on a remote host. The
-/// worker there narrows its own hold; this controller only waits for it.
-fn remote_only(lane: &Lane) -> bool {
-    match lane {
-        Lane::Removal(host, _) => host.is_some(),
-        Lane::FleetCleanup(targets) => {
-            !targets.is_empty() && targets.iter().all(|(host, _)| host.is_some())
-        }
-        _ => false,
     }
 }
 
@@ -717,7 +699,6 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
     Cow::Borrowed(match action {
         A::OnHost { action, .. } => return action_name(action),
         A::RunAction { id, .. } => return Cow::Owned(format!("run action {id}")),
-        A::ManagedSignIn { provider, .. } => return Cow::Owned(format!("sign in to {provider}")),
         A::Create { .. } | A::CreateResolved { .. } => "create worktree",
         A::Remove { .. } => "remove worktree",
         A::DismissFailedRemoval { .. } => "dismiss failed removal",
@@ -904,7 +885,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         A::PrepareCreate { .. }
         | A::ResolveCreation { .. }
         | A::Create { .. }
-        | A::ManagedSignIn { .. }
         | A::PrepareHardRefresh
         | A::HardRefresh
         | A::SetAttentionSeen { .. }
@@ -1202,31 +1182,15 @@ fn action_reply_with_context(
     retry: Option<(Option<String>, String, Option<wt_tui::CreatePlacement>)>,
     context: Option<&ActionLogContext>,
 ) -> UiReply {
-    let (mut reply, ambiguous) = match result {
-        Ok(reply) => (reply, false),
-        Err(error) if error.downcast_ref::<Notice>().is_some() => (
-            // A notice means nothing was written (e.g. already at the top),
-            // so a pending change ends at once instead of waiting.
-            UiReply {
-                notice: true,
-                ..UiReply::no_change(error.to_string())
-            },
-            false,
-        ),
-        Err(error) => {
-            let ambiguous = crate::remote_host::RemoteHostError::is_ambiguous(&error);
-            // A lost reply after sending is not a failure: the write may
-            // have happened. The TUI keeps showing it as unconfirmed until
-            // a read settles it or its deadline passes; nothing is resent.
-            let reply = if ambiguous {
-                UiReply::uncertain(format!(
-                    "{error:#}; the result is unknown and will not be resent; check before retrying"
-                ))
-            } else {
-                error_reply(&error)
-            };
-            (reply, ambiguous)
-        }
+    let mut reply = match result {
+        Ok(reply) => reply,
+        // A notice means nothing was written (e.g. already at the top), so a
+        // pending change ends at once instead of waiting.
+        Err(error) if error.downcast_ref::<Notice>().is_some() => UiReply {
+            notice: true,
+            ..UiReply::no_change(error.to_string())
+        },
+        Err(error) => error_reply(&error),
     };
     if reply.outcome == Some(wt_tui::ReplyOutcome::Uncertain) {
         log_action_outcome(context, &reply, true);
@@ -1234,7 +1198,6 @@ fn action_reply_with_context(
         log_action_outcome(context, &reply, false);
     }
     if reply.failed
-        && !ambiguous
         && reply.modal.is_none()
         && let Some((host, input, placement)) = retry
     {
@@ -2255,8 +2218,7 @@ pub(crate) mod tests {
             fixture.ctx.clone(),
             CancellationToken::new(),
         ));
-        let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-        let controller = start(&scope, fixture.ctx.clone(), fleet);
+        let controller = start(&scope, fixture.ctx.clone(), host);
         let mut actions = controller
             .hub()
             .attach(crate::terminal_hub::AttachOptions::in_process())
@@ -2413,8 +2375,7 @@ pub(crate) mod tests {
             fixture.ctx.clone(),
             CancellationToken::new(),
         ));
-        let fleet = crate::remote_board::start(&scope, &fixture.ctx, host);
-        let controller = start(&scope, fixture.ctx.clone(), fleet);
+        let controller = start(&scope, fixture.ctx.clone(), host);
         let mut actions = controller
             .hub()
             .attach(crate::terminal_hub::AttachOptions::in_process())
@@ -2605,7 +2566,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn remote_create_failure_restores_input_but_ambiguous_outcome_does_not() {
+    fn create_failure_restores_input_but_uncertain_outcome_does_not() {
         let retry = Some((Some("builder".into()), "keep my title".into(), None));
         let failed = UiReply {
             failed: true,
@@ -2617,14 +2578,9 @@ pub(crate) mod tests {
         assert!(
             matches!(reply.modal, Some(wt_tui::UiModal::Text { initial, .. }) if initial == "keep my title")
         );
-        let ambiguous = crate::remote_host::RemoteHostError::Ambiguous {
-            host: "builder".into(),
-            detail: "SSH stream closed".into(),
-        };
-        let reply = action_reply(Err(ambiguous.into()), retry);
+        let reply = action_reply(Ok(UiReply::uncertain("reply was lost")), retry);
         assert!(!reply.failed);
         assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::Uncertain));
-        assert!(reply.message.contains("ambiguous"));
         assert!(reply.modal.is_none());
     }
 
@@ -2733,14 +2689,7 @@ pub(crate) mod tests {
                     &lane_for(&auto_merge).unwrap(),
                 )),
             );
-            action_reply(
-                Err(crate::remote_host::RemoteHostError::Ambiguous {
-                    host: "builder".into(),
-                    detail: "reply was lost after send".into(),
-                }
-                .into()),
-                None,
-            );
+            action_reply(Ok(UiReply::uncertain("reply was lost after send")), None);
             action_reply(Err(notice("already at top")), None);
         };
         let guard = tracing::subscriber::set_default(subscriber);
@@ -2844,7 +2793,7 @@ pub(crate) mod tests {
                 .iter()
                 .filter(|event| event["fields"]["event_text"]
                     .as_str()
-                    .is_some_and(|text| text.contains("result is unknown")))
+                    .is_some_and(|text| text == "reply was lost after send"))
                 .count(),
             1,
             "{log}"

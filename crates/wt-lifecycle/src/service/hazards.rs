@@ -62,18 +62,16 @@ impl LifecycleService {
         let mut hazards = vec![MISSING_CHECKOUT_HAZARD.to_owned()];
         hazards.extend(owed);
         // Its other branches' refs live on in the main clone.
-        if self.config.backend == BackendKind::GitWorktree {
-            hazards.extend(
-                self.other_branch_hazards(
-                    row,
-                    state.as_ref(),
-                    &self.config.main_clone,
-                    false,
-                    cancellation,
-                )
-                .await?,
-            );
-        }
+        hazards.extend(
+            self.other_branch_hazards(
+                row,
+                state.as_ref(),
+                &self.config.main_clone,
+                false,
+                cancellation,
+            )
+            .await?,
+        );
         Ok(hazards)
     }
 
@@ -368,201 +366,18 @@ impl LifecycleService {
             None => hazards.push("could not verify pushed state".to_owned()),
         }
         // A linked worktree's branches live in the main clone's shared
-        // database and survive it. An independent clone owns its refs, so
-        // deleting it deletes every branch and stash it alone holds, and
-        // that check covers the unpushed commits of every branch.
-        let clone = self.backend_for(Path::new(&row.target.path)).await? == BackendKind::Rift;
+        // database and survive it.
         hazards.extend(
             self.other_branch_hazards(
                 row,
                 state.as_ref(),
                 Path::new(&row.target.path),
-                !clone,
+                true,
                 cancellation,
             )
             .await?,
         );
-        if clone {
-            match self.clone_only_ref_hazards(row, cancellation).await? {
-                Some(found) => hazards.extend(found),
-                None => hazards.push(UNVERIFIED_CLONE_REFS_HAZARD.to_owned()),
-            }
-        }
         Ok(hazards)
-    }
-
-    /// Hazards for the branches and stashes, other than the checked-out
-    /// branch, that only this independent clone holds: their commits are on
-    /// none of its remote-tracking refs and the main clone does not keep
-    /// them either. `None` when Git could not answer, which is not safety.
-    async fn clone_only_ref_hazards(
-        &self,
-        row: &WorktreeRecord,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<String>>, LifecycleError> {
-        let path = Path::new(&row.target.path);
-        let main = self.config.main_clone.as_path();
-        let Some(listed) = self
-            .git_lines(
-                path,
-                &[
-                    "for-each-ref",
-                    "--format=%(objectname) %(refname)",
-                    "refs/heads",
-                ],
-                None,
-                cancellation,
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let mut branches = Vec::new();
-        for line in &listed {
-            let Some((sha, name)) = line
-                .split_once(' ')
-                .and_then(|(sha, name)| Some((sha, name.strip_prefix("refs/heads/")?)))
-            else {
-                return Ok(None);
-            };
-            // The checked-out branch is judged above, against its own base.
-            // Its restack backups are earlier copies of that same work, kept
-            // as recovery aids; they go with the checkout as the branch does.
-            // Another branch's backup, or an unrecognized name, is not ours
-            // to discard.
-            if name != row.target.branch
-                && wt_vcs::backup_owner(name) != Some(row.target.branch.as_str())
-            {
-                branches.push((sha, name));
-            }
-        }
-        let Some(stashes) = self
-            .git_lines(path, &["stash", "list", "--format=%H"], None, cancellation)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let tips = branches
-            .iter()
-            .map(|(sha, _)| *sha)
-            .chain(stashes.iter().map(String::as_str))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        match self
-            .count_commits_beyond(path, &tips, &[], Some("--remotes"), cancellation)
-            .await?
-        {
-            None => return Ok(None),
-            Some(0) => return Ok(Some(Vec::new())),
-            Some(_) => {}
-        }
-        // The clone copied the main clone's local branches and stashes; one
-        // the main clone still holds is not lost with this checkout.
-        let Some(checked) = self
-            .git_lines(
-                main,
-                &["cat-file", "--batch-check"],
-                Some(
-                    tips.iter()
-                        .flat_map(|tip| [tip, "\n"])
-                        .collect::<String>()
-                        .into_bytes(),
-                ),
-                cancellation,
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        if checked.len() != tips.len() {
-            return Ok(None);
-        }
-        let in_main = tips
-            .iter()
-            .zip(&checked)
-            .filter(|(_, line)| !line.ends_with(" missing"))
-            .map(|(tip, _)| *tip)
-            .collect::<Vec<_>>();
-        let mut kept = std::collections::BTreeSet::new();
-        match self
-            .count_commits_beyond(main, &in_main, &[], Some("--all"), cancellation)
-            .await?
-        {
-            None => return Ok(None),
-            Some(0) => kept.extend(in_main.iter().copied()),
-            Some(_) => {
-                for tip in &in_main {
-                    match self
-                        .count_commits_beyond(main, &[tip], &[], Some("--all"), cancellation)
-                        .await?
-                    {
-                        None => return Ok(None),
-                        Some(0) => {
-                            kept.insert(*tip);
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
-        }
-        let mut lone_stashes = stashes
-            .iter()
-            .map(String::as_str)
-            .filter(|sha| !kept.contains(sha))
-            .collect::<Vec<_>>();
-        if !lone_stashes.is_empty() {
-            // Only the newest stash is reachable from `refs/stash`.
-            let Some(main_stashes) = self
-                .git_lines(main, &["stash", "list", "--format=%H"], None, cancellation)
-                .await?
-            else {
-                return Ok(None);
-            };
-            lone_stashes.retain(|sha| !main_stashes.iter().any(|kept| kept == sha));
-        }
-        let kept = kept.into_iter().collect::<Vec<_>>();
-        let mut hazards = Vec::new();
-        for (sha, name) in branches {
-            if kept.contains(&sha) {
-                continue;
-            }
-            match self
-                .count_commits_beyond(path, &[sha], &kept, Some("--remotes"), cancellation)
-                .await?
-            {
-                None => return Ok(None),
-                Some(0) => {}
-                Some(count) => hazards.push(unpushed_branch_hazard(count, name, sha)),
-            }
-        }
-        if let Some(latest) = lone_stashes.first() {
-            hazards.push(stash_hazard(lone_stashes.len(), latest));
-        }
-        Ok(Some(hazards))
-    }
-
-    /// Stdout lines of a read-only Git query, or `None` when Git refused it.
-    async fn git_lines(
-        &self,
-        cwd: &Path,
-        args: &[&str],
-        input: Option<Vec<u8>>,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<String>>, LifecycleError> {
-        let mut spec = git_spec(cwd, args.iter().map(OsString::from).collect());
-        spec.input = input;
-        let output = self
-            .runner
-            .run(spec, cancellation)
-            .await
-            .map_err(|source| process_error("read local refs", cwd, source))?;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        Ok(String::from_utf8(output.stdout)
-            .ok()
-            .map(|text| text.lines().map(str::to_owned).collect()))
     }
 
     /// Count commits on HEAD that the branch's origin ref lacks. A branch
@@ -762,10 +577,7 @@ impl LifecycleService {
 
 /// Git still registers this linked worktree, but its checkout is gone.
 pub async fn checkout_missing(row: &WorktreeRecord) -> bool {
-    !row.is_main
-        && row.kind == wt_vcs::RepositoryKind::LinkedWorktree
-        && row.prunable
-        && matches!(fs::try_exists(&row.target.path).await, Ok(false))
+    !row.is_main && row.prunable && matches!(fs::try_exists(&row.target.path).await, Ok(false))
 }
 
 /// Removal hazard for a dirty worktree.
@@ -795,24 +607,11 @@ pub fn unpushed_hazard(count: u32) -> String {
 const UNREADABLE_BRANCH_HISTORY_HAZARD: &str =
     "could not read which other branches this worktree has been on";
 
-/// Removal hazard for an independent clone whose other branches and stashes
-/// could not be compared with origin and the main clone.
-const UNVERIFIED_CLONE_REFS_HAZARD: &str =
-    "could not verify the clone's other branches and stashes";
-
-/// Removal hazard for commits only another local branch of an independent
-/// clone holds. The tip is part of the wording so a confirmation witnesses
+/// Removal hazard for commits only another local branch holds. The tip is part of the wording so a confirmation witnesses
 /// the branch's content, not just its commit count.
 fn unpushed_branch_hazard(count: u32, branch: &str, tip: &str) -> String {
     let tip = tip.get(..10).unwrap_or(tip);
     format!("{} on branch {branch} ({tip})", unpushed_hazard(count))
-}
-
-/// Removal hazard for stashes only an independent clone holds.
-fn stash_hazard(count: usize, latest: &str) -> String {
-    let noun = if count == 1 { "stash" } else { "stashes" };
-    let latest = latest.get(..10).unwrap_or(latest);
-    format!("{count} {noun} (latest {latest})")
 }
 
 /// Whether a removal hazard means work that removal destroys, as opposed to
@@ -827,9 +626,7 @@ pub fn is_lost_work_hazard(hazard: &str) -> bool {
                 && (rest == "unpushed commit"
                     || rest == "unpushed commits"
                     || rest.starts_with("unpushed commit on branch ")
-                    || rest.starts_with("unpushed commits on branch ")
-                    || rest.starts_with("stash (latest ")
-                    || rest.starts_with("stashes (latest "))
+                    || rest.starts_with("unpushed commits on branch "))
         })
 }
 

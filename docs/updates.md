@@ -116,14 +116,17 @@ The startup offer checks at most once per day. `[update] startup_check = false`
 or `WT_UPDATE=off` disables it. A declined build remains suppressed until a
 newer build appears; explicitly running `wt update` is the reapply path.
 
+Release lookups are unauthenticated. On a network whose shared address has
+spent GitHub's anonymous allowance (`GitHub returned HTTP status 403`), set
+`WT_UPDATE_GITHUB_TOKEN`; it is sent to `api.github.com` and nowhere else.
+
 wt's engine (the wt service, or a board running it in-process) also checks
 quietly, a minute after it starts and then every six hours, and boards show a dim `↑ v0.1.40 available` at the right of the
 title bar when a newer release exists, or `↑ restart for v0.1.40` when it is
 already installed but this process still runs the older build. This check only
 reads install state: it does not stamp the daily check, download anything, or
-honor a declined build, and a failed check shows nothing. `WT_UPDATE=off` and
-remote workers (`[instance] role = "worker"`) disable it; a source build run
-outside a native install shows nothing.
+honor a declined build, and a failed check shows nothing. `WT_UPDATE=off`
+disables it; a source build run outside a native install shows nothing.
 
 ## The wt service at login
 
@@ -136,7 +139,7 @@ automations and the GitHub events listener run after a reboot; restarts it
 after a crash (not after a clean stop); gives it the login shell's environment; and runs the
 install's stable launcher, so updates move it as they move a spawned
 service (`wt service reconcile` restarts it in place, in the manager's
-process). See [cli.md](cli.md#login-unit) for the unit and its rules.
+process). See [service.md](service.md#start-at-login) for the unit and its rules.
 
 On macOS a service launchd starts is its own responsible process to the
 privacy controls (TCC): access to protected folders (Desktop, Documents,
@@ -159,7 +162,7 @@ The complete native end-to-end suite has one entry point, which `cargo xtask
 preflight` runs: `python3 scripts/native-check.py`. It runs installation,
 terminal liveness, optimistic creation and navigation,
 overlapping removal menus and quit, session handoff, lifecycle, cleanup,
-resource ownership, dev servers, actions, remote workers, host reconnect,
+resource ownership, dev servers, actions, the wt service,
 commands and stages, and the events-service check. Child output
 streams directly to the terminal; a failing check stops the suite with its exit
 status and name. The runner prints the retained diagnostics directory.
@@ -169,7 +172,7 @@ when it finishes, every failure is reported, and checks that measure terminal
 responsiveness run last, two at a time (see
 [ci.md](ci.md#native-end-to-end-checks)).
 
-Install the pinned Rust toolchain, Python 3, tmux, SSH tools and lsof first.
+Install the pinned Rust toolchain, Python 3, tmux and lsof first.
 From the repository root, set
 `WT_BUILD_ID` to the full candidate commit SHA (inside a shell that wt
 launched, also unset `WT_LAUNCHED_BUILD_ID`: a `WT_BUILD_ID` equal to it is
@@ -203,7 +206,7 @@ failing on a missing download.
 
 A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
 
-1. `cargo xtask preflight` (about 6 minutes) stamps HEAD.
+1. `cargo xtask preflight` (about 3 minutes) stamps HEAD.
 2. `cargo xtask release X.Y.Z --subject "<what it is about>" --dry-run`
    (optional) runs everything below up to the push and puts the version back.
 3. `cargo xtask release X.Y.Z --subject "<what it is about>"`. It refuses,
@@ -353,27 +356,3 @@ Every pass checkpoints the state database. Each writable connection sets
 `journal_size_limit` to 1 MiB, so the write-ahead log is cut back once a
 checkpoint has emptied it instead of keeping the size of its largest burst,
 and the process that runs the engine checkpoints once more as it exits.
-
-## Remote workers
-
-The controller and worker speak a versioned native protocol. A controller
-provisions the matching native runtime before sending commands. Same-platform
-workers can receive the verified running binary; cross-platform workers require
-an exact published release for the controller's build ID and the worker's
-target. Releases publish Apple silicon macOS only, so a macOS controller cannot
-provision a Linux worker (it says so, naming the published targets); a Linux
-controller built from source provisions Linux workers with its own binary. The controller stores the worker executable under a content-addressed
-path and validates its SHA-256, boot-probe identity, and worker handshake before
-using it. Remote commands do not update, replace, or require a source checkout
-on the worker.
-
-See [configuration.md](configuration.md#remotes--optional-ssh-worktree-hosts)
-for worker setup and [backends.md](backends.md) for worktree storage behavior.
-
-A custom local build can lack a matching binary for a remote platform. If
-release lookup returns GitHub 404, or the release has no required artifact,
-remote session entry stops as soon as that failure is known. The board shows
-“Cannot open remote session” with Dismiss (Enter or Esc) and Copy details (`c`).
-The details include the local build and platform, remote platform, release,
-and GitHub error. Install a published release or supply a matching worker build.
-Network errors, invalid checksums, and build mismatches remain distinct errors.

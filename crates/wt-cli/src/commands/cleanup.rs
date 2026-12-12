@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, io::IsTerminal, path::PathBuf};
+use std::io::IsTerminal;
 
 use anyhow::Result;
 use clap::Args;
@@ -6,7 +6,7 @@ use wt_lifecycle::RemoveOptions;
 
 use wt_app_core::context::AppContext;
 use wt_core::cleanup_review::{KeptRow, phrase};
-use wt_ops::{commands::resolve::run_git, lifecycle_ops};
+use wt_ops::lifecycle_ops;
 
 use super::{
     landing::{self, Want},
@@ -30,18 +30,6 @@ pub struct CleanupArgs {
 pub async fn run(ctx: &AppContext, args: &CleanupArgs) -> Result<i32> {
     let rows = ctx.repository.inventory(&ctx.cancellation).await?;
     wt_ops::origin::refresh(ctx, &ctx.cancellation).await?;
-    // Linked worktrees share refs; Rift clones must each refresh their own refs.
-    let mut fetch_roots = BTreeSet::new();
-    for row in &rows {
-        if row.kind == wt_vcs::RepositoryKind::RiftClone {
-            fetch_roots.insert(PathBuf::from(&row.target.path));
-        }
-    }
-    for root in fetch_roots {
-        run_git(ctx, root, ["fetch", "--prune", "origin"])
-            .await?
-            .checked("git fetch")?;
-    }
     let plans = lifecycle_ops::plan(ctx, rows).await?;
     if let Some(warning) = plans.warning {
         eprintln!("warning: {warning}");
