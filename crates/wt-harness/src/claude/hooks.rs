@@ -832,6 +832,88 @@ pub fn ensure_hook_settings(cache_dir: &Path, wt: &Path) -> std::io::Result<Path
     Ok(file)
 }
 
+/// `args` with every `--settings` folded into one, since Claude Code
+/// reads only the last. Later ones win key by key, and hooks add up per
+/// event. With one or none, or a value that is not a JSON object or a
+/// readable file of one, `args` come back as they were.
+pub fn one_settings_flag(cache_dir: &Path, args: Vec<String>) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut rest = Vec::new();
+    let mut first = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == "--settings" {
+            iter.next().cloned()
+        } else {
+            arg.strip_prefix("--settings=").map(str::to_owned)
+        };
+        match value {
+            Some(value) => {
+                first.get_or_insert(rest.len());
+                values.push(value);
+            }
+            None => rest.push(arg.clone()),
+        }
+    }
+    let Some(at) = first.filter(|_| values.len() > 1) else {
+        return args;
+    };
+    let mut merged = serde_json::Map::new();
+    for value in &values {
+        let text = if value.trim_start().starts_with('{') {
+            Some(value.clone())
+        } else {
+            fs::read_to_string(value).ok()
+        };
+        let Some(Value::Object(settings)) =
+            text.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            tracing::warn!(
+                settings = %value,
+                "a --settings value wt cannot read replaces wt's hooks for this session"
+            );
+            return args;
+        };
+        for (key, new) in settings {
+            match (merged.get_mut(&key), new) {
+                (Some(Value::Object(old)), Value::Object(new)) if key == "hooks" => {
+                    for (event, groups) in new {
+                        match (old.get_mut(&event), groups) {
+                            (Some(Value::Array(old)), Value::Array(groups)) => old.extend(groups),
+                            (_, groups) => {
+                                old.insert(event, groups);
+                            }
+                        }
+                    }
+                }
+                (_, new) => {
+                    merged.insert(key, new);
+                }
+            }
+        }
+    }
+    let body = Value::Object(merged).to_string();
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&body, &mut hasher);
+    let dir = hook_dir(cache_dir);
+    let file = dir.join(format!(
+        "settings-{:016x}.json",
+        std::hash::Hasher::finish(&hasher)
+    ));
+    if fs::read_to_string(&file).ok().as_deref() != Some(body.as_str())
+        && fs::create_dir_all(&dir)
+            .and_then(|()| write_atomic(&file, body.as_bytes()))
+            .is_err()
+    {
+        return args;
+    }
+    rest.splice(
+        at..at,
+        ["--settings".to_owned(), file.to_string_lossy().into_owned()],
+    );
+    rest
+}
+
 /// The `wt` the hooks run: the installed launcher, which always runs the
 /// current release, so an update never leaves hooks pointing at a removed
 /// build. Without a launcher, a build outside a release's `versions/`
@@ -1180,6 +1262,55 @@ mod tests {
         assert_eq!(manual.auto_compacting_since, None);
         assert!(manual.compacting_now(&tail(Some(i64::MAX), Some(i64::MAX))));
         assert!(manual.compacting_now(&asked(None)));
+    }
+
+    /// Claude Code reads only the last `--settings`: a configured one
+    /// must not drop wt's hooks.
+    #[test]
+    fn a_second_settings_flag_keeps_wts_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours.json");
+        fs::write(
+            &ours,
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"wt"}]}]}}"#,
+        )
+        .unwrap();
+        let args = |extra: &[&str]| -> Vec<String> {
+            [
+                "claude",
+                "--settings",
+                ours.to_str().unwrap(),
+                "--name",
+                "wt",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|arg| (*arg).to_owned())
+            .collect()
+        };
+        assert_eq!(one_settings_flag(dir.path(), args(&[])), args(&[]));
+        let merged = one_settings_flag(
+            dir.path(),
+            args(&[
+                "--settings",
+                r#"{"remoteControlAtStartup":false,"hooks":{"Stop":[{"hooks":[{"command":"mine"}]}]}}"#,
+                "--model=opus",
+            ]),
+        );
+        assert_eq!(merged[0], "claude");
+        assert_eq!(merged[1], "--settings");
+        assert_eq!(merged[3..], ["--name", "wt", "--model=opus"]);
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(&merged[2]).unwrap()).unwrap();
+        assert_eq!(settings["remoteControlAtStartup"], false);
+        let stops = settings["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stops[0]["hooks"][0]["command"], "wt");
+        assert_eq!(stops[1]["hooks"][0]["command"], "mine");
+        let unreadable = args(&["--settings=/nonexistent/settings.json"]);
+        assert_eq!(
+            one_settings_flag(dir.path(), unreadable.clone()),
+            unreadable
+        );
     }
 
     /// Garbage, an unsafe id or an oversized input records nothing and

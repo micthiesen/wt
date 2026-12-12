@@ -2062,6 +2062,7 @@ impl ClaudeSessionManager {
                 stderr_path.to_string_lossy().into_owned(),
             ]),
         }
+        let claude_at = command.len();
         command.push(spawn.program.to_string_lossy().into_owned());
         command.extend(spawn.args);
         // Only a worktree's session owns a status and a pull request, so only
@@ -2109,6 +2110,13 @@ impl ClaudeSessionManager {
             command.extend(FULL_PERMISSIONS_ARGS.map(str::to_owned));
         }
         command.extend(carried.iter().cloned());
+        // Claude Code reads only the last `--settings`, so one the person
+        // configured would drop wt's hooks: give it both in one file.
+        let claude = command.split_off(claude_at);
+        command.extend(super::hooks::one_settings_flag(
+            &self.paths.cache_dir,
+            claude,
+        ));
         Ok(CreateSession {
             name: tmux_name.into(),
             cwd: canonical(&target.cwd),
