@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 release = os.environ["RELEASE_VERSION"]
 build = os.environ["WT_BUILD_ID"]
@@ -25,20 +24,9 @@ verified = sorted(path.name for path in Path("dist").iterdir())
 if uploaded != verified:
     raise SystemExit(f"the draft's assets changed after verification: {uploaded} != {verified}")
 
-footer = (f"Native wt for Apple silicon macOS, built from `{build}`.\n\n"
-          "Downloads are verified against `wt-release.json` and `SHA256SUMS`.\n")
-with tempfile.TemporaryDirectory(prefix="wt-release-") as scratch:
-    notes = Path(scratch) / "notes.md"
-    # Written by release-notes.py from every commit since the previous release.
-    # Missing or unreadable notes never stop a publication.
-    try:
-        drafted = json.loads(Path(os.environ["RELEASE_NOTES"]).read_text())
-        title, summary = str(drafted["title"]).strip(), str(drafted["notes"]).strip()
-    except (KeyError, OSError, ValueError, TypeError):
-        title = summary = ""
-    notes.write_text(f"{summary}\n\n---\n{footer}" if summary else footer)
-    heading = f"wt {release}: {title}" if title else f"wt {release}"
-    # Publishing makes the release immutable: its assets and tag are fixed.
-    subprocess.run(["gh", "release", "edit", release, "--verify-tag", "--draft=false",
-                    "--latest", "--title", heading, "--notes-file", str(notes)], check=True)
+# The draft already carries its title and notes, written by `cargo xtask
+# release` from the releases.toml entry. Publishing makes the release
+# immutable: its assets and tag are fixed.
+subprocess.run(["gh", "release", "edit", release, "--verify-tag", "--draft=false", "--latest"],
+               check=True)
 print(f"published {release}")

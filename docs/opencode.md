@@ -33,7 +33,7 @@ Messages use V2's durable prompt queue, not simulated terminal typing. Lost
 admission replies are checked against the exact generated message ID; wt never
 blindly repeats an uncertain send. Native compaction uses `session.compact`.
 OpenCode does not accept custom compaction instructions, so the extra prose in
-wt's shared compact action is omitted, as it is for Codex. Acceptance means the
+wt's shared compact action is omitted. Acceptance means the
 request is queued; the session's output and status show subsequent progress.
 
 Live status and output use the exact V2 session, messages and parts. Child
@@ -61,5 +61,6 @@ V2 otherwise rejects pending requests in headless mode and skips that work.
 The removed V1 `--pure`, `--dir` and `--variant` options are never sent.
 Provider authentication remains OpenCode's own configuration on the host.
 
-The adapter is validated against OpenCode 2.0.29. Tests isolate databases and
+The adapter is validated against OpenCode 2.2.2 by
+`scripts/native-opencode-check.py`, part of the native suite. Tests isolate databases and
 tmux servers.

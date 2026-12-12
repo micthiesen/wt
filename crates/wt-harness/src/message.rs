@@ -69,19 +69,12 @@ impl From<String> for Message {
 }
 
 /// Whether `text` opens with a command or skill invocation some harness
-/// runs: `/name` (Claude, Codex, OpenCode, Pi), `$name` (Codex), `@name`
-/// (OpenCode) or `/skill:name` (Pi). One rule for every harness, so a sender
+/// runs: `/name` (Claude, OpenCode) or `@name` (OpenCode). One rule for
+/// every harness, so a sender
 /// cannot break an invocation by stamping it, whichever harness receives it.
 pub(crate) fn is_harness_command(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
-    if let Some(skill) = first.strip_prefix("/skill:") {
-        return !skill.is_empty() && skill.chars().all(is_name_char);
-    }
-    let Some(command) = first
-        .strip_prefix('/')
-        .or_else(|| first.strip_prefix('$'))
-        .or_else(|| first.strip_prefix('@'))
-    else {
+    let Some(command) = first.strip_prefix('/').or_else(|| first.strip_prefix('@')) else {
         return false;
     };
     command.starts_with(|c: char| c.is_ascii_lowercase()) && command.chars().all(is_name_char)
@@ -123,24 +116,15 @@ mod tests {
             "[agent] /Users/mike/file"
         );
         assert_eq!(sent("/$path", Some("agent")), "[agent] /$path");
-        assert_eq!(sent("/skill: now", Some("agent")), "[agent] /skill: now");
         assert_eq!(sent("/Compact", Some("agent")), "[agent] /Compact");
         assert_eq!(sent("Ask @someone", Some("agent")), "[agent] Ask @someone");
     }
 
-    /// Before one rule, a Claude session stamped `[manager] @start` and
-    /// `[manager] /skill:start` while every other harness left them alone.
+    /// Before one rule, a Claude session stamped `[manager] @start` while
+    /// OpenCode left it alone.
     #[test]
     fn every_harness_invocation_is_delivered_as_written() {
-        for command in [
-            "  /compact",
-            "/start now",
-            "$start now",
-            "@start now",
-            "@acme-test",
-            "/skill:start now",
-            "/skill:wt_fixture",
-        ] {
+        for command in ["  /compact", "/start now", "@start now", "@acme-test"] {
             assert_eq!(sent(command, Some("manager")), command);
         }
     }

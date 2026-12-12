@@ -1220,7 +1220,7 @@ mod tests {
         board.host_display.insert(
             "studio".into(),
             DisplayPolicy {
-                primary_harness: "codex".into(),
+                primary_harness: "opencode".into(),
                 actions: ActionCatalog {
                     row: vec![
                         ActionEntry {
@@ -1243,7 +1243,7 @@ mod tests {
         );
         assert_eq!(
             detail(&options, "studio-only"),
-            format!("{}  studio-only", crate::harness_glyph("codex"))
+            format!("{}  studio-only", crate::harness_glyph("opencode"))
         );
         // Its stop request routes by the row's key, which names that host.
         board.rows[1].action_facts.active_run = Some(ActiveRunView {

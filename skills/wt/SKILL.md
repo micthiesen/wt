@@ -118,8 +118,8 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
 - Worktrees: `new`, `next`, `orphans`, `restack`, `merge`, `ls`, `rm`,
   `clean`, `open`, `doctor`, `logs`, `base`, `issue`,
   `section`
-- Agents and servers: `agent`, `dev`, `perf`, `claude`, `codex`, `remote`,
-  `auth`, `controller`, `events`, `stages`
+- Agents and servers: `agent`, `dev`, `perf`, `claude`, `auth`,
+  `controller`, `events`, `stages`
 - Setup: `init`, `skills`, `install`, `update`, `rollback`, `version`
 
 ## User Instructions

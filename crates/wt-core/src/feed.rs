@@ -105,6 +105,16 @@ pub enum FeedEvent {
     TerminalFailed,
     /// The configuration has a problem wt worked around.
     ConfigWarning { warning: String },
+    /// wt runs a newer release than it last announced for this repository.
+    /// `releases` counts those after `from` up to `to` in this build's
+    /// notes; `title` is `to`'s, when the notes have it.
+    Updated {
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        releases: usize,
+    },
     /// wt fetched origin, which it does every few minutes; `trigger` is
     /// what asked for it. The feed folds each fetch into the latest.
     OriginFetched { elapsed_ms: u64, trigger: String },
@@ -314,6 +324,12 @@ impl FeedEvent {
             }
             Self::LateWatches { watches, .. } => watches.iter_mut().for_each(clean),
             Self::ConfigWarning { warning } => clean(warning),
+            Self::Updated {
+                from, to, title, ..
+            } => {
+                [from, to].into_iter().for_each(clean);
+                title.iter_mut().for_each(clean);
+            }
             Self::OriginFetched { trigger, .. } => clean(trigger),
             Self::DeployProbe { stage, error } => [stage, error].into_iter().for_each(clean),
             Self::Credential { name, detail, .. } => {
@@ -462,6 +478,23 @@ impl FeedEvent {
             }
             Self::TerminalFailed => TERMINAL_FAILED.to_owned(),
             Self::ConfigWarning { warning } => warning.clone(),
+            Self::Updated {
+                from,
+                to,
+                title,
+                releases,
+            } => {
+                let since = if *releases > 1 {
+                    format!(" ({releases} releases since v{from})")
+                } else {
+                    String::new()
+                };
+                let title = title
+                    .as_deref()
+                    .map(|title| format!(": {title}"))
+                    .unwrap_or_default();
+                format!("wt updated to v{to}{since}{title} · U what's new")
+            }
             Self::OriginFetched {
                 elapsed_ms,
                 trigger,
@@ -524,6 +557,7 @@ impl FeedEvent {
             | Self::LateWatches { .. }
             | Self::TerminalFailed
             | Self::ConfigWarning { .. }
+            | Self::Updated { .. }
             | Self::DeployProbe { .. }
             | Self::Credential { .. }
             | Self::HostOperation { .. }
@@ -573,6 +607,7 @@ impl FeedEvent {
             | Self::Removed
             | Self::DevCrashed
             | Self::ManagerWaiting
+            | Self::Updated { .. }
             | Self::OriginFetched { .. } => NoticeLevel::Info,
         }
     }
@@ -1149,6 +1184,34 @@ mod tests {
             "ready to merge (risk: low) [check owed in production: watch the logs] - ship",
         );
         let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<FeedEvent>(&json).unwrap(), event);
+    }
+
+    #[test]
+    fn an_update_names_the_newest_release_and_how_many_came_with_it() {
+        let updated = |releases, title: Option<&str>| FeedEvent::Updated {
+            from: "0.2.35".into(),
+            to: "0.2.38".into(),
+            title: title.map(str::to_owned),
+            releases,
+        };
+        assert_eq!(
+            updated(1, Some("Pause automations until a time")).text(),
+            "wt updated to v0.2.38: Pause automations until a time · U what's new"
+        );
+        assert_eq!(
+            updated(3, Some("A title")).text(),
+            "wt updated to v0.2.38 (3 releases since v0.2.35): A title · U what's new"
+        );
+        assert_eq!(
+            updated(0, None).text(),
+            "wt updated to v0.2.38 · U what's new"
+        );
+        let event = updated(3, Some("A title"));
+        assert_eq!(event.channel(), "attention");
+        assert_eq!(event.level(), NoticeLevel::Info);
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains(r#""kind":"updated""#), "{json}");
         assert_eq!(serde_json::from_str::<FeedEvent>(&json).unwrap(), event);
     }
 }

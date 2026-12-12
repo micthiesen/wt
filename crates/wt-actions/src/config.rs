@@ -70,9 +70,7 @@ pub struct ActionContext {
 pub enum ActionHarness {
     #[default]
     Claude,
-    Codex,
     OpenCode,
-    Pi,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,17 +348,6 @@ fn headless_runner(harness: ActionHarness, prompt: &str) -> (ActionRunKind, Vec<
                 prompt.into(),
             ],
         ),
-        ActionHarness::Codex => (
-            ActionRunKind::Harness,
-            vec![
-                "codex".into(),
-                "exec".into(),
-                "--color".into(),
-                "never".into(),
-                "--".into(),
-                prompt.into(),
-            ],
-        ),
         ActionHarness::OpenCode => (
             ActionRunKind::Opencode,
             // V2 otherwise rejects every pending permission in headless mode,
@@ -370,16 +357,6 @@ fn headless_runner(harness: ActionHarness, prompt: &str) -> (ActionRunKind, Vec<
                 "opencode".into(),
                 "run".into(),
                 "--auto".into(),
-                "--".into(),
-                prompt.into(),
-            ],
-        ),
-        ActionHarness::Pi => (
-            ActionRunKind::Harness,
-            vec![
-                "pi".into(),
-                "--print".into(),
-                "--approve".into(),
                 "--".into(),
                 prompt.into(),
             ],

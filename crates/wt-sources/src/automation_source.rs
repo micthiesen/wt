@@ -2856,7 +2856,7 @@ mod tests {
         sessions_publisher.publish_live_with_state(
             SessionDiscoveries::default(),
             Stamp::now(),
-            SourceState::Failed("one Codex: timeout".into()),
+            SourceState::Failed("one OpenCode: timeout".into()),
         );
         let (discovered, running) = confirm();
         assert!(discovered.is_none() && running.is_some());

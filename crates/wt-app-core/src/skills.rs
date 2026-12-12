@@ -20,7 +20,6 @@ fn options_for(config: &wt_config::Config, home: &std::path::Path) -> wt_skills:
     wt_skills::TargetOptions {
         home: home.to_owned(),
         codex_home: std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        pi_dir: std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from),
         claude_instructions: match config.skills.claude_instructions {
             wt_config::ClaudeInstructions::Auto => wt_skills::ClaudeInstructions::Auto,
             wt_config::ClaudeInstructions::Write => wt_skills::ClaudeInstructions::Write,

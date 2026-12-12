@@ -257,10 +257,10 @@ pub fn op_keys(surface: &ActionSurface) -> [char; 5] {
     }
 }
 
-/// Whether wt can start `harness` without permission prompts. Pi asks
-/// none, and OpenCode's permissions come from its own configuration.
+/// Whether wt can start `harness` without permission prompts. OpenCode's
+/// permissions come from its own configuration.
 pub fn offers_full_permissions(harness: HarnessId) -> bool {
-    matches!(harness, HarnessId::Claude | HarnessId::Codex)
+    harness == HarnessId::Claude
 }
 
 fn option(value: &str, label: String, chord: Option<char>, detail: Option<String>) -> PickerOption {
@@ -528,9 +528,7 @@ fn session_row_label(
 pub fn harness_label(harness: wt_core::HarnessId) -> &'static str {
     match harness {
         wt_core::HarnessId::Claude => "Claude Code",
-        wt_core::HarnessId::Codex => "Codex",
         wt_core::HarnessId::Opencode => "OpenCode",
-        wt_core::HarnessId::Pi => "Pi",
     }
 }
 
@@ -538,9 +536,7 @@ pub fn harness_label(harness: wt_core::HarnessId) -> &'static str {
 pub fn harness_letter(harness: wt_core::HarnessId) -> char {
     match harness {
         wt_core::HarnessId::Claude => 'c',
-        wt_core::HarnessId::Codex => 'x',
         wt_core::HarnessId::Opencode => 'o',
-        wt_core::HarnessId::Pi => 'p',
     }
 }
 
@@ -585,8 +581,8 @@ mod tests {
                 ..Default::default()
             }],
             display: DisplayPolicy {
-                harnesses: vec![HarnessId::Claude, HarnessId::Codex],
-                primary: Some(HarnessId::Codex),
+                harnesses: vec![HarnessId::Claude, HarnessId::Opencode],
+                primary: Some(HarnessId::Opencode),
                 ..Default::default()
             },
             session_menus: [("one".to_owned(), entries)].into_iter().collect(),
@@ -601,8 +597,8 @@ mod tests {
         board.host_display.insert(
             "builder".into(),
             DisplayPolicy {
-                harnesses: vec![HarnessId::Pi],
-                primary: Some(HarnessId::Pi),
+                harnesses: vec![HarnessId::Opencode],
+                primary: Some(HarnessId::Opencode),
                 ..Default::default()
             },
         );
@@ -749,7 +745,7 @@ mod tests {
     fn row_palette_lists_ops_then_other_live_sessions_with_stable_values() {
         let mut board = board(vec![
             own(HarnessId::Claude, true, Some("$1")),
-            own(HarnessId::Codex, false, None),
+            own(HarnessId::Opencode, false, None),
             entry(HarnessId::Claude, "named", true, Some("$2")),
             // An old conversation: no longer offered.
             entry(HarnessId::Claude, "old", false, None),
@@ -785,7 +781,7 @@ mod tests {
         };
         assert_eq!(options[0].label, "session: Attach");
         assert_eq!(options[5].label, "session: Full permissions");
-        assert_eq!(options[6].label, "session: Switch to Codex");
+        assert_eq!(options[6].label, "session: Switch to OpenCode");
         assert_eq!(
             options[7].label,
             "other sessions: Claude Code / named · working"
@@ -794,7 +790,7 @@ mod tests {
         assert_eq!(chords, ['n', 'r', 'd', 'x', 'p', 'z']);
         let ops = ops(&modal);
         assert_eq!(ops.harness, HarnessId::Claude);
-        assert_eq!(ops.next, Some(HarnessId::Codex));
+        assert_eq!(ops.next, Some(HarnessId::Opencode));
         assert_eq!(
             ops.own
                 .as_ref()
@@ -828,12 +824,12 @@ mod tests {
         // No recorded harness: the row's primary, whose slot is not running.
         let modal = row_menu(&board);
         let ops = ops(&modal).clone();
-        assert_eq!(ops.harness, HarnessId::Codex);
+        assert_eq!(ops.harness, HarnessId::Opencode);
         assert_eq!(ops.own, None);
         assert_eq!(ops.next, Some(HarnessId::Claude));
         assert_eq!(ops.start.mode, SessionMode::New);
         assert_eq!(ops.start.seen_live, Some(crate::Seen(Vec::new())));
-        assert!(title(&modal).ends_with(" · Codex · not running"));
+        assert!(title(&modal).ends_with(" · OpenCode · not running"));
         let UiModal::Picker { options, .. } = &modal else {
             panic!()
         };
@@ -845,14 +841,14 @@ mod tests {
             .insert("one".into(), HarnessId::Claude);
         assert_eq!(ops_of(&board).harness, HarnessId::Claude);
         // A recorded harness this host hides is not targeted.
-        board.display.harnesses = vec![HarnessId::Codex];
-        assert_eq!(ops_of(&board).harness, HarnessId::Codex);
+        board.display.harnesses = vec![HarnessId::Opencode];
+        assert_eq!(ops_of(&board).harness, HarnessId::Opencode);
         assert_eq!(ops_of(&board).next, None);
         // No primary: the first visible harness.
         board.session_harness.clear();
-        board.display.harnesses = vec![HarnessId::Pi, HarnessId::Claude];
+        board.display.harnesses = vec![HarnessId::Opencode, HarnessId::Claude];
         board.display.primary = None;
-        assert_eq!(ops_of(&board).harness, HarnessId::Pi);
+        assert_eq!(ops_of(&board).harness, HarnessId::Opencode);
         // Every harness hidden: nothing to target.
         board.display.harnesses.clear();
         assert!(matches!(
@@ -906,12 +902,9 @@ mod tests {
         );
         assert_eq!(values(&off), values(&on));
 
-        // Codex has prompts to turn off; Pi and OpenCode are not offered it.
-        for (harness, offered) in [
-            (HarnessId::Codex, true),
-            (HarnessId::Pi, false),
-            (HarnessId::Opencode, false),
-        ] {
+        // OpenCode is not offered it.
+        {
+            let (harness, offered) = (HarnessId::Opencode, false);
             let mut board = board.clone();
             board.display.harnesses = vec![harness];
             board.display.primary = Some(harness);
@@ -935,13 +928,13 @@ mod tests {
 
     #[test]
     fn a_remote_rows_menus_use_its_hosts_entries_and_harnesses() {
-        let live = own(HarnessId::Pi, true, Some("$1"));
+        let live = own(HarnessId::Opencode, true, Some("$1"));
         let board = remote(board(vec![live]));
         let (modal, warm) = picker(sessions_menu(&board, Some("one"), SessionTarget::Harness));
-        // That host hides every harness but Pi; this machine's list is not
+        // That host hides every harness but OpenCode; this machine's list is not
         // offered for its rows, and with one harness there is no switch.
         let ops = ops(&modal);
-        assert_eq!(ops.harness, HarnessId::Pi);
+        assert_eq!(ops.harness, HarnessId::Opencode);
         assert_eq!(ops.next, None);
         assert!(!values(&modal).contains(&OP_HARNESS.to_owned()));
         assert_eq!(
@@ -969,7 +962,7 @@ mod tests {
                 .iter()
                 .map(|option| option.value.clone().unwrap())
                 .collect::<Vec<_>>(),
-            ["pi"]
+            ["opencode"]
         );
     }
 
@@ -1005,7 +998,7 @@ mod tests {
     #[test]
     fn slot_palettes_and_m_carry_the_same_ops_beside_their_actions() {
         let mut board = crate::menus::palette::fixtures::board();
-        board.display.harnesses = vec![HarnessId::Claude, HarnessId::Codex];
+        board.display.harnesses = vec![HarnessId::Claude, HarnessId::Opencode];
         let wt = ActionSurface::Slot {
             target: SessionTarget::WtSource,
         };
@@ -1102,22 +1095,24 @@ mod tests {
 
     #[test]
     fn values_survive_reordering_and_liveness_changes() {
-        let named = entry(HarnessId::Codex, "abc", true, Some("$1"));
+        let named = entry(HarnessId::Opencode, "abc", true, Some("$1"));
         let mut before = board(vec![named.clone()]);
-        let mut after = board(vec![own(HarnessId::Codex, true, Some("$3")), named]);
+        let mut after = board(vec![own(HarnessId::Opencode, true, Some("$3")), named]);
         before
             .session_harness
-            .insert("one".into(), HarnessId::Codex);
-        after.session_harness.insert("one".into(), HarnessId::Codex);
+            .insert("one".into(), HarnessId::Opencode);
+        after
+            .session_harness
+            .insert("one".into(), HarnessId::Opencode);
         let (before, after) = (row_menu(&before), row_menu(&after));
-        let value = "session:session:codex:abc";
+        let value = "session:session:opencode:abc";
         assert!(values(&before).contains(&value.to_owned()));
         assert!(values(&after).contains(&value.to_owned()));
         assert_eq!(
             other_session(ops(&before), value),
             other_session(ops(&after), value)
         );
-        assert!(other_session(ops(&after), "session:session:codex:gone").is_none());
+        assert!(other_session(ops(&after), "session:session:opencode:gone").is_none());
         // The attach row is the same choice whether it starts or attaches.
         assert_eq!(values(&before)[0], values(&after)[0]);
     }
@@ -1141,7 +1136,7 @@ mod tests {
                 .iter()
                 .map(|option| (option.value.clone().unwrap(), option.chord))
                 .collect::<Vec<_>>(),
-            vec![("claude".into(), Some('c')), ("codex".into(), Some('x'))]
+            vec![("claude".into(), Some('c')), ("opencode".into(), Some('o'))]
         );
         assert_eq!(
             harness_menu(&Board::default(), "one"),
@@ -1169,8 +1164,8 @@ mod tests {
             "Claude Code / bg · finished · 1 background command"
         );
         assert_eq!(
-            session_row_label(HarnessId::Codex, "abc", &state(None, true), true),
-            "Codex / abc · live · state not known yet"
+            session_row_label(HarnessId::Opencode, "abc", &state(None, true), true),
+            "OpenCode / abc · live · state not known yet"
         );
         assert_eq!(
             session_row_label(HarnessId::Opencode, "abc", &state(None, false), false),

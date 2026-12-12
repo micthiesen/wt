@@ -1112,9 +1112,7 @@ fn session_holds(
     };
     let has_live = {
         inventory.kinds.claude.iter().any(|slot| slot.slug == slug)
-            || inventory.kinds.codex.contains(slug)
             || inventory.kinds.opencode.contains(slug)
-            || inventory.kinds.pi.contains(slug)
     };
     if !has_live {
         return SessionHolds::default();
@@ -1145,9 +1143,7 @@ fn session_holds(
 fn primary_skill_prefix(ctx: &AppContext) -> String {
     match ctx.config.harness.primary {
         wt_config::HarnessId::Claude => "/".into(),
-        wt_config::HarnessId::Codex => "$".into(),
         wt_config::HarnessId::Opencode => "@".into(),
-        wt_config::HarnessId::Pi => "/skill:".into(),
     }
 }
 
@@ -2099,7 +2095,7 @@ mod tests {
         DiscoveredSession {
             key: SessionKey {
                 slug: slug.into(),
-                harness: wt_core::HarnessId::Codex,
+                harness: wt_core::HarnessId::Opencode,
                 session_id: "s1".into(),
             },
             session: wt_harness::HarnessSession {
@@ -2136,7 +2132,7 @@ mod tests {
         assert!(unconfirmed.is_none());
         let inventory = Confirmed::for_test(SessionInventory {
             kinds: SessionKinds {
-                codex: ["one".to_owned()].into(),
+                opencode: ["one".to_owned()].into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -2185,7 +2181,7 @@ mod tests {
         };
         let inventory = Confirmed::for_test(SessionInventory {
             kinds: SessionKinds {
-                codex: ["one".to_owned()].into(),
+                opencode: ["one".to_owned()].into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -2293,9 +2289,9 @@ mod tests {
                 Pending::NONE,
                 StateSource::Process,
             ),
-            // The best reading these harnesses ever have: a Codex thread
-            // only its rollout describes, an OpenCode session from its
-            // database, a Claude Code session launched without wt's hooks.
+            // The best reading these harnesses ever have: an OpenCode
+            // session from its database, a Claude Code session launched
+            // without wt's hooks.
             state(Activity::Finished, Pending::NONE, StateSource::Transcript),
             state(
                 Activity::Finished,
@@ -2328,7 +2324,7 @@ mod tests {
         };
         let inventory = Confirmed::for_test(SessionInventory {
             kinds: SessionKinds {
-                codex: ["one".to_owned()].into(),
+                opencode: ["one".to_owned()].into(),
                 ..Default::default()
             },
             ..Default::default()

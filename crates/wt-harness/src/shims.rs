@@ -9,7 +9,7 @@ use std::{
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-const NEVER_SHIM: &[&str] = &["claude", "codex", "opencode", "pi"];
+const NEVER_SHIM: &[&str] = &["claude", "opencode"];
 const ALWAYS_SHIM: &[&str] = &["bun"];
 const LAUNCHER_SHIM: &[&str] = &["pnpm", "pnpx", "npx", "yarn"];
 /// The guard's exit code for "do not create this pull request". No other wt
@@ -537,16 +537,6 @@ pub(crate) mod fixture {
                 report = report.display()
             ),
         );
-    }
-
-    /// The session environment of a pane that finds the fakes first, whatever
-    /// the test process itself was started with.
-    pub(crate) fn session_environment(bin: &Path) -> Vec<(String, String)> {
-        vec![
-            ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
-            ("GH_REPO".into(), String::new()),
-            ("WT_GH_GUARD".into(), String::new()),
-        ]
     }
 
     pub(crate) fn await_report(report: &Path) -> String {

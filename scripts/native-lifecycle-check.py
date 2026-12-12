@@ -134,7 +134,6 @@ def main() -> int:
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_CACHE_HOME": str(home / ".cache"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
-                "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
                 "WT_CONFIG": str(config_home / "config.toml"),
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": str(scratch / "gitconfig"),

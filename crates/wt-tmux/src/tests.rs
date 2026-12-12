@@ -14,7 +14,7 @@ use crate::{
 #[test]
 fn pane_title_transport_preserves_activity_and_paths_without_controls() {
     let panes = parse_panes(
-        "%1\tmanager-codex\t@1\t0\t0\t1\t42\t80\t24\t0\t⠋\\ task:\\ project\t/tmp/a:b\n",
+        "%1\tmanager-opencode\t@1\t0\t0\t1\t42\t80\t24\t0\t⠋\\ task:\\ project\t/tmp/a:b\n",
     )
     .unwrap();
     assert_eq!(panes[0].title, "⠋ task: project");
@@ -212,7 +212,7 @@ fn attach_marks_each_session_with_its_own_return_key() {
     for (name, shortcut, kind) in [
         ("task-shell", Shell, "shell"),
         ("task-diff", Diff, "diff"),
-        ("task-codex", Harness, "harness"),
+        ("task-opencode", Harness, "harness"),
         ("task-claude~review", Harness, "harness"),
         // A worktree named `fix-shell` owns an agent session of that exact
         // name; its kind comes from the caller, not the suffix.

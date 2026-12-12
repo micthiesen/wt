@@ -788,8 +788,8 @@ impl OpenCodeHarness {
         let id = self.live_identity(slug, cancellation).await?;
         self.validate_session_sync(cwd, &id)?;
         if text.trim() == "/compact" || text.trim_start().starts_with("/compact ") {
-            // V2 has no custom compaction prompt. Match the native Codex path:
-            // execute the compaction control, never submit its suffix as a turn.
+            // V2 has no custom compaction prompt: execute the compaction
+            // control, never submit its suffix as a turn.
             self.compact(slug, cwd, cancellation).await?;
         } else if text.trim_start().starts_with('/') {
             let input = text.trim_start().trim_start_matches('/');

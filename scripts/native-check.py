@@ -74,6 +74,8 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
               "--output", str(output / "wt-native-signal"), exclusive=True),
         check("terminal handoff and return", "session", "--binary", binary,
               "--output", str(output / "wt-native-session"), exclusive=True),
+        check("OpenCode sessions, compaction and removal", "opencode", "--binary", binary,
+              "--output", str(output / "wt-native-opencode")),
         check("detached lifecycle and CLI prompts", "lifecycle",
               env={"WT_NATIVE_BIN": binary, "WT_GITHUB": "off"}),
         check("cleanup safety", "cleanup", env={"WT_NATIVE_BIN": binary}),

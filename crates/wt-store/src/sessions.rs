@@ -29,10 +29,10 @@ pub struct TargetSessions {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<String, SlotConversation>,
     /// Start this target's agent sessions without permission prompts
-    /// (Claude Code's `bypassPermissions` mode, Codex's approval and
-    /// sandbox bypass). Kept until turned off or the target is removed.
-    /// Recorded only where it differs from the target's default, so
-    /// `None` follows the default: off, or a configured slot's.
+    /// (Claude Code's `bypassPermissions` mode). Kept until turned off or
+    /// the target is removed. Recorded only where it differs from the
+    /// target's default, so `None` follows the default: off, or a
+    /// configured slot's.
     #[serde(rename = "fullPermissions", skip_serializing_if = "Option::is_none")]
     pub full_permissions_choice: Option<bool>,
 }
@@ -337,19 +337,19 @@ mod tests {
     fn back_by_id_needs_the_recorded_id() {
         let (_dir, mut store) = store();
         store
-            .start_fresh_conversation("one", "codex", None)
+            .start_fresh_conversation("one", "opencode", None)
             .unwrap();
         let before = store.read_target_sessions().unwrap();
         assert!(
             store
-                .back_conversation("one", "codex", None, true)
+                .back_conversation("one", "opencode", None, true)
                 .unwrap()
                 .is_none()
         );
         assert_eq!(store.read_target_sessions().unwrap(), before);
         assert!(
             store
-                .back_conversation("one", "codex", None, false)
+                .back_conversation("one", "opencode", None, false)
                 .unwrap()
                 .is_some()
         );
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn a_recreated_worktree_starts_with_no_session_choices() {
         let (_dir, mut store) = store();
-        store.set_target_harness("one", "codex").unwrap();
+        store.set_target_harness("one", "opencode").unwrap();
         store
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
@@ -370,10 +370,10 @@ mod tests {
     fn back_swaps_the_recorded_conversation_ids() {
         let (_dir, mut store) = store();
         store
-            .start_fresh_conversation("one", "codex", Some("old"))
+            .start_fresh_conversation("one", "opencode", Some("old"))
             .unwrap();
         let back = store
-            .back_conversation("one", "codex", Some("new"), true)
+            .back_conversation("one", "opencode", Some("new"), true)
             .unwrap()
             .unwrap();
         assert_eq!(back.before.previous_id.as_deref(), Some("old"));
@@ -383,15 +383,15 @@ mod tests {
     #[test]
     fn the_harness_choice_is_kept_beside_conversations_and_reaped_with_its_worktree() {
         let (_dir, mut store) = store();
-        assert!(store.set_target_harness("one", "codex").unwrap());
-        assert!(!store.set_target_harness("one", "codex").unwrap());
+        assert!(store.set_target_harness("one", "opencode").unwrap());
+        assert!(!store.set_target_harness("one", "opencode").unwrap());
         store
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
-        store.set_target_harness("gone", "pi").unwrap();
+        store.set_target_harness("gone", "claude").unwrap();
         store.set_target_harness("wt", "claude").unwrap();
         let all = store.read_target_sessions().unwrap();
-        assert_eq!(all["one"].harness.as_deref(), Some("codex"));
+        assert_eq!(all["one"].harness.as_deref(), Some("opencode"));
         assert_ne!(all["one"].conversations["claude"].generation, 0);
         store
             .reap_wt_state(&BTreeSet::from(["one".to_owned()]))
@@ -451,7 +451,7 @@ mod tests {
                 .set_target_full_permissions("one", true, false)
                 .unwrap()
         );
-        store.set_target_harness("one", "codex").unwrap();
+        store.set_target_harness("one", "opencode").unwrap();
         store
             .start_fresh_conversation("one", "claude", None)
             .unwrap();
@@ -463,7 +463,7 @@ mod tests {
             .unwrap();
         let all = store.read_target_sessions().unwrap();
         assert!(all["one"].full_permissions());
-        assert_eq!(all["one"].harness.as_deref(), Some("codex"));
+        assert_eq!(all["one"].harness.as_deref(), Some("opencode"));
         store
             .reap_wt_state(&BTreeSet::from(["one".to_owned()]))
             .unwrap();

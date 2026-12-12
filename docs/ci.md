@@ -3,7 +3,7 @@
 wt ships one build, `aarch64-apple-darwin`, and is checked only on the
 machine that builds it. There is no CI test run: `cargo xtask preflight` on
 the release machine, an Apple silicon Mac, is the gate, and GitHub only
-publishes and announces what `cargo xtask release` built
+publishes what `cargo xtask release` built
 ([updates.md](updates.md#releasing)). Change a workflow and this file
 together.
 
@@ -16,7 +16,7 @@ about its assets (v0.2.20). So nothing on the release path runs on a hosted
 Mac, and nothing after it can withdraw a release.
 
 Test fixtures must not copy or rename a system tool to fake another program:
-a fixture that copied `/bin/cat` under the name `codex` stopped running when
+a fixture that copied `/bin/cat` under an agent's name stopped running when
 a system image shipped a multi-call coreutils that dispatches on its own
 name. Link the test binary itself under that name and re-run it as an
 ignored helper test, so the fixture depends on no system binary's name.
@@ -25,14 +25,11 @@ ignored helper test, so the fixture depends on no system binary's name.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `release.yml` (Native release) | dispatched on a `vX.Y.Z` tag by `cargo xtask release` | On Linux: verifies the draft release the release machine uploaded, writes the notes from every commit since the previous stable tag, publishes it, then dispatches the one below. About a minute. Never cancelled: it is a publication. |
-| `discord-release.yml` | dispatched on the tag by Native release once published | Posts the stable release and its notes to #updates ([discord.md](discord.md)). |
+| `release.yml` (Native release) | dispatched on a `vX.Y.Z` tag by `cargo xtask release` | On Linux: verifies the draft release the release machine uploaded and publishes it with the title and notes the draft already carries. About a minute. Never cancelled: it is a publication. |
 
-Both run on `workflow_dispatch`, not on a tag push: the tag is pushed before
+It runs on `workflow_dispatch`, not on a tag push: the tag is pushed before
 its draft's assets are uploaded, so a tag-triggered run would race the
-upload. Events a run causes with its `GITHUB_TOKEN` (such as publishing a
-release) start no workflows, but a dispatch it sends does, which is how
-Native release starts the announcement.
+upload.
 
 ## The release gate
 
@@ -155,11 +152,3 @@ worktree is named (`B4 slug`, its ID read from the fixture's `wt ls --json`,
 never written down), clock times, toasts, confirmation titles and CLI lines.
 A change of wording is one edit there. Fixture data, such as commit subjects
 and titles a check types, stays in the check.
-
-## The Pi runtime
-
-The native Pi check installs `@earendil-works/pi-coding-agent` with `npm ci`
-from `scripts/pi-runtime/`, whose lockfile pins every transitive package. A
-plain `npm install` of the one pinned version resolved a dependency published
-seconds before a run and failed it on its missing tarball. To move the runtime, change the version in `package.json` there and run
-`npm install --package-lock-only --ignore-scripts` in that directory.

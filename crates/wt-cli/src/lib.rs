@@ -72,19 +72,24 @@ mod cli_tests {
 
     #[test]
     fn error_chain_prints_an_embedded_source_once() {
-        let io = std::io::Error::from_raw_os_error(1);
-        let error = anyhow::Error::new(wt_harness::CodexTrustError::Io {
-            path: "/h/.codex/config.toml".into(),
-            source: io,
-        })
-        .context("prepare Codex target trust");
+        /// An error whose message already embeds its source's.
+        #[derive(Debug)]
+        struct Embedded(std::io::Error);
+        impl std::fmt::Display for Embedded {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "trust file /h/config.toml: {}", self.0)
+            }
+        }
+        impl std::error::Error for Embedded {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let error = anyhow::Error::new(Embedded(std::io::Error::from_raw_os_error(1)))
+            .context("prepare target trust");
         let text = error_chain(&error);
         assert_eq!(text.matches("os error 1").count(), 1, "{text}");
-        assert!(
-            text.starts_with(
-                "prepare Codex target trust: Codex trust file /h/.codex/config.toml: "
-            )
-        );
+        assert!(text.starts_with("prepare target trust: trust file /h/config.toml: "));
         let plain = anyhow::anyhow!("inner").context("outer");
         assert_eq!(error_chain(&plain), "outer: inner");
     }
@@ -236,8 +241,6 @@ Examples:
     Agent(wt_ops::commands::agent::AgentArgs),
     /// Claude compatibility commands and diagnostics.
     Claude(commands::claude::ClaudeArgs),
-    /// Diagnose Codex message transport and session readiness.
-    Codex(commands::codex::CodexArgs),
     /// Attach the manager session (no subcommand), message it, or report to the boards.
     Manager(wt_ops::commands::manager::ManagerArgs),
     /// Set, release or check a short-lived maintenance hold on a resource.
@@ -972,7 +975,6 @@ async fn dispatch_command(
         Command::Skills(args) => commands::skills::run(context, args).await,
         Command::Agent(args) => wt_ops::commands::agent::run(context, args).await,
         Command::Claude(args) => commands::claude::run(context, args).await,
-        Command::Codex(args) => commands::codex::run(context, args).await,
         Command::Manager(args) => wt_ops::commands::manager::run(context, args).await,
         Command::Hold(args) => wt_ops::commands::hold::run(context, args).await,
         Command::Automations(args) => commands::automations::run(context, args).await,

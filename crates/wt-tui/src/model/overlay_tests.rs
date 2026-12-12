@@ -575,7 +575,7 @@ fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
     let selection = crate::SessionSelection {
         key: Some(key.clone()),
         target: SessionTarget::Harness,
-        harness: wt_core::HarnessId::Codex,
+        harness: wt_core::HarnessId::Opencode,
         session_id: Some("s1".into()),
         live_slot: Some(crate::LiveSessionIdentity {
             id: "$1".into(),
@@ -587,7 +587,7 @@ fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
         seen_live: None,
     };
     let display = DisplayPolicy {
-        harnesses: vec![wt_core::HarnessId::Codex],
+        harnesses: vec![wt_core::HarnessId::Opencode],
         ..Default::default()
     };
     live(Board {

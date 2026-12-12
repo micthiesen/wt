@@ -83,6 +83,13 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         Interaction::Confirm(confirm) => confirmation(frame, area, confirm, cleanup_review),
         Interaction::Automations { scroll } => automations(frame, area, &model.board, scroll),
         Interaction::Timeline(view) => super::timeline::modal(frame, area, &model.board, view),
+        Interaction::WhatsNew(view) => super::whats_new::modal(
+            frame,
+            area,
+            wt_core::releases::all(),
+            &model.board.release,
+            view,
+        ),
         Interaction::Loading(loading) => self::loading(frame, area, loading),
         Interaction::Picker(picker) if matches!(picker.action, PickerAction::Section { .. }) => {
             section_picker(frame, area, picker)
@@ -2757,9 +2764,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
     .collect();
     for (harness, label) in [
         ("claude", "Claude session live"),
-        ("codex", "Codex session live"),
         ("opencode", "OpenCode session live"),
-        ("pi", "Pi session live"),
     ] {
         row_items.push(glyph_item(
             Badge {
@@ -3731,7 +3736,7 @@ mod tests {
 
     #[test]
     fn the_session_legend_shows_the_harness_glyph_in_each_state_color() {
-        let blocks = legend_blocks(&DisplayPolicy::default(), "codex");
+        let blocks = legend_blocks(&DisplayPolicy::default(), "opencode");
         let block = blocks
             .iter()
             .find(|block| block.title == "AI session states")
@@ -3749,9 +3754,9 @@ mod tests {
             else {
                 panic!("session legend rows are glyph rows");
             };
-            assert_eq!(glyph, badges::harness_glyph("codex"));
+            assert_eq!(glyph, badges::harness_glyph("opencode"));
             assert_eq!(label, meaning);
-            assert_eq!(*color, badges::session_color("codex", state));
+            assert_eq!(*color, badges::session_color("opencode", state));
             colors.push(*color);
         }
         // One hue per state.
@@ -4128,7 +4133,7 @@ mod tests {
             }],
             sessions: Vec::new(),
             top_downstream: vec![
-                process(11, 590.0, 2_411_725, "codex --resume", Some("feature")),
+                process(11, 590.0, 2_411_725, "claude --resume", Some("feature")),
                 process(12, 0.0, 10, "sleep 1", None),
                 process(13, 0.0, 10, "sleep 2", None),
                 process(14, 0.0, 10, "sleep 3", None),
@@ -4171,7 +4176,7 @@ mod tests {
         let (x, y) = find(&buffer, "agents").unwrap();
         assert_eq!(buffer[(x + 16, y)].symbol(), "█");
         assert!(text.contains("2.3G  2 procs"), "{text}");
-        assert!(text.contains("feature  codex --resume"), "{text}");
+        assert!(text.contains("feature  claude --resume"), "{text}");
         assert!(text.contains("+ 1 more near idle"), "{text}");
         assert!(text.contains("kill 40"), "{text}");
         assert!(text.contains("WindowServer"), "{text}");

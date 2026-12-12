@@ -8,10 +8,9 @@ use wt_tmux::TmuxClient;
 use crate::{
     ClaudeHarness, ClaudeHarnessError, ClaudeInjector, ClaudeLaunchArgs, ClaudeLaunchAuth,
     ClaudeMessageOutcome, ClaudeMessenger, ClaudePaths, ClaudeSessionManager,
-    ClaudeSessionManagerError, ClaudeSessionTarget, CodexHarness, CodexHarnessError,
-    CodexMessageOutcome, CodexMessageTarget, CodexPaths, DiscoveryRequest, HarnessId,
-    HarnessSession, HarnessSpawnRequest, Message, OpenCodeError, OpenCodeHarness, OpenCodePaths,
-    OpenCodeSendOutcome, PiError, PiHarness, PiPaths, PiSendOutcome, SpawnCommand,
+    ClaudeSessionManagerError, ClaudeSessionTarget, DiscoveryRequest, HarnessId, HarnessSession,
+    HarnessSpawnRequest, Message, OpenCodeError, OpenCodeHarness, OpenCodePaths,
+    OpenCodeSendOutcome, SpawnCommand,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,7 +25,7 @@ pub struct HarnessTarget {
     /// `manager`, `wt`).
     pub sender: Option<String>,
     pub message: Message,
-    /// Codex only: deliver into a running turn instead of queueing.
+    /// Claude only: deliver into a running turn instead of queueing.
     pub steer: bool,
     /// A cold start begins without permission prompts.
     pub full_permissions: bool,
@@ -35,9 +34,7 @@ pub struct HarnessTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HarnessMessageOutcome {
     Claude(ClaudeMessageOutcome),
-    Codex(CodexMessageOutcome),
     OpenCode(OpenCodeSendOutcome),
-    Pi(PiSendOutcome),
 }
 
 #[derive(Debug, Error)]
@@ -51,11 +48,7 @@ pub enum HarnessServiceError {
     #[error(transparent)]
     Claude(#[from] ClaudeSessionManagerError),
     #[error(transparent)]
-    Codex(#[from] CodexHarnessError),
-    #[error(transparent)]
     OpenCode(#[from] OpenCodeError),
-    #[error(transparent)]
-    Pi(#[from] PiError),
 }
 
 /// Shared adapter surface for callers that select a harness dynamically.
@@ -67,17 +60,13 @@ pub struct HarnessService {
     claude_sessions: ClaudeSessionManager,
     claude_messenger: ClaudeMessenger,
     claude_turn_limits: Option<(std::time::Duration, std::time::Duration)>,
-    codex: CodexHarness,
     opencode: OpenCodeHarness,
-    pi: PiHarness,
 }
 
 impl HarnessService {
     pub fn new(
         claude_paths: ClaudePaths,
-        codex_paths: CodexPaths,
         opencode_paths: OpenCodePaths,
-        pi_paths: PiPaths,
         runner: ProcessRunner,
         tmux: TmuxClient,
     ) -> Self {
@@ -92,9 +81,7 @@ impl HarnessService {
             claude_sessions,
             claude_messenger,
             claude_turn_limits: None,
-            codex: CodexHarness::new(codex_paths, runner.clone(), tmux.clone()),
-            opencode: OpenCodeHarness::new(opencode_paths, runner.clone(), tmux.clone()),
-            pi: PiHarness::new(pi_paths, runner, tmux),
+            opencode: OpenCodeHarness::new(opencode_paths, runner, tmux),
         }
     }
 
@@ -133,9 +120,7 @@ impl HarnessService {
     /// harness.
     pub fn with_worktree_ids(mut self, ids: crate::WorktreeIds) -> Self {
         self.claude_sessions = self.claude_sessions.with_worktree_ids(ids.clone());
-        self.codex = self.codex.with_worktree_ids(ids.clone());
-        self.opencode = self.opencode.with_worktree_ids(ids.clone());
-        self.pi = self.pi.with_worktree_ids(ids);
+        self.opencode = self.opencode.with_worktree_ids(ids);
         self.rebuild_claude_messenger()
     }
 
@@ -199,9 +184,7 @@ impl HarnessService {
     ) -> SpawnCommand {
         match id {
             HarnessId::Claude => self.claude.build_spawn_command(request),
-            HarnessId::Codex => self.codex.build_spawn_command(request),
             HarnessId::Opencode => self.opencode.build_spawn_command(request),
-            HarnessId::Pi => self.pi.build_spawn_command(request),
         }
     }
 
@@ -216,27 +199,6 @@ impl HarnessService {
     pub fn claude_tmux_session_name(&self, request: &HarnessSpawnRequest) -> String {
         self.claude
             .tmux_session_name(&request.slug, request.managed_name.as_deref())
-    }
-
-    pub async fn codex_app_server_info(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<Option<crate::CodexAppServerInfo>, HarnessServiceError> {
-        Ok(self.codex.app_server_info(cancel).await?)
-    }
-
-    /// Recover a live Codex UUID only when the terminal process proves it.
-    /// This never resumes a thread or writes a tmux identity stamp.
-    pub async fn recover_codex_live_identity(
-        &self,
-        tmux_name: &str,
-        sessions: &[HarnessSession],
-        cancel: &CancellationToken,
-    ) -> Result<Option<String>, HarnessServiceError> {
-        Ok(self
-            .codex
-            .recover_live_identity(tmux_name, sessions, cancel)
-            .await?)
     }
 
     pub async fn discover(
@@ -259,12 +221,7 @@ impl HarnessService {
                     ))??),
                 }
             }
-            HarnessId::Codex => Ok(self
-                .codex
-                .discover(request, request.live_session_id.as_deref(), cancel)
-                .await?),
             HarnessId::Opencode => Ok(self.opencode.discover(request, cancel).await?),
-            HarnessId::Pi => Ok(self.pi.discover(request, cancel).await?),
         }
     }
 
@@ -290,9 +247,7 @@ impl HarnessService {
                 };
                 Ok(self.claude_sessions.ensure_slot(&target, cancel).await?)
             }
-            HarnessId::Codex => Ok(self.codex.start(request, cancel).await?),
             HarnessId::Opencode => Ok(self.opencode.start(request, cancel).await?),
-            HarnessId::Pi => Ok(self.pi.start(request, cancel).await?),
         }
     }
 
@@ -322,21 +277,6 @@ impl HarnessService {
                     )
                     .await?,
             )),
-            HarnessId::Codex => Ok(HarnessMessageOutcome::Codex(
-                self.codex
-                    .send_message(
-                        &CodexMessageTarget {
-                            slug: target.slug.clone(),
-                            cwd: target.cwd.clone(),
-                            managed_name: target.managed_name.clone(),
-                            text: text.clone(),
-                            steer: target.steer,
-                            full_permissions: target.full_permissions,
-                        },
-                        cancel,
-                    )
-                    .await?,
-            )),
             HarnessId::Opencode => Ok(HarnessMessageOutcome::OpenCode(
                 self.opencode
                     .send_message(
@@ -344,23 +284,6 @@ impl HarnessService {
                         &target.cwd,
                         &text,
                         crate::opencode::leading_skill(&target.message.body),
-                        cancel,
-                    )
-                    .await?,
-            )),
-            HarnessId::Pi => Ok(HarnessMessageOutcome::Pi(
-                self.pi
-                    .send_to(
-                        &HarnessSpawnRequest {
-                            generation: 0,
-                            worktree_path: target.cwd.clone(),
-                            slug: target.slug.clone(),
-                            managed_name: target.managed_name.clone(),
-                            resume_session_id: None,
-                            display_label: target.managed_name.clone(),
-                            full_permissions: false,
-                        },
-                        &text,
                         cancel,
                     )
                     .await?,
@@ -400,9 +323,7 @@ mod tests {
         let cache = tmp.path().join("cache");
         let service = HarnessService::new(
             ClaudePaths::new(&home, &cache),
-            CodexPaths::new(&home, &cache),
             OpenCodePaths::new(&home, &cache),
-            PiPaths::new(&home, &cache),
             runner.clone(),
             tmux.clone(),
         )
@@ -458,9 +379,7 @@ mod tests {
         );
         let service = HarnessService::new(
             ClaudePaths::new(&home, &cache),
-            CodexPaths::new(&home, &cache),
             OpenCodePaths::new(&home, &cache),
-            PiPaths::new(&home, &cache),
             runner,
             tmux,
         );
@@ -474,12 +393,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        for id in [
-            HarnessId::Claude,
-            HarnessId::Codex,
-            HarnessId::Pi,
-            HarnessId::Opencode,
-        ] {
+        for id in [HarnessId::Claude, HarnessId::Opencode] {
             let sent = service
                 .send(
                     &HarnessTarget {
@@ -500,13 +414,8 @@ mod tests {
                 Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
                     reason,
                     maybe_submitted: false,
-                }))
-                | Ok(HarnessMessageOutcome::Codex(CodexMessageOutcome::Failed { reason })) => {
-                    reason
-                }
-                Err(error @ (HarnessServiceError::Pi(_) | HarnessServiceError::OpenCode(_))) => {
-                    error.to_string()
-                }
+                })) => reason,
+                Err(error @ HarnessServiceError::OpenCode(_)) => error.to_string(),
                 other => panic!("{id:?}: {other:?}"),
             };
             assert!(

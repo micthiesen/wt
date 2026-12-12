@@ -275,7 +275,7 @@ mod tests {
                 HostChoice {
                     id: Some("ssh:box".into()),
                     label: "box".into(),
-                    sign_in_needed: vec!["Claude".into(), "Codex".into()],
+                    sign_in_needed: vec!["Claude".into(), "OpenCode".into()],
                 },
             ],
             ..Default::default()
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(options[0].note, None);
         assert_eq!(
             options[1].note.as_deref(),
-            Some("sign-in needed: Claude, Codex")
+            Some("sign-in needed: Claude, OpenCode")
         );
         assert_eq!(
             options

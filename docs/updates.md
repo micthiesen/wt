@@ -207,16 +207,24 @@ failing on a missing download.
 A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
 
 1. `cargo xtask preflight` (about 3 minutes) stamps HEAD.
-2. `cargo xtask release X.Y.Z --subject "<what it is about>" --dry-run`
-   (optional) runs everything below up to the push and puts the version back.
-3. `cargo xtask release X.Y.Z --subject "<what it is about>"`. It refuses,
+2. `cargo xtask release X.Y.Z --subject "<title>" --highlight "<bullet>"
+   [--highlight ...] --dry-run` (optional) runs everything below up to the
+   push and puts the version and the notes back.
+3. The same without `--dry-run`. The subject and one to four highlights are
+   the release's notes: what the board's What's new overlay (`U`) shows and
+   what the GitHub release says, so write them for the person using wt, one
+   plain line each (a title of at most 72 characters, highlights of at most
+   80, no Markdown and no em dashes). It refuses notes that break those
+   limits before anything changes. It also refuses,
    naming each reason, unless this Mac builds every release target, the
    checkout is on `main` with no uncommitted changes and contains
    `origin/main`, HEAD carries a preflight stamp, the version is newer than
    the current one, the tag exists neither here nor on origin, GitHub has no
    release of it, and `gh` can write to the repository. Then, one line per
-   step: it bumps `wt-app`'s version (`Cargo.toml`, `Cargo.lock`), commits
-   `Release vX.Y.Z: <subject>` without moving `main` yet and checks that the
+   step: it bumps `wt-app`'s version (`Cargo.toml`, `Cargo.lock`), adds
+   the notes entry at the top of `releases.toml` (dated today, the whole
+   file parsed again), commits `Release vX.Y.Z: <subject>` with the
+   highlights as its body without moving `main` yet and checks that the
    commit inherits HEAD's stamp; builds `wt-app` and `wt-launcher` optimized
    with `WT_BUILD_ID` set to that commit; packages them with
    `SOURCE_DATE_EPOCH` set to its commit time, probing the binary's identity;
@@ -225,7 +233,8 @@ A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
    recovery through a loopback release API, in a temporary home); then tags,
    pushes `main` and the annotated tag in one atomic push (the pre-push hook
    accepts it through the inherited stamp), fast-forwards local `main`,
-   uploads a draft release with the assets and dispatches the Native release
+   uploads a draft release titled `wt vX.Y.Z: <subject>` with the
+   highlights as its notes and the assets, and dispatches the Native release
    workflow on the tag. About two minutes after a preflight when little has
    changed since the last release; the optimized link is most of it.
 4. Native release, on a Linux runner, downloads the draft, verifies it with
@@ -234,18 +243,20 @@ A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
    the tag's, each archive holding exactly the three files with the right
    build info, each binary of the target's executable format and carrying the
    tag's commit and target; it cannot run them, so it does not prove they
-   start), writes the notes from every commit since the previous stable tag
-   ([discord.md](discord.md)), publishes the draft as an immutable release and
-   dispatches the Discord post.
+   start), and publishes the draft as an immutable release.
 
-A failure before the push leaves nothing behind: the version files are put
-back and the release commit is never on a branch. A failed push deletes the
-local tag. Once the tag is pushed it is never deleted or moved; a failure
-after that names the step and prints the commands that finish the release
-(the assets stay in `target/wt-release/vX.Y.Z`). If Native release fails,
-fix what it names and re-run it (`gh workflow run release.yml --ref
-vX.Y.Z`); a fault in the release commit itself is fixed forward on `main`
-with the next version, since a published tag is immutable.
+A failure before the push leaves nothing behind: the version files and
+`releases.toml` are put back and the release commit is never on a branch. A
+failed push deletes the local tag. Once the tag is pushed it is never
+deleted or moved; a failure after that names the step and prints the
+commands that finish the release (the assets stay in
+`target/wt-release/vX.Y.Z`, the notes beside them in
+`target/wt-release/vX.Y.Z-notes.md`). If Native release fails, fix what it
+names and re-run it (`gh workflow run release.yml --ref vX.Y.Z`); a fault in
+the release commit itself is fixed forward on `main` with the next version,
+since a published tag is immutable. A wrong entry in `releases.toml` is
+fixed in an ordinary commit and reaches the board with the next release; the
+GitHub release keeps the notes it was published with.
 
 ## Durable application data
 

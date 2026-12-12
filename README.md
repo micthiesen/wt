@@ -2,9 +2,7 @@
 
 <p align="center"><b>Terminal UI for keeping multiple git worktrees in flight at once.</b></p>
 
-<p align="center"><a href="https://discord.gg/DDnxyXQgF7"><img src="https://img.shields.io/discord/1534621499665813627?label=Discord&logo=discord&logoColor=white&color=5865F2" alt="Discord"></a></p>
-
-Each row shows live status, PR state, preview deployment, issue link, and coding-agent session activity (Claude Code, Codex, OpenCode, Pi) for one worktree, so the whole pile of in-progress work is visible on one screen. The configured coding-agent harness can also generate a title and description for each branch through its existing CLI authentication.
+Each row shows live status, PR state, preview deployment, issue link, and coding-agent session activity (Claude Code, OpenCode) for one worktree, so the whole pile of in-progress work is visible on one screen. The configured coding-agent harness can also generate a title and description for each branch through its existing CLI authentication.
 
 wt keeps what is true about the work (statuses, what each worktree still owes, gates, merge order, history, which stage a change has reached) in one durable place every harness and session can read, and leaves how an agent runs to the harness. Each worker is a full session in its own checkout that shows on the board and that you can take over, so a mistake is visible while it happens rather than after it lands. Where wt still re-implements a harness mechanic it should drop its copy once harnesses catch up; **[docs/philosophy.md](docs/philosophy.md)** says what wt is for, what it is not, and how that is reviewed.
 
@@ -28,7 +26,7 @@ needed to run an installed release.
 - Issue tracker — no CLI or token; the issue id is parsed from branch slugs and linked via a URL template (`[issue_tracker]`).
 - Dev server — one supervised `npm run dev`-style process per worktree (`[dev_server]`): wt-owned ports, crash restarts with give-up, tmux-backed so it survives wt restarts.
 - Review bot — the CodeRabbit badge/automation track, retargetable at any PR-review bot (`[review_bot]`), including checklist-style GitHub Actions reviewers.
-- Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `codex`, `opencode`, `pi`). Claude, Codex and Pi support native queued delivery. See [Pi setup](docs/pi.md) for the supported runtime and provider configuration.
+- Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `opencode`). Claude supports native queued delivery.
 
 ## Install
 
@@ -109,15 +107,9 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/stacked-prs.md](docs/stacked-prs.md) | stacked PRs: fork-base records, inferred stacks, `wt restack` |
 | [docs/worktrees.md](docs/worktrees.md) | worktree checkouts: creation, removal, trunk refs, AI-session trust |
 | [docs/architecture.md](docs/architecture.md) | internals: layers, freshness model, module conventions |
-| [docs/discord.md](docs/discord.md) | Discord server wiring: #updates digest, #github feed, badge |
 | [docs/installation.md](docs/installation.md) | install, updates, rollback |
 | [docs/dev-servers.md](docs/dev-servers.md) | `wt dev`: supervised per-worktree dev servers |
-| [docs/pi.md](docs/pi.md) | Pi harness setup |
 | [docs/development.md](docs/development.md) | contributor checks and the release workflow |
-
-## Community
-
-Questions, ideas, or a setup to show off — join the [Discord](https://discord.gg/DDnxyXQgF7).
 
 ## Logs
 

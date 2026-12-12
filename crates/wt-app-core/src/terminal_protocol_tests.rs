@@ -457,6 +457,10 @@ async fn a_populated_board_round_trips() {
     });
     board.host_errors.insert("box".into(), "unreachable".into());
     board.section_order = vec!["Auth".into(), "Importer".into()];
+    board.release = wt_board::ReleaseView {
+        running: "0.2.38".into(),
+        previous: Some("0.2.35".into()),
+    };
     board.recent_sections = vec![wt_board::RecentSection {
         name: "Shelf".into(),
         used: "3d ago".into(),

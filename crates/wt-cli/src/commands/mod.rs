@@ -3,7 +3,6 @@ pub mod babysit;
 pub mod base;
 pub mod claude;
 pub mod cleanup;
-pub mod codex;
 pub mod dev;
 pub mod doctor;
 pub mod edge;

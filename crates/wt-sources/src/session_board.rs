@@ -141,10 +141,6 @@ fn compose(
                 name.rsplit_once('~').filter(|(slug, _)| !slug.is_empty())
             {
                 (slug, "Claude")
-            } else if let Some(slug) = name.strip_suffix("-codex") {
-                (slug, "Codex")
-            } else if let Some(slug) = name.strip_suffix("-pi") {
-                (slug, "Pi")
             } else if let Some(slug) = name.strip_suffix("-opencode") {
                 (slug, "OpenCode")
             } else if ["manager", "wt", "dotfiles"].contains(&name.as_str()) {
@@ -158,11 +154,7 @@ fn compose(
                 .or_default()
                 .push(wt_board::LiveSlotView {
                     harness: harness.into(),
-                    state: inventory
-                        .pane_activity
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".into()),
+                    state: "unknown".into(),
                 });
         }
     }
@@ -183,13 +175,10 @@ fn compose(
             && inventory_data.is_some_and(|all| {
                 crate::session_source::is_session_live(all, entry.key.harness, session)
             });
-        // A live Codex/OpenCode slot without a captured UUID cannot be
+        // A live OpenCode slot without a captured UUID cannot be
         // attributed to this historical transcript (or declared idle).
         let identity_unproven = inventory_ok
-            && matches!(
-                entry.key.harness,
-                wt_core::HarnessId::Codex | wt_core::HarnessId::Opencode | wt_core::HarnessId::Pi
-            )
+            && entry.key.harness == wt_core::HarnessId::Opencode
             && inventory_data.is_some_and(|all| {
                 all.all.contains_key(&session.tmux_session_name)
                     && !all
@@ -255,9 +244,7 @@ fn compose(
             id: session.session_id.clone(),
             harness: match entry.key.harness {
                 wt_core::HarnessId::Claude => "Claude",
-                wt_core::HarnessId::Codex => "Codex",
                 wt_core::HarnessId::Opencode => "OpenCode",
-                wt_core::HarnessId::Pi => "Pi",
             }
             .into(),
             name: sanitize_terminal_text(&session.display_name),
@@ -438,7 +425,7 @@ fn terminal_slots(inventory: &SessionInventory, slug: &str) -> Vec<TerminalSlotV
     .collect()
 }
 
-/// Claude and Codex windows in display order. Claude's matches its status
+/// Claude's windows in display order, matching its status
 /// line: session, each per-model weekly (already sorted busiest first), then
 /// the account weekly. Absent windows are left out, never shown as 0%.
 fn rate_limit_items(usage: &UsageSnapshot) -> Vec<wt_board::UsageItem> {
@@ -456,14 +443,7 @@ fn rate_limit_items(usage: &UsageSnapshot) -> Vec<wt_board::UsageItem> {
             usage.claude_seven_day.as_ref(),
         )))
         .map(|(period, value)| ("Claude", period, value, claude_observed));
-    let codex = [
-        ("5h", usage.codex_five_hour.as_ref()),
-        ("7d", usage.codex_seven_day.as_ref()),
-    ]
-    .into_iter()
-    .map(|(period, value)| ("Codex", period.to_owned(), value, None));
     claude
-        .chain(codex)
         .filter_map(|(harness, period, value, observed)| {
             usage_item(harness, &period, value, observed)
         })
@@ -609,12 +589,12 @@ mod tests {
             super::opencode_input_state(&activity, &other, "working"),
             "working"
         );
-        let codex = SessionKey {
-            harness: wt_core::HarnessId::Codex,
+        let claude = SessionKey {
+            harness: wt_core::HarnessId::Claude,
             ..key
         };
         assert_eq!(
-            super::opencode_input_state(&activity, &codex, "idle"),
+            super::opencode_input_state(&activity, &claude, "idle"),
             "idle"
         );
     }
@@ -910,9 +890,9 @@ mod tests {
         );
         let mut inventory = SessionInventory::default();
         inventory.all.insert(
-            "manager-codex".into(),
+            "manager-opencode".into(),
             crate::session_source::SessionDescriptor {
-                name: "manager-codex".into(),
+                name: "manager-opencode".into(),
                 id: "$42".into(),
                 created_at: 42,
                 attached_clients: 0,
@@ -921,10 +901,8 @@ mod tests {
                 close_requested_at: None,
             },
         );
-        for state in ["working", "asking", "unknown"] {
-            inventory
-                .pane_activity
-                .insert("manager-codex".into(), state.into());
+        {
+            let state = "unknown";
             let result = compose(
                 &mut FailureClock::default(),
                 source.clone(),
@@ -1016,7 +994,7 @@ mod tests {
             Domain::Git,
         );
         let mut inventory = SessionInventory::default();
-        for (name, id, created_at) in [("one-shell", "$3", 7), ("one-codex", "$1", 5)] {
+        for (name, id, created_at) in [("one-shell", "$3", 7), ("one-opencode", "$1", 5)] {
             inventory.all.insert(
                 name.into(),
                 crate::session_source::SessionDescriptor {
@@ -1025,7 +1003,7 @@ mod tests {
                     created_at,
                     attached_clients: 0,
                     window_count: 1,
-                    harness_session_id: (name == "one-codex").then(|| "exact".into()),
+                    harness_session_id: (name == "one-opencode").then(|| "exact".into()),
                     close_requested_at: None,
                 },
             );
@@ -1034,13 +1012,13 @@ mod tests {
             Some(vec![DiscoveredSession {
                 key: SessionKey {
                     slug: "one".into(),
-                    harness: wt_core::HarnessId::Codex,
+                    harness: wt_core::HarnessId::Opencode,
                     session_id: "exact".into(),
                 },
                 session: HarnessSession {
                     display_name: "primary".into(),
                     session_id: "exact".into(),
-                    tmux_session_name: "one-codex".into(),
+                    tmux_session_name: "one-opencode".into(),
                     last_active_ms: None,
                     is_live: true,
                     extras: Default::default(),
@@ -1102,8 +1080,8 @@ mod tests {
         // longer live, and says its slot is retained, so the list still
         // draws it.
         let mut killed = inventory.data().unwrap().as_ref().clone();
-        let agent = killed.all.remove("one-codex").unwrap();
-        killed.retained.insert("one-codex".into(), agent);
+        let agent = killed.all.remove("one-opencode").unwrap();
+        killed.retained.insert("one-opencode".into(), agent);
         let result = compose(
             &mut FailureClock::default(),
             source.clone(),
@@ -1313,13 +1291,13 @@ mod tests {
             Some(vec![DiscoveredSession {
                 key: SessionKey {
                     slug: "one".into(),
-                    harness: wt_core::HarnessId::Codex,
+                    harness: wt_core::HarnessId::Opencode,
                     session_id: "id".into(),
                 },
                 session: HarnessSession {
                     display_name: "primary".into(),
                     session_id: "id".into(),
-                    tmux_session_name: "one-codex".into(),
+                    tmux_session_name: "one-opencode".into(),
                     last_active_ms: None,
                     is_live: true,
                     extras: HarnessExtras {
@@ -1359,7 +1337,8 @@ mod tests {
 
     #[test]
     fn unproven_reused_slots_are_unknown_until_exact_uuid_is_captured() {
-        for harness in [wt_core::HarnessId::Codex, wt_core::HarnessId::Pi] {
+        {
+            let harness = wt_core::HarnessId::Opencode;
             let slot = format!("one-{}", harness.as_str());
             let board = SourceSnapshot::test_live(
                 Some(Board {

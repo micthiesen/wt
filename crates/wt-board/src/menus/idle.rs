@@ -325,7 +325,7 @@ mod tests {
                     "landed".to_owned(),
                     vec![
                         entry("landed", HarnessId::Claude, "review", Some("Waiting")),
-                        entry("landed", HarnessId::Codex, "primary", Some("Asking")),
+                        entry("landed", HarnessId::Opencode, "primary", Some("Asking")),
                     ],
                 ),
                 (
@@ -334,7 +334,7 @@ mod tests {
                         entry("shipped", HarnessId::Claude, "wait", Some("Polling")),
                         SessionMenuEntry {
                             attached: true,
-                            ..entry("shipped", HarnessId::Pi, "primary", Some("Waiting"))
+                            ..entry("shipped", HarnessId::Opencode, "primary", Some("Waiting"))
                         },
                     ],
                 ),
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn idle_is_no_turn_in_progress_and_nothing_else() {
-        let state = |state: Option<&str>| idleness(&entry("one", HarnessId::Codex, "p", state));
+        let state = |state: Option<&str>| idleness(&entry("one", HarnessId::Opencode, "p", state));
         assert_eq!(
             state(Some("Waiting")),
             Some(Idleness::Idle(IdleKind::Finished))
@@ -404,7 +404,7 @@ mod tests {
         // Someone may be reading it, whatever its state.
         let attached = SessionMenuEntry {
             attached: true,
-            ..entry("one", HarnessId::Codex, "p", Some("Waiting"))
+            ..entry("one", HarnessId::Opencode, "p", Some("Waiting"))
         };
         assert_eq!(
             idleness(&attached),
@@ -413,10 +413,10 @@ mod tests {
         // Not a running worktree agent session: never listed.
         let dead = SessionMenuEntry {
             is_live: false,
-            ..entry("one", HarnessId::Codex, "p", Some("Waiting"))
+            ..entry("one", HarnessId::Opencode, "p", Some("Waiting"))
         };
         assert_eq!(idleness(&dead), None);
-        let mut unwitnessed = entry("one", HarnessId::Codex, "p", Some("Waiting"));
+        let mut unwitnessed = entry("one", HarnessId::Opencode, "p", Some("Waiting"));
         unwitnessed.selection.live_slot = None;
         assert_eq!(idleness(&unwitnessed), None);
         let mut slot = entry("one", HarnessId::Claude, "p", Some("Waiting"));
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_section_closes_only_its_idle_sessions_as_the_board_listed_them() {
-        // Kept: Codex at a prompt, Claude running background work, Pi attached.
+        // Kept: OpenCode at a prompt, Claude running background work, OpenCode attached.
         assert_eq!(
             plan(&board(), &landed()),
             Ok(vec![IdleSession {

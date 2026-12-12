@@ -153,75 +153,6 @@ pub struct ClaudeStatus {
     pub sessions: Vec<SessionTail>,
 }
 
-/// Incremental, bounded-memory JSONL reader for live Claude transcripts.
-/// Partial final records are retained until a later poll completes the line.
-#[derive(Debug, Default)]
-pub struct TranscriptFollower {
-    path: Option<PathBuf>,
-    offset: u64,
-    pending: Vec<u8>,
-    max_line_bytes: usize,
-    dropping_oversized_line: bool,
-}
-
-impl TranscriptFollower {
-    pub fn new(max_line_bytes: usize) -> Self {
-        Self {
-            path: None,
-            offset: 0,
-            pending: Vec::new(),
-            max_line_bytes: max_line_bytes.max(1024),
-            dropping_oversized_line: false,
-        }
-    }
-
-    pub fn read_new(&mut self, path: &Path) -> std::io::Result<Vec<Value>> {
-        let meta = match std::fs::metadata(path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.reset(Some(path.to_owned()));
-                return Ok(Vec::new());
-            }
-            Err(err) => return Err(err),
-        };
-        if self.path.as_deref() != Some(path) || meta.len() < self.offset {
-            self.reset(Some(path.to_owned()));
-        }
-        let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut fresh = Vec::new();
-        file.read_to_end(&mut fresh)?;
-        self.offset = self.offset.saturating_add(fresh.len() as u64);
-        let mut entries = Vec::new();
-        for byte in fresh {
-            if byte == b'\n' {
-                if !self.dropping_oversized_line
-                    && let Ok(value) = serde_json::from_slice::<Value>(&self.pending)
-                {
-                    entries.push(value);
-                }
-                self.pending.clear();
-                self.dropping_oversized_line = false;
-            } else if !self.dropping_oversized_line {
-                if self.pending.len() < self.max_line_bytes {
-                    self.pending.push(byte);
-                } else {
-                    self.pending.clear();
-                    self.dropping_oversized_line = true;
-                }
-            }
-        }
-        Ok(entries)
-    }
-
-    fn reset(&mut self, path: Option<PathBuf>) {
-        self.path = path;
-        self.offset = 0;
-        self.pending.clear();
-        self.dropping_oversized_line = false;
-    }
-}
-
 const TAIL_BYTES: u64 = 64 * 1024;
 const AWAY_HINT: &str = " (disable recaps in ";
 
@@ -1038,29 +969,5 @@ mod tests {
     #[test]
     fn timestamp_accounts_for_time_zone() {
         assert_eq!(parse_timestamp_ms("1970-01-01T01:00:00+01:00"), Some(0));
-    }
-
-    #[test]
-    fn follower_keeps_partial_records_and_restarts_after_truncation() {
-        use std::io::Write;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("live.jsonl");
-        let mut f = File::create(&path).unwrap();
-        f.write_all(b"{\"n\":1}\n{\"n\":").unwrap();
-        let mut follower = TranscriptFollower::new(1024);
-        assert_eq!(
-            follower.read_new(&path).unwrap(),
-            vec![serde_json::json!({"n":1})]
-        );
-        f.write_all(b"2}\n").unwrap();
-        assert_eq!(
-            follower.read_new(&path).unwrap(),
-            vec![serde_json::json!({"n":2})]
-        );
-        std::fs::write(&path, b"{\"fresh\":true}\n").unwrap();
-        assert_eq!(
-            follower.read_new(&path).unwrap(),
-            vec![serde_json::json!({"fresh":true})]
-        );
     }
 }

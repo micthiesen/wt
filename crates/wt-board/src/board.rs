@@ -66,6 +66,9 @@ pub struct Board {
     /// ("wt v0.1.66 · events v0.1.66").
     #[serde(default)]
     pub versions: String,
+    /// The releases "What's new" (`U`) marks.
+    #[serde(default)]
+    pub release: ReleaseView,
     /// Provenance and observation stamps of each remote host's domains, keyed
     /// by `BoardRow::host`. The local host's come with the snapshot itself.
     #[serde(default)]
@@ -394,7 +397,7 @@ impl AttentionLine {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveSlotView {
     pub harness: String,
-    /// The pane's own activity signal (a Codex title, OpenCode input),
+    /// The pane's own activity signal (OpenCode input),
     /// read through [`LiveSlotView::session`].
     pub state: String,
 }
@@ -1267,7 +1270,7 @@ pub struct BusyView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct UsageItem {
-    /// `Claude`, `Codex`, or `OpenCode`.
+    /// `Claude` or `OpenCode`.
     pub harness: String,
     /// Window label, such as `5h` or `7d`.
     pub period: String,
@@ -1288,6 +1291,16 @@ impl UsageItem {
     pub const GITHUB: &'static str = "GitHub";
 }
 
+/// The release the engine runs and the one this repository was last
+/// updated from: "What's new" marks the releases after `previous` up to
+/// `running`. Versions are `X.Y.Z`; `previous` is absent until an update.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReleaseView {
+    pub running: String,
+    pub previous: Option<String>,
+}
+
 /// Render-time display policy prepared from configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1304,7 +1317,7 @@ pub struct DisplayPolicy {
     pub production: bool,
     /// Automations are configured at all.
     pub automations: bool,
-    /// Primary harness name: `Claude`, `Codex`, or `OpenCode`.
+    /// Primary harness name: `Claude` or `OpenCode`.
     pub primary_harness: String,
     /// The persisted primary harness, for menus that preselect it.
     pub primary: Option<wt_core::HarnessId>,

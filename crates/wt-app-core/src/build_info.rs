@@ -17,6 +17,8 @@ pub struct BuildInfo {
     pub build_id: &'static str,
     /// The Rust target triple the binary was built for.
     pub target: &'static str,
+    /// The repository's `releases.toml`, for the board's "What's new".
+    pub release_notes: &'static str,
 }
 
 struct Installed {
@@ -29,6 +31,7 @@ static INSTALLED: OnceLock<Installed> = OnceLock::new();
 
 /// Record the binary's identity. Called once, first thing in `main`.
 pub fn install(info: BuildInfo) {
+    wt_core::releases::install(info.release_notes);
     INSTALLED.get_or_init(|| installed(info));
 }
 
@@ -69,6 +72,7 @@ fn test_identity() -> BuildInfo {
         } else {
             "x86_64-unknown-linux-gnu"
         },
+        release_notes: "",
     }
 }
 

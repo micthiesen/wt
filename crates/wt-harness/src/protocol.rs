@@ -1,6 +1,6 @@
 //! The worker protocol: the standing rules for an agent working in a wt
 //! worktree. wt gives it to each worktree session it starts, through the
-//! harness's own system or developer instructions, so it versions with this
+//! harness's own system instructions, so it versions with this
 //! binary rather than with a file installed into the person's global
 //! instructions; `wt protocol` prints it for a session wt did not start.
 
@@ -34,20 +34,6 @@ pub fn protocol_file(cache_dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Codex's root `-c` override carrying the protocol as its
-/// `developer_instructions`, which Codex puts in a new thread's first
-/// context and in the context it rebuilds after compacting. The value is a
-/// TOML basic string; JSON's string escapes are a subset of TOML's.
-pub fn codex_config_override() -> [String; 2] {
-    [
-        "-c".to_owned(),
-        format!(
-            "developer_instructions={}",
-            serde_json::to_string(WORKER_PROTOCOL).expect("a string serializes")
-        ),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,14 +62,5 @@ mod tests {
             fs::read_to_string(protocol_file(dir.path()).unwrap()).unwrap(),
             WORKER_PROTOCOL
         );
-    }
-
-    #[test]
-    fn the_codex_override_parses_back_to_the_protocol() {
-        let [flag, value] = codex_config_override();
-        assert_eq!(flag, "-c");
-        let (key, toml) = value.split_once('=').unwrap();
-        let document: toml_edit::DocumentMut = format!("{key} = {toml}").parse().unwrap();
-        assert_eq!(document[key].as_str(), Some(WORKER_PROTOCOL));
     }
 }

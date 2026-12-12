@@ -102,7 +102,7 @@ fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
 
 fn usage() {
     eprintln!(
-        "usage: cargo xtask <gate [--package NAME] | preflight | release <X.Y.Z> [--subject TEXT] [--dry-run] | install-hooks | deps-check | docs-check | hygiene>"
+        "usage: cargo xtask <gate [--package NAME] | preflight | release <X.Y.Z> --subject TITLE --highlight TEXT... [--dry-run] | install-hooks | deps-check | docs-check | hygiene>"
     );
 }
 

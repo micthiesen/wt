@@ -332,46 +332,53 @@ sys.exit(main(sys.argv[1:]) or 0)
 '''
 
 
-# A Pi stand-in for the late-wake check: answers wt's control socket the way
-# the bundled extension does and records every message it is sent.
-FAKE_PI = r'''
-import json, os, socket, sys, time
+# A Claude Code stand-in for the late-wake check: registers the way Claude
+# Code does, plays wt's mod on its inbox and records every message it takes.
+FAKE_CLAUDE = r'''
+import json, os, sys, time
 
 if sys.argv[1:] == ["--version"]:
-    print("1.2.0")
+    print("2.1.400 (Claude Code)")
     sys.exit(0)
 args = sys.argv[1:]
-control = args[args.index("--wt-control") + 1]
-session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--session") + 1]
+def arg(*names):
+    for name in names:
+        if name in args:
+            return args[args.index(name) + 1]
+    return ""
 received = __RECEIVED__
 started = int(time.time() * 1000)
-server = socket.socket(socket.AF_UNIX)
-try:
-    os.unlink(control)
-except FileNotFoundError:
-    pass
-server.bind(control)
-server.listen(8)
+sessions = os.path.join(os.environ["HOME"], ".claude", "sessions")
+os.makedirs(sessions, exist_ok=True)
+entry = {"pid": os.getpid(), "sessionId": arg("--session-id", "--resume"), "cwd": os.getcwd(),
+         "name": arg("--name", "-n"), "kind": "interactive", "status": "idle",
+         "startedAt": started, "updatedAt": started}
+with open(os.path.join(sessions, f"{os.getpid()}.json.tmp"), "w") as out:
+    json.dump(entry, out)
+os.replace(os.path.join(sessions, f"{os.getpid()}.json.tmp"), os.path.join(sessions, f"{os.getpid()}.json"))
+inbox = os.environ["WT_CLAUDE_INBOX"]
+for part in ("new", "cur", "tmp"):
+    os.makedirs(os.path.join(inbox, part), exist_ok=True)
+checked_in = 0
 while True:
-    connection, _ = server.accept()
-    with connection:
-        data = b""
-        while not data.endswith(b"\n"):
-            chunk = connection.recv(65536)
-            if not chunk:
-                break
-            data += chunk
-        request = json.loads(data)
-        if request.get("op") == "send":
+    if time.time() - checked_in >= 2:
+        with open(os.path.join(inbox, "ready"), "w") as ready:
+            ready.write('{"protocol":1}')
+        checked_in = time.time()
+    for name in sorted(os.listdir(os.path.join(inbox, "new"))):
+        cur = os.path.join(inbox, "cur", name)
+        try:
+            os.rename(os.path.join(inbox, "new", name), cur)
+        except OSError:
+            continue
+        with open(cur) as message:
+            body = json.load(message)
+        if "text" in body:
             with open(received, "a") as log:
-                log.write(json.dumps(request["text"]) + "\n")
-            result = {"status": "accepted"}
-        elif request.get("op") == "status":
-            result = {"session_id": session, "cwd": request["cwd"], "state": "waiting", "queued": 0,
-                      "compacting": False, "context_percent": None, "status_since": started, "session_file": None}
-        else:
-            result = {}
-        connection.sendall((json.dumps({"id": request["id"], "ok": True, "result": result}) + "\n").encode())
+                log.write(json.dumps(body["text"]) + "\n")
+        with open(os.path.join(inbox, "cur", name[:-len(".json")] + ".result"), "w") as result:
+            result.write('{"submitted":true}')
+    time.sleep(0.05)
 '''
 
 
@@ -912,16 +919,16 @@ def main():
         # late and says so, the gap raises one notice (attention feed and
         # [notify] command), and [service] keep_awake holds one idle-sleep
         # assertion that an in-place restart does not double.
-        received = root / "pi-received.jsonl"
-        fake_pi = root / "fixture-bin" / "pi"
-        fake_pi.write_text(f"#!{sys.executable}\n" + FAKE_PI.replace("__RECEIVED__", repr(str(received))))
-        fake_pi.chmod(0o755)
+        received = root / "claude-received.jsonl"
+        fake_claude = root / "fixture-bin" / "claude"
+        fake_claude.write_text(f"#!{sys.executable}\n" + FAKE_CLAUDE.replace("__RECEIVED__", repr(str(received))))
+        fake_claude.chmod(0o755)
         told = root / "notified.jsonl"
         notifier = root / "notify.py"
         notifier.write_text("import json, sys\n"
                             f"open({str(told)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
         with config.open("a") as edited:
-            edited.write('[service]\nkeep_awake = "1h"\n[harness]\nprimary = "pi"\n'
+            edited.write('[service]\nkeep_awake = "1h"\n'
                          f'[notify]\ncommand = [{json.dumps(sys.executable)}, {json.dumps(str(notifier))}, "{{{{title}}}}", "{{{{body}}}}"]\n')
         late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
         wt("service", "start", extra=late_env)
@@ -951,7 +958,7 @@ def main():
         time.sleep(max(0.0, due - time.monotonic()) + 7)
         wt("service", "start", extra=late_env)
         prompts = wait(lambda: received.exists() and received.read_text().splitlines(), 60,
-                       "the late wake reached the fake Pi session")
+                       "the late wake reached the fake Claude session")
         prompt = json.loads(prompts[0])
         result["late_wake_prompt"] = prompt
         assert expect.LATE_WAKE_PROMPT.match(prompt), prompt

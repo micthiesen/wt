@@ -115,7 +115,7 @@ fn labels_are_right_aligned_in_one_column_with_shared_glyphs() {
     assert!(git.contains(&format!("{}  dirty", glyphs::PENCIL)), "{git}");
     assert!(git.contains("+10 −4 (2 files)"), "{git}");
     assert!(git.contains("(↑2) [↑3 ↓1]"), "{git}");
-    assert!(ai.contains("primary: Codex · F12 to start"), "{ai}");
+    assert!(ai.contains("primary: OpenCode · F12 to start"), "{ai}");
     assert!(find(&lines, "issue").contains("#ENG-12 · In Progress"));
 }
 

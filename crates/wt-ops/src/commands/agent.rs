@@ -54,8 +54,8 @@ pub enum AgentCommand {
         #[arg(long)]
         hold: Option<String>,
         /// Deliver into the agent's running turn, once the tool calls under
-        /// way finish, instead of queueing behind it (Claude Code and Codex;
-        /// other harnesses queue it and say so). Interrupts nothing.
+        /// way finish, instead of queueing behind it (Claude Code; OpenCode
+        /// queues it and says so). Interrupts nothing.
         #[arg(long)]
         steer: bool,
         /// The message, joined with spaces; omit to read it from stdin.
@@ -660,72 +660,12 @@ fn print_delivery(
                 who
             )
         }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Queued(delivery)) => {
-            let slug = who;
-            let reconciled = delivery.reconciled;
-            match delivery.state {
-                wt_harness::QueueState::Steered => println!(
-                    "steered into {slug}'s running Codex turn {} (reconciled={reconciled})",
-                    delivery.submission.id
-                ),
-                // Codex starts a queued message only once the running turn
-                // ends; say so, since a long turn can hold it indefinitely.
-                wt_harness::QueueState::Queued => println!(
-                    "queued for {slug} in Codex (Queued, reconciled={reconciled}): it starts when the current turn ends; use --steer to deliver into the running turn"
-                ),
-                state => {
-                    println!("queued for {slug} in Codex ({state:?}, reconciled={reconciled})")
-                }
-            }
-            Ok(0)
-        }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::CliQueued { thread_id }) => {
-            println!("queued for {} in Codex thread {thread_id}", who);
-            Ok(0)
-        }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Terminal {
-            cold_started,
-            delivered,
-            reason,
-        }) => {
-            println!(
-                "sent to {} through Codex terminal (cold_started={cold_started}, delivered={delivered:?}): {reason}",
-                who
-            );
-            Ok(0)
-        }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::NeedsTerminalFallback {
-            reason,
-        }) => {
-            bail!(
-                "Codex delivery to {} needs terminal fallback: {reason}",
-                who
-            )
-        }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Ambiguous { reason }) => {
-            bail!(
-                "Codex delivery to {} is ambiguous; do not retry because it may already be queued: {reason}",
-                who
-            )
-        }
-        HarnessMessageOutcome::Codex(wt_harness::CodexMessageOutcome::Failed { reason }) => {
-            bail!("Codex delivery to {} failed: {reason}", who)
-        }
         HarnessMessageOutcome::OpenCode(outcome) => {
             println!(
                 "sent to {} through OpenCode (cold_started={})",
                 who, outcome.cold_started
             );
             unsteerable("OpenCode");
-            Ok(0)
-        }
-        HarnessMessageOutcome::Pi(outcome) => {
-            if outcome.cold_started {
-                println!("Started Pi and submitted the message");
-            } else {
-                println!("Submitted to Pi");
-            }
-            unsteerable("Pi");
             Ok(0)
         }
     }

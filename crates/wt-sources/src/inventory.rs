@@ -132,6 +132,12 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
         automations_pause: wt_store::stored_global_pause(state),
         full_width_activity: config.ui.activity_pane == wt_config::ActivityPane::FullWidth,
         display: display_policy(config),
+        release: wt_board::ReleaseView {
+            running: wt_app_core::build_info::version().to_owned(),
+            previous: wt_store::stored_release_seen(state)
+                .previous
+                .map(|version| version.to_string()),
+        },
         rows,
         ..Board::default()
     };

@@ -210,7 +210,7 @@ mod tests {
             for action in [
                 UiAction::EnterHarness {
                     key: "one".into(),
-                    harness: wt_core::HarnessId::Codex,
+                    harness: wt_core::HarnessId::Opencode,
                 },
                 UiAction::PrepareSessions {
                     key: Some("one".into()),

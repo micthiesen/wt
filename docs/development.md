@@ -20,19 +20,19 @@ stamp for that commit under the common Git directory (`wt-preflight/<sha>`),
 which linked worktrees share. `cargo xtask install-hooks` points the clone at
 `.githooks`, whose `pre-push` refuses a push of an unstamped commit to `main`
 or a `v*` tag. A commit whose only change since a stamped ancestor is the
-release version in `Cargo.toml` and `Cargo.lock` inherits that stamp, so the
-release bump does not need a second run; `scripts/preflight-stamped.sh` is
+release version in `Cargo.toml` and `Cargo.lock` plus lines added to
+`releases.toml` inherits that stamp, so the release commit does not need a
+second run; `scripts/preflight-stamped.sh` is
 that rule, shared by the hook and `cargo xtask release`.
 `WT_SKIP_PREFLIGHT="<reason>"` skips the check for one push. The hooks chain
 to the global `core.hooksPath` hooks, which a repository hooks path would
 otherwise shadow. Preflight does not cover the optimized release build (`cargo
-xtask release` builds and exercises it) or the Pi integration check (it needs
-the pinned Pi runtime).
+xtask release` builds and exercises it).
 
-`cargo xtask release X.Y.Z [--subject TEXT] [--dry-run]` cuts a release from
+`cargo xtask release X.Y.Z --subject TITLE --highlight TEXT... [--dry-run]` cuts a release from
 a preflighted `main` on an Apple silicon Mac; [updates.md](updates.md#releasing)
 lists what it checks and does. `--dry-run` stops before the tag and push and
-puts the version back.
+puts the version and the notes back.
 
 The history this addresses: in October most failed release runs were native
 end-to-end checks or deterministic test failures that a local run reproduces
@@ -117,9 +117,8 @@ fixture's `wt ls --json`), the clock pattern, toasts, confirmation titles
 and CLI lines. Change a string there once when wt's wording changes, rather
 than in each check.
 
-With OpenCode 2.0.29 installed, run
-`python3 scripts/native-opencode-check.py --binary target/debug/wt --output /tmp/wt-opencode-validation`
-for native messaging, skill expansion, stateless generation, compaction, F12,
+The native suite runs `scripts/native-opencode-check.py` against the
+installed OpenCode, so preflight needs `opencode` on PATH. It covers native messaging, skill expansion, stateless generation, compaction, F12,
 picker/resume identity, manager isolation, and scoped removal. It uses a private
 HOME, tmux server, OpenCode service port and loopback model; it does not use
 personal provider credentials or conversations.

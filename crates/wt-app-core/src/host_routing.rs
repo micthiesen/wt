@@ -303,7 +303,7 @@ mod tests {
             selection: wt_board::SessionSelection {
                 key: Some(wt_core::remote_worktree_ledger_key(host, "same")),
                 target: wt_board::SessionTarget::Harness,
-                harness: wt_core::HarnessId::Codex,
+                harness: wt_core::HarnessId::Opencode,
                 session_id: Some("exact-uuid".into()),
                 live_slot: None,
                 managed_name: None,

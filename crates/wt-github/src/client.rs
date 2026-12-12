@@ -2295,7 +2295,6 @@ pub const ROLES: &[&str] = &[
     "claude",
     "clean",
     "cleanup",
-    "codex",
     "controller",
     "dev",
     "doctor",

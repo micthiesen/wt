@@ -809,7 +809,7 @@ mod tests {
                 UiAction::SetSessionHarness {
                     key: None,
                     target: SessionTarget::Shell,
-                    harness: wt_core::HarnessId::Codex,
+                    harness: wt_core::HarnessId::Opencode,
                 },
             ))
             .await

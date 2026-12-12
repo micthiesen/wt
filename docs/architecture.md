@@ -24,7 +24,7 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-platform` | Bounded subprocess execution, locks and platform services |
 | `wt-vcs`, `wt-stack`, `wt-lifecycle` | Git inventory/ref operations, stack replay, and worktree creation/removal safety |
 | `wt-github` | GitHub reads and mutations, checks, review requests and merge behavior |
-| `wt-harness` | Claude, Codex, OpenCode and Pi discovery, lifecycle, output and messaging adapters, and the message they are sent (`message`) |
+| `wt-harness` | Claude and OpenCode discovery, lifecycle, output and messaging adapters, and the message they are sent (`message`) |
 | `wt-actions`, `wt-automations` | Tracked action execution and typed automation evaluation/ledger |
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
 | `wt-skills`, `wt-events`, `wt-dev` | Skills distribution, webhook daemon and dev supervision |
@@ -265,18 +265,11 @@ only the latest seven log files and manager reports, refreshing the activity
 source only when a file changes. It keeps file I/O off the input path, detects
 same-second appends without hashing file contents, and stays responsive when
 native filesystem notifications are lost.
-Rollout UUID lookup caches directory membership against directory identity and
-nanosecond modification/change times, including negative searches. An unchanged
-history directory does not require re-enumerating or statting all its files.
-New date directories and new files invalidate membership immediately; candidate
-files still require current UUID, checkout and slot-ownership validation.
-Activity cursors are keyed by checkout, slot and thread UUID; reading another
-history cannot reset a slot's cursor and feed discovery back into itself.
 JSONL reads advance in bounded chunks and retain at most 1 MiB per unfinished
 record; oversized records are skipped through their terminator so later events
 can still be consumed. An incomplete record does not publish progress until a
-complete line is consumed. A live Codex/OpenCode tmux slot without a proven
-thread UUID remains busy for lifecycle safety, but no historical transcript is
+complete line is consumed. A live OpenCode tmux slot without a proven
+session ID remains busy for lifecycle safety, but no historical transcript is
 treated as live.
 The session pane shows that identity uncertainty as `unknown`.
 The attention watermark is stored in
@@ -425,14 +418,6 @@ Session creation streams a quoted tmux command through stdin rather than the
 bounded client command frame, preserving long pinned environments and retained
 retry commands. Harness PATH composition retains each component's
 first occurrence, so repeated sourcing does not grow the environment.
-Codex identity
-recovery may inspect its sole direct child only after validating the supervisor
-marker, then rechecks the child's PID, start time and executable with the pane.
-When no writer lock proves it, as with daemon-backed Codex TUIs, wt stamps the
-sole TUI rollout of that checkout and slot created since the tmux session
-started, only if the pane runs a Codex TUI and no other Codex TUI outside
-stamped slots has that checkout as its working directory or argument. Any
-other outcome leaves the slot unidentified and nothing is sent.
 The session
 source batches pane inventory with session inventory, reports new failed panes to
 attention, and excludes dead panes from live-agent observations.
@@ -588,7 +573,7 @@ Claude session's state reaches the board in about a second rather than the
 30 s backstop. A registry entry that names no slot is logged once. The board fills each session's typed
 `SessionState` from the harness, with its own overrides as typed variants:
 inputs not current read `unknown` (not read, source restored), an unproven
-Codex, OpenCode or Pi slot `unknown` (unproven), and a reading taken while a
+OpenCode slot `unknown` (unproven), and a reading taken while a
 process ran, now that tmux shows it gone, `unknown` (not read) until the read
 after its exit; attachment comes from tmux. Automations hold a fire on a live
 session by `SessionState::automation_hold` (worktree-touching fires) or
@@ -1464,10 +1449,7 @@ HTTP 202/409 for pending; a successful HTTP 200 poll may still describe a
 pending or failed operation. Only a terminal operation outcome settles the
 command; an unknown outcome never authorizes resubmission.
 
-Codex queued message delivery is not idempotent. After a lost response, wt
-reconciles the queue and recent thread items. If neither proves whether the
-message was accepted, it reports ambiguity and stops instead of risking a
-duplicate. The live terminal remains the sole owner of harness questions and
+The live terminal remains the sole owner of harness questions and
 approvals, with one exception the owner asked for: when a Claude Code session
 wt started or resumed shows the resume-from-summary dialog ("Resume from
 summary (instant, recommended)" or "Resume full session as-is"), wt chooses

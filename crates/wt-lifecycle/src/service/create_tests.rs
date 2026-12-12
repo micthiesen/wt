@@ -356,9 +356,9 @@ fn a_slug_that_names_another_worktrees_session_is_a_collision() {
     std::fs::create_dir(root.path().join("fix")).unwrap();
     std::fs::create_dir(root.path().join("other-dev")).unwrap();
     let collision = |slug| session_name_collision(root.path(), slug);
-    assert_eq!(collision("fix-codex"), Some("fix".into()));
+    assert_eq!(collision("fix-opencode"), Some("fix".into()));
     assert_eq!(collision("other"), Some("other-dev".into()));
-    assert_eq!(collision("fix-codex-notes"), None);
+    assert_eq!(collision("fix-opencode-notes"), None);
     assert_eq!(collision("-dev"), None);
 }
 

@@ -281,13 +281,13 @@ mod tests {
             closed: vec![IdleKind::Finished, IdleKind::Finished, IdleKind::Finished],
             compacting: 0,
             gone: 1,
-            kept: vec!["two · Codex: working now".into()],
+            kept: vec!["two · OpenCode: working now".into()],
             failed: vec![],
         };
         let reply = report.reply();
         assert_eq!(
             reply.message,
-            "Closed 3 idle sessions. 1 had already ended. Kept 1: two · Codex: working now"
+            "Closed 3 idle sessions. 1 had already ended. Kept 1: two · OpenCode: working now"
         );
         assert!(!reply.failed && reply.notice && reply.outcome.is_none());
         // A close that waits for its compaction is accepted work, said first.
@@ -318,16 +318,19 @@ mod tests {
         assert_eq!(reply.outcome, Some(wt_tui::ReplyOutcome::NoChange));
         assert!(reply.notice && !reply.failed);
         let reply = IdleReport {
-            failed: vec!["one · Pi: no live pane".into()],
+            failed: vec!["one · OpenCode: no live pane".into()],
             ..IdleReport::default()
         }
         .reply();
         assert!(reply.failed);
-        assert_eq!(reply.message, "Could not close 1: one · Pi: no live pane");
+        assert_eq!(
+            reply.message,
+            "Could not close 1: one · OpenCode: no live pane"
+        );
         // Forty kept sessions name five and count the rest.
         let reply = IdleReport {
             kept: (0..40)
-                .map(|index| format!("row{index} · Codex: working now"))
+                .map(|index| format!("row{index} · OpenCode: working now"))
                 .collect(),
             ..IdleReport::default()
         }
@@ -341,7 +344,7 @@ mod tests {
         assert!(
             reply
                 .message
-                .ends_with("row4 · Codex: working now; +35 more"),
+                .ends_with("row4 · OpenCode: working now; +35 more"),
             "{}",
             reply.message
         );

@@ -325,8 +325,8 @@ fn palettes_confirm_on_their_own_opener_and_ignore_digits() {
 fn shift_f12_opens_the_harness_picker_and_letters_or_f12_commit() {
     use wt_core::HarnessId::*;
     let mut prepared = board(&["one"]);
-    prepared.display.harnesses = vec![Claude, Codex, Opencode];
-    prepared.display.primary = Some(Codex);
+    prepared.display.harnesses = vec![Claude, Opencode];
+    prepared.display.primary = Some(Opencode);
     let mut model = Model::default();
     model.apply(ready(prepared));
     // The board builds the chooser: no host request, cursor on the primary.
@@ -339,9 +339,9 @@ fn shift_f12_opens_the_harness_picker_and_letters_or_f12_commit() {
         modal: Some(UiModal::Picker {
             action: PickerAction::Harness { key: "one".into() },
             title: "Start agent".into(),
-            options: ["claude", "codex", "opencode"]
+            options: ["claude", "opencode"]
                 .into_iter()
-                .zip(['c', 'x', 'o'])
+                .zip(['c', 'o'])
                 .map(|(value, chord)| PickerOption {
                     value: Some(value.into()),
                     label: value.into(),
@@ -359,14 +359,13 @@ fn shift_f12_opens_the_harness_picker_and_letters_or_f12_commit() {
     };
     model.reply(harness_picker());
     assert_eq!(
-        ch(&mut model, 'x'),
+        ch(&mut model, 'o'),
         InputResult::Action(UiAction::EnterHarness {
             key: "one".into(),
-            harness: wt_core::HarnessId::Codex,
+            harness: wt_core::HarnessId::Opencode,
         })
     );
     model.reply(harness_picker());
-    ch(&mut model, 'j');
     ch(&mut model, 'j');
     assert_eq!(
         press_with(&mut model, KeyCode::F(12), KeyModifiers::SHIFT),
@@ -1158,9 +1157,9 @@ fn session_entry_on_a_row_being_removed_is_refused_without_an_action() {
             action: PickerAction::Harness { key: "one".into() },
             title: "Start agent".into(),
             options: vec![PickerOption {
-                value: Some("codex".into()),
-                label: "codex".into(),
-                chord: Some('x'),
+                value: Some("opencode".into()),
+                label: "opencode".into(),
+                chord: Some('o'),
                 note: None,
                 verify_after_merge: None,
                 verify_in: None,
@@ -1173,7 +1172,7 @@ fn session_entry_on_a_row_being_removed_is_refused_without_an_action() {
     });
     model.toast = None;
     model.keys_settle = None;
-    assert_eq!(ch(&mut model, 'x'), InputResult::Draw);
+    assert_eq!(ch(&mut model, 'o'), InputResult::Draw);
     assert_eq!(toast(&model), Some("removal is already in progress"));
     // Unrelated rows still enter immediately.
     ch(&mut model, 'j');
@@ -1265,11 +1264,11 @@ fn menu_entry(
     }
 }
 
-/// Row `one` showing Claude and Codex, with these session entries.
+/// Row `one` showing Claude and OpenCode, with these session entries.
 fn session_board(entries: Vec<crate::SessionMenuEntry>) -> Board {
     use wt_core::HarnessId::*;
     let mut prepared = board(&["one", "two"]);
-    prepared.display.harnesses = vec![Claude, Codex];
+    prepared.display.harnesses = vec![Claude, Opencode];
     prepared.display.primary = Some(Claude);
     prepared.session_menus.insert(
         crate::session_menu_key(Some("one"), SessionTarget::Harness),
@@ -1424,7 +1423,7 @@ fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
     let prepared = session_board(vec![
         menu_entry(Claude, "own", false, None, true),
         menu_entry(Claude, "named", true, Some("$2"), false),
-        menu_entry(Codex, "codex", true, Some("$5"), true),
+        menu_entry(Opencode, "opencode", true, Some("$5"), true),
     ]);
     let start = SessionSelection {
         key: Some("one".into()),
@@ -1435,7 +1434,7 @@ fn a_slot_not_running_starts_fresh_or_back_beside_the_live_slots_it_showed() {
         managed_name: None,
         mode: SessionMode::New,
         live: false,
-        // Only Claude's live slots: Codex's is another harness's.
+        // Only Claude's live slots: OpenCode's is another harness's.
         seen_live: Some(crate::Seen(vec!["$2".into()])),
     };
     for (code, expected) in [
@@ -1514,7 +1513,7 @@ fn tab_switches_the_harness_and_the_open_palette_rebuilds_on_it() {
     use wt_core::HarnessId::*;
     let prepared = session_board(vec![
         menu_entry(Claude, "own", true, Some("$1"), true),
-        menu_entry(Codex, "codex", true, Some("$5"), true),
+        menu_entry(Opencode, "opencode", true, Some("$5"), true),
     ]);
     let mut model = open_session_palette(&prepared);
     let ops = |model: &Model| match &model.interaction {
@@ -1533,7 +1532,7 @@ fn tab_switches_the_harness_and_the_open_palette_rebuilds_on_it() {
     let action = UiAction::SetSessionHarness {
         key: Some("one".into()),
         target: SessionTarget::Harness,
-        harness: Codex,
+        harness: Opencode,
     };
     assert_eq!(
         press(&mut model, KeyCode::Tab),
@@ -1544,16 +1543,16 @@ fn tab_switches_the_harness_and_the_open_palette_rebuilds_on_it() {
     assert!(matches!(model.interaction, Interaction::Picker(_)));
     model.begin_action(1, &action);
     let (harness, title) = ops(&model);
-    assert_eq!(harness, Codex);
-    assert!(title.ends_with(" · Codex · working"), "{title}");
-    assert_eq!(model.board.session_harness.get("one"), Some(&Codex));
-    // Enter now attaches Codex's own slot.
+    assert_eq!(harness, Opencode);
+    assert!(title.ends_with(" · OpenCode · working"), "{title}");
+    assert_eq!(model.board.session_harness.get("one"), Some(&Opencode));
+    // Enter now attaches OpenCode's own slot.
     let InputResult::Action(UiAction::SelectSession { selection }) =
         press(&mut model, KeyCode::Enter)
     else {
         panic!("Enter did not attach")
     };
-    assert_eq!(selection.harness, Codex);
+    assert_eq!(selection.harness, Opencode);
     assert_eq!(
         selection.live_slot.map(|slot| slot.id),
         Some("$5".to_owned())
@@ -1563,7 +1562,7 @@ fn tab_switches_the_harness_and_the_open_palette_rebuilds_on_it() {
 #[test]
 fn board_built_session_palette_keeps_the_cursor_on_its_choice() {
     use wt_core::HarnessId::*;
-    let named = menu_entry(Codex, "named", true, Some("$2"), false);
+    let named = menu_entry(Opencode, "named", true, Some("$2"), false);
     let prepared = session_board(vec![named.clone()]);
     let value = format!("session:{}", crate::session_value(&named.selection));
     let (_, mut model) = palette_key(&prepared, Some(&value), KeyCode::Null);

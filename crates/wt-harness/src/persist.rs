@@ -3,7 +3,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -162,12 +161,4 @@ pub(crate) fn atomic_write_json(path: &Path, value: &Value) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     result
-}
-
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
 }

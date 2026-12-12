@@ -10,20 +10,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-/// Unit tests of the native check, packaging and release helper scripts.
+/// Unit tests of the native check and packaging scripts.
 const PACKAGING_TESTS: &[&[&str]] = &[
     &["scripts/test-package-native.py"],
     &["scripts/test-native-check.py"],
-    &["scripts/test-release-notes.py"],
-    &[
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        ".github/scripts",
-        "-p",
-        "test_*.py",
-    ],
 ];
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {

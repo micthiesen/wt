@@ -9,7 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-const USAGE: &str = "usage: cargo xtask release <X.Y.Z> [--subject TEXT] [--dry-run]";
+const USAGE: &str = "usage: cargo xtask release <X.Y.Z> --subject TITLE --highlight TEXT [--highlight TEXT ...] [--dry-run]";
+
+/// Where the board's "What's new" and each GitHub release read their notes.
+const NOTES: &str = "releases.toml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u64, u64, u64);
@@ -37,13 +40,15 @@ impl fmt::Display for Version {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     version: Version,
-    subject: Option<String>,
+    subject: String,
+    highlights: Vec<String>,
     dry_run: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<Options> {
     let mut version = None;
     let mut subject = None;
+    let mut highlights = Vec::new();
     let mut dry_run = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -56,6 +61,10 @@ pub fn parse(args: &[String]) -> Result<Options> {
                 }
                 subject = Some(text.to_owned());
             }
+            "--highlight" => {
+                let text = iter.next().context("--highlight requires text")?.trim();
+                highlights.push(text.to_owned());
+            }
             other if version.is_none() && !other.starts_with('-') => {
                 version = Some(
                     Version::parse(other)
@@ -67,9 +76,79 @@ pub fn parse(args: &[String]) -> Result<Options> {
     }
     Ok(Options {
         version: version.context(USAGE)?,
-        subject,
+        subject: subject.with_context(|| {
+            format!("--subject names the release in {NOTES} and on GitHub\n{USAGE}")
+        })?,
+        highlights,
         dry_run,
     })
+}
+
+/// The release's notes entry, refused before anything changes when it
+/// would not read well on the board or on GitHub.
+fn notes_entry(options: &Options, date: &str) -> Result<wt_core::releases::Release> {
+    let version = options.version;
+    let entry = wt_core::releases::Release {
+        version: wt_core::releases::Version(version.0, version.1, version.2),
+        date: date.to_owned(),
+        title: options.subject.clone(),
+        highlights: options.highlights.clone(),
+    };
+    let problems = wt_core::releases::problems_with_new(&entry);
+    if !problems.is_empty() {
+        bail!(
+            "refusing the notes for v{version}:\n  - {}",
+            problems.join("\n  - ")
+        );
+    }
+    Ok(entry)
+}
+
+/// The notes file with `entry` added above the newest release, checked
+/// whole so a release never ships notes the board cannot read.
+fn with_entry(notes: &str, entry: &wt_core::releases::Release) -> Result<String> {
+    let quoted = |text: &str| toml::Value::String(text.to_owned()).to_string();
+    let mut block = format!(
+        "[[release]]\nversion = \"{}\"\ndate = {}\ntitle = {}\nhighlights = [\n",
+        entry.version,
+        quoted(&entry.date),
+        quoted(&entry.title)
+    );
+    for highlight in &entry.highlights {
+        block.push_str(&format!("  {},\n", quoted(highlight)));
+    }
+    block.push_str("]\n\n");
+    let at = notes
+        .match_indices("[[release]]")
+        .map(|(at, _)| at)
+        .find(|&at| at == 0 || notes[..at].ends_with('\n'))
+        .unwrap_or(notes.len());
+    let mut out = String::with_capacity(notes.len() + block.len());
+    out.push_str(&notes[..at]);
+    if at == notes.len() && !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&block);
+    out.push_str(&notes[at..]);
+    let parsed = wt_core::releases::parse(&out).map_err(|problem| {
+        anyhow::anyhow!("{NOTES} with the v{} entry: {problem}", entry.version)
+    })?;
+    if parsed.first() != Some(entry) {
+        bail!("{NOTES} would not list v{} first", entry.version);
+    }
+    Ok(out)
+}
+
+/// The GitHub release body: the highlights, then how the build is verified.
+fn release_body(entry: &wt_core::releases::Release, sha: &str) -> String {
+    let mut body = String::new();
+    for highlight in &entry.highlights {
+        body.push_str(&format!("- {highlight}\n"));
+    }
+    body.push_str(&format!(
+        "\n---\nNative wt for Apple silicon macOS, built from `{sha}`.\n\nDownloads are verified against `wt-release.json` and `SHA256SUMS`.\n"
+    ));
+    body
 }
 
 /// What the release refuses on, read before anything is changed.
@@ -342,15 +421,19 @@ fn bump_manifest(manifest: &str, current: Version, next: Version) -> Result<Stri
     Ok(out)
 }
 
-fn commit_message(version: Version, subject: Option<&str>) -> String {
-    match subject {
-        Some(subject) => format!("Release v{version}: {subject}\n"),
-        None => format!("Release v{version}\n"),
+fn commit_message(entry: &wt_core::releases::Release) -> String {
+    let mut message = format!("Release v{}: {}\n", entry.version, entry.title);
+    if !entry.highlights.is_empty() {
+        message.push('\n');
     }
+    for highlight in &entry.highlights {
+        message.push_str(&format!("- {highlight}\n"));
+    }
+    message
 }
 
-/// Puts Cargo.toml and Cargo.lock back as they were unless the release
-/// commit has replaced them.
+/// Puts Cargo.toml, Cargo.lock and the notes back as they were unless the
+/// release commit has replaced them.
 struct Restore {
     root: PathBuf,
     files: Vec<(&'static str, Vec<u8>)>,
@@ -359,7 +442,7 @@ struct Restore {
 impl Restore {
     fn take(root: &Path) -> Result<Self> {
         let mut files = Vec::new();
-        for name in ["Cargo.toml", "Cargo.lock"] {
+        for name in ["Cargo.toml", "Cargo.lock", NOTES] {
             files.push((
                 name,
                 std::fs::read(root.join(name)).with_context(|| format!("reading {name}"))?,
@@ -475,6 +558,7 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
         .context("resolving the repository root")?;
     let version = options.version;
     let tag = format!("v{version}");
+    let entry = notes_entry(options, &text(root, "date", &["+%Y-%m-%d"])?)?;
     let mut steps = Steps::new();
     steps.step("checks", format!("checking that {tag} can be released"));
     let (facts, slug) = gather(root, version)?;
@@ -497,6 +581,10 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
         bump_manifest(&manifest, facts.current, version)?,
     )
     .context("writing Cargo.toml")?;
+    let notes = String::from_utf8(restore.files[2].1.clone())
+        .with_context(|| format!("{NOTES} is not UTF-8"))?;
+    std::fs::write(root.join(NOTES), with_entry(&notes, &entry)?)
+        .with_context(|| format!("writing {NOTES}"))?;
     quiet(
         root,
         "cargo update",
@@ -519,13 +607,13 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
         "commit",
         format!(
             "committing \"{}\"",
-            commit_message(version, options.subject.as_deref()).trim()
+            commit_message(&entry).lines().next().unwrap_or_default()
         ),
     );
-    let sha = commit(root, &parent, version, options)?;
+    let sha = commit(root, &parent, &entry, options.dry_run)?;
     if !succeeds(root, "bash", &["scripts/preflight-stamped.sh", &sha])? {
         bail!(
-            "the release commit {} changes more than the version, so it would not inherit {}'s preflight stamp",
+            "the release commit {} changes more than the version and its notes entry, so it would not inherit {}'s preflight stamp",
             short(&sha),
             short(&parent)
         );
@@ -594,7 +682,7 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
         );
         return Ok(());
     }
-    publish(root, &mut steps, &mut restore, &slug, &tag, &sha, &dist)?;
+    publish(root, &mut steps, &mut restore, &slug, &entry, &sha, &dist)?;
     println!(
         "release: {tag} pushed and drafted in {}; the Native release run publishes it: https://github.com/{slug}/actions/workflows/release.yml",
         steps.summary()
@@ -604,7 +692,12 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
 
 /// The release commit, made from a scratch index so neither HEAD nor the
 /// index moves until the push succeeds.
-fn commit(root: &Path, parent: &str, version: Version, options: &Options) -> Result<String> {
+fn commit(
+    root: &Path,
+    parent: &str,
+    entry: &wt_core::releases::Release,
+    dry_run: bool,
+) -> Result<String> {
     let index = tempfile_path(root, "release-index")?;
     let git = |args: &[&str]| -> Result<String> {
         quiet(
@@ -614,9 +707,9 @@ fn commit(root: &Path, parent: &str, version: Version, options: &Options) -> Res
         )
     };
     git(&["read-tree", parent])?;
-    git(&["update-index", "--", "Cargo.toml", "Cargo.lock"])?;
+    git(&["update-index", "--", "Cargo.toml", "Cargo.lock", NOTES])?;
     let tree = git(&["write-tree"])?;
-    let message = commit_message(version, options.subject.as_deref());
+    let message = commit_message(entry);
     let mut args = vec![
         "commit-tree",
         tree.as_str(),
@@ -626,7 +719,7 @@ fn commit(root: &Path, parent: &str, version: Version, options: &Options) -> Res
         message.trim_end(),
     ];
     // A dry run's commit is never pushed; signing it would only prompt.
-    if options.dry_run {
+    if dry_run {
         args.push("--no-gpg-sign");
     }
     let sha = git(&args);
@@ -712,6 +805,11 @@ fn package(root: &Path, dist: &Path, tag: &str, sha: &str, target: &str) -> Resu
     Ok(())
 }
 
+/// `text` as one POSIX shell word, for a command printed for a person to run.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 fn assets(dist: &Path) -> Result<Vec<String>> {
     let mut assets = Vec::new();
     for entry in std::fs::read_dir(dist)? {
@@ -726,10 +824,22 @@ fn publish(
     steps: &mut Steps,
     restore: &mut Restore,
     slug: &str,
-    tag: &str,
+    entry: &wt_core::releases::Release,
     sha: &str,
     dist: &Path,
 ) -> Result<()> {
+    let tag = &format!("v{}", entry.version);
+    let title = format!("wt {tag}: {}", entry.title);
+    let notes = tempfile_path(root, &format!("{tag}-notes.md"))?;
+    std::fs::write(&notes, release_body(entry, sha))
+        .with_context(|| format!("writing {}", notes.display()))?;
+    let notes = notes
+        .to_str()
+        .context("the target directory path is not UTF-8")?;
+    let retry = format!(
+        "gh release create {tag} --draft --verify-tag --target {sha} --title {} --notes-file {notes}",
+        shell_quote(&title)
+    );
     steps.step("tag", format!("tagging {} as {tag}", short(sha)));
     quiet(
         root,
@@ -775,7 +885,7 @@ fn publish(
             );
         }
         bail!(
-            "push reported {pushed}, but origin has {tag}: never delete or move it. Check origin's main, then run: git pull --ff-only, and finish with: gh release create {tag} --draft --verify-tag --target {sha} --title 'wt {tag}' --notes '' {}; gh workflow run release.yml --ref {tag}",
+            "push reported {pushed}, but origin has {tag}: never delete or move it. Check origin's main, then run: git pull --ff-only, and finish with: {retry} {}; gh workflow run release.yml --ref {tag}",
             assets(dist)?.join(" ")
         );
     }
@@ -801,13 +911,10 @@ fn publish(
         "--target",
         sha,
         "--title",
+        &title,
+        "--notes-file",
+        notes,
     ];
-    let title = format!("wt {tag}");
-    create.push(&title);
-    create.extend([
-        "--notes",
-        "Verified, written up and published by the Native release workflow.",
-    ]);
     create.extend(files.iter().map(String::as_str));
     if let Err(error) = quiet(root, "draft", Command::new("gh").args(&create)) {
         let left = succeeds(
@@ -823,7 +930,7 @@ fn publish(
             );
         }
         bail!(
-            "{error:#}. main and {tag} are pushed (never delete or move the tag){}; retry with: gh release create {tag} --draft --verify-tag --target {sha} --title 'wt {tag}' --notes '' {}; then: gh workflow run release.yml --ref {tag}",
+            "{error:#}. main and {tag} are pushed (never delete or move the tag){}; retry with: {retry} {}; then: gh workflow run release.yml --ref {tag}",
             if left {
                 " and the partial draft is deleted"
             } else {
@@ -883,24 +990,34 @@ mod tests {
     }
 
     #[test]
-    fn arguments_take_a_version_a_subject_and_dry_run() {
+    fn arguments_take_a_version_a_subject_highlights_and_dry_run() {
         assert_eq!(
             parse(&args(&[
                 "v0.2.19",
                 "--subject",
-                "faster releases",
+                "Faster releases",
+                "--highlight",
+                "One",
+                "--highlight",
+                " Two ",
                 "--dry-run"
             ]))
             .unwrap(),
             Options {
                 version: Version(0, 2, 19),
-                subject: Some("faster releases".into()),
+                subject: "Faster releases".into(),
+                highlights: vec!["One".into(), "Two".into()],
                 dry_run: true
             }
         );
-        assert_eq!(parse(&args(&["0.3.0"])).unwrap().version, Version(0, 3, 0));
+        assert_eq!(
+            parse(&args(&["0.3.0", "--subject", "A"])).unwrap().version,
+            Version(0, 3, 0)
+        );
         for bad in [
             &[][..],
+            &["0.3.0"],
+            &["0.3.0", "--subject", "A", "--highlight"],
             &["0.2"],
             &["0.2.19.1"],
             &["v0.2.x"],
@@ -992,13 +1109,71 @@ mod tests {
         assert_eq!(github_slug("/Users/me/wt"), None);
     }
 
+    fn options(subject: &str, highlights: &[&str]) -> Options {
+        Options {
+            version: Version(0, 2, 38),
+            subject: subject.into(),
+            highlights: highlights.iter().map(|text| (*text).to_owned()).collect(),
+            dry_run: false,
+        }
+    }
+
     #[test]
-    fn the_commit_message_names_the_release() {
-        assert_eq!(commit_message(Version(0, 2, 19), None), "Release v0.2.19\n");
-        assert_eq!(
-            commit_message(Version(0, 2, 19), Some("local releases")),
-            "Release v0.2.19: local releases\n"
+    fn notes_that_would_not_read_well_are_refused_before_anything_changes() {
+        let entry = notes_entry(&options("What's new", &["One", "Two"]), "2026-12-12").unwrap();
+        assert_eq!(entry.highlights, ["One", "Two"]);
+        for (subject, highlights, problem) in [
+            ("What's new", &[][..], "no highlights"),
+            ("What's new", &["1", "2", "3", "4", "5"], "at most 4"),
+            (&*"x".repeat(80), &["One"], "72"),
+            ("What's new", &[&*"x".repeat(90)], "80"),
+            ("What's new", &["- a list item"], "Markdown"),
+            ("Old \u{2014} new", &["One"], "em dash"),
+        ] {
+            let error = notes_entry(&options(subject, highlights), "2026-12-12")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_entry_goes_above_the_newest_release_and_the_file_still_parses() {
+        let notes = "# Notes, newest first.\n\n[[release]]\nversion = \"0.2.37\"\ndate = \"2026-12-11\"\ntitle = \"Older\"\n";
+        let entry = notes_entry(
+            &options("Say \"hi\" \\ back", &["One", "Two"]),
+            "2026-12-12",
+        )
+        .unwrap();
+        let written = with_entry(notes, &entry).unwrap();
+        assert!(written.starts_with("# Notes, newest first.\n\n[[release]]\nversion = \"0.2.38\""));
+        let parsed = wt_core::releases::parse(&written).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], entry);
+        assert!(
+            with_entry(&written, &entry).is_err(),
+            "a version is listed once"
         );
+        let mut older = entry.clone();
+        older.version = wt_core::releases::Version(0, 2, 30);
+        assert!(with_entry(notes, &older).is_err(), "newest first");
+        assert_eq!(
+            wt_core::releases::parse(&with_entry("", &entry).unwrap()).unwrap(),
+            [entry]
+        );
+    }
+
+    #[test]
+    fn the_commit_and_the_github_release_carry_the_notes() {
+        let entry = notes_entry(&options("Local releases", &["One", "Two"]), "2026-12-12").unwrap();
+        assert_eq!(
+            commit_message(&entry),
+            "Release v0.2.38: Local releases\n\n- One\n- Two\n"
+        );
+        let body = release_body(&entry, "abc123");
+        assert!(body.starts_with("- One\n- Two\n\n---\n"), "{body}");
+        assert!(body.contains("built from `abc123`"), "{body}");
+        assert_eq!(shell_quote("wt v1: it's"), "'wt v1: it'\\''s'");
     }
 
     /// The rule the pre-push hook and the release command share: a stamped
@@ -1044,10 +1219,12 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         let manifest = "[workspace.package]\nversion = \"0.1.0\"\n";
         let lock = "[[package]]\nname = \"wt-app\"\nversion = \"0.1.0\"\n";
+        let notes = "# Notes\n\n[[release]]\nversion = \"0.1.0\"\n";
         let base = commit(
             &[
                 ("Cargo.toml", manifest),
                 ("Cargo.lock", lock),
+                ("releases.toml", notes),
                 ("lib.rs", "a"),
             ],
             "base",
@@ -1061,12 +1238,25 @@ mod tests {
             &[
                 ("Cargo.toml", &manifest.replace("0.1.0", "0.1.1")),
                 ("Cargo.lock", &lock.replace("0.1.0", "0.1.1")),
+                (
+                    "releases.toml",
+                    &notes.replace("\n\n", "\n\n[[release]]\nversion = \"0.1.1\"\n\n"),
+                ),
             ],
             "Release v0.1.1",
         );
-        assert!(stamped(&bump), "a version-only bump inherits");
+        assert!(
+            stamped(&bump),
+            "a version bump with its notes entry inherits"
+        );
         let code = commit(&[("lib.rs", "b")], "code");
         assert!(!stamped(&code), "a code change needs its own run");
+        git(&["reset", "-q", "--hard", &base]);
+        let rewrite = commit(&[("releases.toml", "# Notes\n")], "rewrite notes");
+        assert!(
+            !stamped(&rewrite),
+            "a notes change that removes lines needs its own run"
+        );
         git(&["reset", "-q", "--hard", &base]);
         let dependency = commit(
             &[(

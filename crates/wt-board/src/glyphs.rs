@@ -74,9 +74,7 @@ pub const WATCH: &str = "\u{F0F3}"; // bell: wt will act when something holds
 
 // Harnesses.
 pub const CLAUDE: &str = "\u{F06A9}";
-pub const CODEX: &str = "\u{F4AC}";
 pub const OPENCODE: &str = "\u{F018D}";
-pub const PI: &str = "π";
 
 // History timeline (`H`): facts the board has no slot for.
 pub const BRANCH: &str = "\u{F418}"; // worktree created
@@ -124,9 +122,7 @@ pub const PAUSE: &str = "\u{F04C}";
 
 pub fn harness_glyph(harness: &str) -> &'static str {
     match harness.to_ascii_lowercase().as_str() {
-        "codex" => CODEX,
         "opencode" => OPENCODE,
-        "pi" => PI,
         _ => CLAUDE,
     }
 }

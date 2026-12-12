@@ -16,7 +16,7 @@ pub struct InitArgs {
     pub directory: Option<PathBuf>,
     /// The coding agent to record as `[harness] primary` (default: the
     /// user config's).
-    #[arg(long, value_parser = ["claude", "codex", "opencode", "pi"])]
+    #[arg(long, value_parser = ["claude", "opencode"])]
     pub primary: Option<String>,
     /// Branch namespace, required when the user config does not provide one.
     #[arg(long)]
@@ -290,7 +290,7 @@ mod tests {
         let options = LoadOptions::new(root.join("nested"), &home, BTreeMap::new());
         let args = InitArgs {
             directory: None,
-            primary: Some("codex".into()),
+            primary: Some("opencode".into()),
             prefix: Some("developer".into()),
         };
         let (path, _) = initialize(&options, &args, &cancel).await.unwrap();
@@ -299,7 +299,7 @@ mod tests {
         let config = wt_config::Config::load(&options).unwrap();
         assert_eq!(config.branch.base, "trunk");
         assert_eq!(config.branch.prefix, "developer");
-        assert_eq!(config.harness.primary, wt_core::HarnessId::Codex);
+        assert_eq!(config.harness.primary, wt_core::HarnessId::Opencode);
         assert!(
             initialize(&options, &args, &cancel)
                 .await

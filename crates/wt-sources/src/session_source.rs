@@ -335,10 +335,7 @@ pub struct ClaudeSlot {
 #[serde(rename_all = "camelCase")]
 pub struct SessionKinds {
     pub claude: Vec<ClaudeSlot>,
-    pub codex: BTreeSet<String>,
     pub opencode: BTreeSet<String>,
-    #[serde(default)]
-    pub pi: BTreeSet<String>,
     pub diff: BTreeSet<String>,
     pub shell: BTreeSet<String>,
     pub action: BTreeSet<String>,
@@ -350,12 +347,9 @@ pub struct SessionKinds {
 pub struct SessionInventory {
     pub all: BTreeMap<String, SessionDescriptor>,
     pub kinds: SessionKinds,
-    /// Exact resumed UUID by live tmux session name. This must win over a
-    /// bounded recent-rollout scan for long-lived Codex sessions.
+    /// Exact resumed UUID by live tmux session name. This must win over the
+    /// most recent history entry for a long-lived OpenCode session.
     pub harness_session_ids: BTreeMap<String, String>,
-    /// Normalized terminal activity only; not transcript identity or idle proof.
-    #[serde(default)]
-    pub pane_activity: BTreeMap<String, String>,
     /// Sessions whose every pane has exited, which tmux keeps so their
     /// output can be read. Nothing runs in them: they are live for no
     /// routing or idleness decision, and are listed so a person can close
@@ -458,9 +452,7 @@ pub fn start(
     let (requests, request_rx) = mpsc::channel(32);
     let service = HarnessService::new(
         ClaudePaths::new(&context.home, &context.config.paths.cache_root),
-        wt_app_core::harness::codex_paths(&context.home, &context.config.paths.cache_root),
         OpenCodePaths::new(&context.home, &context.config.paths.cache_root),
-        wt_app_core::harness::pi_paths(&context.home, &context.config.paths.cache_root),
         context.processes.clone(),
         TmuxClient::new(
             context.processes.clone(),
@@ -609,38 +601,7 @@ fn running_session_inventory(
             )
         })
         .collect();
-    for name in inventory.all.keys() {
-        let mut candidates = panes
-            .iter()
-            .filter(|pane| pane.session_name == *name && !pane.dead);
-        if let Some(pane) = candidates.next()
-            && candidates.next().is_none()
-            && name.ends_with("-codex")
-            && let Some(state) = codex_terminal_activity(&pane.title)
-        {
-            inventory.pane_activity.insert(name.clone(), state.into());
-        }
-    }
     inventory
-}
-
-/// Codex's explicit terminal activity prefixes (status_surfaces.rs). Absence
-/// is not idle proof: users may disable/customize titles or animations.
-fn codex_terminal_activity(title: &str) -> Option<&'static str> {
-    if ["[ ! ] Action Required", "[ . ] Action Required"]
-        .iter()
-        .any(|prefix| {
-            title == *prefix
-                || title
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with(' '))
-        })
-    {
-        return Some("asking");
-    }
-    let (first, rest) = title.split_once(' ')?;
-    (!rest.is_empty() && ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"].contains(&first))
-        .then_some("working")
 }
 
 fn classify_sessions(sessions: Vec<SessionInfo>) -> SessionInventory {
@@ -673,12 +634,6 @@ fn classify_sessions(sessions: Vec<SessionInfo>) -> SessionInventory {
         }
         if let Some((slug, _)) = strip_kind_suffix(&name) {
             match name.strip_prefix(slug).unwrap_or_default() {
-                "-codex" => {
-                    result.kinds.codex.insert(slug.to_owned());
-                }
-                "-pi" => {
-                    result.kinds.pi.insert(slug.to_owned());
-                }
                 "-opencode" => {
                     result.kinds.opencode.insert(slug.to_owned());
                 }
@@ -716,21 +671,13 @@ fn classify_sessions(sessions: Vec<SessionInfo>) -> SessionInventory {
 }
 
 fn strip_kind_suffix(name: &str) -> Option<(&str, &'static str)> {
-    [
-        "-opencode",
-        "-codex",
-        "-pi",
-        "-action",
-        "-shell",
-        "-diff",
-        "-dev",
-    ]
-    .into_iter()
-    .find_map(|suffix| {
-        name.strip_suffix(suffix)
-            .filter(|slug| !slug.is_empty())
-            .map(|slug| (slug, suffix))
-    })
+    ["-opencode", "-action", "-shell", "-diff", "-dev"]
+        .into_iter()
+        .find_map(|suffix| {
+            name.strip_suffix(suffix)
+                .filter(|slug| !slug.is_empty())
+                .map(|slug| (slug, suffix))
+        })
 }
 
 struct DiscoveryInputs {
@@ -927,7 +874,7 @@ fn spawn_discoveries(
                 .map(|target| (target.slug.clone(), target))
                 .collect::<BTreeMap<_, _>>();
             let sessions = inv.all.keys().cloned().collect::<Vec<_>>();
-            let batch = std::mem::take(&mut pending);
+            let batch = shown_only(std::mem::take(&mut pending), &app.harness_config().hidden);
             let mut work = batch
                 .into_iter()
                 .filter_map(|(slug, harness)| {
@@ -1036,7 +983,7 @@ fn spawn_discoveries(
     });
 }
 
-/// Codex/OpenCode reuse one tmux slot across historical UUIDs. A live slot
+/// OpenCode reuses one tmux slot across historical UUIDs. A live slot
 /// without its exact identity is still busy, but proves no transcript live.
 /// Claude's managed session name identifies its individual history entry.
 pub fn is_session_live(
@@ -1070,7 +1017,7 @@ fn spawn_discovery(
     });
 }
 
-/// A worktree literally named `one-codex` owns that tmux name as its Claude
+/// A worktree literally named `one-opencode` owns that tmux name as its Claude
 /// primary. Do not give it to `one` merely because the suffix resembles
 /// another harness's slot. The primary is queued only with the other live
 /// sessions: queueing it on every pass would rediscover every live Claude
@@ -1089,16 +1036,20 @@ fn claim_slug_named_sessions(
         if refresh_live {
             pending.insert((name.clone(), HarnessId::Claude));
         }
-        if let Some(slug) = name.strip_suffix("-codex") {
-            pending.remove(&(slug.to_owned(), HarnessId::Codex));
-        }
-        if let Some(slug) = name.strip_suffix("-pi") {
-            pending.remove(&(slug.to_owned(), HarnessId::Pi));
-        }
         if let Some(slug) = name.strip_suffix("-opencode") {
             pending.remove(&(slug.to_owned(), HarnessId::Opencode));
         }
     }
+}
+
+/// A hidden harness is not discovered: its owner chose not to run it, and
+/// OpenCode's discovery reads its database.
+fn shown_only(
+    mut batch: BTreeSet<(String, HarnessId)>,
+    hidden: &BTreeSet<HarnessId>,
+) -> BTreeSet<(String, HarnessId)> {
+    batch.retain(|(_, harness)| !hidden.contains(harness));
+    batch
 }
 
 fn live_discovery_requests(inventory: &SessionInventory) -> BTreeSet<(String, HarnessId)> {
@@ -1109,26 +1060,10 @@ fn live_discovery_requests(inventory: &SessionInventory) -> BTreeSet<(String, Ha
     requests.extend(
         inventory
             .kinds
-            .codex
-            .iter()
-            .cloned()
-            .map(|slug| (slug, HarnessId::Codex)),
-    );
-    requests.extend(
-        inventory
-            .kinds
             .opencode
             .iter()
             .cloned()
             .map(|slug| (slug, HarnessId::Opencode)),
-    );
-    requests.extend(
-        inventory
-            .kinds
-            .pi
-            .iter()
-            .cloned()
-            .map(|slug| (slug, HarnessId::Pi)),
     );
     requests
 }
@@ -1158,9 +1093,7 @@ fn tmux_name(target: &wt_app_core::harness::AgentTarget, harness: HarnessId) -> 
             || target.slug.clone(),
             |name| format!("{}~{name}", target.slug),
         ),
-        HarnessId::Codex => format!("{}-codex", target.slug),
         HarnessId::Opencode => format!("{}-opencode", target.slug),
-        HarnessId::Pi => format!("{}-pi", target.slug),
     }
 }
 
@@ -1227,9 +1160,9 @@ mod tests {
         let inventory = classify_sessions(vec![
             session("busy", None),
             session("quiet", None),
-            session("one-codex", None),
+            session("one-opencode", None),
         ]);
-        let known_slugs = ["busy", "quiet", "one", "one-codex"]
+        let known_slugs = ["busy", "quiet", "one", "one-opencode"]
             .map(str::to_owned)
             .into_iter()
             .collect::<BTreeSet<_>>();
@@ -1242,11 +1175,11 @@ mod tests {
         // A full refresh still gives the slot to the worktree that is
         // literally named like another harness's session.
         let mut pending = live_discovery_requests(&inventory);
-        assert!(pending.contains(&("one".to_owned(), HarnessId::Codex)));
+        assert!(pending.contains(&("one".to_owned(), HarnessId::Opencode)));
         claim_slug_named_sessions(&mut pending, &inventory, &known_slugs, true);
         assert_eq!(
             pending,
-            ["busy", "quiet", "one-codex"]
+            ["busy", "quiet", "one-opencode"]
                 .map(|slug| (slug.to_owned(), HarnessId::Claude))
                 .into_iter()
                 .collect()
@@ -1300,12 +1233,7 @@ mod tests {
         std::fs::create_dir_all(&registry).unwrap();
         let service = HarnessService::new(
             paths.clone(),
-            wt_app_core::harness::codex_paths(
-                &fixture.ctx.home,
-                &fixture.ctx.config.paths.cache_root,
-            ),
             OpenCodePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
-            wt_harness::PiPaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
             fixture.ctx.processes.clone(),
             TmuxClient::new(
                 fixture.ctx.processes.clone(),
@@ -1458,12 +1386,7 @@ mod tests {
         );
         let service = HarnessService::new(
             ClaudePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
-            wt_app_core::harness::codex_paths(
-                &fixture.ctx.home,
-                &fixture.ctx.config.paths.cache_root,
-            ),
             OpenCodePaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
-            wt_harness::PiPaths::new(&fixture.ctx.home, &fixture.ctx.config.paths.cache_root),
             fixture.ctx.processes.clone(),
             TmuxClient::new(
                 fixture.ctx.processes.clone(),
@@ -1488,7 +1411,7 @@ mod tests {
 
         inventory_publisher.publish_live(SessionInventory::default(), Stamp::now());
         request_tx
-            .send(("no-such-target".into(), HarnessId::Codex))
+            .send(("no-such-target".into(), HarnessId::Opencode))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1808,35 +1731,11 @@ mod tests {
     }
 
     #[test]
-    fn codex_terminal_status_is_presentation_only_and_requires_explicit_markers() {
-        for spinner in ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] {
-            assert_eq!(
-                codex_terminal_activity(&format!("{spinner} task | project")),
-                Some("working")
-            );
-        }
-        for title in ["[ ! ] Action Required | task", "[ . ] Action Required"] {
-            assert_eq!(codex_terminal_activity(title), Some("asking"));
-        }
-        for title in [
-            "",
-            "Ready",
-            "Working on a task",
-            "task | project",
-            "_ task",
-            "[ ! ] Action Requiredness",
-            "⠋",
-        ] {
-            assert_eq!(codex_terminal_activity(title), None);
-        }
-    }
-
-    #[test]
     fn retained_failed_panes_are_not_running_agents() {
         let pane = wt_tmux::PaneInfo {
             title: String::new(),
             id: "%1".into(),
-            session_name: "branch-codex".into(),
+            session_name: "branch-opencode".into(),
             window_id: "@1".into(),
             window_index: 0,
             index: 0,
@@ -1848,21 +1747,21 @@ mod tests {
             dead: true,
         };
         let failed = running_session_inventory(
-            vec![session("branch-codex", Some("old"))],
+            vec![session("branch-opencode", Some("old"))],
             std::slice::from_ref(&pane),
         );
         assert!(failed.all.is_empty());
-        assert!(failed.kinds.codex.is_empty());
+        assert!(failed.kinds.opencode.is_empty());
         assert!(failed.harness_session_ids.is_empty());
         let retried = running_session_inventory(
-            vec![session("branch-codex", Some("new"))],
+            vec![session("branch-opencode", Some("new"))],
             &[wt_tmux::PaneInfo {
                 dead: false,
                 ..pane
             }],
         );
-        assert!(retried.kinds.codex.contains("branch"));
-        assert_eq!(retried.harness_session_ids["branch-codex"], "new");
+        assert!(retried.kinds.opencode.contains("branch"));
+        assert_eq!(retried.harness_session_ids["branch-opencode"], "new");
     }
 
     /// A shell whose process exited is kept by tmux for reading. It runs
@@ -1889,7 +1788,7 @@ mod tests {
                 session("branch-shell", None),
                 session("branch-diff", None),
                 // Listed, then gone before its panes were read.
-                session("branch-codex", None),
+                session("branch-opencode", None),
             ],
             &[pane("branch-shell", true), pane("branch-diff", false)],
         );
@@ -1908,7 +1807,8 @@ mod tests {
 
     #[test]
     fn stable_harness_slot_without_uuid_does_not_make_its_entire_history_live() {
-        for harness in [HarnessId::Codex, HarnessId::Opencode, HarnessId::Pi] {
+        {
+            let harness = HarnessId::Opencode;
             let name = format!("branch-{}", harness.as_str());
             let mut inventory = classify_sessions(vec![session(&name, None)]);
             let history = ["old", "current"].map(|id| HarnessSession {
@@ -1939,9 +1839,7 @@ mod tests {
         let inventory = classify_sessions(vec![
             session("main", None),
             session("main-manager", None),
-            session("branch-codex", Some("old-rollout-id")),
-            session("branch-opencode", None),
-            session("branch-pi", Some("pi-session-id")),
+            session("branch-opencode", Some("old-history-id")),
             session("branch~review", None),
             session("branch-shell", None),
             session("branch-action", None),
@@ -1964,24 +1862,46 @@ mod tests {
                 }
             ]
         );
-        assert!(inventory.kinds.codex.contains("branch"));
         assert!(inventory.kinds.opencode.contains("branch"));
-        assert!(inventory.kinds.pi.contains("branch"));
-        assert!(live_discovery_requests(&inventory).contains(&("branch".into(), HarnessId::Pi)));
+        assert!(
+            live_discovery_requests(&inventory).contains(&("branch".into(), HarnessId::Opencode))
+        );
         assert!(inventory.kinds.shell.contains("branch"));
         assert!(inventory.kinds.action.contains("branch"));
         assert!(inventory.kinds.dev.contains("branch"));
         assert_eq!(
             inventory
                 .harness_session_ids
-                .get("branch-codex")
+                .get("branch-opencode")
                 .map(String::as_str),
-            Some("old-rollout-id")
+            Some("old-history-id")
         );
         let json = serde_json::to_string(&inventory).unwrap();
         assert_eq!(
             serde_json::from_str::<SessionInventory>(&json).unwrap(),
             inventory
+        );
+    }
+
+    /// With OpenCode hidden, a live OpenCode slot, or a request naming it,
+    /// starts no discovery: that would read OpenCode's database.
+    #[test]
+    fn a_hidden_harness_is_not_discovered() {
+        let inventory = classify_sessions(vec![
+            session("one", None),
+            session("one-opencode", Some("id")),
+        ]);
+        let mut requests = live_discovery_requests(&inventory);
+        requests.insert(("two".into(), HarnessId::Opencode));
+        assert!(requests.contains(&("one".into(), HarnessId::Opencode)));
+        assert_eq!(
+            shown_only(requests.clone(), &BTreeSet::new()),
+            requests,
+            "a shown harness is discovered"
+        );
+        assert_eq!(
+            shown_only(requests, &BTreeSet::from([HarnessId::Opencode])),
+            BTreeSet::from([("one".to_owned(), HarnessId::Claude)])
         );
     }
 

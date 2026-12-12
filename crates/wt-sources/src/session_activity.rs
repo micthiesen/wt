@@ -18,10 +18,8 @@ use tokio_util::sync::CancellationToken;
 use wt_core::Domain;
 use wt_core::HarnessId;
 use wt_harness::{
-    ClaudeActivityClock, ClaudePaths, CodexActivityTracker, CodexEventLevel, CodexHarness,
-    CodexOutputTracker, HarnessOutputTarget, OpenCodeActivityTracker, OpenCodeEventLevel,
-    OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, PiHarness, PiOutputTracker, PiStatus,
-    session_jsonl_path,
+    ClaudeActivityClock, ClaudePaths, HarnessOutputTarget, OpenCodeActivityTracker,
+    OpenCodeEventLevel, OpenCodeHarness, OpenCodeOutputTracker, OpenCodePaths, session_jsonl_path,
 };
 use wt_runtime::{
     Persistence, SourceHandle, SourceSnapshot, SourceSpec, SourceState, Stamp, TaskScope,
@@ -86,9 +84,6 @@ pub struct UsageSnapshot {
     pub claude_five_hour: Option<UsagePeriodDto>,
     pub claude_seven_day: Option<UsagePeriodDto>,
     pub claude_seven_day_scoped: Vec<UsagePeriodDto>,
-    pub codex_five_hour: Option<UsagePeriodDto>,
-    pub codex_seven_day: Option<UsagePeriodDto>,
-    pub codex_plan_type: Option<String>,
     pub opencode_five_hour: Option<f64>,
     pub opencode_seven_day: Option<f64>,
     pub cached_at_ms: i64,
@@ -126,14 +121,10 @@ pub struct SessionActivitySources {
 #[derive(Default)]
 struct ActivityCursors {
     claude: BTreeMap<SessionKey, ClaudeTailCursor>,
-    codex: CodexActivityTracker,
     opencode: OpenCodeActivityTracker,
     opencode_inputs_checked: Option<std::time::Instant>,
     opencode_inputs_error: Option<String>,
-    codex_output: CodexOutputTracker,
     opencode_output: OpenCodeOutputTracker,
-    pi_output: PiOutputTracker,
-    pi_status: BTreeMap<SessionKey, Option<PiStatus>>,
     next_event_id: u64,
 }
 
@@ -157,21 +148,12 @@ pub fn start(
         context.processes.clone(),
         TmuxServer::named(context.config.tmux.socket.clone()).with_cwd(context.home.clone()),
     );
-    let codex = CodexHarness::new(
-        wt_app_core::harness::codex_paths(&context.home, &context.config.paths.cache_root),
-        context.processes.clone(),
-        tmux.clone(),
-    );
     let opencode = OpenCodeHarness::new(
         OpenCodePaths::new(&context.home, &context.config.paths.cache_root),
         context.processes.clone(),
-        tmux.clone(),
-    );
-    let pi = PiHarness::new(
-        wt_app_core::harness::pi_paths(&context.home, &context.config.paths.cache_root),
-        context.processes.clone(),
         tmux,
     );
+    let opencode_usage = usage_reader(&context.config.harness, &opencode);
     let primary_path = context.config.paths.cache_root.join("harness.json");
     let primary_fallback = context.config.harness.primary;
     let cancellation = scope.token();
@@ -222,7 +204,7 @@ pub fn start(
                 _ = tokio::time::sleep_until(next_usage) => {
                     next_usage = tokio::time::Instant::now() + USAGE_INTERVAL;
                     let (usage, errors) = fetch_usage(
-                        &paths, &codex, &opencode, snapshot.usage.as_ref(), &cancellation,
+                        &paths, opencode_usage.as_ref(), snapshot.usage.as_ref(), &cancellation,
                     ).await;
                     snapshot.usage = Some(usage);
                     usage_error = (!errors.is_empty()).then(|| errors.join("; "));
@@ -239,35 +221,15 @@ pub fn start(
                 inventory_updates.borrow().clone(),
                 discovery_updates.borrow().clone(),
             );
-            let (_changed, discovery_changed, poll_errors) = {
-                let (mut changed, mut discovery_changed, mut errors) = poll_active(
-                    &paths,
-                    &codex,
-                    &opencode,
-                    &mut cursors,
-                    &mut snapshot,
-                    &active,
-                    &cancellation,
-                )
-                .await;
-                let (pi_changed, pi_discovery, pi_errors) = poll_pi_activity(
-                    &pi, &mut cursors, &mut snapshot, &active, &cancellation,
-                ).await;
-                changed |= pi_changed;
-                discovery_changed.extend(pi_discovery);
-                errors.extend(pi_errors);
-                let (output_changed, output_errors) = poll_codex_output(
-                    &codex,
-                    &mut cursors,
-                    &mut snapshot,
-                    &active,
-                    &cancellation,
-                )
-                .await;
-                changed |= output_changed;
-                errors.extend(output_errors);
-                (changed, discovery_changed, errors)
-            };
+            let (_changed, discovery_changed, poll_errors) = poll_active(
+                &paths,
+                &opencode,
+                &mut cursors,
+                &mut snapshot,
+                &active,
+                &cancellation,
+            )
+            .await;
             // A request the full queue refused is asked again next pass;
             // otherwise a slug's last change before it went idle would wait
             // for the discovery backstop.
@@ -335,6 +297,7 @@ fn current_active(
         .iter()
         .filter(|entry| {
             entry.session.is_live
+                && !app.harness_config().hidden.contains(&entry.key.harness)
                 && crate::session_source::is_session_live(
                     inventory,
                     entry.key.harness,
@@ -377,7 +340,6 @@ fn active_from_sources(
 
 async fn poll_active(
     paths: &ClaudePaths,
-    codex: &CodexHarness,
     opencode: &OpenCodeHarness,
     cursors: &mut ActivityCursors,
     snapshot: &mut SessionActivitySnapshot,
@@ -392,7 +354,6 @@ async fn poll_active(
         poll_opencode_inputs(opencode, cursors, snapshot, active, cancel).await;
     let ActivityCursors {
         claude: claude_cursors,
-        codex: codex_tracker,
         opencode: opencode_tracker,
         opencode_output: opencode_output_tracker,
         next_event_id,
@@ -401,47 +362,6 @@ async fn poll_active(
     let mut changed = input_changed;
     let mut discovery_changed = std::collections::BTreeSet::new();
     let mut errors = input_error.into_iter().collect::<Vec<_>>();
-    let codex_active = active
-        .iter()
-        .filter(|entry| entry.key.harness == HarnessId::Codex)
-        .map(|entry| {
-            (
-                entry.key.slug.clone(),
-                entry.target.cwd.clone(),
-                Some(entry.key.session_id.clone()),
-            )
-        })
-        .collect::<Vec<_>>();
-    if !codex_active.is_empty() {
-        match codex
-            .poll_activity_async(codex_tracker.clone(), codex_active, cancel)
-            .await
-        {
-            Ok((tracker, batch)) => {
-                *codex_tracker = tracker;
-                for event in batch.events {
-                    let slug = event_slug_for_text(active, HarnessId::Codex, &event.text);
-                    changed |= push_event(
-                        snapshot,
-                        next_event_id,
-                        slug,
-                        HarnessId::Codex,
-                        codex_level(event.level),
-                        event.text,
-                    );
-                }
-                let activity_changed = !batch.changed_slugs.is_empty();
-                changed |= activity_changed;
-                discovery_changed.extend(
-                    batch
-                        .changed_slugs
-                        .into_iter()
-                        .map(|slug| (slug, HarnessId::Codex)),
-                );
-            }
-            Err(error) => errors.push(format!("Codex activity: {error}")),
-        }
-    }
     let opencode_active = active
         .iter()
         .filter(|entry| entry.key.harness == HarnessId::Opencode)
@@ -478,13 +398,17 @@ async fn poll_active(
         }
     }
     let opencode_output_targets = output_targets(active, HarnessId::Opencode);
-    let (tracker, result) = opencode
-        .poll_output_async(
-            opencode_output_tracker.clone(),
-            opencode_output_targets,
-            cancel,
-        )
-        .await;
+    let (tracker, result) = if opencode_output_targets.is_empty() {
+        (OpenCodeOutputTracker::default(), Ok(Vec::new()))
+    } else {
+        opencode
+            .poll_output_async(
+                opencode_output_tracker.clone(),
+                opencode_output_targets,
+                cancel,
+            )
+            .await
+    };
     *opencode_output_tracker = tracker;
     match result {
         Ok(updates) => {
@@ -545,112 +469,6 @@ async fn poll_active(
         .tails
         .retain(|tail| active_keys.contains(&tail.key));
     (changed, discovery_changed, errors)
-}
-
-async fn poll_codex_output(
-    codex: &CodexHarness,
-    cursors: &mut ActivityCursors,
-    snapshot: &mut SessionActivitySnapshot,
-    active: &[ActiveSession],
-    cancel: &CancellationToken,
-) -> (bool, Vec<String>) {
-    let (tracker, result) = codex
-        .poll_output_async(
-            cursors.codex_output.clone(),
-            output_targets(active, HarnessId::Codex),
-            cancel,
-        )
-        .await;
-    cursors.codex_output = tracker;
-    match result {
-        Ok(updates) => {
-            let mut changed = false;
-            for update in updates {
-                changed |= apply_output_update(snapshot, HarnessId::Codex, update);
-            }
-            (changed, Vec::new())
-        }
-        Err(error) => (false, vec![format!("Codex output: {error}")]),
-    }
-}
-
-async fn poll_pi_activity(
-    pi: &PiHarness,
-    cursors: &mut ActivityCursors,
-    snapshot: &mut SessionActivitySnapshot,
-    active: &[ActiveSession],
-    cancel: &CancellationToken,
-) -> (bool, BTreeSet<(String, HarnessId)>, Vec<String>) {
-    let mut changed = false;
-    let mut discoveries = BTreeSet::new();
-    let mut errors = Vec::new();
-    let targets = active
-        .iter()
-        .filter(|entry| entry.key.harness == HarnessId::Pi && !entry.key.session_id.is_empty())
-        .cloned()
-        .collect::<Vec<_>>();
-    let statuses = stream::iter(targets.into_iter().map(|entry| async move {
-        (
-            entry.key.clone(),
-            pi.status_for(
-                &entry.key.slug,
-                &entry.target.cwd,
-                &entry.key.session_id,
-                cancel,
-            )
-            .await,
-        )
-    }))
-    .buffer_unordered(4)
-    .collect::<Vec<_>>()
-    .await;
-    let live_keys = statuses
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect::<BTreeSet<_>>();
-    cursors.pi_status.retain(|key, _| live_keys.contains(key));
-    if live_keys.is_empty() {
-        cursors.pi_output = PiOutputTracker::default();
-        return (false, discoveries, errors);
-    }
-    for (key, result) in statuses {
-        let status = match result {
-            Ok(status) if status.session_id == key.session_id => Some(status),
-            Ok(_) => None,
-            Err(error) => {
-                errors.push(format!("Pi activity for {}: {error}", key.slug));
-                None
-            }
-        };
-        // A lost or changed identity invalidates the previous state as well.
-        // Never infer idle from a historical transcript or a missing socket.
-        if cursors.pi_status.get(&key) != Some(&status) {
-            discoveries.insert((key.slug.clone(), HarnessId::Pi));
-            cursors.pi_status.insert(key, status);
-            changed = true;
-        }
-    }
-    let (tracker, output) = pi
-        .poll_output_async(
-            cursors.pi_output.clone(),
-            output_targets(active, HarnessId::Pi),
-            cancel,
-        )
-        .await;
-    cursors.pi_output = tracker;
-    match output {
-        Ok(updates) => {
-            for update in updates {
-                let slug = update.slug.clone();
-                if apply_output_update(snapshot, HarnessId::Pi, update) {
-                    changed = true;
-                    discoveries.insert((slug, HarnessId::Pi));
-                }
-            }
-        }
-        Err(error) => errors.push(format!("Pi output: {error}")),
-    }
-    (changed, discoveries, errors)
 }
 
 async fn poll_opencode_inputs(
@@ -855,17 +673,6 @@ fn poll_claude(
     (changed, moved, errors)
 }
 
-fn event_slug_for_text(active: &[ActiveSession], harness: HarnessId, text: &str) -> String {
-    let Some(slug) = text.rsplit_once("· ").map(|(_, slug)| slug.trim()) else {
-        return String::new();
-    };
-    active
-        .iter()
-        .find(|entry| entry.key.harness == harness && entry.key.slug == slug)
-        .map(|entry| entry.key.slug.clone())
-        .unwrap_or_default()
-}
-
 fn push_event(
     snapshot: &mut SessionActivitySnapshot,
     next: &mut u64,
@@ -893,15 +700,6 @@ fn push_event(
     true
 }
 
-fn codex_level(level: CodexEventLevel) -> ActivityKindDto {
-    match level {
-        CodexEventLevel::Info => ActivityKindDto::Info,
-        CodexEventLevel::Dim => ActivityKindDto::Dim,
-        CodexEventLevel::Ok => ActivityKindDto::Ok,
-        CodexEventLevel::Warn => ActivityKindDto::Warn,
-    }
-}
-
 fn opencode_level(level: OpenCodeEventLevel) -> ActivityKindDto {
     match level {
         OpenCodeEventLevel::Info => ActivityKindDto::Info,
@@ -919,23 +717,34 @@ fn epoch_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
+/// A hidden harness's database is not read for usage: its owner chose not
+/// to run it, and the read is a SQLite scan every minute.
+fn usage_reader(
+    config: &wt_config::HarnessConfig,
+    opencode: &OpenCodeHarness,
+) -> Option<OpenCodeHarness> {
+    (!config.hidden.contains(&HarnessId::Opencode)).then(|| opencode.clone())
+}
+
 async fn fetch_usage(
     claude_paths: &ClaudePaths,
-    codex: &CodexHarness,
-    opencode: &OpenCodeHarness,
+    opencode: Option<&OpenCodeHarness>,
     previous: Option<&UsageSnapshot>,
     cancel: &CancellationToken,
 ) -> (UsageSnapshot, Vec<String>) {
     let claude = claude_paths.usage_file();
-    let (claude, codex_usage, opencode_cost) = tokio::join!(
+    let (claude, opencode_cost) = tokio::join!(
         tokio::task::spawn_blocking(move || wt_harness::read_claude_usage(&claude)),
-        codex.usage_async(cancel),
-        opencode.cost_async(epoch_ms(), cancel),
+        async {
+            match opencode {
+                Some(opencode) => opencode.cost_async(epoch_ms(), cancel).await,
+                None => Ok(None),
+            }
+        },
     );
     merge_usage(
         previous,
         claude.map_err(|error| error.to_string()),
-        codex_usage.map_err(|error| error.to_string()),
         opencode_cost.map_err(|error| error.to_string()),
     )
 }
@@ -945,7 +754,6 @@ async fn fetch_usage(
 fn merge_usage(
     previous: Option<&UsageSnapshot>,
     claude: Result<Option<wt_harness::ClaudeUsage>, String>,
-    codex: Result<Option<wt_harness::CodexUsage>, String>,
     opencode: Result<Option<wt_harness::OpenCodeCost>, String>,
 ) -> (UsageSnapshot, Vec<String>) {
     // Fetch time is not a display change. Preserve it across equal readings
@@ -977,20 +785,6 @@ fn merge_usage(
                 .unwrap_or_default();
         }
         Err(error) => errors.push(format!("Claude usage: {error}")),
-    }
-    match codex {
-        Ok(value) => {
-            usage.codex_five_hour = value
-                .as_ref()
-                .and_then(|value| value.five_hour.clone())
-                .map(usage_period);
-            usage.codex_seven_day = value
-                .as_ref()
-                .and_then(|value| value.seven_day.clone())
-                .map(usage_period);
-            usage.codex_plan_type = value.and_then(|value| value.plan_type);
-        }
-        Err(error) => errors.push(format!("Codex usage: {error}")),
     }
     match opencode {
         Ok(value) => {
@@ -1117,22 +911,22 @@ mod tests {
             cached_at_ms: 123,
             ..Default::default()
         };
+        let claude = wt_harness::ClaudeUsage {
+            five_hour: Some(wt_harness::UsagePeriod {
+                utilization: 42.0,
+                resets_at: None,
+                label: None,
+            }),
+            seven_day: None,
+            seven_day_scoped: Vec::new(),
+            cached_at_ms: 456,
+        };
         let (updated, errors) = merge_usage(
             Some(&previous),
-            Ok(None),
-            Ok(Some(wt_harness::CodexUsage {
-                five_hour: Some(wt_harness::UsagePeriod {
-                    utilization: 42.0,
-                    resets_at: None,
-                    label: None,
-                }),
-                seven_day: None,
-                plan_type: Some("pro".into()),
-                cached_at_ms: 456,
-            })),
+            Ok(Some(claude)),
             Err("no such table: message".into()),
         );
-        assert_eq!(updated.codex_five_hour.as_ref().unwrap().utilization, 42.0);
+        assert_eq!(updated.claude_five_hour.as_ref().unwrap().utilization, 42.0);
         assert_eq!(updated.opencode_five_hour, Some(1.0));
         assert_eq!(updated.opencode_seven_day, Some(4.0));
         assert_eq!(updated.cached_at_ms, 123);
@@ -1140,20 +934,63 @@ mod tests {
 
         let (recovered, errors) = merge_usage(
             Some(&updated),
-            Ok(None),
             Err("temporarily unavailable".into()),
             Ok(Some(wt_harness::OpenCodeCost {
                 five_hour: 2.0,
                 seven_day: 5.0,
             })),
         );
-        assert_eq!(recovered.codex_five_hour, updated.codex_five_hour);
+        assert_eq!(recovered.claude_five_hour, updated.claude_five_hour);
         assert_eq!(recovered.opencode_five_hour, Some(2.0));
-        assert_eq!(errors, ["Codex usage: temporarily unavailable"]);
-        let (empty, errors) = merge_usage(Some(&recovered), Ok(None), Ok(None), Ok(None));
-        assert!(empty.codex_five_hour.is_none());
+        assert_eq!(errors, ["Claude usage: temporarily unavailable"]);
+        let (empty, errors) = merge_usage(Some(&recovered), Ok(None), Ok(None));
+        assert!(empty.claude_five_hour.is_none());
         assert!(empty.opencode_five_hour.is_none());
         assert!(errors.is_empty());
+    }
+
+    /// Hiding OpenCode stops the minutely read of its database: a database
+    /// that fails to open is reported while it is shown and never touched
+    /// once it is hidden.
+    #[tokio::test]
+    async fn a_hidden_opencode_is_not_read_for_usage() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let database = temp.path().join("opencode.db");
+        std::fs::write(&database, "not a database").unwrap();
+        let paths = OpenCodePaths::new(&home, temp.path().join("cache")).with_database(database);
+        let runner = ProcessRunner::new(NonZeroUsize::new(1).unwrap());
+        let opencode = OpenCodeHarness::new(
+            paths,
+            runner.clone(),
+            TmuxClient::new(runner, TmuxServer::named("test-hidden-usage")),
+        );
+        let claude = ClaudePaths::new(&home, temp.path().join("cache"));
+        let cancel = CancellationToken::new();
+        let mut config = wt_config::HarnessConfig::default();
+        let (_, shown) = fetch_usage(
+            &claude,
+            usage_reader(&config, &opencode).as_ref(),
+            None,
+            &cancel,
+        )
+        .await;
+        assert!(
+            shown
+                .iter()
+                .any(|error| error.starts_with("OpenCode usage")),
+            "{shown:?}"
+        );
+        config.hidden.insert(HarnessId::Opencode);
+        let (usage, hidden) = fetch_usage(
+            &claude,
+            usage_reader(&config, &opencode).as_ref(),
+            None,
+            &cancel,
+        )
+        .await;
+        assert!(hidden.is_empty(), "{hidden:?}");
+        assert_eq!(usage.opencode_five_hour, None);
     }
 
     #[tokio::test]
@@ -1170,9 +1007,9 @@ mod tests {
             .unwrap();
         let mut inventory = SessionInventory::default();
         inventory.all.insert(
-            "one-codex".into(),
+            "one-opencode".into(),
             SessionDescriptor {
-                name: "one-codex".into(),
+                name: "one-opencode".into(),
                 id: "$1".into(),
                 created_at: 1,
                 attached_clients: 0,
@@ -1185,13 +1022,13 @@ mod tests {
             .map(|id| DiscoveredSession {
                 key: SessionKey {
                     slug: "one".into(),
-                    harness: HarnessId::Codex,
+                    harness: HarnessId::Opencode,
                     session_id: id.into(),
                 },
                 session: wt_harness::HarnessSession {
                     display_name: id.into(),
                     session_id: id.into(),
-                    tmux_session_name: "one-codex".into(),
+                    tmux_session_name: "one-opencode".into(),
                     last_active_ms: None,
                     is_live: true,
                     extras: Default::default(),
@@ -1203,86 +1040,11 @@ mod tests {
         );
         inventory
             .harness_session_ids
-            .insert("one-codex".into(), "current".into());
+            .insert("one-opencode".into(), "current".into());
         let active = current_active(&app, Some(&worktrees), Some(&inventory), Some(&histories));
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].key.session_id, "current");
         fixture.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn codex_rollout_append_wakes_tailer_and_updates_exact_session() {
-        let temp = tempfile::tempdir().unwrap();
-        let cwd = temp.path().join("repo");
-        std::fs::create_dir_all(&cwd).unwrap();
-        let home = temp.path().join("home");
-        let path = home
-            .join(".codex/sessions/2026/10/09")
-            .join("rollout-2026-10-09T00-00-00-thread-uuid.jsonl");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let id = "thread-uuid";
-        let header = serde_json::json!({
-            "type": "session_meta",
-            "payload": { "id": id, "cwd": cwd, "originator": "codex-tui", "thread_source": "user" }
-        });
-        let seed = serde_json::json!({
-            "type": "event_msg", "timestamp": "2026-10-09T00:00:01Z",
-            "payload": { "type": "agent_message", "message": "seed_output_ready" }
-        });
-        std::fs::write(&path, format!("{header}\n{seed}\n")).unwrap();
-
-        let runner = ProcessRunner::new(NonZeroUsize::new(1).unwrap());
-        let codex = CodexHarness::new(
-            wt_harness::CodexPaths::new(&home, temp.path().join("cache")),
-            runner.clone(),
-            TmuxClient::new(runner, TmuxServer::named("test-output-tail")),
-        );
-        let active = [ActiveSession {
-            key: SessionKey {
-                slug: "fixture".into(),
-                harness: HarnessId::Codex,
-                session_id: id.into(),
-            },
-            target: AgentTarget {
-                sessions: Default::default(),
-                slug: "fixture".into(),
-                kind: wt_app_core::harness::AgentTargetKind::Worktree,
-                branch: Some("feature/fixture".into()),
-                cwd,
-                managed_name: None,
-                remote: false,
-            },
-        }];
-        let mut cursors = ActivityCursors::default();
-        let mut snapshot = SessionActivitySnapshot::default();
-        let cancel = CancellationToken::new();
-
-        let (changed, errors) =
-            poll_codex_output(&codex, &mut cursors, &mut snapshot, &active, &cancel).await;
-        assert!(changed);
-        assert!(errors.is_empty());
-        assert_eq!(snapshot.tails[0].key.session_id, id);
-        let seeded = snapshot.tails[0].latest_ms;
-        assert!(seeded.is_some());
-
-        let appended = serde_json::json!({
-            "type": "event_msg", "timestamp": "2026-10-09T00:00:02Z",
-            "payload": { "type": "agent_message", "message": "notify_append_visible" }
-        });
-        use std::io::Write;
-        writeln!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap(),
-            "{appended}"
-        )
-        .unwrap();
-        let (changed, errors) =
-            poll_codex_output(&codex, &mut cursors, &mut snapshot, &active, &cancel).await;
-        assert!(changed);
-        assert!(errors.is_empty());
-        assert!(snapshot.tails[0].latest_ms > seeded);
     }
 
     #[test]

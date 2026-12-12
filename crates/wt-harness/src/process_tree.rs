@@ -42,18 +42,11 @@ pub struct Allowlist {
 }
 
 impl Allowlist {
-    /// The helpers every idle `harness` was seen to run, before its MCP
-    /// servers are added: Claude Code keeps `caffeinate` alive; Codex may
-    /// run its responses proxy. (Codex's npm launcher runs the native
-    /// `codex`, which is the agent itself, not a helper.)
-    pub fn builtin(harness: HarnessId) -> Self {
-        let programs: &[&str] = match harness {
-            HarnessId::Claude => &["caffeinate"],
-            HarnessId::Codex => &["caffeinate", "codex-responses-api-proxy"],
-            HarnessId::Pi | HarnessId::Opencode => &["caffeinate"],
-        };
+    /// The helpers every idle agent was seen to run, before its MCP
+    /// servers are added: Claude Code keeps `caffeinate` alive.
+    pub fn builtin() -> Self {
         Self {
-            programs: programs.iter().map(|name| (*name).to_owned()).collect(),
+            programs: vec!["caffeinate".to_owned()],
             servers: Vec::new(),
         }
     }
@@ -146,8 +139,6 @@ pub fn program(args: &str) -> String {
 fn harness_program(harness: HarnessId) -> &'static str {
     match harness {
         HarnessId::Claude => "claude",
-        HarnessId::Codex => "codex",
-        HarnessId::Pi => "pi",
         HarnessId::Opencode => "opencode",
     }
 }
@@ -155,15 +146,7 @@ fn harness_program(harness: HarnessId) -> &'static str {
 fn is_shell_or_wrapper(row: &ProcessRow) -> bool {
     matches!(
         program(&row.args).as_str(),
-        "sh" | "bash"
-            | "zsh"
-            | "fish"
-            | "dash"
-            | "ksh"
-            | "sandbox-exec"
-            | "codex-linux-sandbox"
-            | "bwrap"
-            | "env"
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "sandbox-exec" | "bwrap" | "env"
     )
 }
 
@@ -284,7 +267,7 @@ pub fn pane_work(
     let Some(mut agent) = agent else {
         return PaneWork::Unknown("state unknown: the agent is not in its pane".into());
     };
-    // A script launcher (`node .../codex`) runs the native agent as its
+    // A script launcher (`node .../opencode`) runs the native agent as its
     // child: that child is the agent, and the launcher wraps it. Any other
     // process with the harness's program under the agent is a command.
     if is_launcher(basename(
@@ -411,58 +394,6 @@ pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
     servers
 }
 
-/// Whether the user's Codex `config.toml` trusts the project at `cwd`
-/// (`[projects."<path>"] trust_level = "trusted"`), which is when Codex
-/// reads the project's own `.codex/config.toml`.
-pub fn codex_project_trusted(user_config: &Path, cwd: &Path) -> bool {
-    let Some(document) = std::fs::read_to_string(user_config)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-    else {
-        return false;
-    };
-    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    [cwd.to_path_buf(), canonical].iter().any(|path| {
-        document
-            .get("projects")
-            .and_then(|projects| projects.get(path.to_string_lossy().as_ref()))
-            .and_then(|project| project.get("trust_level"))
-            .and_then(|level| level.as_str())
-            == Some("trusted")
-    })
-}
-
-/// The MCP servers Codex starts: `[mcp_servers.<name>]` with `command` and
-/// `args` in its `config.toml`.
-pub fn codex_mcp_servers(config: &Path) -> Vec<Vec<String>> {
-    let Some(document) = std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-    else {
-        return Vec::new();
-    };
-    let Some(servers) = document
-        .get("mcp_servers")
-        .and_then(|item| item.as_table_like())
-    else {
-        return Vec::new();
-    };
-    servers
-        .iter()
-        .filter_map(|(_, server)| {
-            let server = server.as_table_like()?;
-            let command = server.get("command")?.as_str()?.to_owned();
-            let args = server
-                .get("args")
-                .and_then(|args| args.as_array())
-                .into_iter()
-                .flat_map(|args| args.iter())
-                .filter_map(|arg| arg.as_str().map(str::to_owned));
-            Some(std::iter::once(command).chain(args).collect())
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,7 +410,7 @@ mod tests {
     }
 
     fn github() -> Allowlist {
-        let mut allow = Allowlist::builtin(HarnessId::Claude);
+        let mut allow = Allowlist::builtin();
         allow.servers = vec![vec![
             "npx".into(),
             "-y".into(),
@@ -532,50 +463,28 @@ mod tests {
                 &[10],
                 HarnessId::Claude,
                 Some(11),
-                &Allowlist::builtin(HarnessId::Claude)
+                &Allowlist::builtin()
             ),
             PaneWork::Running(
                 "node /opt/homebrew/bin/npx -y @mod…extprotocol/server-github".into()
             )
         );
-        let codex = rows(&[
-            (20, 1, "node /opt/homebrew/bin/codex resume thread"),
-            (21, 20, "/opt/homebrew/lib/codex/vendor/codex resume thread"),
-            (22, 21, "codex-responses-api-proxy"),
+        // OpenCode's npm launcher runs the native `opencode`, which is the
+        // agent; an `opencode run` the agent started is a command.
+        let opencode = rows(&[
+            (20, 1, "node /opt/homebrew/bin/opencode"),
+            (21, 20, "/opt/homebrew/lib/opencode/bin/opencode"),
         ]);
-        // A `codex exec` the agent started (`bash -lc` exec'd it) is a
-        // command, under the npm launcher and under a native install alike.
-        for listing in [
-            rows(&[
-                (20, 1, "node /opt/homebrew/bin/codex resume thread"),
-                (21, 20, "/opt/homebrew/lib/codex/vendor/codex resume thread"),
-                (23, 21, "codex exec --full-auto review"),
-            ]),
-            rows(&[
-                (21, 1, "codex resume thread"),
-                (23, 21, "codex exec --full-auto review"),
-            ]),
-        ] {
-            assert_eq!(
-                pane_work(
-                    &listing,
-                    &[listing[0].pid],
-                    HarnessId::Codex,
-                    None,
-                    &Allowlist::builtin(HarnessId::Codex)
-                ),
-                PaneWork::Running("codex exec --full-auto review".into())
-            );
-        }
+        let allow = Allowlist::builtin();
         assert_eq!(
-            pane_work(
-                &codex,
-                &[20],
-                HarnessId::Codex,
-                None,
-                &Allowlist::builtin(HarnessId::Codex)
-            ),
+            pane_work(&opencode, &[20], HarnessId::Opencode, None, &allow),
             PaneWork::Idle
+        );
+        let mut running = opencode.clone();
+        running.extend(rows(&[(23, 21, "opencode run review")]));
+        assert_eq!(
+            pane_work(&running, &[20], HarnessId::Opencode, None, &allow),
+            PaneWork::Running("opencode run review".into())
         );
     }
 
@@ -639,7 +548,7 @@ mod tests {
     #[test]
     fn an_agent_not_found_in_its_pane_is_unknown() {
         let unknown = |why: &str| PaneWork::Unknown(format!("state unknown: {why}"));
-        let allow = Allowlist::builtin(HarnessId::Claude);
+        let allow = Allowlist::builtin();
         let listing = idle_claude();
         assert_eq!(
             pane_work(&listing, &[], HarnessId::Claude, None, &allow),
@@ -684,7 +593,7 @@ mod tests {
             ),
             (14, 13, "/Users/me/.cache/wt/bin/wt wait green --timeout 9m"),
         ]);
-        let allow = Allowlist::builtin(HarnessId::Claude);
+        let allow = Allowlist::builtin();
         for agent in [Some(11), None] {
             assert_eq!(
                 pane_work(&listing, &[10], HarnessId::Claude, agent, &allow),
@@ -698,41 +607,21 @@ mod tests {
     /// agent's own child. A word in its arguments makes it no helper.
     #[test]
     fn a_command_the_shell_replaced_itself_with_is_running() {
-        let allow = Allowlist::builtin(HarnessId::Codex);
+        let allow = Allowlist::builtin();
         for command in [
             "cargo test -p rmcp",
             "npx @modelcontextprotocol/inspector",
             "/usr/bin/sandbox-exec -p (allow file-write* /work/fix-mcp-config) -- /bin/zsh -lc wt wait",
-            "codex-linux-sandbox --sandbox-policy x -- wt wait green",
         ] {
-            let listing = rows(&[(20, 1, "codex resume thread"), (21, 20, command)]);
+            let listing = rows(&[(20, 1, "claude --resume thread"), (21, 20, command)]);
             assert!(
                 matches!(
-                    pane_work(&listing, &[20], HarnessId::Codex, None, &allow),
+                    pane_work(&listing, &[20], HarnessId::Claude, None, &allow),
                     PaneWork::Running(_)
                 ),
                 "{command}"
             );
         }
-        // Pi's own program is `pi`, not `node`: a node command is a command.
-        let pi = rows(&[
-            (30, 1, "node /usr/local/bin/pi --approve"),
-            (
-                31,
-                30,
-                "node /usr/local/lib/node_modules/npm/bin/npm-cli.js test",
-            ),
-        ]);
-        assert_eq!(
-            pane_work(
-                &pi,
-                &[30],
-                HarnessId::Pi,
-                None,
-                &Allowlist::builtin(HarnessId::Pi)
-            ),
-            PaneWork::Running("node /usr/local/lib/node_modules/npm/bin/npm-cli.js test".into())
-        );
     }
 
     #[test]
@@ -758,14 +647,14 @@ mod tests {
     fn programs_are_names_not_words_in_the_arguments() {
         assert_eq!(program("/opt/homebrew/bin/claude --name x"), "claude");
         assert_eq!(program("node /opt/homebrew/bin/claude --name x"), "claude");
-        assert_eq!(program("node --inspect /x/bin/codex.js"), "codex");
+        assert_eq!(program("node --inspect /x/bin/opencode.js"), "opencode");
         assert_eq!(program("python3.12 -u /x/server.py"), "server");
         assert_eq!(program("-zsh"), "zsh");
         assert_eq!(program("cargo test -p rmcp"), "cargo");
     }
 
     #[test]
-    fn configured_servers_are_read_from_each_harness() {
+    fn claudes_configured_servers_are_read() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().join("repo");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -812,16 +701,6 @@ mod tests {
                 vec!["./serve".to_owned()],
             ]
         );
-        let config = dir.path().join("config.toml");
-        std::fs::write(
-            &config,
-            "[mcp_servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--stdio\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            codex_mcp_servers(&config),
-            vec![vec!["docs-mcp".to_owned(), "--stdio".to_owned()]]
-        );
     }
 
     #[test]
@@ -832,24 +711,5 @@ mod tests {
             ),
             rows(&[(41, 40, "/bin/wt wait green --timeout 9m")])
         );
-    }
-
-    #[test]
-    fn a_trusted_projects_codex_config_is_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().join("repo");
-        std::fs::create_dir_all(&cwd).unwrap();
-        let user = dir.path().join("config.toml");
-        assert!(!codex_project_trusted(&user, &cwd), "no user config");
-        std::fs::write(
-            &user,
-            format!(
-                "[projects.{:?}]\ntrust_level = \"trusted\"\n",
-                cwd.to_string_lossy()
-            ),
-        )
-        .unwrap();
-        assert!(codex_project_trusted(&user, &cwd));
-        assert!(!codex_project_trusted(&user, &dir.path().join("other")));
     }
 }

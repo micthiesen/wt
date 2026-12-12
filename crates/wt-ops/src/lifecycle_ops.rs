@@ -3130,8 +3130,8 @@ mod tests {
     }
 
     /// Cleanup's agent check runs where the agents are, under the
-    /// removal's lock, before any session is stopped: a message being
-    /// delivered to the worktree's Codex keeps it. Once nothing is at work
+    /// removal's lock, before any session is stopped: a delivery holding
+    /// the worktree's checkout gate keeps it. Once nothing is at work
     /// the same cleanup removes it.
     #[tokio::test]
     async fn cleanup_is_refused_while_a_message_is_delivered_to_its_agent() {
@@ -3149,12 +3149,10 @@ mod tests {
             require_idle_agents: true,
             ..Default::default()
         };
-        let sending = wt_platform::lock::FileLock::try_acquire(
+        let sending = wt_harness::locks::CheckoutGate::enter(
             &ctx.config.paths.cache_root.join("locks"),
-            &wt_harness::locks::codex_send_lock_key("one-codex"),
-            "test sender",
+            "one",
         )
-        .await
         .unwrap()
         .unwrap();
         let refused = service(ctx)
@@ -3165,7 +3163,7 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains("one-codex: a message is being delivered to it"),
+                .contains("one: a delivery or action start is in progress"),
             "{refused}"
         );
         assert!(path.exists());

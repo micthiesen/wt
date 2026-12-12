@@ -31,19 +31,51 @@ fn only_supported_session_harnesses_are_accepted_and_one_must_remain_visible() {
     let root = tempfile::tempdir().unwrap();
     let opts = options(root.path(), root.path(), &[]);
     let base = minimal_config(root.path());
-    let pi =
-        format!("{base}\n[harness]\nprimary = 'pi'\nhidden = ['claude', 'codex', 'opencode']\n");
+    let opencode = format!("{base}\n[harness]\nprimary = 'opencode'\nhidden = ['claude']\n");
     assert_eq!(
-        Config::from_raw(toml_value(&pi), &opts)
+        Config::from_raw(toml_value(&opencode), &opts)
             .unwrap()
             .harness
             .primary,
-        HarnessId::Pi
+        HarnessId::Opencode
     );
     let unsupported = format!("{base}\n[harness]\nprimary = 'unknown-agent'\n");
     assert!(Config::from_raw(toml_value(&unsupported), &opts).is_err());
-    let all_hidden = format!("{base}\n[harness]\nhidden = ['claude', 'codex', 'opencode', 'pi']\n");
+    let all_hidden = format!("{base}\n[harness]\nhidden = ['claude', 'opencode']\n");
     assert!(Config::from_raw(toml_value(&all_hidden), &opts).is_err());
+}
+
+/// Codex and Pi were removed. A configuration that still names them loads
+/// with a warning for each, as if they were not there.
+#[test]
+fn a_removed_harness_in_the_harness_section_warns_instead_of_failing() {
+    let root = tempfile::tempdir().unwrap();
+    let opts = options(root.path(), root.path(), &[]);
+    let base = minimal_config(root.path());
+    let retired = format!(
+        "{base}\n[harness]\nprimary = 'codex'\nhidden = ['codex', 'opencode', 'pi']\nwt_session = 'pi'\n"
+    );
+    let config = Config::from_raw(toml_value(&retired), &opts).unwrap();
+    assert_eq!(config.harness.primary, HarnessId::Claude);
+    assert_eq!(config.harness.hidden, [HarnessId::Opencode].into());
+    assert_eq!(config.harness.wt_session, None);
+    let warned = |key: &str, value: &str| {
+        config
+            .warnings
+            .iter()
+            .filter(|warning| warning.starts_with(&format!("{key}: \"{value}\" is ignored")))
+            .count()
+    };
+    assert_eq!(
+        warned("harness.primary", "codex"),
+        1,
+        "{:?}",
+        config.warnings
+    );
+    assert_eq!(warned("harness.hidden", "codex"), 1);
+    assert_eq!(warned("harness.hidden", "pi"), 1);
+    assert_eq!(warned("harness.wt_session", "pi"), 1);
+    assert_eq!(config.warnings.len(), 4, "{:?}", config.warnings);
 }
 
 #[test]
@@ -54,10 +86,9 @@ fn wt_session_harness_is_opt_in_validated_and_must_stay_visible() {
     let unset = Config::from_raw(toml_value(&base), &opts).unwrap();
     assert_eq!(unset.harness.wt_session, None);
 
-    let pinned =
-        format!("{base}\n[harness]\nprimary = 'codex'\nhidden = ['pi']\nwt_session = 'claude'\n");
+    let pinned = format!("{base}\n[harness]\nprimary = 'opencode'\nwt_session = 'claude'\n");
     let config = Config::from_raw(toml_value(&pinned), &opts).unwrap();
-    assert_eq!(config.harness.primary, HarnessId::Codex);
+    assert_eq!(config.harness.primary, HarnessId::Opencode);
     assert_eq!(config.harness.wt_session, Some(HarnessId::Claude));
 
     let empty = format!("{base}\n[harness]\nwt_session = ''\n");
@@ -75,7 +106,7 @@ fn wt_session_harness_is_opt_in_validated_and_must_stay_visible() {
         .to_string();
     assert!(error.contains("harness.wt_session"), "{error}");
 
-    let hidden = format!("{base}\n[harness]\nhidden = ['codex']\nwt_session = 'codex'\n");
+    let hidden = format!("{base}\n[harness]\nhidden = ['opencode']\nwt_session = 'opencode'\n");
     let error = Config::from_raw(toml_value(&hidden), &opts)
         .unwrap_err()
         .to_string();

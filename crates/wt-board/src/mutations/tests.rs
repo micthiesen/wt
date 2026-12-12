@@ -311,10 +311,10 @@ async fn every_mutation_kind_meets_the_contract() {
         ),
         (
             whole(RowChange::Primary {
-                harness: Some("Codex".into()),
+                harness: Some("OpenCode".into()),
             }),
             board(),
-            with(|b| b.display.primary_harness = "codex".into()),
+            with(|b| b.display.primary_harness = "opencode".into()),
         ),
     ];
     for (mutation, before, after) in cases {
@@ -434,7 +434,7 @@ fn interactive_entry_never_waits_for_a_board_mutation_stamp() {
         selection: SessionSelection {
             key: Some("a".into()),
             target: SessionTarget::Harness,
-            harness: wt_core::HarnessId::Codex,
+            harness: wt_core::HarnessId::Opencode,
             session_id: None,
             live_slot: None,
             managed_name: None,
@@ -445,7 +445,7 @@ fn interactive_entry_never_waits_for_a_board_mutation_stamp() {
     });
     actions.push(UiAction::EnterHarness {
         key: "a".into(),
-        harness: wt_core::HarnessId::Codex,
+        harness: wt_core::HarnessId::Opencode,
     });
     for action in actions {
         assert_eq!(action.effect(&board()), Effect::ReadOnly);

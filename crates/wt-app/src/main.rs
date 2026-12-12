@@ -7,5 +7,6 @@ fn main() {
         version: env!("CARGO_PKG_VERSION"),
         build_id: env!("WT_BUILD_ID"),
         target: env!("WT_TARGET"),
+        release_notes: include_str!("../../../releases.toml"),
     });
 }

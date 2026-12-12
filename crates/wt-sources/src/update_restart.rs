@@ -582,7 +582,7 @@ mod tests {
             only_one(&|board| {
                 board.session_menus.get_mut("one").unwrap()[0]
                     .selection
-                    .harness = HarnessId::Codex;
+                    .harness = HarnessId::Opencode;
             }),
             None
         );

@@ -118,6 +118,7 @@ impl Config {
         source_path: PathBuf,
     ) -> Result<Self, ConfigError> {
         let mut errors = Vec::new();
+        let mut warnings = Vec::new();
         let root = raw.as_table();
         if root.is_none() {
             errors.push("configuration root must be a table".to_owned());
@@ -212,16 +213,30 @@ impl Config {
         for value in harness_raw.hidden {
             match parse_harness(&value) {
                 Some(id) => { hidden.insert(id); }
-                None => errors.push(format!("harness.hidden: unknown harness \"{value}\" (expected one of claude, codex, opencode, pi)")),
+                None if RETIRED_HARNESSES.contains(&value.as_str()) => warnings.push(retired_harness_warning("harness.hidden", &value)),
+                None => errors.push(format!("harness.hidden: unknown harness \"{value}\" (expected one of {KNOWN_HARNESSES})")),
             }
         }
+        let primary = match harness_raw.primary.as_deref().map(str::trim) {
+            None | Some("") => HarnessId::default(),
+            Some(value) => match parse_harness(value) {
+                Some(id) => id,
+                None if RETIRED_HARNESSES.contains(&value) => {
+                    warnings.push(retired_harness_warning("harness.primary", value));
+                    HarnessId::default()
+                }
+                None => {
+                    errors.push(format!("harness.primary: unknown harness \"{value}\" (expected one of {KNOWN_HARNESSES})"));
+                    HarnessId::default()
+                }
+            },
+        };
         if hidden.len() == HarnessId::ALL.len() {
             errors.push("harness.hidden cannot hide every harness".into());
         }
-        if hidden.contains(&harness_raw.primary) {
+        if hidden.contains(&primary) {
             errors.push(format!(
-                "harness.primary {:?} cannot also appear in harness.hidden",
-                harness_raw.primary
+                "harness.primary {primary:?} cannot also appear in harness.hidden"
             ));
         }
         // A hidden harness is refused: session discovery, pickers and
@@ -235,8 +250,12 @@ impl Config {
                     None
                 }
                 Some(id) => Some(id),
+                None if RETIRED_HARNESSES.contains(&value) => {
+                    warnings.push(retired_harness_warning("harness.wt_session", value));
+                    None
+                }
                 None => {
-                    errors.push(format!("harness.wt_session: unknown harness \"{value}\" (expected one of claude, codex, opencode, pi)"));
+                    errors.push(format!("harness.wt_session: unknown harness \"{value}\" (expected one of {KNOWN_HARNESSES})"));
                     None
                 }
             },
@@ -547,7 +566,6 @@ impl Config {
 
         let actions = parse_actions(&raw, &mut errors);
         let mcp_servers = parse_mcp_servers(&raw, &mut errors);
-        let mut warnings = Vec::new();
         let automations = parse_automations(
             &raw,
             &actions,
@@ -602,7 +620,7 @@ impl Config {
             review_bot,
             dev_server,
             harness: HarnessConfig {
-                primary: harness_raw.primary,
+                primary,
                 hidden,
                 wt_session,
                 wt_session_claude_token_command,
@@ -776,13 +794,16 @@ fn path_parent(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 fn parse_harness(value: &str) -> Option<HarnessId> {
-    match value {
-        "claude" => Some(HarnessId::Claude),
-        "codex" => Some(HarnessId::Codex),
-        "opencode" => Some(HarnessId::Opencode),
-        "pi" => Some(HarnessId::Pi),
-        _ => None,
-    }
+    HarnessId::ALL.into_iter().find(|id| id.as_str() == value)
+}
+const KNOWN_HARNESSES: &str = "claude, opencode";
+/// Harnesses wt once supported. A configuration naming one still loads, the
+/// way a retired key does, so an upgrade does not stop wt from starting.
+const RETIRED_HARNESSES: [&str; 2] = ["codex", "pi"];
+fn retired_harness_warning(key: &str, value: &str) -> String {
+    format!(
+        "{key}: \"{value}\" is ignored: wt no longer supports that harness; delete it from the configuration"
+    )
 }
 fn unsafe_copy_glob(value: &str) -> bool {
     value.starts_with('/')
@@ -1828,7 +1849,7 @@ struct RawPaths {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct HarnessRaw {
-    primary: HarnessId,
+    primary: Option<String>,
     hidden: Vec<String>,
     wt_session: Option<String>,
     wt_session_claude_token_command: Option<Vec<String>>,

@@ -6,8 +6,6 @@ Deliberately thin: wt ships no manager-specific engine. The manager is an ordina
 
 One identity subtlety: the manager works in the main clone's directory, and Claude's primary-conversation UUID is derived from the directory — so the manager lives as a **named** claude session (`manager~manager` in tmux) with its own deterministic conversation, never the one a plain `claude` in the main clone resumes. All the entry points below carry that name automatically.
 
-Codex tells the manager's conversations apart by a fixed opening user message saved in each new one. The manager's opening message initializes the manager skill and waits for a request. Discovery, activity, and output readers recognize that opening message before assigning a `primary` name, so `m` never selects another Codex conversation in the main clone, one from the removed main slot included. Resuming does not send the opening message again. Shell entry (`wt manager`) and detached cold starts resolve the same manager-owned primary thread.
-
 
 ## Scope
 
@@ -49,7 +47,7 @@ They also never fire on the manager's *own* status writes. Triage ends by sharpe
 | `R` | Back to the conversation before the last fresh start |
 | `D` | Close the highlighted other live session gracefully, else the manager's |
 | `X` | Kill the highlighted other live session, else the manager's |
-| `P` | Full or normal permissions for the manager's sessions (Claude Code and Codex); restarts a live one on the same conversation ([full permissions](tui.md#full-permissions)) |
+| `P` | Full or normal permissions for the manager's sessions (Claude Code); restarts a live one on the same conversation ([full permissions](tui.md#full-permissions)) |
 
 Then the plays. Builtins, in order:
 
@@ -62,37 +60,8 @@ Then the plays. Builtins, in order:
 | `a` | Audit work statuses | cross-check every assertion against PR/CI/session reality, fix drifted records |
 | `s` | Start next todo | pick the highest-value `todo` row(s) and kick their agents off |
 | `r` | Ask about selected row | free text about the list-pane selection, delivered `[re: B4 <slug>]` |
-| `m` | Compact manager context | native `/compact` (no extras screen); one terminal command for Codex |
+| `m` | Compact manager context | native `/compact` (no extras screen) |
 | `c` | Custom message… | free text to the manager, fleet-scoped |
-
-Codex does not accept inline `/compact` arguments: even literal typing turns
-`/compact focus` into an ordinary chat turn. Manager and special-slot palettes
-therefore submit bare `/compact` once through tmux, with one Enter and no
-preparation message, queue round trip, or preparation-receipt wait. Codex does
-not receive the palette's optional date/focus instructions; Claude and OpenCode
-retain their inline instructions. The final locked readiness check verifies
-thread ownership and an empty idle composer, protecting drafts and approval
-prompts. A command is never automatically retried after submission.
-Command submission does not prove native compaction completed.
-
-The Codex delivery boundary applies this rule to every interactive caller,
-including CLI sends and configured actions. All slash commands use literal
-key input and one Enter rather than the ordinary message queue or bracketed
-paste. Other commands retain their arguments. Thread-only queue APIs reject
-slash commands because they lack the interactive target needed to execute one.
-
-`python3 scripts/native-codex-compact-smoke.py` runs installed Codex in an
-isolated tmux session with a loopback fake Responses provider. A Rust bridge
-calls the production `CodexMessenger` fallback, including its exact-UUID and
-idle-composer readiness checks. The smoke requires one persisted compaction
-event and no additional user turn; it tests transport and lifecycle, not
-summary quality. No live sessions or credentials are used.
-
-`python3 scripts/native-codex-palette-smoke.py --binary target/debug/wt` runs
-the native TUI in an isolated PTY, answers its bounded OSC color query with
-fragmented replies and an interleaved navigation key, then verifies the saved
-colors reach a private tmux session and the actual Codex composer. It uses
-isolated homes and repositories, with no credentials or model requests.
 
 Fleet-scoped commands (`d`/`t`/`o`/`n`/`a`/`s` and custom text) send with no row context and no `[re:]` prefix. The row-scoped entries (`r`, plus any of your `[[actions]]` with `target = "manager"`, which also appear in the palette) launch against the row selected when the palette opened — grayed out when there isn't one.
 
@@ -117,7 +86,7 @@ Everything is ordinary CLI surface, so any harness can drive it:
 - `wt dev queue` / `wt dev queue <slug> --first` — the dev-slot wait queue, and the one lever for saying a worktree goes first. Promotion edits that waiter's own entry, so it takes effect on the waiter's next poll with no message and no cooperation; asking an agent to stand aside instead loses to a slot that frees instantly (it did, once, with three agents all cooperating correctly). Only a queued worktree can be moved (`wt dev start --wait` first), the tier lasts exactly as long as that wait, and worktrees cannot promote themselves — this is the fleet call they are told to bring here.
 - `wt agent send <target> "<text>"` — nudge a worktree, branch alias, or the `wt`/`dotfiles`/`manager` special sessions. wt chooses that target's active harness, or the configured primary when none is active, and cold-starts it. When `[harness] wt_session` is set, the `wt` session always uses that harness instead (see [configuration.md](configuration.md#harness--coding-agent-default)). `wt agent start <slug>` invokes a worktree's bundled start skill with the selected harness's native prefix.
 - `wt agent ls --json` — the matching harness-neutral address book, including special sessions, active harnesses, selected harness, and selection source (`live`, `primary`, `pinned` for a `wt_session` pin, `unavailable`, or `remote-unavailable`). An inaccessible tmux registry fails closed rather than appearing empty.
-- `wt claude ls --json` / `wt claude selftest` — Claude-only diagnostics. The deprecated `wt claude send` spelling delegates to `wt agent send` and cannot force Claude.
+- `wt claude ls --json` / `wt claude selftest` — Claude-only diagnostics.
 - `wt manager report [--ok|--warn|--err|--info] "<text>"` — surface a terse result on the TUI's attention feed (the palette's report-back channel).
 - `gh` — PR state, merges (only when the human asked), CI.
 
@@ -134,67 +103,20 @@ process and interactive UI host.
 
 **A cold start that finds a stuck session recycles it rather than failing.** A tmux session can exist with no live Claude process in it (a harness that never came up). tmux refuses a duplicate name, so the start adopts that session, creates nothing, and waits out the registration timeout — and so does every retry, which is why the failure used to be sticky and only `wt claude stop <slug>` cleared it. Now an *adopted* session that still hasn't registered after the full timeout is killed and recreated once (only if wt stamped it as this Claude slot; any other session is left running and the start fails), since by then no conversation can be at stake and the concurrent-creator race the adoption path exists for has already lost its whole window. A session this call genuinely created is not recycled: that is the harness failing to start, and recreating it reproduces the failure. The recycle never happens while a client is attached to the slot: the start fails, says a person is attached, and leaves the session running. That check runs again after the account helper, immediately before the kill. When the create itself fails but its reply was lost, a session found under the name is judged by its stamp: this slot's stamp counts as created, another slot's is refused and never attached, and an unstamped one is adopted. Either way the error quotes the pane, which is where a refusing harness explains itself and the only place that says so — the wrapper's `.err` file is empty in every observed instance, and `wt logs` is about destroy logs.
 
-Messages are also **signed**: a send from inside a wt harness session is prefixed with that session's ID and slug (`[B4 eng-1234-thing] …`), from the `WT_AGENT` variable wt stamps at spawn. Agents used to be told to do this by hand, which is the kind of rule that gets forgotten precisely when attribution matters. A harness command (`/…` for every harness, `$…` for Codex, `@…` for OpenCode, `/skill:…` for Pi) is never stamped, whichever harness receives it, since a prefix would stop it being a command. Neither is a message that already opens with `[`.
+Messages are also **signed**: a send from inside a wt harness session is prefixed with that session's ID and slug (`[B4 eng-1234-thing] …`), from the `WT_AGENT` variable wt stamps at spawn. Agents used to be told to do this by hand, which is the kind of rule that gets forgotten precisely when attribution matters. A harness command (`/…` for Claude Code, `@…` for OpenCode) is never stamped, whichever harness receives it, since a prefix would stop it being a command. Neither is a message that already opens with `[`.
 
 ## How a message reaches a session
 
 wt uses each harness's native input boundary and keeps tmux as the visible,
 surviving UI host.
 
-Pi uses an embedded extension in its interactive process. Messages enter the
-native follow-up queue, `/skill:` prompts expand normally, and compaction uses
-the native compaction API. Each request pins the checkout and conversation UUID;
-uncertain sends are never automatically repeated. See [Pi sessions](pi.md).
-
-For Codex, wt wakes the exact tmux slot and queues ordinary messages and
-`$skill` prompts by the authoritative thread
-UUID. With the app-server daemon online it opens a short-lived local Unix
-WebSocket, adds the message to Codex's durable FIFO, explicitly starts it when
-idle, and disconnects. It never resumes or subscribes to the thread, so the TUI
-remains the only owner of questions and approvals. Busy and blocked turns keep
-the prompt queued. If the daemon is offline, `codex queue` writes the same
-host-local queue. Codex writes a new thread's rollout only with its first
-prompt, so a slot started without `resume` is identified later: wt stamps it
-with the sole terminal-TUI conversation of that checkout and slot created since
-the tmux session started, and only while the slot's pane runs the one Codex TUI
-in that checkout (no other Codex process outside stamped slots runs there or
-names it). A stamp that names another checkout's conversation, several new
-conversations, a foreign Codex process, or no conversation with history on
-screen fails at once with "Nothing was sent", so a retry is safe; resume the conversation from the session palette
-so wt records its UUID. Only an empty new-conversation composer
-(`Ask Codex to do anything`) accepts typed input without a UUID. Exact-thread
-terminal input accepts either empty composer, including Codex 0.163's
-`Ask a follow-up question`. An uncertain add is reconciled by its client id and is
-never blindly retried. A `/command` uses guarded tmux input instead: the app
-server queue accepts it as user text rather than executing Codex's TUI command.
-`wt codex selftest` checks the native queue surface without sending.
-
-If a connection fails while reconciling a lost add reply, delivery stays
-ambiguous even when the new failure happened before that connection wrote
-anything. Once reconciliation finds the receipt, a later start failure retains
-the accepted state (`queued-or-started`) and cannot trigger a second submission.
-
 **Sandboxed callers.** wt inherits the caller's OS sandbox; launching a subprocess does not move it
-onto the host. A Codex `workspace-write` session can edit repository files
+onto the host. An agent sandbox can allow editing repository files
 while its effective policy keeps `.git` read-only. `git fetch` still writes
 `.git/FETCH_HEAD`, so that policy requires the harness's supported host-execution
 approval path. An allow rule authorizes that path; it does not make the
 sandboxed attempt writable. Networking and additional writable roots are
 separate settings from protected Git metadata.
-
-Manager delivery also needs host-local sockets and Codex state. If `codex queue`
-exits with its explicit embedded-app-server startup permission denial, wt reports
-`message not submitted` and points to the host-execution approval path. It does
-not elevate itself, change permissions, or fall back to typing. Unknown failures,
-timeouts, and contradictory receipts remain ambiguous: inspect delivery before
-retrying, because the message may already be queued. A PATH-alias warning alone
-does not prove startup or delivery failed.
-
-A fatal local-state SQLite `unable to open database file` error also explains
-the supported host-execution path for sandboxed callers. It does not establish
-a permissions cause or change delivery certainty: inspect delivery before any
-retry. wt preserves the original diagnostic and never repairs or changes the
-Codex state directory itself.
 
 **wt's Claude Code mod is the first route.** Every Claude session wt starts
 loads a small Claude Code mod named `wt`, embedded in the wt binary and written
@@ -309,14 +231,14 @@ The route to the React root is a listener's bound `this`, and wt tries two: the 
 The native message result carries the fallback cause with terminal delivery, so `wt agent send` can explain why it fell back. `wt doctor` also checks the cache shim directory. Two rules hold there:
 
 - **Expected fallback is informational.** `WT_INSPECT=off` intentionally disables the mod and prompt injection; the CLI says so at info level. A send that did not use wt's mod prints one line saying why (the session never loaded it, managed settings left it out, Esc stopped the session, a `/` text that names no command); after it, a missing inspector socket adds nothing, since Claude Code 2.1.339 and later cannot open one. None of these is called a failure. A mod that is loaded and did not take the message within 3 seconds is a warning, in the CLI and the app log. Advice names `wt claude selftest` only where its verdict decides something: an unreachable prompt, where a `✗` there means this Claude Code version needs a newer wt.
-- **A machine-level cause can affect every session.** Stale shims for `claude`, `codex`, or `opencode` in `<cacheRoot>/shims/` can interfere with managed harness launches; a stale Claude shim can also strip `BUN_INSPECT` from Claude sessions. `wt doctor` warns with the names and directory and recommends removing those stale files and starting a new wt-managed session. When a Claude send falls back because its inspector socket is absent, `wt agent send` checks the same directory and gives that machine-level advice before per-session guidance. Historical incident: a `claude` shim removed from the TypeScript implementation in `4eda658` remained on disk, and its diagnostics gave advice that could not fix the failure 374 times in one day. `wt claude selftest` checks live inspector readiness.
+- **A machine-level cause can affect every session.** Stale shims for `claude` or `opencode` in `<cacheRoot>/shims/` can interfere with managed harness launches; a stale Claude shim can also strip `BUN_INSPECT` from Claude sessions. `wt doctor` warns with the names and directory and recommends removing those stale files and starting a new wt-managed session. When a Claude send falls back because its inspector socket is absent, `wt agent send` checks the same directory and gives that machine-level advice before per-session guidance. Historical incident: a `claude` shim removed from the TypeScript implementation in `4eda658` remained on disk, and its diagnostics gave advice that could not fix the failure 374 times in one day. `wt claude selftest` checks live inspector readiness.
 - **Fallback advice does not change delivery certainty.** A terminal fallback can still succeed and report the message as sent. A stale-shim warning identifies a machine-level repair, while per-session advice explains when direct delivery can resume; neither changes the result or retries the message.
 
 One case has **no** fallback, because typing would be worse than failing:
 
 - The submit was sent and went unacknowledged: closing the socket doesn't cancel it in the target, so typing the same text could double-submit. wt confirms against the transcript instead.
 
-A session blocked on a human (`waiting`, e.g. AskUserQuestion or a permission prompt) is queued instead. The active sender keeps the cross-process session lock and polls the native registry with an interruptible async wait; a dialog that appears during injector readiness rejoins the same wait. This prevents the submit key from answering the dialog and keeps later senders serialized behind it. Interrupting the originating CLI or TUI fiber cancels its queued send and releases the lock. How long a send waits depends on who sent it. A prompt sent from the board, and wt's own wake to the manager for removed rows, give up once a Claude session has waited on a person for 5 seconds, and queue at most 90 seconds behind another message being delivered. The 5 seconds count from when the session is up, so a cold start does not use them. Either way nothing was sent and the reply says which. A send that fails before anything can have been submitted (the send lock, a session that could not be started, a slot stamped as another's, no harness selected, a Codex preparation that was refused, either limit above) is reported as not sent, and wakes and automation prompts try it again. Only a send that may have been submitted is ambiguous, and that one is never sent again. An error from the Codex, OpenCode or Pi adapters counts as ambiguous at whatever stage it failed. A CLI send and an automation fire wait up to 24 hours.
+A session blocked on a human (`waiting`, e.g. AskUserQuestion or a permission prompt) is queued instead. The active sender keeps the cross-process session lock and polls the native registry with an interruptible async wait; a dialog that appears during injector readiness rejoins the same wait. This prevents the submit key from answering the dialog and keeps later senders serialized behind it. Interrupting the originating CLI or TUI fiber cancels its queued send and releases the lock. How long a send waits depends on who sent it. A prompt sent from the board, and wt's own wake to the manager for removed rows, give up once a Claude session has waited on a person for 5 seconds, and queue at most 90 seconds behind another message being delivered. The 5 seconds count from when the session is up, so a cold start does not use them. Either way nothing was sent and the reply says which. A send that fails before anything can have been submitted (the send lock, a session that could not be started, a slot stamped as another's, no harness selected, either limit above) is reported as not sent, and wakes and automation prompts try it again. Only a send that may have been submitted is ambiguous, and that one is never sent again. An error from the OpenCode adapter counts as ambiguous at whatever stage it failed. A CLI send and an automation fire wait up to 24 hours.
 
 Entering a Claude session from the board creates the slot and attaches without waiting for the harness to register; only message sends wait for registration.
 

@@ -38,12 +38,11 @@ def main():
     # Fail closed if the picker accidentally starts a new agent instead of
     # attaching the witnessed slot. Never launch an actual agent.
     unexpected_launch = root / "unexpected-agent-launch"
-    for harness in ("codex", "claude", "opencode", "pi"):
+    for harness in ("claude", "opencode"):
         stub = root / "fixture-bin" / harness
         stub.write_text(f"#!/bin/sh\nprintf unexpected > {shlex.quote(str(unexpected_launch))}\nexit 97\n")
         stub.chmod(0o700)
     env = dict(os.environ, HOME=str(home), WT_CONFIG=str(config), TERM="xterm-256color",
-               CODEX_HOME=str(home / ".codex"),
                PATH=str(root / "fixture-bin") + os.pathsep + os.environ["PATH"],
                WT_TMUX_SOCKET=socket, SHELL="/bin/sh", WT_UPDATE="off", WT_SKILLS="off",
                WT_GITHUB="off", WT_AUTOMATIONS="off")
@@ -106,7 +105,7 @@ def main():
         wait_for(board_settled, timeout=20)
         # The engine gives the fixture's worktrees their IDs as it starts.
         bench = expect.worktree_names(binary, env, main_clone)["bench-000"]
-        codex_palette = expect.squeezed(expect.sessions_palette(bench, "Codex"))
+        opencode_palette = expect.squeezed(expect.sessions_palette(bench, "OpenCode"))
         os.write(terminal, b"\x1b[21~")  # F10: selected worktree shell.
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_name}").stdout.strip() == "bench-000-shell")
         marker = root / "shell-input-received"
@@ -119,45 +118,45 @@ def main():
         assert detached.returncode == 0, detached.stderr
         # Ratatui may advance over unchanged blank cells with cursor commands.
         wait_for(lambda data: returned in expect.compact(data))
-        # Model the startup window before Codex publishes a conversation UUID.
+        # Model the startup window before OpenCode's session is identified.
         # These are plain shells in this test's private server, never agents.
-        for name in ("bench-000-codex", "picker-unrelated"):
+        for name in ("bench-000-opencode", "picker-unrelated"):
             created = tmux("new-session", "-d", "-s", name, "-c",
                            str(root / "worktrees" / "bench-000"), "/bin/sh")
             assert created.returncode == 0, created.stderr
-        unknown_id = session_id("bench-000-codex")
+        unknown_id = session_id("bench-000-opencode")
         unrelated_id = session_id("picker-unrelated")
-        assert not tmux("show-option", "-qv", "-t", "=bench-000-codex", "@wt-harness-session-id").stdout.strip()
+        assert not tmux("show-option", "-qv", "-t", "=bench-000-opencode", "@wt-harness-session-id").stdout.strip()
         # Change the primary through the actual board key, then reopen the
-        # existing Codex slot. Its physical identity must stay the same.
-        for primary in ("Codex", "OpenCode", "Pi", "Claude"):
+        # existing OpenCode slot. Its physical identity must stay the same.
+        for primary in ("OpenCode", "Claude"):
             os.write(terminal, b"\x1b[Z")  # Shift+Tab.
             wait_for(lambda data: expect.squeezed(expect.primary_harness(primary)) in expect.compact(data))
         os.write(terminal, b"\x1b[24~")  # F12.
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
-        assert session_id("bench-000-codex") == unknown_id
+        assert session_id("bench-000-opencode") == unknown_id
         assert not unexpected_launch.exists(), "F12 started an agent after the primary changed"
-        detached = tmux("detach-client", "-s", "bench-000-codex")
+        detached = tmux("detach-client", "-s", "bench-000-opencode")
         assert detached.returncode == 0, detached.stderr
         wait_for(lambda data: returned in expect.compact(data))
-        # F12 recorded Codex as the row's harness: the palette targets its
+        # F12 recorded OpenCode as the row's harness: the palette targets its
         # live slot, and Enter attaches it.
         os.write(terminal, b";")
-        wait_for(lambda data: codex_palette in expect.compact(data))
+        wait_for(lambda data: opencode_palette in expect.compact(data))
         os.write(terminal, b"\r")
         wait_for(lambda _: tmux("list-clients", "-F", "#{session_id}").stdout.strip() == unknown_id)
         picker_marker = root / "picker-input-received"
         os.write(terminal, f"printf picker-ok > {shlex.quote(str(picker_marker))}\r".encode())
         wait_for(lambda _: picker_marker.exists() and picker_marker.read_text() == "picker-ok")
         assert picker_marker.read_text() == "picker-ok", "picker did not attach the live shell slot"
-        assert not unexpected_launch.exists(), "picker started Codex instead of attaching the existing slot"
-        detached = tmux("detach-client", "-s", "bench-000-codex")
+        assert not unexpected_launch.exists(), "picker started OpenCode instead of attaching the existing slot"
+        detached = tmux("detach-client", "-s", "bench-000-opencode")
         assert detached.returncode == 0, detached.stderr
         wait_for(lambda data: returned in expect.compact(data))
         os.write(terminal, b";")
-        wait_for(lambda data: codex_palette in expect.compact(data))
+        wait_for(lambda data: opencode_palette in expect.compact(data))
         os.write(terminal, b"x")  # Kill only the palette's witnessed live slot.
-        wait_for(lambda _: tmux("has-session", "-t", "=bench-000-codex").returncode != 0)
+        wait_for(lambda _: tmux("has-session", "-t", "=bench-000-opencode").returncode != 0)
         assert session_id("picker-unrelated") == unrelated_id
         assert tmux("has-session", "-t", "=bench-000-shell").returncode == 0
         # A named Claude session from before one session per harness stays
@@ -168,7 +167,7 @@ def main():
         assert created.returncode == 0, created.stderr
         named_id = session_id(named)
         os.write(terminal, b";")
-        wait_for(lambda data: codex_palette in expect.compact(data)
+        wait_for(lambda data: opencode_palette in expect.compact(data)
                  and expect.squeezed(expect.OTHER_SESSIONS) in expect.compact(data)
                  and b"existing" in expect.compact(data))
         escaped = time.monotonic()
@@ -182,7 +181,7 @@ def main():
         # closes it, tmux activates the second pane; another EOF must not leak
         # into that unrelated shell after the 200 ms close retry delay.
         created = tmux("new-session", "-d", "-P", "-F", "#{pane_id}|#{pane_pid}",
-                       "-s", "bench-000-codex", "-c",
+                       "-s", "bench-000-opencode", "-c",
                        str(root / "worktrees" / "bench-000"), "/bin/sh")
         assert created.returncode == 0, created.stderr
         first_pane, first_pid = created.stdout.strip().split("|")
@@ -194,9 +193,9 @@ def main():
         assert first_pane != other_pane and first_pid != other_pid
         selected = tmux("select-pane", "-t", first_pane)
         assert selected.returncode == 0, selected.stderr
-        graceful_session = session_id("bench-000-codex")
+        graceful_session = session_id("bench-000-opencode")
         os.write(terminal, b";")
-        wait_for(lambda data: codex_palette in expect.compact(data))
+        wait_for(lambda data: opencode_palette in expect.compact(data))
         close_started = time.monotonic()
         os.write(terminal, b"d")
         # The picker opens from the board, whose tmux inventory may still name
@@ -205,7 +204,7 @@ def main():
         # repeated key then closes the exact current slot.
         for _ in range(5):
             try:
-                wait_for(lambda data: expect.squeezed(expect.closed_session("Codex")) in expect.compact(data), timeout=3)
+                wait_for(lambda data: expect.squeezed(expect.closed_session("OpenCode")) in expect.compact(data), timeout=3)
                 break
             except AssertionError:
                 # Refused as stale, or the palette was drawn before the board
@@ -254,7 +253,7 @@ def main():
         finished = True
         result = {"shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
                   "shell_survived_ui_exit": True, "clean_shutdown": True,
-                  "f12_resumed_codex_after_primary_change": True,
+                  "f12_resumed_opencode_after_primary_change": True,
                   "named_claude_listed_in_palette": True,
                   "unidentified_live_picker_attached": True, "picker_received_input": True,
                   "picker_killed_exact_slot": True, "unrelated_session_preserved": True,

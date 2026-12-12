@@ -849,49 +849,26 @@ async fn handoff(context: &AppContext, branch: &str, found: &Found<'_>) -> Resul
 #[derive(Debug, PartialEq, Eq)]
 enum Handoff {
     Delivered,
-    /// The message may have reached the session. Enqueue is not idempotent,
-    /// so this is reported and never retried.
+    /// The message may have reached the session. A resend could duplicate
+    /// it, so this is reported and never retried.
     Unconfirmed,
 }
 
 fn classify_handoff(outcome: wt_harness::HarnessMessageOutcome) -> Result<Handoff> {
-    use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, HarnessMessageOutcome};
+    use wt_harness::{ClaudeMessageOutcome, HarnessMessageOutcome};
     match outcome {
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
             delivered: Some(true),
             ..
         })
-        | HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::Queued(_)
-            | CodexMessageOutcome::CliQueued { .. }
-            | CodexMessageOutcome::Terminal {
-                delivered: Some(true),
-                ..
-            },
-        )
-        | HarnessMessageOutcome::OpenCode(_)
-        | HarnessMessageOutcome::Pi(_) => Ok(Handoff::Delivered),
+        | HarnessMessageOutcome::OpenCode(_) => Ok(Handoff::Delivered),
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
             delivered: None, ..
-        })
-        | HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::Terminal {
-                delivered: None, ..
-            }
-            | CodexMessageOutcome::Ambiguous { .. },
-        ) => Ok(Handoff::Unconfirmed),
+        }) => Ok(Handoff::Unconfirmed),
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
             delivered: Some(false),
             ..
-        })
-        | HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::Terminal {
-                delivered: Some(false),
-                ..
-            }
-            | CodexMessageOutcome::NeedsTerminalFallback { .. }
-            | CodexMessageOutcome::Failed { .. },
-        ) => bail!("the harness did not confirm delivery"),
+        }) => bail!("the harness did not confirm delivery"),
         HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
             reason,
             maybe_submitted: true,
@@ -943,9 +920,7 @@ fn worker_command(
 fn handoff_text(harness: wt_core::HarnessId, found: &Found<'_>) -> String {
     let prefix = match harness {
         wt_core::HarnessId::Claude => "/",
-        wt_core::HarnessId::Codex => "$",
         wt_core::HarnessId::Opencode => "@",
-        wt_core::HarnessId::Pi => "/skill:",
     };
     let body = match found {
         Found::Conflict { detail, backup_ref } => format!(
@@ -1014,32 +989,49 @@ mod tests {
         Found, Handoff, classify_handoff, handoff_report, handoff_text, idle_reply, worker_command,
     };
     use std::path::Path;
-    use wt_harness::{CodexMessageOutcome, HarnessMessageOutcome};
+    use wt_harness::{
+        ClaudeMessageOutcome, ClaudeMessageTransport, HarnessMessageOutcome, OpenCodeSendOutcome,
+    };
+
+    fn claude_sent(delivered: Option<bool>) -> HarnessMessageOutcome {
+        HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
+            transport: ClaudeMessageTransport::Terminal,
+            cold_started: false,
+            delivered,
+            resent: false,
+            fallback: None,
+            fallback_reason: None,
+            mod_skip: None,
+            unsteered: None,
+        })
+    }
 
     #[test]
     fn ambiguous_handoff_is_reported_once_and_not_as_sent() {
-        let ambiguous = classify_handoff(HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::Ambiguous {
-                reason: "lost reply".into(),
-            },
-        ));
+        let ambiguous = classify_handoff(claude_sent(None));
         assert_eq!(ambiguous.as_ref().ok(), Some(&Handoff::Unconfirmed));
         let report = handoff_report(&ambiguous);
         assert_eq!(report.lines().count(), 1);
         assert!(report.contains("may have reached"), "{report}");
         assert!(!report.starts_with("sent "), "{report}");
 
-        let queued = classify_handoff(HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::CliQueued {
-                thread_id: "thread".into(),
+        for sent in [
+            claude_sent(Some(true)),
+            HarnessMessageOutcome::OpenCode(OpenCodeSendOutcome {
+                cold_started: false,
+            }),
+        ] {
+            let sent = classify_handoff(sent);
+            assert_eq!(sent.as_ref().ok(), Some(&Handoff::Delivered));
+            assert!(handoff_report(&sent).starts_with("sent /restack"));
+        }
+
+        let failed = classify_handoff(HarnessMessageOutcome::Claude(
+            ClaudeMessageOutcome::Failed {
+                reason: "no session".into(),
+                maybe_submitted: false,
             },
         ));
-        assert_eq!(queued.as_ref().ok(), Some(&Handoff::Delivered));
-        assert!(handoff_report(&queued).starts_with("sent /restack"));
-
-        let failed = classify_handoff(HarnessMessageOutcome::Codex(CodexMessageOutcome::Failed {
-            reason: "no session".into(),
-        }));
         assert!(handoff_report(&failed).starts_with("could not hand off"));
     }
 
@@ -1064,9 +1056,9 @@ mod tests {
             backup_ref: "backup/x",
         };
         let claude = handoff_text(wt_core::HarnessId::Claude, &found);
-        let codex = handoff_text(wt_core::HarnessId::Codex, &found);
+        let opencode = handoff_text(wt_core::HarnessId::Opencode, &found);
         assert!(claude.starts_with("/restack\n"));
-        assert!(codex.starts_with("$restack\n"));
+        assert!(opencode.starts_with("@restack\n"));
         assert!(claude.contains("backup/x"));
         assert!(claude.contains("Resolve the conflict and finish the restack."));
     }
@@ -1117,13 +1109,13 @@ mod tests {
             ),
         ] {
             let text = handoff_text(
-                wt_core::HarnessId::Pi,
+                wt_core::HarnessId::Opencode,
                 &Found::Stuck {
                     reason,
                     error: "the engine's own words",
                 },
             );
-            assert!(text.starts_with("/skill:restack\n\n"), "{text}");
+            assert!(text.starts_with("@restack\n\n"), "{text}");
             assert!(text.contains(found), "{reason:?}: {text}");
             assert!(text.contains("the engine's own words"), "{text}");
             assert!(text.contains(next), "{reason:?}: {text}");

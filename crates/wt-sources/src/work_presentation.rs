@@ -472,9 +472,7 @@ fn detail_group(row: &BoardRow, id: &str, config: &Config) -> Option<PreparedDet
 fn harness_label(harness: wt_core::HarnessId) -> &'static str {
     match harness {
         wt_core::HarnessId::Claude => "Claude",
-        wt_core::HarnessId::Codex => "Codex",
         wt_core::HarnessId::Opencode => "OpenCode",
-        wt_core::HarnessId::Pi => "Pi",
     }
 }
 
@@ -612,10 +610,10 @@ mod tests {
     fn ai_detail_uses_selected_primary_harness_when_no_session_exists() {
         let row = BoardRow::default();
         let mut config = config(&["claude"]);
-        config.harness.primary = wt_core::HarnessId::Codex;
+        config.harness.primary = wt_core::HarnessId::Opencode;
         let groups = detail_groups(&row, &config);
         assert_eq!(groups[0].label, "AI session");
-        assert_eq!(groups[0].lines, ["primary: Codex · F12 to start"]);
+        assert_eq!(groups[0].lines, ["primary: OpenCode · F12 to start"]);
     }
 
     #[test]

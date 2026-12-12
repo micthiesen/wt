@@ -104,6 +104,16 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         );
     }
     let local_sources = crate::local_source::start(scope, context);
+    {
+        let context = context.clone();
+        let metadata = local_sources.metadata.clone();
+        scope.spawn(async move {
+            crate::release_notice::announce(&context, || {
+                metadata.refresh();
+            })
+            .await;
+        });
+    }
     let history = crate::history_source::start(
         scope,
         context,

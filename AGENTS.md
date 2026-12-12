@@ -33,9 +33,9 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   Feature semantics live in
   `docs/automations.md`, `docs/github-events.md`, `docs/stacked-prs.md`,
   `docs/owed.md` (what a worktree still owes), and `docs/manager.md`.
-- Changes to update/recovery, skills distribution, worktree checkouts, or
-  Discord integration also update `docs/updates.md`, `docs/skills.md`,
-  `docs/worktrees.md`, or `docs/discord.md`, respectively. Bundled skills are
+- Changes to update/recovery, skills distribution, or worktree checkouts
+  also update `docs/updates.md`, `docs/skills.md`, or `docs/worktrees.md`,
+  respectively. Bundled skills are
   brand-neutral because wt is OSS. Edit bundled sources in this repository and
   distribute them with `wt skills sync`; do not edit installed copies. Replace
   the managed `instructions.md` block instead of appending; worktree rules go
@@ -43,7 +43,7 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   Both keep their enforced line budgets.
 - wt supports macOS only and has no CI test run: `cargo xtask preflight` is
   the gate, `cargo xtask release` builds releases on an Apple silicon Mac and
-  GitHub only publishes and announces them (`docs/ci.md`). Only the `wt-app`
+  GitHub only publishes them (`docs/ci.md`). Only the `wt-app`
   shim carries the release version and build identity.
   Other crates stay at `0.0.0` and read identity through `wt::build_info`
   (`cargo xtask deps-check` refuses a compile-time read). Update
@@ -122,12 +122,9 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   Select from the PR's base branch when arming, inspect the PR's actual state
   when cancelling, and retain the expected head SHA across retries. A lost or
   uncertain mutation reply is not permission to send it again.
-- Codex message enqueue has no idempotent write. Reconcile a lost reply against
-  queue and recent item state; if ownership remains uncertain, report ambiguity
-  and stop. Keep the interactive tmux session as the sole owner of questions
-  and approvals; the one exception is Claude Code's resume-from-summary
-  startup dialog, which wt answers with the summary
-  (`claude/resume_prompt.rs`).
+- Keep the interactive tmux session as the sole owner of questions and
+  approvals; the one exception is Claude Code's resume-from-summary startup
+  dialog, which wt answers with the summary (`claude/resume_prompt.rs`).
 - A session belongs to a host and a persisted harness identity, not merely to a
   display name or slot. Do not assign one session to multiple owners.
   Pin configuration selectors and the running wt directory in each new tmux

@@ -997,12 +997,12 @@ mod tests {
         }
         for name in [
             "manager",
-            "wt-codex",
+            "wt-opencode",
             "main-fix",
             "maintenance",
             "one",
             "dotfiles",
-            "dotfiles-codex",
+            "dotfiles-opencode",
         ] {
             assert!(!is_retired_slot_session(name), "{name}");
         }

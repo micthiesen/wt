@@ -303,11 +303,10 @@ mod tests {
             }
         };
         assert_eq!(plain(|facts| facts.enabled = false), Plain::Off);
-        for harness in [HarnessId::Codex, HarnessId::Pi, HarnessId::Opencode] {
-            let mut facts = warm();
-            facts.harness = harness;
-            assert_eq!(decide(&facts), CloseMode::Plain(Plain::Harness));
-        }
+        assert_eq!(
+            plain(|facts| facts.harness = HarnessId::Opencode),
+            Plain::Harness
+        );
         assert_eq!(plain(|facts| facts.hooked = false), Plain::NoHooks);
         assert_eq!(plain(|facts| facts.idle = false), Plain::NotIdle);
         assert_eq!(plain(|facts| facts.compacted = true), Plain::Compacted);
@@ -368,7 +367,7 @@ mod tests {
             |facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS - 1)
         ));
         assert!(!waits(|facts| facts.compacted = true));
-        assert!(!waits(|facts| facts.harness = HarnessId::Codex));
+        assert!(!waits(|facts| facts.harness = HarnessId::Opencode));
     }
 
     #[test]

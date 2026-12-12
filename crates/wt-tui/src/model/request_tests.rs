@@ -93,11 +93,11 @@ fn default_harness_key_remains_available_while_creation_is_pending() {
     model.reply(UiReply {
         operation_id: Some(2),
         ui_generation: Some(generation),
-        primary_harness: Some("Pi".into()),
-        message: "Primary harness: Pi".into(),
+        primary_harness: Some("OpenCode".into()),
+        message: "Primary harness: OpenCode".into(),
         ..Default::default()
     });
-    assert_eq!(model.toast.as_ref().unwrap().0, "Primary harness: Pi");
+    assert_eq!(model.toast.as_ref().unwrap().0, "Primary harness: OpenCode");
     assert!(model.pending.contains(1));
 }
 

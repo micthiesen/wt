@@ -22,8 +22,7 @@ pub struct HarnessExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_percent: Option<u8>,
     /// `derived_state` was read just now from the live process's own status:
-    /// Claude Code's registry entry for this very conversation, a thread the
-    /// Codex app-server has loaded, Pi's control socket. A state read from a
+    /// Claude Code's registry entry for this very conversation. A state read from a
     /// transcript alone, or one restored from a saved snapshot, leaves this
     /// false. Only this evidence may call a running session idle.
     #[serde(default, skip_serializing)]
@@ -139,8 +138,8 @@ pub struct HarnessSpawnRequest {
     /// A Claude slot's stored conversation generation; other harnesses
     /// ignore it.
     pub generation: u32,
-    /// Start without permission prompts (Claude Code and Codex; the other
-    /// harnesses have no such switch and ignore it).
+    /// Start without permission prompts (Claude Code; OpenCode has no such
+    /// switch and ignores it).
     pub full_permissions: bool,
 }
 

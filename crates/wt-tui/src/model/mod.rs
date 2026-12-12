@@ -32,7 +32,7 @@ use crate::UiAction;
 
 pub use interaction::{
     ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, ReviewerPrompt, TextPrompt,
-    TimelinePrompt, TitlePrompt,
+    TimelinePrompt, TitlePrompt, WhatsNewView,
 };
 pub(crate) use interaction::{digit_rows, overlay_scroll, picker_matches};
 pub use list_keys::ListSearch;

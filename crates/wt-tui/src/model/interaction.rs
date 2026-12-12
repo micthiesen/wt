@@ -92,6 +92,15 @@ pub struct TimelinePrompt {
     pub(crate) anchor: Option<(u64, usize, usize)>,
 }
 
+/// The open "What's new" overlay (`U`), drawn from the release notes this
+/// build carries and the board's `release`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WhatsNewView {
+    pub scroll: usize,
+    /// How far the last draw could scroll; bounds the scroll keys.
+    pub(crate) max_scroll: usize,
+}
+
 #[derive(Default)]
 pub enum Interaction {
     #[default]
@@ -110,6 +119,7 @@ pub enum Interaction {
     },
     Reviewers(ReviewerPrompt),
     Timeline(TimelinePrompt),
+    WhatsNew(WhatsNewView),
     Loading(LoadingPrompt),
 }
 
@@ -244,6 +254,21 @@ impl Model {
                 }
                 let maximum = crate::render::automation_line_count(&self.board).saturating_sub(1);
                 let moved = overlay_scroll(key, scroll, maximum, height);
+                self.interaction = interaction;
+                if moved {
+                    InputResult::Draw
+                } else {
+                    InputResult::Unchanged
+                }
+            }
+            Interaction::WhatsNew(view) => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'U'))
+                    || (control && key.code == KeyCode::Char('c'))
+                {
+                    return InputResult::Draw;
+                }
+                let maximum = view.max_scroll;
+                let moved = overlay_scroll(key, &mut view.scroll, maximum, height);
                 self.interaction = interaction;
                 if moved {
                     InputResult::Draw

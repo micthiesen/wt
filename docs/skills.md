@@ -25,7 +25,7 @@ other `@skill-id` references. See [OpenCode sessions](opencode.md).
 
 | unit | what it is |
 |---|---|
-| `instructions` | a managed block spliced into each tool's **global instructions file** (`~/.claude/CLAUDE.md` unless [Claude reads AGENTS.md](#claude-code-and-the-agents-mod), `~/.codex/AGENTS.md`, `$PI_CODING_AGENT_DIR/AGENTS.md`, `~/.config/opencode/AGENTS.md`): a few lines every session reads, wt's or not, saying what wt is, how a session tells it is in a wt worktree (`WT_ID`), that such a session works under the [worker protocol](#the-worker-protocol) and runs `wt protocol` when it was not given it, and the one rule for every session wt starts (invoke tools by name so the shims apply) |
+| `instructions` | a managed block spliced into each tool's **global instructions file** (`~/.claude/CLAUDE.md` unless [Claude reads AGENTS.md](#claude-code-and-the-agents-mod), `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`): a few lines every session reads, wt's or not, saying what wt is, how a session tells it is in a wt worktree (`WT_ID`), that such a session works under the [worker protocol](#the-worker-protocol) and runs `wt protocol` when it was not given it, and the one rule for every session wt starts (invoke tools by name so the shims apply) |
 | `wt` skill | orientation: subcommands, conventions, the stacked-PR model, the watch condition forms, gotchas |
 | `restack` skill | the conflict-resolution playbook behind `/restack` |
 | `manager` skill | the fleet-coordinator playbook for the [manager session](manager.md) |
@@ -49,8 +49,6 @@ from the first turn rather than as a message in the transcript:
 | harness | how it arrives | resume and compaction |
 |---|---|---|
 | Claude Code | `--append-system-prompt-file` naming `<cache>/protocol/<content hash>.md`, which wt writes from the binary at launch | every start passes it, `--resume` included. Claude Code records a conversation's system prompt on its first request and reuses it on a resume until the conversation compacts, then rebuilds it from the flag, so a conversation started before an update keeps its older text until it compacts |
-| Codex | `-c developer_instructions=<protocol>` as a root option, before `resume` | Codex puts developer instructions in a new thread's first context and in the context it rebuilds after compacting; a resumed thread replays what its rollout recorded until then |
-| Pi | `--append-system-prompt <that file>` | Pi builds its system prompt at each start, so a resume gets the current text |
 | OpenCode | not given: its sessions run in a shared per-home service that takes no per-session instructions | the session reads the block and runs `wt protocol` |
 
 Only worktree sessions get it: a session gets it when it gets a `WT_ID`. The
@@ -205,19 +203,16 @@ how its length changes (`managed block goes from 139 to 11 lines`).
 
 Detection follows the real filesystem, per tool configured on the machine.
 The tools here are the ones wt installs *into* — a superset of the harnesses
-it can start sessions for (`crates/wt-harness/`). Pi sessions use native
-`/skill:<name>` invocation and read shared `~/.agents/skills` or the selected
-agent directory's `skills` folder. Detection honors `PI_CODING_AGENT_DIR`, then
-prefers the native `~/.pi/agent` directory over legacy Pi locations.
+it can start sessions for (`crates/wt-harness/`): Codex reads what wt
+installs, though wt no longer starts Codex sessions.
 
 - **Configured means the config dir has CONTENT.** An empty `~/.config/<tool>`
   is a stow mount point a dotfiles package left behind when it stopped
   generating for that tool, not a tool to serve. Counting it would put a unit
   in the pending list that no sync can ever clear.
 - **Native**: `~/.claude/skills/<name>/` (Claude; OpenCode reads the same
-  dir), `~/.agents/skills/` or `$CODEX_HOME/skills/` (Codex),
-  `~/.agents/skills/` or `$PI_CODING_AGENT_DIR/skills/` (Pi), and the global
-  instructions files listed above.
+  dir), `~/.agents/skills/` or `$CODEX_HOME/skills/` (Codex), and the
+  global instructions files listed above.
 - **Symlinks are resolved and deduped**: when several tools point at one
   real directory (stow-style dotfiles, `.agents` → `.claude`), wt writes
   once and credits every tool it serves. Resolution works on paths that

@@ -121,8 +121,7 @@ pub fn session_state_of(extras: &HarnessExtras) -> SessionState {
 }
 
 /// The prompt kind a legacy `waiting_for` names: Claude Code's
-/// `waitingFor` ("permission prompt", "input needed") and Codex's
-/// rollout prompts. A plan approval reads "permission prompt" too, so it
+/// `waitingFor` ("permission prompt", "input needed"). A plan approval reads "permission prompt" too, so it
 /// shows as a permission until a source names the tool.
 fn ask_kind(waiting_for: Option<&str>) -> AskKind {
     let Some(text) = waiting_for.map(str::to_ascii_lowercase) else {

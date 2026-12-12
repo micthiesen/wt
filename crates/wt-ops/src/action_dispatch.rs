@@ -12,7 +12,7 @@ use wt_actions::{
 use wt_board::{ActionSurface, Board, SessionTarget};
 use wt_config::{ActionDef, HarnessId};
 use wt_github::GithubData;
-use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, HarnessMessageOutcome, Message};
+use wt_harness::{ClaudeMessageOutcome, HarnessMessageOutcome, Message};
 use wt_runtime::Confirmed;
 use wt_vcs::WorktreeRecord;
 
@@ -322,14 +322,7 @@ async fn deliver_prompt(
                 delivered: Some(true),
                 ..
             })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::Queued(_))
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::CliQueued { .. })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::Terminal {
-                delivered: Some(true),
-                ..
-            })
-            | HarnessMessageOutcome::OpenCode(_)
-            | HarnessMessageOutcome::Pi(_) => PromptDelivery::Delivered,
+            | HarnessMessageOutcome::OpenCode(_) => PromptDelivery::Delivered,
             HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent {
                 delivered: Some(false),
                 ..
@@ -340,24 +333,13 @@ async fn deliver_prompt(
             | HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
                 maybe_submitted: true,
                 ..
-            })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::Terminal {
-                delivered: None | Some(false),
-                ..
-            })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::Ambiguous { .. }) => {
-                PromptDelivery::Ambiguous(
-                    "prompt may have been submitted; do not replay automatically".into(),
-                )
-            }
+            }) => PromptDelivery::Ambiguous(
+                "prompt may have been submitted; do not replay automatically".into(),
+            ),
             HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
                 maybe_submitted: false,
                 reason,
-            })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::Failed { reason })
-            | HarnessMessageOutcome::Codex(CodexMessageOutcome::NeedsTerminalFallback { reason }) => {
-                PromptDelivery::Unreachable(reason)
-            }
+            }) => PromptDelivery::Unreachable(reason),
         },
         // Failed before any adapter was asked to deliver: provably unsent.
         Err(error) if error.is::<wt_app_core::harness::NotSent>() => {
@@ -990,9 +972,7 @@ async fn delivery_route(
                 format!("{slug}~manager")
             }
             HarnessId::Claude => slug.clone(),
-            HarnessId::Codex => format!("{slug}-codex"),
             HarnessId::Opencode => format!("{slug}-opencode"),
-            HarnessId::Pi => format!("{slug}-pi"),
         };
         if id != HarnessId::Claude && known_slugs.contains(&name) {
             continue;
@@ -1036,18 +1016,14 @@ async fn delivery_route(
 fn harness_kind(id: HarnessId) -> ActionHarness {
     match id {
         HarnessId::Claude => ActionHarness::Claude,
-        HarnessId::Codex => ActionHarness::Codex,
         HarnessId::Opencode => ActionHarness::OpenCode,
-        HarnessId::Pi => ActionHarness::Pi,
     }
 }
 
 fn skill_prefix(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Claude => "/",
-        HarnessId::Codex => "$",
         HarnessId::Opencode => "@",
-        HarnessId::Pi => "/skill:",
     }
 }
 
@@ -1089,61 +1065,8 @@ fn report_delivery(name: &str, target: &str, outcome: HarnessMessageOutcome) -> 
             }
             bail!("{name} delivery to {target} failed: {reason}");
         }
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::Queued(delivery)) => Ok(format!(
-            "{name} queued to {target}{}",
-            if delivery.reconciled {
-                " (reconciled after a lost reply)"
-            } else {
-                ""
-            }
-        )),
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::CliQueued { .. }) => {
-            Ok(format!("{name} queued to {target}"))
-        }
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::Terminal {
-            cold_started,
-            delivered,
-            reason,
-        }) => match delivered {
-            Some(false) => bail!("{name} terminal delivery to {target} was not observed: {reason}"),
-            None => Ok(format!(
-                "{name} submitted to {target}{}; arrival is unconfirmed",
-                if cold_started {
-                    " (session started)"
-                } else {
-                    ""
-                }
-            )),
-            Some(true) => Ok(format!(
-                "{name} delivered to {target}{}",
-                if cold_started {
-                    " (session started)"
-                } else {
-                    ""
-                }
-            )),
-        },
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::NeedsTerminalFallback { reason }) => {
-            bail!(
-                "{name} was not delivered to {target}: {reason}; this action cannot take over an interactive terminal automatically"
-            )
-        }
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::Ambiguous { reason }) => {
-            bail!("{name} delivery to {target} is ambiguous: {reason}; do not retry automatically")
-        }
-        HarnessMessageOutcome::Codex(CodexMessageOutcome::Failed { reason }) => {
-            bail!("{name} delivery to {target} failed: {reason}")
-        }
         HarnessMessageOutcome::OpenCode(outcome) => Ok(format!(
             "{name} sent to {target}{}",
-            if outcome.cold_started {
-                " (session started)"
-            } else {
-                ""
-            }
-        )),
-        HarnessMessageOutcome::Pi(outcome) => Ok(format!(
-            "{name} accepted by {target}{}",
             if outcome.cold_started {
                 " (session started)"
             } else {
@@ -1348,8 +1271,9 @@ mod tests {
         let result = report_delivery(
             "manager digest",
             "manager",
-            HarnessMessageOutcome::Codex(CodexMessageOutcome::Ambiguous {
-                reason: "queue reply lost".into(),
+            HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
+                reason: "paste reply lost".into(),
+                maybe_submitted: true,
             }),
         );
         let error = result.unwrap_err().to_string();
@@ -1511,7 +1435,7 @@ mod tests {
 
     /// A wake or an automation prompt that comes due while a restack holds
     /// the worktree's checkout is deferred with nothing sent, whatever the
-    /// harness (Pi here, whose refusals are plain errors underneath), so the
+    /// harness (OpenCode here, whose refusals are plain errors underneath), so the
     /// wake stays owed and the automation's attempt is not spent.
     #[tokio::test]
     async fn a_wake_or_automation_during_a_restack_is_deferred_not_spent() {
@@ -1523,7 +1447,7 @@ mod tests {
                 "wt-restack-wake-{}",
                 fixture._root.path().file_name().unwrap().to_string_lossy()
             );
-            config.harness.primary = HarnessId::Pi;
+            config.harness.primary = HarnessId::Opencode;
         }
         let restack = wt_harness::locks::CheckoutGate::close(
             &fixture.ctx.config.paths.cache_root.join("locks"),
@@ -1644,7 +1568,7 @@ mod tests {
                 fixture._root.path().file_name().unwrap().to_string_lossy()
             );
             config.paths.wt_source = Some(wt_source.clone());
-            config.harness.primary = HarnessId::Codex;
+            config.harness.primary = HarnessId::Opencode;
             config.harness.wt_session = Some(HarnessId::Claude);
         }
         let wt = prepare(
@@ -1671,7 +1595,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(main.harness, ActionHarness::Codex);
+        assert_eq!(main.harness, ActionHarness::OpenCode);
 
         let app = AppHarness::new(&fixture.ctx);
         let route = delivery_route(&fixture.ctx, &app, "wt".into(), wt_source, None, None, None)
@@ -1691,7 +1615,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(main.choice.selected, Some(HarnessId::Codex));
+        assert_eq!(main.choice.selected, Some(HarnessId::Opencode));
         assert_eq!(main.choice.source, SelectionSource::Primary);
         fixture.close().await.unwrap();
     }

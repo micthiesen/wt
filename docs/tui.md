@@ -297,7 +297,7 @@ row with no value shows a dim `—` there. `[ui].rows` controls their
 order and visibility: `branch` (with its landing base), `issue` (also
 `linear`), `stage`, `dev`, `pr` (number, merge queue or auto-merge, checks with
 failing names, review, review bot, and with `[guides] enabled` the change
-guide last), `claude` (every Claude, Codex, OpenCode, and Pi
+guide last), `claude` (every Claude and OpenCode
 session, the F12 target first), and `git` (dirty or clean, diff against the
 merge-base, last commit and creation ages, upstream counts in parentheses, base
 counts in brackets). The git row's counts are body text, never the status
@@ -587,10 +587,8 @@ colours](#session-colours)) while one runs there and is dim while none does;
 the brackets and names stay dim. The manager Claude session also shows
 context occupancy after a transcript turn provides usage. These are status
 labels, not clickable buttons.
-Physical terminal presence is separate from conversation identity. A live Codex
-terminal can show its explicit working or action-required title signal before
-wt knows its thread UUID. A live terminal without a reliable activity signal
-uses the unknown-state color rather than the absent-terminal muted style. Title signals
+Physical terminal presence is separate from conversation identity. A live
+terminal without a reliable activity signal uses the unknown-state color rather than the absent-terminal muted style. Title signals
 never assign history, route messages, or establish that automation may act on
 an idle session.
 
@@ -1073,18 +1071,16 @@ the same shape. Closing idle sessions in bulk is described
 
 `p` in a session palette (`P` on `M`) starts that target's agent sessions
 without permission prompts: Claude Code with `--permission-mode
-bypassPermissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`
-(no approvals and no sandbox). The option reads `session: Full permissions`
+bypassPermissions`. The option reads `session: Full permissions`
 while it is off and `session: Normal permissions` while it is on, and the
 palette title and the row's session line in the details pane say `full
-permissions` while it is on. Pi asks no permission questions and OpenCode
-takes its permissions from its own configuration, so their palettes do not
-offer it.
+permissions` while it is on. OpenCode takes its permissions from its own
+configuration, so its palette does not offer it.
 
 The choice belongs to the session target (a worktree, or the manager, wt
 or dotfiles slot), not to one process: wt records it with the target's
 harness choice and applies it every time it starts or respawns that target's
-Claude Code or Codex session (`F12`, the palette, a message or automation
+Claude Code session (`F12`, the palette, a message or automation
 that starts one, a dead pane started again, a fresh or back step). It
 survives idle close, `wt claude stop`, a crash, a wt restart and a fresh
 conversation, and is forgotten when the worktree is removed. A harness keeps
@@ -1095,17 +1091,15 @@ and nothing changes. On a target with no live session only the choice
 changes and the next start uses it. The dotfiles slot starts in full
 permissions when `[harness] dotfiles_session_full_permissions = true`, until
 a person switches it off with `> p`; that choice is kept like any other. Claude Code may ask once per machine to
-accept bypass mode, and managed settings can disable it; Codex's bypass needs
-no confirmation.
+accept bypass mode, and managed settings can disable it.
 
 #### Session colours
 
 An agent session's glyph, in the list, the footer's slot sessions and the
 details pane, takes one colour per state, the same for every harness except
-the two that wear the harness's own pair: cyan (Codex amber, Pi pink,
-OpenCode green) while it works, on a turn, a command or a subagent; blue
+the two that wear the harness's own pair: cyan (OpenCode green) while it works, on a turn, a command or a subagent; blue
 while its harness compacts its conversation, whoever asked (Claude Code's
-hooks, Pi's control socket and OpenCode report it), and while a close waits
+hooks and OpenCode report it), and while a close waits
 for that compaction (`compacting, then closing`, then `closing after
 compaction` until it closes; see [Compacting before a
 close](#compacting-before-a-close)); purple when it needs you, at a question, an approval or a plan;
@@ -1169,15 +1163,6 @@ transcript:
   host closes it. A mod that can read the box and does not answer keeps
   the session; one started before wt's mod could read it (or with mods
   refused) closes without this check, as before.
-- **Codex**: the shared app-server has the thread loaded and reports it
-  idle (active on an approval or a question is kept). A thread it has not
-  loaded is kept, and so is an idle one whose rollout still shows a turn
-  under way: a TUI running its own embedded app-server can be mid-turn
-  while the shared daemon holds the thread idle. One known limit remains:
-  such a TUI, thinking with no command running and its rollout not yet
-  written, can read as idle.
-- **Pi**: its control socket reports it waiting for the next message and
-  not compacting.
 - **OpenCode**: no live status is used yet, so its sessions are always kept.
 
 A session whose turn is over but whose pane still runs a command is kept
@@ -1185,23 +1170,20 @@ too, as `running <command>` (`running wt wait green --timeout 9m`): a
 `wt wait` an agent started as a background command is how it waits to be
 woken, and closing the session would kill it. Every window of the slot
 counts: a command in a window you opened there keeps the session too. The host finds the agent in
-its pane: Claude Code by the pid its registry entry names, Codex and Pi by
-their program (`codex`, `pi`, or the script a `node` launcher runs). When
+its pane: Claude Code by the pid its registry entry names, OpenCode by its
+program (`opencode`, or the script a `node` launcher runs). When
 the pane or the agent is not found, the session is kept as `state unknown`.
 Under the agent, every process counts as a command unless it is on an
-explicit allowlist: `caffeinate` and Codex's `codex-responses-api-proxy`,
+explicit allowlist: `caffeinate`,
 matched on the program and never on a word in its arguments; Git's file
 watcher, which Claude Code keeps running under the agent (`git` whose
 command line ends in `fsmonitor--daemon run`, and the shell it runs in,
 whose command line names `git` and ends the same way); and the MCP
 servers the harness's configuration starts, matched on their whole command
-line (Claude Code's `~/.claude.json` and the checkout's `.mcp.json`,
-Codex's `config.toml` and a trusted project's `.codex/config.toml`; a
-server added by a plugin counts as a command). Under npm's launcher the
-native `codex` is the agent itself; any other `codex` under it, such as a
-`codex exec` it started, is a command. Exited processes waiting to be
+line (Claude Code's `~/.claude.json` and the checkout's `.mcp.json`; a
+server added by a plugin counts as a command). Exited processes waiting to be
 reaped are left out. Shells and
-sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`, `bwrap`) are
+sandbox wrappers (`sandbox-exec`, `bwrap`) are
 commands too, and the notice names the command inside them; a command a
 shell replaced itself with is seen as itself. Only the host knows its
 processes, so the board cannot see this; the host's recheck keeps the
@@ -1226,8 +1208,7 @@ bounded read of its current conversation finds no scheduling call at all
 (`CronCreate`, `ScheduleWakeup`, a `/loop`) since it began or since the
 matching delete; any such call, or a conversation too large or unreadable to
 check, keeps it as `may have a scheduled wake (launched without wt's hooks)`.
-Codex and Pi have no scheduler of this kind, so their own live status and the
-host's process tree decide.
+OpenCode has no scheduler of this kind.
 
 Everything else is kept and listed as kept with why: a session that is
 working, one waiting on a person (`waiting on an approval`, `a question`,
@@ -1262,9 +1243,8 @@ it (a session now at a question or approval prompt is kept):
   take, and only when no message is being delivered (the send lock that
   `wt send`, wakes and manager nudges hold is free); then its tmux session
   is ended.
-- **Codex and Pi**: under the slot's start lock, and only when their send
-  lock is free (a Pi compaction holds it only while Pi accepts the request);
-  then Ctrl+D twice. The close counts only once the pane has exited: one
+- **OpenCode**: under the slot's start lock, and only when its send lock
+  is free; then Ctrl+D twice. The close counts only once the pane has exited: one
   that ignores Ctrl+D (a draft in its composer, an open prompt) is reported
   as still running.
 - Each waits at most 5 seconds for a start or stop of the slot to finish,
@@ -1319,7 +1299,7 @@ Worth it means all of these; any other close is immediate:
 - Nothing compacted it since its last reply (Claude Code's own idle
   compaction, a person, or wt).
 
-Codex, Pi and OpenCode are never asked. `C`, `; d` on an idle session and
+OpenCode is never asked. `C`, `; d` on an idle session and
 the Landed close above all go through this; `; d` on a session that is not
 idle stops it at once as before, and `; d` again on a session waiting for
 its compaction closes it at once. Removal, cleanup and
@@ -1365,8 +1345,8 @@ slot's. A configured `harness.wt_session` still selects the `wt` special slot.
 `n` in a session palette ends the slot's process as `; d` does and starts the
 slot on a new conversation; `r` returns it to the conversation it held before
 (one level: a second `r` swaps back). A Claude Code slot keeps the new
-conversation across restarts and F12. Codex, OpenCode and Pi start without
-resuming, and their `r` resumes the conversation that was live at `n`
+conversation across restarts and F12. OpenCode starts without
+resuming, and its `r` resumes the conversation that was live at `n`
 (with none live then, there is nothing to go back to and `r` changes nothing). A
 message sent during the swap waits for it and reaches the new process. A slot
 started, replaced or ended since the palette was drawn is left alone, and the
@@ -1466,8 +1446,7 @@ Host replies are still applied while a session holds the terminal, so a
 worktree created just before entering a session starts its checkout without
 waiting for you to come back.
 
-The session palette runs on the selected host. A running Codex, OpenCode, or
-Pi slot whose conversation UUID cannot be proven is still that harness's
+The session palette runs on the selected host. A running OpenCode slot whose conversation ID cannot be proven is still that harness's
 session: Enter reconnects to that exact terminal. Live selections capture the
 tmux session ID and creation time. If the session changes or ends,
 attachment and stop actions refuse the stale selection and ask you to reopen
@@ -1498,6 +1477,19 @@ reads `off` when the process that runs the engine started with
 Command and source failures remain visible in the footer, source state, or
 activity/attention feed. The native TUI does not provide a full-screen
 uncaught-error recovery overlay.
+
+### What's new
+
+The first time the wt service runs a newer release than it last ran for the
+repository, it adds one line to attention: the new version, its title and,
+when several releases came at once, how many. It says nothing on a first run
+or after a rollback, and the line clears like any other. The What's new
+overlay is the release history from `releases.toml`, built into the binary
+and read without the service: the running release in full, the four before it
+lighter, and every earlier one on a line of its own. Releases newer than the
+version the last update came from carry a green bar in the gutter, and the
+bar stays until the next update rather than clearing when the overlay is
+opened.
 
 ## Picker and text input
 

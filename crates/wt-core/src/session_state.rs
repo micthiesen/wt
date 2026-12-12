@@ -276,8 +276,7 @@ pub struct Attention {
 #[serde(rename_all = "kebab-case")]
 pub enum StateSource {
     /// The live process's own current status for this very conversation:
-    /// Claude Code's registry entry and wt's hook snapshot, a thread the
-    /// Codex app-server has loaded, Pi's control socket.
+    /// Claude Code's registry entry and wt's hook snapshot.
     Live,
     /// tmux or the process table alone: it is starting, or it is gone.
     Process,
@@ -480,7 +479,7 @@ impl SessionState {
     /// starting, background tasks or a scheduled wake, a queued message,
     /// and an unknown state all hold. Unlike `busy` it accepts the
     /// harness's best reading where live status cannot be had (a finished
-    /// turn read from a Codex rollout or the OpenCode database, a finished
+    /// turn read from the OpenCode database, a finished
     /// Claude turn whose pending work is not known): those were quiet for
     /// automations before the typed state, and holding on them would hold
     /// forever on evidence that never improves. `C` and `S` stay strict.
@@ -786,7 +785,7 @@ mod tests {
                 .input_hold()
                 .map(|hold| (hold.reason, hold.unresolved))
         };
-        // Codex rollout-only and OpenCode: a finished turn from the file is
+        // OpenCode: a finished turn from its database is
         // quiet for automations, though S and busy() stay strict.
         for quiet in [
             state(Activity::Finished, Pending::NONE, StateSource::Transcript),

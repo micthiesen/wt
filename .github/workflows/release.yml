@@ -2,8 +2,8 @@
 # dispatched this run for. See docs/updates.md ("Releasing") and docs/ci.md.
 #
 # The release machine built, probed and exercised the binaries; this run
-# checks the uploaded draft without running them (a Linux runner cannot),
-# writes the notes, publishes, and starts the announcement. Nothing here
+# checks the uploaded draft without running them (a Linux runner cannot)
+# and publishes it with the notes the release command drafted. Nothing here
 # waits on a macOS runner.
 name: Native release
 
@@ -24,17 +24,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      # Dispatches discord-release.yml. GITHUB_TOKEN may start
-      # workflow_dispatch runs, unlike the release events it causes.
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The notes cover every commit since the previous release tag.
-          fetch-depth: 0
       - id: plan
         run: python3 scripts/release-plan.py
       - name: Download the draft's assets
@@ -46,20 +40,8 @@ jobs:
           RELEASE_VERSION: ${{ steps.plan.outputs.release }}
           WT_BUILD_ID: ${{ steps.plan.outputs.sha }}
         run: python3 scripts/package-native.py verify --release "$RELEASE_VERSION" --build-id "$WT_BUILD_ID" --dir dist --installer scripts/install.sh
-      - name: Write release notes from every commit since the previous release
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
-          RELEASE_VERSION: ${{ steps.plan.outputs.release }}
-          WT_BUILD_ID: ${{ steps.plan.outputs.sha }}
-        run: python3 scripts/release-notes.py --release "$RELEASE_VERSION" --build "$WT_BUILD_ID" --output "$RUNNER_TEMP/release-notes.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Publish the immutable release
         env:
           RELEASE_VERSION: ${{ steps.plan.outputs.release }}
           WT_BUILD_ID: ${{ steps.plan.outputs.sha }}
-          RELEASE_NOTES: ${{ runner.temp }}/release-notes.json
         run: python3 scripts/publish-native.py
-      - name: Announce it
-        env:
-          RELEASE_VERSION: ${{ steps.plan.outputs.release }}
-        run: gh workflow run discord-release.yml --ref "$RELEASE_VERSION"

@@ -2662,7 +2662,7 @@ pub(crate) mod tests {
                 seen: None,
             };
             action_reply_with_context(
-                Ok(UiReply::failure("Codex delivery failed")),
+                Ok(UiReply::failure("OpenCode delivery failed")),
                 None,
                 Some(&ActionLogContext::for_action(
                     TerminalId::test(1),
@@ -3206,7 +3206,7 @@ pub(crate) mod tests {
                 Lane::Terminal(None, Some("existing".into()), 0),
                 UiAction::EnterHarness {
                     key: "existing".into(),
-                    harness: wt_core::HarnessId::Codex,
+                    harness: wt_core::HarnessId::Opencode,
                 },
             ),
             (control_lane.clone(), control.clone()),
@@ -3217,7 +3217,7 @@ pub(crate) mod tests {
                 Lane::Terminal(None, Some("existing".into()), 0),
                 UiAction::EnterHarness {
                     key: "existing".into(),
-                    harness: wt_core::HarnessId::Codex
+                    harness: wt_core::HarnessId::Opencode
                 }
             ))
         );
@@ -3292,7 +3292,7 @@ pub(crate) mod tests {
             host: Some(host.clone()),
             action: Box::new(UiAction::EnterHarness {
                 key: "one".into(),
-                harness: wt_core::HarnessId::Codex,
+                harness: wt_core::HarnessId::Opencode,
             }),
         };
         assert_eq!(lane_for(&explicit).unwrap(), terminal);

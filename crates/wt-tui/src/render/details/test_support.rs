@@ -82,7 +82,7 @@ pub(super) fn screen(row: BoardRow, width: u16, height: u16) -> Vec<String> {
         board: Arc::new(Board {
             rows: vec![row],
             display: DisplayPolicy {
-                primary_harness: "Codex".into(),
+                primary_harness: "OpenCode".into(),
                 ..Default::default()
             },
             ..Default::default()

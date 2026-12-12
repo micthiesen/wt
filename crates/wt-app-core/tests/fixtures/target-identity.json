@@ -2,7 +2,7 @@
   "input": {
     "slug": "brand-membership-rls",
     "names": [
-      "brand-membership-rls-codex",
+      "brand-membership-rls-opencode",
       "brand-membership-rls-dev",
       "brand-membership-rls-diff",
       "brand-membership-rls-shell"
@@ -11,8 +11,8 @@
     "primary": "claude"
   },
   "expected": {
-    "harnessId": "codex",
+    "harnessId": "opencode",
     "source": "live",
-    "liveHarnesses": ["codex"]
+    "liveHarnesses": ["opencode"]
   }
 }

@@ -382,7 +382,7 @@ pub(crate) fn active_session<'a>(
 /// The state a row's agent shows: the typed state of its live session (the
 /// primary harness first), and only when that is unknown the physical
 /// slot's own terminal signal, which the board has when it cannot tie the
-/// pane to a conversation yet (a Codex pane before its thread is known).
+/// pane to a conversation yet (an OpenCode pane before its session is known).
 pub(crate) fn session_activity<'a>(
     physical: &'a [crate::LiveSlotView],
     transcripts: &'a [SessionView],
@@ -463,9 +463,7 @@ pub(crate) fn row_session_activity<'a>(
 
 pub(crate) fn harness_color(harness: &str) -> Color {
     match harness.to_ascii_lowercase().as_str() {
-        "codex" => theme::CODEX,
         "opencode" => theme::OPENCODE,
-        "pi" => theme::PI,
         _ => theme::CLAUDE,
     }
 }
@@ -488,9 +486,7 @@ pub(crate) fn session_color(harness: &str, state: &wt_core::SessionState) -> Col
     }
     match state.list_state().palette() {
         PaletteKey::Active => match harness.as_str() {
-            "codex" => theme::CODEX_ALT,
             "opencode" => theme::OPENCODE_ALT,
-            "pi" => theme::PI_ALT,
             _ => theme::ACCENT,
         },
         PaletteKey::Brand => harness_color(&harness),
@@ -1471,18 +1467,18 @@ mod tests {
     }
 
     #[test]
-    fn physical_codex_slot_shows_glyph_without_attributing_an_old_transcript() {
+    fn physical_opencode_slot_shows_glyph_without_attributing_an_old_transcript() {
         let mut row = row();
         let policy = DisplayPolicy {
-            primary_harness: "Codex".into(),
+            primary_harness: "OpenCode".into(),
             ..Default::default()
         };
         row.live_sessions.push(crate::LiveSlotView {
-            harness: "Codex".into(),
+            harness: "OpenCode".into(),
             state: "working".into(),
         });
         row.sessions.push(SessionView {
-            harness: "Codex".into(),
+            harness: "OpenCode".into(),
             id: "old-thread".into(),
             state: "asking".into(),
             live: false,
@@ -1496,13 +1492,13 @@ mod tests {
         use wt_core::session_state::ListState;
         assert_eq!(
             activity(&row),
-            Some(("Codex".to_owned(), ListState::Working))
+            Some(("OpenCode".to_owned(), ListState::Working))
         );
         assert!(
             cluster(&row, &policy)
                 .iter()
-                .any(|slot| slot.text == glyphs::CODEX
-                    && slot.color == session_state_color("Codex", "working"))
+                .any(|slot| slot.text == glyphs::OPENCODE
+                    && slot.color == session_state_color("OpenCode", "working"))
         );
         row.live_sessions[0].state = "unknown".into();
         row.sessions.push(SessionView {
@@ -1513,13 +1509,13 @@ mod tests {
         });
         assert_eq!(
             activity(&row),
-            Some(("Codex".to_owned(), ListState::Unknown)),
+            Some(("OpenCode".to_owned(), ListState::Unknown)),
             "another harness cannot supply the primary slot's state"
         );
         row.sessions[0].live = true;
         assert_eq!(
             activity(&row),
-            Some(("Codex".to_owned(), ListState::AwaitingUser))
+            Some(("OpenCode".to_owned(), ListState::AwaitingUser))
         );
     }
 
@@ -2177,8 +2173,6 @@ mod tests {
         use wt_core::session_state::ListState;
         for (harness, active, brand) in [
             ("Claude", theme::ACCENT, theme::CLAUDE),
-            ("Codex", theme::CODEX_ALT, theme::CODEX),
-            ("Pi", theme::PI_ALT, theme::PI),
             ("OpenCode", theme::OPENCODE_ALT, theme::OPENCODE),
         ] {
             for (state, meaning) in crate::session_state::legend() {
@@ -2268,7 +2262,7 @@ mod tests {
             let (a, b) = (lab(a), lab(b));
             ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
         };
-        for harness in ["Claude", "Codex", "Pi", "OpenCode"] {
+        for harness in ["Claude", "OpenCode"] {
             let mut colours: Vec<Color> = crate::session_state::legend()
                 .iter()
                 .map(|(state, _)| session_color(harness, state))

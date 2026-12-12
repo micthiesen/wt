@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real wt/OpenCode CLI, session discovery, TUI handoffs and scoped removal.
 
-Requires installed OpenCode 2.0.29. All model traffic goes to a loopback fixture;
+Requires an installed OpenCode (validated with 2.2.2). All model traffic goes to a loopback fixture;
 user provider credentials, sessions and tmux servers are never used.
 """
 import argparse
@@ -27,6 +27,29 @@ import native_expect as expect
 import native_service
 
 
+class Model(http.server.BaseHTTPRequestHandler):
+    """A loopback OpenAI-compatible model that streams one fixed reply."""
+    calls = 0
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        Model.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        Model.calls += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for chunk in [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "Fixture response. " * 100}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 50000, "completion_tokens": 100, "total_tokens": 50100}},
+        ]:
+            self.wfile.write(("data: " + json.dumps({"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "fixture", **chunk}) + "\n\n").encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -42,7 +65,6 @@ def main():
     repo = Path(__file__).resolve().parent.parent
     fixture = load("wt_perf", repo / "scripts/perf-baseline.py")
     ui = load("wt_ui", repo / "scripts/native-ui-check.py")
-    native = load("opencode_native", repo / "crates/wt-harness/src/pi/native_smoke.py")
     root, binary = args.output.resolve(), args.binary.resolve()
     main_clone, home, config = fixture.fixture(root, 2)
     # Cargo may publish another debug build during parallel QA. Run an immutable
@@ -50,10 +72,10 @@ def main():
     candidate = root / "fixture-bin/wt"
     shutil.copy2(binary, candidate)
     binary = candidate
-    config.write_text(config.read_text() + '\n[harness]\nprimary = "opencode"\nhidden = ["claude", "codex", "pi"]\n')
+    config.write_text(config.read_text() + '\n[harness]\nprimary = "opencode"\nhidden = ["claude"]\n')
     # Removal is deliberate only for this isolated unpublished fixture branch.
     (root / "worktrees/bench-000/dirty.txt").unlink()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), native.Model)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     oc_config = home / ".config/opencode"
     oc_config.mkdir(parents=True)
@@ -136,7 +158,7 @@ def main():
         return any(row["type"] == "assistant" for row in entries(session))
 
     try:
-        assert run(["opencode", "--version"]).stdout.strip() == "opencode v2.0.29", "This test requires OpenCode 2.0.29"
+        opencode_version = run(["opencode", "--version"]).stdout.strip()
         with sockets.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -151,13 +173,10 @@ def main():
         second = identity("bench-001")
         assert first != second, "two worktrees received the same conversation"
         wait(lambda: answered(second), "other session answer")
-        assert "WT_OC_START_SKILL_PROOF" in json.dumps(native.Model.requests), "native skill was sent as inert text"
+        assert "WT_OC_START_SKILL_PROOF" in json.dumps(Model.requests), "native skill was sent as inert text"
         generated = json.loads(run(["opencode", "api", "experimental.generate.text", "--data",
                                     json.dumps({"prompt": "Reply with a fixture response."})]).stdout)
         assert "Fixture response" in generated["data"]["text"], generated
-        wt("agent", "send", "main", "WT_OC_MAIN_ONLY: reply without tools.")
-        main_session = identity("main")
-        wait(lambda: answered(main_session), "main session answer")
         routes = json.loads(wt("agent", "ls", "--json").stdout)
         for slug in ("bench-000", "bench-001"):
             route = next(row for row in routes if row["target"] == slug)
@@ -181,8 +200,8 @@ def main():
         tmux("detach-client", "-s", "bench-000-opencode")
         wait(lambda: expect.RETURNED.encode() in screen.text(), "return from F12")
         os.write(terminal, b";")
-        wait(lambda: b"sessions" in screen.text().lower() and b"OpenCode /" in screen.text()
-             and b"waiting" in screen.text(), "OpenCode session picker")
+        wait(lambda: b"Sessions \xc2\xb7 " in screen.text() and b"bench-000 \xc2\xb7 OpenCode \xc2\xb7" in screen.text(),
+             "OpenCode session picker")
         os.write(terminal, b"\r")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "bench-000-opencode", "picker attaches exact live OpenCode")
         assert identity("bench-000") == first, "picker replaced the existing OpenCode conversation"
@@ -196,7 +215,7 @@ def main():
         wait(lambda: expect.RETURNED.encode() in screen.text(), "return from resumed session")
         os.write(terminal, b"m")
         wait(lambda: tmux("list-clients", "-F", "#{session_name}", check=False).stdout.strip() == "manager-opencode", "manager entry")
-        assert identity("manager") != main_session, "manager borrowed main's live conversation"
+        assert identity("manager") not in (first, second), "manager borrowed a worktree's live conversation"
         tmux("detach-client", "-s", "manager-opencode")
         wait(lambda: expect.RETURNED.encode() in screen.text(), "return from manager")
         os.write(terminal, b"q")
@@ -216,9 +235,9 @@ def main():
         assert identity("bench-001") == second, "removal disturbed the other OpenCode session"
         native_service.finish("service", binary, env, main_clone, home)
         finished = True
-        report = {"passed": True, "model_calls": native.Model.calls, "first_session": first,
+        report = {"passed": True, "opencode": opencode_version, "model_calls": Model.calls, "first_session": first,
                   "other_session": second, "checks": ["send", "native startup skill", "stateless generation", "live discovery", "native compaction",
-                  "F12 attach/return", "session picker identity", "resume", "manager/main ownership", "scoped removal"]}
+                  "F12 attach/return", "session picker identity", "resume", "manager ownership", "scoped removal"]}
         (root / "result.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report))
     finally:

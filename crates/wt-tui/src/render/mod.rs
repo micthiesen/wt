@@ -11,6 +11,7 @@ pub(crate) mod status;
 pub(crate) mod text;
 mod textarea;
 pub(crate) mod timeline;
+mod whats_new;
 
 use ratatui::{
     Frame,
@@ -322,13 +323,11 @@ fn github_budget_text(board: &crate::Board, now: u64) -> Option<String> {
 const STALE_USAGE_MS: u64 = 30 * 60 * 1000;
 
 /// The primary harness's rate-limit windows, each colored by how close it is
-/// to the limit, with the time until it resets. Codex reports headroom, so
-/// its figure is the percentage left. A stale reading is dim and says how old
+/// to the limit, with the time until it resets. A stale reading is dim and says how old
 /// it is; a window it saw reset is unknown, not 0%. The format and colors
 /// match Claude Code's status line: `5h 52% (5m) · 7f 20% · 7d 20% (1d13h)`.
 fn usage_spans(model: &Model, base: Style, now: u64) -> Vec<Span<'static>> {
     let primary = model.primary_harness();
-    let codex = primary.eq_ignore_ascii_case("codex");
     let mut stale_since = None;
     // (text, color, countdown) per window, before countdowns are deduplicated.
     let mut clusters: Vec<(String, Color, Option<String>)> = Vec::new();
@@ -366,13 +365,8 @@ fn usage_spans(model: &Model, base: Style, now: u64) -> Vec<Span<'static>> {
             60..80 => theme::USAGE_MID,
             _ => theme::USAGE_LOW,
         };
-        let shown = if codex { 100 - used } else { used };
         clusters.push((
-            format!(
-                "{} {shown}%{}",
-                item.period,
-                if codex { " left" } else { "" }
-            ),
+            format!("{} {used}%", item.period),
             color,
             item.resets_at_ms
                 .filter(|_| !expired)
@@ -950,7 +944,7 @@ mod tests {
     fn footer_physical_slots_show_activity_without_inventing_a_transcript() {
         let mut model = Model::default();
         for (state, color) in [
-            ("working", theme::CODEX_ALT),
+            ("working", theme::OPENCODE_ALT),
             ("asking", theme::SESSION_NEEDS),
             ("unknown", theme::SESSION_UNKNOWN),
         ] {
@@ -958,7 +952,7 @@ mod tests {
                 live_slots: [(
                     "manager".into(),
                     vec![crate::LiveSlotView {
-                        harness: "Codex".into(),
+                        harness: "OpenCode".into(),
                         state: state.into(),
                     }],
                 )]

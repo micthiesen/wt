@@ -9,7 +9,6 @@ use wt_app_core::{
         AgentRoute, AppHarness, SelectionSource, retired_slot_message, unavailable_source_message,
     },
 };
-use wt_ops::commands::agent::send_to;
 
 #[derive(Debug, Clone, Args)]
 pub struct ClaudeArgs {
@@ -19,14 +18,6 @@ pub struct ClaudeArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ClaudeCommand {
-    /// Deprecated: runs `wt agent send`, which picks the live harness.
-    Send {
-        /// A worktree (by slug, branch or ID) or a special session.
-        target: String,
-        /// The message, joined with spaces.
-        #[arg(trailing_var_arg = true)]
-        text: Vec<String>,
-    },
     /// List live Claude sessions.
     Ls {
         /// Print machine-readable JSON with each session's details.
@@ -49,10 +40,6 @@ pub enum ClaudeCommand {
 }
 
 pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
-    if let ClaudeCommand::Send { target, text } = &args.command {
-        eprintln!("`wt claude send` is deprecated; routing through `wt agent send`");
-        return send_to(context, target, &text.join(" "), None, false).await;
-    }
     let app = AppHarness::new(context);
     let routes = app.routes(context).await?;
     if routes
@@ -62,7 +49,6 @@ pub async fn run(context: &AppContext, args: &ClaudeArgs) -> Result<i32> {
         bail!("could not inspect wt's tmux session registry");
     }
     match &args.command {
-        ClaudeCommand::Send { .. } => unreachable!(),
         ClaudeCommand::Ls { json: as_json } => list_claude(context, &app, &routes, *as_json).await,
         ClaudeCommand::Selftest { slug } => selftest(context, &app, &routes, slug.as_deref()).await,
         ClaudeCommand::Stop { target } => {

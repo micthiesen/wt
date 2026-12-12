@@ -263,7 +263,7 @@ def main() -> None:
         (main_clone / "tracked.txt").write_text("fixture\n", encoding="utf-8")
         git(["git", "-C", str(main_clone), "add", "tracked.txt"], cwd=scratch, env=git_env)
         git(["git", "-C", str(main_clone), "commit", "-m", "fixture"], cwd=scratch, env=git_env)
-        for slug in ("foo", "foo-codex", "bar", "late"):
+        for slug in ("foo", "foo-opencode", "bar", "late"):
             git(
                 [
                     "git",
@@ -478,16 +478,16 @@ def main() -> None:
         )
         fixture_processes: list[subprocess.Popen[str]] = []
         try:
-            # A suffix-colliding session is owned by foo-codex, not foo.
+            # A suffix-colliding session is owned by foo-opencode, not foo.
             tmux(env, socket_name, "new-session", "-d", "-s", "foo-shell", "-c", str(worktree_root / "foo"), "sleep", "600")
-            tmux(env, socket_name, "new-session", "-d", "-s", "foo-codex", "-c", str(worktree_root / "foo-codex"), "sleep", "600")
+            tmux(env, socket_name, "new-session", "-d", "-s", "foo-opencode", "-c", str(worktree_root / "foo-opencode"), "sleep", "600")
             tmux(env, socket_name, "new-session", "-d", "-s", "late-shell", "-c", str(worktree_root / "late"), "sleep", "600")
             direct_listener = start_listener(
                 listener_script, worktree_root / "foo", pid_dir / "foo-listener.json", env
             )
             fixture_processes.append(direct_listener)
             neighbor_listener = start_listener(
-                listener_script, worktree_root / "foo-codex", pid_dir / "neighbor-listener.json", env
+                listener_script, worktree_root / "foo-opencode", pid_dir / "neighbor-listener.json", env
             )
             fixture_processes.append(neighbor_listener)
 
@@ -498,7 +498,7 @@ def main() -> None:
             assert direct_listener.poll() is None, "safety refusal killed the target listener"
             assert neighbor_listener.poll() is None, "safety refusal killed the neighboring listener"
             assert_session(env, socket_name, "foo-shell", True)
-            assert_session(env, socket_name, "foo-codex", True)
+            assert_session(env, socket_name, "foo-opencode", True)
             assert not calls.exists(), "safety refusal ran post-removal browser cleanup"
 
             # The Git shim adds an untracked file immediately after the
@@ -584,10 +584,10 @@ def main() -> None:
             assert expect.removed(foo) in removed.stdout, removed.stdout
             assert not (worktree_root / "foo").exists(), "successful removal left the target checkout"
             wait_exit(direct_listener, "foo listener")
-            assert neighbor_listener.poll() is None, "cleanup killed foo-codex's listener"
+            assert neighbor_listener.poll() is None, "cleanup killed foo-opencode's listener"
             assert_session(env, socket_name, "foo-shell", False)
             assert_session(env, socket_name, "foo-dev", False)
-            assert_session(env, socket_name, "foo-codex", True)
+            assert_session(env, socket_name, "foo-opencode", True)
             assert_pids_reaped(dev_pids, real_ps)
             browser_calls = [json.loads(line) for line in calls.read_text().splitlines()]
             deleted = [call[2] for call in browser_calls if call[:2] == ["session", "delete"]]

@@ -1552,7 +1552,7 @@ fn the_details_pane_says_each_session_state() {
         ),
         (state(Activity::Starting, Pending::NONE), "starting"),
     ];
-    for harness in ["Claude", "Codex", "Pi"] {
+    for harness in ["Claude", "OpenCode"] {
         for (session, words) in &cases {
             let mut row = base("one", "One");
             row.sessions = vec![SessionView {
@@ -1574,9 +1574,9 @@ fn the_details_pane_says_each_session_state() {
     }
 }
 
-/// A full-permissions row says so in words on its Claude Code and Codex
-/// session lines, and on the line saying how to start one; Pi has no
-/// prompts to turn off.
+/// A full-permissions row says so in words on its Claude Code session
+/// lines, and on the line saying how to start one; OpenCode has no prompts
+/// to turn off.
 #[test]
 fn full_permissions_is_said_on_the_rows_session_lines() {
     let said = |lines: &[Spans]| -> Vec<bool> {
@@ -1593,7 +1593,7 @@ fn full_permissions_is_said_on_the_rows_session_lines() {
     let policy = DisplayPolicy::default();
     assert_eq!(said(&session_values(&row, &policy, true)), [true]);
     assert_eq!(said(&session_values(&row, &policy, false)), [false]);
-    row.sessions = ["Claude", "Pi", "Codex"]
+    row.sessions = ["Claude", "OpenCode", "Claude"]
         .into_iter()
         .map(|harness| SessionView {
             id: harness.into(),

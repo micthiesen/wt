@@ -74,8 +74,9 @@ pub async fn before_remove(
                 .into_iter()
                 .filter(|session| session_named_for(slug, &session.name))
             {
-                // Names alone are ambiguous: foo-codex may be foo's Codex
-                // pane or the primary pane of a distinct foo-codex checkout.
+                // Names alone are ambiguous: foo-opencode may be foo's
+                // OpenCode pane or the primary pane of a distinct
+                // foo-opencode checkout.
                 let panes = match tmux.list_panes(&session.name, cancellation).await {
                     Ok(panes) => panes,
                     Err(error) => {
@@ -207,17 +208,9 @@ pub async fn stored_dev_port(context: &AppContext, slug: &str) -> Option<u16> {
 fn session_named_for(slug: &str, name: &str) -> bool {
     let name = name.rsplit_once('~').map_or(name, |(base, _)| base);
     name == slug
-        || [
-            "-opencode",
-            "-codex",
-            "-pi",
-            "-action",
-            "-shell",
-            "-diff",
-            "-dev",
-        ]
-        .iter()
-        .any(|suffix| name.strip_suffix(suffix) == Some(slug))
+        || ["-opencode", "-action", "-shell", "-diff", "-dev"]
+            .iter()
+            .any(|suffix| name.strip_suffix(suffix) == Some(slug))
 }
 
 fn session_owned_by_target(slug: &str, name: &str, pane_cwd: &Path, checkout: &Path) -> bool {
@@ -574,23 +567,21 @@ mod tests {
     fn suffix_match_only_selects_candidates_and_cwd_proves_ownership() {
         for name in [
             "eng-1",
-            "eng-1-codex",
             "eng-1-opencode",
-            "eng-1-pi",
             "eng-1-diff",
             "eng-1-shell",
             "eng-1~review",
-            "eng-1~review-codex",
+            "eng-1~review-opencode",
         ] {
             assert!(session_named_for("eng-1", name), "{name}");
         }
-        for name in ["eng-10", "eng-1x-codex", "other-eng-1", "eng-1-manager"] {
+        for name in ["eng-10", "eng-1x-opencode", "other-eng-1", "eng-1-manager"] {
             assert!(!session_named_for("eng-1", name), "{name}");
         }
         // A slug ending in a kind suffix still owns its primary session, and
         // the shorter slug's dev session stays a candidate only for it.
         assert!(session_named_for("fix-shell", "fix-shell"));
-        assert!(session_named_for("fix-shell", "fix-shell-codex"));
+        assert!(session_named_for("fix-shell", "fix-shell-opencode"));
         assert!(session_named_for("fix", "fix-shell"));
         assert!(!session_named_for("fix-shell", "fix-dev"));
         let fix_shell = Path::new("/worktrees/fix-shell");
@@ -608,17 +599,17 @@ mod tests {
         ));
         let foo = Path::new("/worktrees/foo");
         assert!(path_is_within(Path::new("/worktrees/foo/src"), foo));
-        assert!(!path_is_within(Path::new("/worktrees/foo-codex"), foo));
+        assert!(!path_is_within(Path::new("/worktrees/foo-opencode"), foo));
         assert!(session_owned_by_target(
             "foo",
-            "foo-codex",
+            "foo-opencode",
             Path::new("/worktrees/foo"),
             foo
         ));
         assert!(!session_owned_by_target(
             "foo",
-            "foo-codex",
-            Path::new("/worktrees/foo-codex"),
+            "foo-opencode",
+            Path::new("/worktrees/foo-opencode"),
             foo
         ));
     }

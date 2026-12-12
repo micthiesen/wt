@@ -646,7 +646,7 @@ impl ClaudeSessionManager {
             .map(|_| false))
     }
 
-    /// Worktree `x-codex` and the Codex slot of worktree `x` share one tmux
+    /// Worktree `x-opencode` and the OpenCode slot of worktree `x` share one tmux
     /// name. Refuse to stop or type into a session recorded as another
     /// slot's, which would kill or prompt that worktree's agent.
     pub(super) async fn refuse_foreign_slot(
@@ -1450,7 +1450,7 @@ impl ClaudeSessionManager {
                 "state unknown: the process list is unavailable".to_owned()
             ));
         };
-        let mut allow = crate::process_tree::Allowlist::builtin(wt_core::HarnessId::Claude);
+        let mut allow = crate::process_tree::Allowlist::builtin();
         allow.servers = crate::process_tree::claude_mcp_servers(&self.paths.home, &target.cwd);
         // Rooted at the process the registry names, which must be in this
         // slot's pane: a name match could take wt's supervisor for it.
@@ -2249,7 +2249,7 @@ fn foreign_slot(operation: &'static str, name: &str) -> ClaudeSessionManagerErro
     self::operation(
         operation,
         format!(
-            "tmux session {name} is not recorded as this worktree's Claude session and was left running. Another worktree's agent, dev server or shell owns the name when one slug is the other plus -codex, -pi, -opencode, -dev or -shell. A Claude session started by an older wt carries no record either: stop it and retry"
+            "tmux session {name} is not recorded as this worktree's Claude session and was left running. Another worktree's agent, dev server or shell owns the name when one slug is the other plus -opencode, -dev or -shell. A Claude session started by an older wt carries no record either: stop it and retry"
         ),
     )
 }
@@ -3803,7 +3803,7 @@ exec /bin/sleep 30
         }
     }
 
-    /// Worktree `x-codex` has the tmux name of worktree `x`'s Codex slot. A
+    /// Worktree `x-opencode` has the tmux name of worktree `x`'s OpenCode slot. A
     /// session that is not recorded as this Claude slot is never recycled,
     /// and one recorded as another slot is never stopped.
     #[cfg(unix)]
@@ -3814,14 +3814,14 @@ exec /bin/sleep 30
         let cancel = CancellationToken::new();
         fixture_session(
             &tmux,
-            "x-codex",
+            "x-opencode",
             tmp.path(),
-            &[(HARNESS_SLOT_OPTION, "codex-thread")],
+            &[(HARNESS_SLOT_OPTION, "opencode-session")],
         )
         .await;
         fixture_session(&tmux, "x-dev", tmp.path(), &[]).await;
         let before = (
-            tmux_session_id(&tmux, "x-codex").await,
+            tmux_session_id(&tmux, "x-opencode").await,
             tmux_session_id(&tmux, "x-dev").await,
         );
         let target = |slug: &str| ClaudeSessionTarget {
@@ -3831,16 +3831,16 @@ exec /bin/sleep 30
             cwd: tmp.path().to_owned(),
             managed_name: None,
         };
-        let codex = manager.ensure(&target("x-codex"), &cancel).await;
+        let opencode = manager.ensure(&target("x-opencode"), &cancel).await;
         let dev = manager.ensure(&target("x-dev"), &cancel).await;
-        let stopped = manager.stop(&target("x-codex"), &cancel).await;
+        let stopped = manager.stop(&target("x-opencode"), &cancel).await;
         let after = (
-            tmux_session_id(&tmux, "x-codex").await,
+            tmux_session_id(&tmux, "x-opencode").await,
             tmux_session_id(&tmux, "x-dev").await,
         );
         let _ = tmux.kill_server(&cancel).await;
         assert_eq!(after, before, "another slot's session was killed");
-        for refused in [codex.err(), dev.err(), stopped.err()] {
+        for refused in [opencode.err(), dev.err(), stopped.err()] {
             let refused = refused.expect("refused").to_string();
             assert!(refused.contains("left running"), "{refused}");
         }
@@ -5726,13 +5726,19 @@ exec /bin/sleep 30
         let lost = || operation("start", "tmux reply lost");
         let own = claude_session_id(&cwd, None);
         fixture_session(&tmux, "mine", &cwd, &[(CLAUDE_SLOT_OPTION, &own)]).await;
-        fixture_session(&tmux, "x-codex", &cwd, &[(HARNESS_SLOT_OPTION, "thread")]).await;
+        fixture_session(
+            &tmux,
+            "x-opencode",
+            &cwd,
+            &[(HARNESS_SLOT_OPTION, "thread")],
+        )
+        .await;
         fixture_session(&tmux, "legacy", &cwd, &[]).await;
         let mine = manager
             .after_failed_create(&target("mine"), "mine", lost(), &cancel)
             .await;
         let foreign = manager
-            .after_failed_create(&target("x-codex"), "x-codex", lost(), &cancel)
+            .after_failed_create(&target("x-opencode"), "x-opencode", lost(), &cancel)
             .await;
         let legacy = manager
             .after_failed_create(&target("legacy"), "legacy", lost(), &cancel)
@@ -5755,7 +5761,7 @@ exec /bin/sleep 30
         let auth = paths.cache_dir.join("auth");
         let token = super::super::auth::parse_token(b"tok".to_vec()).unwrap();
         let kept = TokenHandoff::write(&auth, "mine", &token).unwrap();
-        let dropped = TokenHandoff::write(&auth, "x-codex", &token).unwrap();
+        let dropped = TokenHandoff::write(&auth, "x-opencode", &token).unwrap();
         let (kept_path, dropped_path) = (kept.path().to_owned(), dropped.path().to_owned());
         kept.leave_for_pane();
         drop(dropped);

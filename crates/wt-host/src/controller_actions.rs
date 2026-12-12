@@ -20,9 +20,7 @@ use wt_ops::{
 fn harness_name(harness: wt_core::HarnessId) -> &'static str {
     match harness {
         wt_core::HarnessId::Claude => "Claude",
-        wt_core::HarnessId::Codex => "Codex",
         wt_core::HarnessId::Opencode => "OpenCode",
-        wt_core::HarnessId::Pi => "Pi",
     }
 }
 

@@ -910,7 +910,7 @@ mod tests {
         let manager = |session_id: &str, state| DiscoveredSession {
             key: crate::session_source::SessionKey {
                 slug: "manager".into(),
-                harness: wt_core::HarnessId::Codex,
+                harness: wt_core::HarnessId::Opencode,
                 session_id: session_id.into(),
             },
             session: wt_harness::HarnessSession {

@@ -432,9 +432,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             sessions.iter().any(|name| {
                 name == &slug
                     || name.starts_with(&format!("{slug}~"))
-                    || name == &format!("{slug}-codex")
                     || name == &format!("{slug}-opencode")
-                    || name == &format!("{slug}-pi")
             })
         });
         let claude_activity = registry

@@ -290,22 +290,7 @@ pub(super) async fn prepare_selected(
                     "selected live session has ended; reopen the session picker",
                 )
             })?;
-        validate_live_selection(context, app, &agent, selection, live).await?;
-        if selection.harness == HarnessId::Pi {
-            app.validate_live_pi(
-                &HarnessSpawnRequest {
-                    generation: 0,
-                    worktree_path: agent.cwd.clone(),
-                    slug: agent.slug.clone(),
-                    managed_name: None,
-                    resume_session_id: live.harness_session_id.clone(),
-                    display_label: None,
-                    full_permissions: false,
-                },
-                context,
-            )
-            .await?;
-        }
+        validate_live_selection(&agent, selection, live)?;
         return Ok(Attached {
             prepared: app.attach_command(&live.id, &agent.cwd),
             slot: Some(live.id.clone()),
@@ -380,21 +365,6 @@ pub(super) async fn prepare_selected(
         if let Some(wanted_id) = wanted_id
             && live_session.harness_session_id.as_deref() == Some(wanted_id)
         {
-            if selection.harness == HarnessId::Pi {
-                app.validate_live_pi(
-                    &HarnessSpawnRequest {
-                        generation: 0,
-                        worktree_path: agent.cwd.clone(),
-                        slug: agent.slug.clone(),
-                        managed_name: None,
-                        resume_session_id: Some(wanted_id.to_owned()),
-                        display_label: None,
-                        full_permissions: false,
-                    },
-                    context,
-                )
-                .await?;
-            }
             return Ok(attached);
         }
         if selection.harness == HarnessId::Claude
@@ -575,7 +545,7 @@ pub async fn stop_managed_session(
                     "selected live session has ended; reopen the session picker",
                 )
             })?;
-        validate_live_selection(context, &app, &agent, selection, live).await?;
+        validate_live_selection(&agent, selection, live)?;
         if end == SessionEnd::Kill || selection.harness == HarnessId::Claude {
             return Ok(app
                 .tmux
@@ -690,8 +660,8 @@ pub fn idle_kind(state: Option<wt_harness::DerivedState>) -> Option<wt_board::Id
 }
 
 /// Why a freshly discovered session is not idle now, or what it is. Idle
-/// only on the live process's own current status: a transcript, an
-/// unloaded Codex thread or an unreachable Pi socket is `state unknown`.
+/// only on the live process's own current status: a transcript is
+/// `state unknown`.
 /// The shared predicate a decider applies to a classified state:
 /// `SessionState::close_kept` for `C`, `SessionState::restack_blocks` for
 /// `S`.
@@ -731,8 +701,6 @@ fn idle_now(
 /// one. A close tries it and keeps the session while it is held.
 pub(super) fn send_lock_key(harness: HarnessId, tmux_name: &str) -> Option<String> {
     match harness {
-        HarnessId::Codex => Some(wt_harness::locks::codex_send_lock_key(tmux_name)),
-        HarnessId::Pi => Some(wt_harness::locks::pi_send_lock_key(tmux_name)),
         HarnessId::Opencode => Some(wt_harness::locks::opencode_send_lock_key(tmux_name)),
         HarnessId::Claude => None,
     }
@@ -774,7 +742,6 @@ async fn background_work(
     app: &AppHarness,
     live: &wt_tmux::SessionInfo,
     harness: HarnessId,
-    cwd: &std::path::Path,
 ) -> Result<Option<String>> {
     let panes = app.tmux.list_panes(&live.id, &context.cancellation).await?;
     let pids = panes.iter().filter_map(|pane| pane.pid).collect::<Vec<_>>();
@@ -785,20 +752,7 @@ async fn background_work(
             "state unknown: the process list is unavailable".into(),
         ));
     };
-    let mut allow = wt_harness::process_tree::Allowlist::builtin(harness);
-    if harness == HarnessId::Codex {
-        allow.servers = wt_harness::process_tree::codex_mcp_servers(&app.codex_config);
-        // Codex also starts a trusted project's own servers.
-        if wt_harness::process_tree::codex_project_trusted(&app.codex_config, cwd) {
-            allow
-                .servers
-                .extend(wt_harness::process_tree::codex_mcp_servers(
-                    &cwd.join(".codex").join("config.toml"),
-                ));
-        }
-    }
-    // Neither Codex's app-server nor Pi's control socket reports the TUI's
-    // pid, so the agent is found by its program, or nothing is known.
+    let allow = wt_harness::process_tree::Allowlist::builtin();
     Ok(
         match wt_harness::process_tree::pane_work(&processes, &pids, harness, None, &allow) {
             wt_harness::process_tree::PaneWork::Idle => None,
@@ -1096,7 +1050,7 @@ async fn close_idle_session_with(
     if live.attached_clients > 0 {
         return Ok(IdleClose::Kept("a terminal is attached".into()));
     }
-    if let Err(error) = validate_live_selection(context, app, &agent, selection, live).await {
+    if let Err(error) = validate_live_selection(&agent, selection, live) {
         if crate::host_errors::error_reply(&error).stale {
             return Ok(IdleClose::Kept("its conversation changed".into()));
         }
@@ -1299,7 +1253,7 @@ async fn drive_close(
     feed(format!("kept the {label} session open: {why}"));
 }
 
-/// Whether a live Codex or Pi session has no turn in progress: a fresh read
+/// Whether a live single-slot session has no turn in progress: a fresh read
 /// of the harness's own live status for `session_id` says idle, and nothing
 /// but its helpers runs in its pane. The caller holds its start and send
 /// locks.
@@ -1337,7 +1291,7 @@ async fn agent_evidence(
         Ok(now) => now,
         Err(why) => return Ok(Err(why.into())),
     };
-    if let Some(why) = background_work(context, app, live, harness, &agent.cwd).await? {
+    if let Some(why) = background_work(context, app, live, harness).await? {
         return Ok(Err(why));
     }
     Ok(Ok(now))
@@ -1439,72 +1393,18 @@ async fn hold_idle_agents_with(
             Err(why) => return Ok(Err(format!("{slot}: {why}"))),
         }
     }
-    for harness in [HarnessId::Codex, HarnessId::Pi, HarnessId::Opencode] {
-        let name = slot_name(&agent.slug, None, harness);
-        if harness == HarnessId::Opencode {
-            if sessions.iter().any(|slot| slot.name == name) {
-                return Ok(Err(format!(
-                    "{name}: state unknown: OpenCode's live status is not read"
-                )));
-            }
-            continue;
-        }
-        let Some(_starting) = lock_within(
-            &lock_dir,
-            &wt_harness::locks::start_lock_key(&name),
-            IDLE_LOCK_WAIT,
-            cancel,
-        )
-        .await?
-        else {
-            return Ok(Err(format!("{name}: it is starting or stopping")));
-        };
-        let key = send_lock_key(harness, &name).expect("Codex and Pi have send locks");
-        let Some(_sending) =
-            FileLock::try_acquire(&lock_dir, &key, "restack an idle worktree").await?
-        else {
-            return Ok(Err(format!("{name}: a message is being delivered to it")));
-        };
-        // Listed under the slot's own locks: a start that finished since
-        // the first listing is seen.
-        let sessions = app.session_inventory(context).await?;
-        let Some(live) = sessions.iter().find(|slot| slot.name == name) else {
-            continue;
-        };
-        let Some(session_id) = live.harness_session_id.as_deref() else {
-            return Ok(Err(format!(
-                "{name}: state unknown: its conversation is not identified"
-            )));
-        };
-        match agent_evidence(
-            context,
-            app,
-            &agent,
-            harness,
-            live,
-            session_id,
-            &sessions,
-            wt_core::SessionState::restack_blocks,
-        )
-        .await?
-        {
-            Ok(kind) => {
-                if let Some(why) = open_turn(&name, kind) {
-                    return Ok(Err(why));
-                }
-            }
-            Err(why) => return Ok(Err(format!("{name}: {why}"))),
-        }
-        if live.attached_clients > 0 {
-            hold.attached.push(name.clone());
-        }
+    let name = slot_name(&agent.slug, None, HarnessId::Opencode);
+    if sessions.iter().any(|slot| slot.name == name) {
+        return Ok(Err(format!(
+            "{name}: state unknown: OpenCode's live status is not read"
+        )));
     }
     Ok(Ok(hold))
 }
 
 /// When an agent session of the worktree with this slug was last active,
-/// across every harness, on the sessions' own records; `None` when it has
-/// none.
+/// across every shown harness, on the sessions' own records; `None` when
+/// it has none.
 pub async fn last_activity_ms(context: &AppContext, slug: &str) -> Result<Option<i64>> {
     let app = AppHarness::new(context);
     let agent = resolve_target(context, Some(slug), SessionTarget::Harness).await?;
@@ -1514,19 +1414,30 @@ pub async fn last_activity_ms(context: &AppContext, slug: &str) -> Result<Option
         .into_iter()
         .map(|slot| slot.name)
         .collect::<Vec<_>>();
+    latest_activity_ms(context, &app, &agent, &names).await
+}
+
+/// A hidden harness's history is not read: hiding OpenCode is how a person
+/// who does not use it keeps wt out of its database on every restack.
+async fn latest_activity_ms(
+    context: &AppContext,
+    app: &AppHarness,
+    agent: &AgentTarget,
+    names: &[String],
+) -> Result<Option<i64>> {
+    let slug = &agent.slug;
+    let hidden = &app.harness_config().hidden;
     let mut latest = None;
-    for harness in [
-        HarnessId::Claude,
-        HarnessId::Codex,
-        HarnessId::Pi,
-        HarnessId::Opencode,
-    ] {
+    for harness in HarnessId::ALL
+        .into_iter()
+        .filter(|harness| !hidden.contains(harness))
+    {
         let found = app
             .service
             .discover(
                 harness,
                 &agent.discovery_request(None),
-                &names,
+                names,
                 &context.cancellation,
             )
             .await
@@ -1619,7 +1530,7 @@ async fn close_exact_pane(
     };
     let mut captured = selection.clone();
     captured.live_slot = Some(live_identity(live));
-    validate_live_selection(context, app, agent, &captured, after).await?;
+    validate_live_selection(agent, &captured, after)?;
     let panes = app.tmux.list_panes(&live.id, &context.cancellation).await?;
     let Some(current) = panes.iter().find(|current| current.id == pane.id) else {
         return Ok(true);
@@ -1758,9 +1669,7 @@ fn witness_matches(selection: &SessionSelection, live: &wt_tmux::SessionInfo) ->
         .is_some_and(|witness| witness.id == live.id && witness.created_at == live.created_at)
 }
 
-async fn validate_live_selection(
-    context: &AppContext,
-    app: &AppHarness,
+fn validate_live_selection(
     agent: &AgentTarget,
     selection: &SessionSelection,
     live: &wt_tmux::SessionInfo,
@@ -1791,25 +1700,6 @@ async fn validate_live_selection(
     }
     if slot_matches_selection(selection.harness, live, id) {
         return Ok(());
-    }
-    if selection.harness == HarnessId::Codex && live.harness_session_id.is_none() {
-        let candidate = HarnessSession {
-            display_name: String::new(),
-            session_id: id.into(),
-            tmux_session_name: live.name.clone(),
-            last_active_ms: None,
-            is_live: false,
-            extras: Default::default(),
-        };
-        if app
-            .service
-            .recover_codex_live_identity(&live.name, &[candidate], &context.cancellation)
-            .await?
-            .as_deref()
-            == Some(id)
-        {
-            return Ok(());
-        }
     }
     Err(crate::host_errors::stale(
         "live session no longer matches the selected conversation; reopen the session picker",
@@ -1884,9 +1774,7 @@ pub(super) fn session_name(agent: &AgentTarget, harness: HarnessId) -> String {
 pub(super) fn slot_name(slug: &str, managed_name: Option<&str>, harness: HarnessId) -> String {
     match harness {
         HarnessId::Claude => wt_harness::claude_tmux_name(slug, managed_name),
-        HarnessId::Codex => format!("{slug}-codex"),
         HarnessId::Opencode => format!("{slug}-opencode"),
-        HarnessId::Pi => format!("{slug}-pi"),
     }
 }
 
@@ -2800,11 +2688,54 @@ mod tests {
         fixture.close().await.unwrap();
     }
 
-    /// Codex and Pi: kept while a send holds the slot, kept without the
-    /// harness's own live status (an unloaded Codex thread, no Pi socket),
-    /// and a Ctrl+D the pane ignores is not reported as a close.
+    /// Restack's "has the agent moved since the handoff" check reads no
+    /// history of a hidden harness.
+    #[tokio::test]
+    async fn a_hidden_harness_is_not_read_for_last_activity() {
+        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        let database = fixture._root.path().join("opencode.db");
+        std::fs::write(&database, "not a database").unwrap();
+        let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
+            .await
+            .unwrap();
+        let read = |ctx: &AppContext| {
+            let mut app = AppHarness::new(ctx);
+            let cache_root = &ctx.config.paths.cache_root;
+            app.service = wt_harness::HarnessService::new(
+                wt_harness::ClaudePaths::new(&ctx.home, cache_root),
+                wt_harness::OpenCodePaths::new(&ctx.home, cache_root)
+                    .with_database(database.clone()),
+                ctx.processes.clone(),
+                app.tmux.clone(),
+            );
+            app
+        };
+        let shown = read(&fixture.ctx);
+        let error = latest_activity_ms(&fixture.ctx, &shown, &agent, &[])
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Opencode sessions"),
+            "{error:#}"
+        );
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .harness
+            .hidden
+            .insert(HarnessId::Opencode);
+        let hidden = read(&fixture.ctx);
+        assert_eq!(
+            latest_activity_ms(&fixture.ctx, &hidden, &agent, &[])
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// OpenCode: kept while a send holds the slot, kept without the
+    /// harness's own live status, and a Ctrl+D the pane ignores is not
+    /// reported as a close.
     #[tokio::test(flavor = "multi_thread")]
-    async fn codex_and_pi_close_only_on_live_status_and_an_exited_pane() {
+    async fn opencode_closes_only_on_live_status_and_an_exited_pane() {
         use wt_board::IdleKind::Finished;
         let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
         std::sync::Arc::make_mut(&mut fixture.ctx.config)
@@ -2820,113 +2751,90 @@ mod tests {
             .await
             .unwrap();
         let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
-        // A keeper holds the server, so its session ids stay unique.
-        for (name, command) in [
-            ("keeper", "sleep"),
-            ("one-codex", "sleep"),
-            ("one-pi", "cat"),
-        ] {
-            app.tmux
-                .create_session_with_options(
-                    &wt_tmux::CreateSession {
-                        name: name.into(),
-                        cwd: fixture.ctx.cwd.clone(),
-                        command: if command == "cat" {
-                            vec!["cat".into()]
-                        } else {
-                            vec!["sleep".into(), "300".into()]
+        let start = |name: &'static str, command: Vec<String>| {
+            let app = app.clone();
+            let cwd = fixture.ctx.cwd.clone();
+            async move {
+                app.tmux
+                    .create_session_with_options(
+                        &wt_tmux::CreateSession {
+                            name: name.into(),
+                            cwd,
+                            command,
+                            width: None,
+                            height: None,
                         },
-                        width: None,
-                        height: None,
-                    },
-                    &[("@wt-harness-session-id", "thread")],
-                    cancel,
-                )
-                .await
-                .unwrap();
-        }
-        let listed = app.session_inventory(&fixture.ctx).await.unwrap();
-        let slot = |name: &str| {
-            listed
-                .iter()
-                .find(|slot| slot.name == name)
-                .unwrap()
-                .clone()
+                        &[("@wt-harness-session-id", "thread")],
+                        cancel,
+                    )
+                    .await
+                    .unwrap();
+            }
         };
-        let shown = |harness, name: &str| SessionSelection {
+        // A keeper holds the server, so its session ids stay unique.
+        let sleep = || vec!["sleep".to_owned(), "300".to_owned()];
+        start("keeper", sleep()).await;
+        start("one-opencode", sleep()).await;
+        let shown = |live: &wt_tmux::SessionInfo| SessionSelection {
             key: Some("one".into()),
             target: SessionTarget::Harness,
-            harness,
+            harness: HarnessId::Opencode,
             session_id: Some("thread".into()),
-            live_slot: Some(live_identity(&slot(name))),
+            live_slot: Some(live_identity(live)),
             managed_name: None,
             mode: SessionMode::Resume,
             live: true,
             seen_live: None,
         };
-        let (codex, pi) = (
-            shown(HarnessId::Codex, "one-codex"),
-            shown(HarnessId::Pi, "one-pi"),
-        );
-        for (selection, key) in [
-            (&codex, wt_harness::locks::codex_send_lock_key("one-codex")),
-            (&pi, wt_harness::locks::pi_send_lock_key("one-pi")),
-        ] {
-            let sending = FileLock::try_acquire(&lock_dir, &key, "test sender")
+        let slot = || async {
+            app.session_inventory(&fixture.ctx)
                 .await
                 .unwrap()
-                .unwrap();
-            assert_eq!(
-                close_idle_session_with(
-                    &fixture.ctx,
-                    &app,
-                    selection,
-                    Finished,
-                    CloseCause::Person
-                )
-                .await
-                .unwrap(),
-                IdleClose::Kept("a message is being delivered".into()),
-                "{key}"
-            );
-            drop(sending);
-        }
-        // No app-server holds the Codex thread here, so nothing says what
-        // its live TUI is doing.
-        assert_eq!(
-            close_idle_session_with(&fixture.ctx, &app, &codex, Finished, CloseCause::Person)
-                .await
-                .unwrap(),
-            IdleClose::Kept("state unknown: no live status from its process".into())
-        );
-        // A command under the agent keeps it, whatever its status said.
-        app.tmux
-            .create_session(
-                &wt_tmux::CreateSession {
-                    name: "two-codex".into(),
-                    cwd: fixture.ctx.cwd.clone(),
-                    command: vec![
-                        "bash".into(),
-                        "-c".into(),
-                        "exec -a codex bash -c \"sh -c 'sleep 302; :' & wait\"".into(),
-                    ],
-                    width: None,
-                    height: None,
-                },
-                cancel,
-            )
+                .into_iter()
+                .find(|slot| slot.name == "one-opencode")
+                .unwrap()
+        };
+        let live = slot().await;
+        let opencode = shown(&live);
+        let key = wt_harness::locks::opencode_send_lock_key("one-opencode");
+        let sending = FileLock::try_acquire(&lock_dir, &key, "test sender")
             .await
+            .unwrap()
             .unwrap();
+        assert_eq!(
+            close_idle_session_with(&fixture.ctx, &app, &opencode, Finished, CloseCause::Person)
+                .await
+                .unwrap(),
+            IdleClose::Kept("a message is being delivered".into())
+        );
+        drop(sending);
+        // Nothing here says what the live TUI is doing.
+        assert!(matches!(
+            close_idle_session_with(&fixture.ctx, &app, &opencode, Finished, CloseCause::Person)
+                .await
+                .unwrap(),
+            IdleClose::Kept(why) if why.starts_with("state unknown")
+        ));
+        // A command under the agent keeps it, whatever its status said.
+        start(
+            "two-opencode",
+            vec![
+                "bash".into(),
+                "-c".into(),
+                "exec -a opencode bash -c \"sh -c 'sleep 302; :' & wait\"".into(),
+            ],
+        )
+        .await;
         let busy = app
             .session_inventory(&fixture.ctx)
             .await
             .unwrap()
             .into_iter()
-            .find(|slot| slot.name == "two-codex")
+            .find(|slot| slot.name == "two-opencode")
             .unwrap();
         let mut work = None;
         for _ in 0..50 {
-            work = background_work(&fixture.ctx, &app, &busy, HarnessId::Codex, &agent.cwd)
+            work = background_work(&fixture.ctx, &app, &busy, HarnessId::Opencode)
                 .await
                 .unwrap();
             if work.as_deref() == Some("running sleep 302") {
@@ -2936,29 +2844,25 @@ mod tests {
         }
         assert_eq!(work.as_deref(), Some("running sleep 302"));
         // An agent with nothing under it runs nothing.
-        app.tmux
-            .create_session(
-                &wt_tmux::CreateSession {
-                    name: "three-codex".into(),
-                    cwd: fixture.ctx.cwd.clone(),
-                    command: vec!["bash".into(), "-c".into(), "exec -a codex sleep 303".into()],
-                    width: None,
-                    height: None,
-                },
-                cancel,
-            )
-            .await
-            .unwrap();
+        start(
+            "three-opencode",
+            vec![
+                "bash".into(),
+                "-c".into(),
+                "exec -a opencode sleep 303".into(),
+            ],
+        )
+        .await;
         let quiet = app
             .session_inventory(&fixture.ctx)
             .await
             .unwrap()
             .into_iter()
-            .find(|slot| slot.name == "three-codex")
+            .find(|slot| slot.name == "three-opencode")
             .unwrap();
         let mut work = Some(String::new());
         for _ in 0..50 {
-            work = background_work(&fixture.ctx, &app, &quiet, HarnessId::Codex, &agent.cwd)
+            work = background_work(&fixture.ctx, &app, &quiet, HarnessId::Opencode)
                 .await
                 .unwrap();
             if work.is_none() {
@@ -2969,27 +2873,22 @@ mod tests {
         assert_eq!(work, None);
         // Past the checks, Ctrl+D: `sleep` ignores it, `cat` exits.
         assert_eq!(
-            close_by_eof(
-                &fixture.ctx,
-                &app,
-                &agent,
-                &codex,
-                &slot("one-codex"),
-                Finished
-            )
-            .await
-            .unwrap(),
+            close_by_eof(&fixture.ctx, &app, &agent, &opencode, &live, Finished)
+                .await
+                .unwrap(),
             IdleClose::Kept("it did not exit on Ctrl+D and is still running".into())
         );
+        app.tmux.kill_session_id(&live.id, cancel).await.unwrap();
+        start("one-opencode", vec!["cat".into()]).await;
+        let live = slot().await;
         assert_eq!(
-            close_by_eof(&fixture.ctx, &app, &agent, &pi, &slot("one-pi"), Finished)
+            close_by_eof(&fixture.ctx, &app, &agent, &shown(&live), &live, Finished)
                 .await
                 .unwrap(),
             IdleClose::Closed(Finished)
         );
         let after = app.session_inventory(&fixture.ctx).await.unwrap();
-        assert!(after.iter().any(|slot| slot.name == "one-codex"));
-        assert!(!after.iter().any(|slot| slot.name == "one-pi"));
+        assert!(!after.iter().any(|slot| slot.name == "one-opencode"));
 
         let _ = app.tmux.kill_server(cancel).await;
         fixture.close().await.unwrap();
@@ -3128,22 +3027,8 @@ mod tests {
         register("idle");
         let held = check().await.unwrap().expect("a finished turn lets it run");
         drop(held);
-        // A message being delivered blocks it too.
-        let sending = FileLock::try_acquire(
-            &lock_dir,
-            &wt_harness::locks::codex_send_lock_key("one-codex"),
-            "test sender",
-        )
-        .await
-        .unwrap()
-        .unwrap();
         std::fs::remove_dir_all(&registry).unwrap();
         app.tmux.kill_session("one", cancel).await.unwrap();
-        assert_eq!(
-            check().await.unwrap().err().as_deref(),
-            Some("one-codex: a message is being delivered to it")
-        );
-        drop(sending);
         // So does a delivery holding the checkout's gate. A child another
         // test forks can carry the last hold's descriptor until it execs.
         let mut delivering = None;
@@ -3169,7 +3054,7 @@ mod tests {
         let session = |state, live_status, queued| HarnessSession {
             display_name: String::new(),
             session_id: "id".into(),
-            tmux_session_name: "one-codex".into(),
+            tmux_session_name: "one-opencode".into(),
             last_active_ms: None,
             is_live: true,
             extras: wt_harness::HarnessExtras {
@@ -3270,14 +3155,13 @@ mod tests {
     #[tokio::test]
     async fn moved_live_slot_refuses_with_a_stale_reply() {
         let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let app = AppHarness::new(&fixture.ctx);
         let agent = resolve_target(&fixture.ctx, Some("one"), SessionTarget::Harness)
             .await
             .unwrap();
         let selection = SessionSelection {
             key: Some("one".into()),
             target: SessionTarget::Harness,
-            harness: HarnessId::Codex,
+            harness: HarnessId::Opencode,
             session_id: Some("exact".into()),
             live_slot: Some(LiveSessionIdentity {
                 id: "$1".into(),
@@ -3289,18 +3173,14 @@ mod tests {
             seen_live: None,
         };
         // The same slot name, recreated under a new tmux identity.
-        let mut replaced = info("one-codex", Some("exact"));
+        let mut replaced = info("one-opencode", Some("exact"));
         replaced.id = "$2".into();
-        let error = validate_live_selection(&fixture.ctx, &app, &agent, &selection, &replaced)
-            .await
-            .unwrap_err();
+        let error = validate_live_selection(&agent, &selection, &replaced).unwrap_err();
         assert!(crate::host_errors::error_reply(&error).stale);
         // The selected conversation moved to another live slot identity.
-        let mut current = info("one-codex", Some("other"));
+        let mut current = info("one-opencode", Some("other"));
         current.id = "$1".into();
-        let error = validate_live_selection(&fixture.ctx, &app, &agent, &selection, &current)
-            .await
-            .unwrap_err();
+        let error = validate_live_selection(&agent, &selection, &current).unwrap_err();
         assert!(crate::host_errors::error_reply(&error).stale);
     }
 
@@ -3421,7 +3301,7 @@ mod tests {
         let before = wt_tmux::PaneInfo {
             title: String::new(),
             id: "%10".into(),
-            session_name: "feature-codex".into(),
+            session_name: "feature-opencode".into(),
             window_id: "@1".into(),
             window_index: 0,
             index: 0,
@@ -3454,11 +3334,11 @@ mod tests {
 
     #[test]
     fn unidentified_live_slot_is_explicit_and_never_assigned_a_conversation() {
-        let slot = info("feature-codex", None);
+        let slot = info("feature-opencode", None);
         let option = live_slot_option(
             SessionTarget::Harness,
             Some("feature".into()),
-            HarnessId::Codex,
+            HarnessId::Opencode,
             &slot,
         );
         assert!(option.is_live);
@@ -3475,7 +3355,7 @@ mod tests {
         replacement.created_at += 1;
         assert!(!witness_matches(&option.selection, &replacement));
         assert!(!slot_matches_selection(
-            HarnessId::Codex,
+            HarnessId::Opencode,
             &slot,
             "historical-thread"
         ));
@@ -3490,7 +3370,7 @@ mod tests {
 
     #[test]
     fn identified_live_choice_captures_physical_witness() {
-        let slot = info("feature-codex", Some("thread-a"));
+        let slot = info("feature-opencode", Some("thread-a"));
         let session = HarnessSession {
             session_id: "thread-a".into(),
             tmux_session_name: slot.name.clone(),
@@ -3502,7 +3382,7 @@ mod tests {
         let option = option_for(
             SessionTarget::Harness,
             None,
-            HarnessId::Codex,
+            HarnessId::Opencode,
             session,
             Some(&slot),
         );
@@ -3512,10 +3392,14 @@ mod tests {
 
     #[test]
     fn single_slot_resume_requires_exact_recorded_conversation_identity() {
-        let live = info("feature-codex", Some("session-a"));
-        assert!(slot_matches_selection(HarnessId::Codex, &live, "session-a"));
+        let live = info("feature-opencode", Some("session-a"));
+        assert!(slot_matches_selection(
+            HarnessId::Opencode,
+            &live,
+            "session-a"
+        ));
         assert!(!slot_matches_selection(
-            HarnessId::Codex,
+            HarnessId::Opencode,
             &live,
             "session-b"
         ));

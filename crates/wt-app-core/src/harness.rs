@@ -4,7 +4,6 @@
 //! server and target selection. Tmux inventory failure is represented as
 //! unknown and never treated as an empty server.
 
-use std::ffi::OsString;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -16,8 +15,8 @@ use serde_json::Value;
 use wt_board::SessionTarget;
 use wt_harness::{
     ClaudeHarness, ClaudeInjector, ClaudePaths, ClaudeSessionManager, ClaudeSessionTarget,
-    CodexPaths, DiscoveryRequest, HarnessId, HarnessMessageOutcome, HarnessService,
-    HarnessSpawnRequest, HarnessTarget, Message, OpenCodePaths,
+    DiscoveryRequest, HarnessId, HarnessMessageOutcome, HarnessService, HarnessSpawnRequest,
+    HarnessTarget, Message, OpenCodePaths,
 };
 use wt_tmux::{
     CreateSession, SessionInfo, SessionShortcut, TmuxClient, TmuxServer, write_terminal_config,
@@ -76,24 +75,16 @@ async fn record_message(
 /// `Some(true)` when the harness proved arrival, `Some(false)` when it is
 /// known not to have arrived, `None` when it was submitted without proof.
 fn message_delivered(outcome: &Result<HarnessMessageOutcome>) -> Option<bool> {
-    use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome};
+    use wt_harness::ClaudeMessageOutcome;
     match outcome {
         Err(_) => Some(false),
-        Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent { delivered, .. }))
-        | Ok(HarnessMessageOutcome::Codex(CodexMessageOutcome::Terminal { delivered, .. })) => {
+        Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent { delivered, .. })) => {
             *delivered
         }
         Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
             maybe_submitted, ..
         })) => (!maybe_submitted).then_some(false),
-        Ok(HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::Queued(_) | CodexMessageOutcome::CliQueued { .. },
-        )) => Some(true),
-        Ok(HarnessMessageOutcome::Codex(CodexMessageOutcome::Ambiguous { .. })) => None,
-        Ok(HarnessMessageOutcome::Codex(
-            CodexMessageOutcome::NeedsTerminalFallback { .. } | CodexMessageOutcome::Failed { .. },
-        )) => Some(false),
-        Ok(HarnessMessageOutcome::OpenCode(_) | HarnessMessageOutcome::Pi(_)) => None,
+        Ok(HarnessMessageOutcome::OpenCode(_)) => None,
     }
 }
 
@@ -192,11 +183,51 @@ pub fn claude_generations(
 pub async fn read_target_sessions(
     context: &AppContext,
 ) -> Result<std::collections::BTreeMap<String, wt_store::TargetSessions>> {
-    context
+    let mut stored = context
         .database
         .read(|store| Ok(store.read_target_sessions()?))
         .await
-        .context("read stored session choices")
+        .context("read stored session choices")?;
+    for skipped in skip_removed_harnesses(&mut stored) {
+        // Read on every inventory poll: say it once per process.
+        static LOGGED: std::sync::LazyLock<std::sync::Mutex<BTreeSet<String>>> =
+            std::sync::LazyLock::new(Default::default);
+        if LOGGED
+            .lock()
+            .map_or(true, |mut logged| logged.insert(skipped.clone()))
+        {
+            tracing::info!("skipped a stored session choice: {skipped}");
+        }
+    }
+    Ok(stored)
+}
+
+/// Drops stored choices naming a harness wt no longer has (Codex and Pi
+/// were removed), so they read as no choice. The rows stay in the store.
+/// Returns what was skipped.
+fn skip_removed_harnesses(
+    stored: &mut std::collections::BTreeMap<String, wt_store::TargetSessions>,
+) -> Vec<String> {
+    let known = |harness: &str| HarnessId::ALL.iter().any(|id| id.as_str() == harness);
+    let mut skipped = Vec::new();
+    for (slug, sessions) in stored.iter_mut() {
+        if let Some(harness) = sessions.harness.take_if(|harness| !known(harness)) {
+            skipped.push(format!(
+                "{slug} last used \"{harness}\", which wt no longer runs"
+            ));
+        }
+        sessions.conversations.retain(|key, _| {
+            let harness = key
+                .split_once('~')
+                .map_or(key.as_str(), |(harness, _)| harness);
+            let keep = known(harness);
+            if !keep {
+                skipped.push(format!("{slug}'s \"{key}\" slot, which wt no longer runs"));
+            }
+            keep
+        });
+    }
+    skipped
 }
 
 /// The full-permissions default of a target: configured for the
@@ -289,8 +320,8 @@ pub struct AgentRoute {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedSession {
-    pub program: OsString,
-    pub args: Vec<OsString>,
+    pub program: std::ffi::OsString,
+    pub args: Vec<std::ffi::OsString>,
     pub cwd: PathBuf,
 }
 
@@ -698,48 +729,6 @@ pub fn claude_launch_args(context: &AppContext) -> Option<wt_harness::ClaudeLaun
     (!args.is_empty()).then(|| wt_harness::ClaudeLaunchArgs::new("wt", wt_source, args.clone()))
 }
 
-/// Codex keeps sessions and its control socket under `$CODEX_HOME`. Managed
-/// workers point it at their own directory; otherwise it is `~/.codex`.
-pub fn codex_paths(home: &Path, cache_root: &Path) -> CodexPaths {
-    let paths = CodexPaths::new(home, cache_root);
-    match std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()) {
-        Some(codex_home) => paths.with_codex_home(PathBuf::from(codex_home)),
-        None => paths,
-    }
-}
-
-/// Resolve Pi's native session-directory overrides at app composition only.
-/// The adapter's path constructor stays independent of ambient user settings.
-pub fn pi_paths(home: &Path, cache_root: &Path) -> wt_harness::PiPaths {
-    pi_paths_with_overrides(
-        home,
-        cache_root,
-        std::env::var_os("PI_CODING_AGENT_SESSION_DIR"),
-        std::env::var_os("PI_CODING_AGENT_DIR"),
-    )
-}
-
-fn pi_paths_with_overrides(
-    home: &Path,
-    cache_root: &Path,
-    session_dir: Option<OsString>,
-    agent_dir: Option<OsString>,
-) -> wt_harness::PiPaths {
-    let paths = wt_harness::PiPaths::new(home, cache_root);
-    let sessions = session_dir
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            agent_dir
-                .filter(|value| !value.is_empty())
-                .map(|path| PathBuf::from(path).join("sessions"))
-        });
-    match sessions {
-        Some(sessions) => paths.with_sessions(sessions),
-        None => paths,
-    }
-}
-
 fn absolute_session_path(path: &Path, cwd: &Path, home: &Path) -> String {
     let raw = path.to_string_lossy();
     let expanded = if raw == "~" {
@@ -766,32 +755,14 @@ pub struct AppHarness {
     cache_root: PathBuf,
     primary_fallback: HarnessId,
     harness_config: wt_config::HarnessConfig,
-    codex_config: PathBuf,
     main_clone: PathBuf,
     dotfiles: PathBuf,
     wt_source: Option<PathBuf>,
 }
 
 impl AppHarness {
-    async fn validate_live_pi(
-        &self,
-        request: &HarnessSpawnRequest,
-        context: &AppContext,
-    ) -> Result<()> {
-        wt_harness::PiHarness::new(
-            pi_paths(&context.home, &context.config.paths.cache_root),
-            context.processes.clone(),
-            self.tmux.clone(),
-        )
-        .validate_live(request, &context.cancellation)
-        .await?;
-        Ok(())
-    }
-
     pub fn new(context: &AppContext) -> Self {
         let cache_root = context.config.paths.cache_root.clone();
-        let codex_paths = codex_paths(&context.home, &cache_root);
-        let codex_config = codex_paths.codex_home.join("config.toml");
         let inherited_environment = std::env::vars_os()
             .map(|(key, value)| {
                 (
@@ -837,9 +808,7 @@ impl AppHarness {
         let claude_injector = ClaudeInjector::new(cache_root.clone());
         let service = HarnessService::new(
             claude_paths,
-            codex_paths,
             OpenCodePaths::new(&context.home, &cache_root),
-            pi_paths(&context.home, &cache_root),
             context.processes.clone(),
             tmux.clone(),
         )
@@ -856,30 +825,23 @@ impl AppHarness {
             cache_root,
             primary_fallback: context.config.harness.primary,
             harness_config: context.config.harness.clone(),
-            codex_config,
             main_clone: context.config.paths.main_clone.clone(),
             dotfiles: context.config.paths.dotfiles.clone(),
             wt_source: context.config.paths.wt_source.clone(),
         }
     }
 
-    /// [`Self::new`] with every harness's paths under the fixture home, never
-    /// the `CODEX_HOME` or `PI_CODING_AGENT_*` of the process running tests.
+    /// [`Self::new`] with every harness's paths under the fixture home.
     #[cfg(test)]
     pub(crate) fn isolated(context: &AppContext) -> Self {
         let mut app = Self::new(context);
         let cache_root = &context.config.paths.cache_root;
         app.service = HarnessService::new(
             ClaudePaths::new(&context.home, cache_root),
-            wt_harness::CodexPaths::new(&context.home, cache_root),
             OpenCodePaths::new(&context.home, cache_root),
-            wt_harness::PiPaths::new(&context.home, cache_root),
             context.processes.clone(),
             app.tmux.clone(),
         );
-        app.codex_config = wt_harness::CodexPaths::new(&context.home, cache_root)
-            .codex_home
-            .join("config.toml");
         app
     }
 
@@ -949,16 +911,6 @@ impl AppHarness {
         self.claude_injector
             .selftest(tmux_name, &context.cancellation)
             .await
-    }
-
-    pub async fn codex_app_server_info(
-        &self,
-        context: &AppContext,
-    ) -> Result<Option<wt_harness::CodexAppServerInfo>> {
-        self.service
-            .codex_app_server_info(&context.cancellation)
-            .await
-            .context("inspect Codex app-server")
     }
 
     /// Attach to an agent session.
@@ -1158,7 +1110,7 @@ impl AppHarness {
         self.send_with(route, message, sender, false, context).await
     }
 
-    /// `steer` delivers into a running Codex turn instead of queueing.
+    /// `steer` delivers into a running Claude turn instead of queueing.
     pub async fn send_with(
         &self,
         route: &AgentRoute,
@@ -1238,9 +1190,6 @@ impl AppHarness {
                 ))
             })?)
         };
-        self.prepare_start(id, &route.target.slug, &route.target.cwd, context)
-            .await
-            .map_err(|error| error.context(NotSent))?;
         let sender = match sender {
             Some(sender) => Some(sender_name(context, sender).await),
             None => None,
@@ -1306,67 +1255,10 @@ impl AppHarness {
         request: &HarnessSpawnRequest,
         context: &AppContext,
     ) -> Result<bool> {
-        self.prepare_start(id, &request.slug, &request.worktree_path, context)
-            .await?;
         Ok(self
             .service
             .ensure_started(id, request, &context.cancellation)
             .await?)
-    }
-
-    /// Every app-owned launch and message wake passes through this boundary.
-    /// Authorize the exact checkout from current local inventory or an explicit
-    /// configured special target before updating Codex's selected home.
-    async fn prepare_start(
-        &self,
-        id: HarnessId,
-        slug: &str,
-        cwd: &Path,
-        context: &AppContext,
-    ) -> Result<()> {
-        if id != HarnessId::Codex {
-            return Ok(());
-        }
-        let authorized = match slug {
-            "manager" => Some(self.main_clone.clone()),
-            "wt" => self.wt_source.clone(),
-            "dotfiles" => Some(self.dotfiles.clone()),
-            _ => context
-                .repository
-                .inventory(&context.cancellation)
-                .await?
-                .into_iter()
-                .find(|record| {
-                    record.target.slug() == slug
-                        && matches!(record.target.location(), wt_core::WorktreeLocation::Local)
-                })
-                .map(|record| PathBuf::from(record.target.path)),
-        }
-        .with_context(|| {
-            format!(
-                "Codex target {slug} is not a current local worktree or configured special root"
-            )
-        })?;
-        let cwd = cwd.to_path_buf();
-        let config = self.codex_config.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let root = fs::canonicalize(&cwd).context("resolve Codex target root")?;
-            let authorized =
-                fs::canonicalize(&authorized).context("resolve authorized Codex root")?;
-            if root != authorized {
-                bail!("Codex target path no longer matches its authorized checkout");
-            }
-            match wt_harness::ensure_trusted_project(&config, &root) {
-                Err(error) if error.is_access_denied() => {
-                    warn_trust_denied(&root, &error);
-                    Ok(())
-                }
-                result => Ok(result?),
-            }
-        })
-        .await
-        .context("prepare Codex target trust")??;
-        Ok(())
     }
 
     pub async fn discover(
@@ -1396,25 +1288,6 @@ impl AppHarness {
             .await
             .context("discover harness sessions")
     }
-}
-
-/// A denied trust write must not fail the send, status or hold it rides on.
-/// Codex may then show its folder-trust gate, which message delivery already
-/// detects and reports without typing into it. Warn once per process; only an
-/// agent sandbox's CLI process gets the stderr line, since the board owns its
-/// terminal.
-fn warn_trust_denied(root: &Path, error: &wt_harness::CodexTrustError) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(root = %root.display(), error = %error, "Codex trust not recorded");
-        if std::env::var_os("CODEX_SANDBOX").is_some() {
-            eprintln!(
-                "wt: warning: the Codex sandbox denied recording trust for {} ({error}); \
-                 continuing. If Codex asks to trust that folder, rerun with escalation.",
-                root.display()
-            );
-        }
-    });
 }
 
 /// The one rule for configuration-pinned slot harnesses: only the `wt`
@@ -1673,7 +1546,8 @@ async fn terminal_session(
         .await?
     {
         let command = if target == SessionTarget::Shell {
-            let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh"));
+            let shell =
+                std::env::var_os("SHELL").unwrap_or_else(|| std::ffi::OsString::from("/bin/sh"));
             vec![shell.to_string_lossy().into_owned()]
         } else {
             let slug = agent.slug.clone();
@@ -1812,9 +1686,6 @@ async fn agent_slot_session(
     let tmux_name = slot_name(&agent.slug, agent.managed_name.as_deref(), harness_id);
     let prepared = app.attach_command(&tmux_name, &agent.cwd);
     if let Some(slot) = live.iter().find(|slot| slot.name == tmux_name) {
-        if harness_id == HarnessId::Pi {
-            app.validate_live_pi(&request, context).await?;
-        }
         return Ok(session_commands::Attached {
             prepared,
             slot: Some(slot.id.clone()),
@@ -2026,6 +1897,32 @@ pub fn retired_slot_message(target: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Codex and Pi were removed; a store that still names them reads as
+    /// no choice for those slots, and the rest of the target is kept.
+    #[tokio::test]
+    async fn stored_sessions_of_a_removed_harness_are_skipped() {
+        let fixture = crate::test_support::CommandFixture::new().await.unwrap();
+        fixture
+            .ctx
+            .database
+            .call(|store| {
+                store.set_target_harness("one", "codex")?;
+                store.start_fresh_conversation("one", "pi", None)?;
+                store.start_fresh_conversation("one", "claude", None)?;
+                store.set_target_harness("two", "opencode")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let stored = read_target_sessions(&fixture.ctx).await.unwrap();
+        assert_eq!(stored["one"].harness, None);
+        assert_eq!(
+            stored["one"].conversations.keys().collect::<Vec<_>>(),
+            ["claude"]
+        );
+        assert_eq!(stored["two"].harness.as_deref(), Some("opencode"));
+    }
+
     /// The default diff starts at the merge base: a commit trunk gained after
     /// the branch forked is not part of the branch's diff.
     #[test]
@@ -2077,28 +1974,31 @@ mod tests {
     /// primary. `F12` takes the last-used harness even when another is live.
     #[test]
     fn the_last_used_harness_decides_where_no_pin_does() {
-        use HarnessId::{Claude, Codex, Pi};
+        use HarnessId::{Claude, Opencode};
         let message = |sticky, live: Vec<HarnessId>| {
             let choice = select_harness(None, sticky, Claude, live);
             (choice.selected.unwrap(), choice.source)
         };
         assert_eq!(message(None, vec![]), (Claude, SelectionSource::Primary));
         assert_eq!(
-            message(Some(Codex), vec![]),
-            (Codex, SelectionSource::Sticky)
-        );
-        assert_eq!(message(Some(Codex), vec![Pi]), (Pi, SelectionSource::Live));
-        assert_eq!(
-            message(Some(Codex), vec![Claude, Codex]),
-            (Codex, SelectionSource::Live)
+            message(Some(Opencode), vec![]),
+            (Opencode, SelectionSource::Sticky)
         );
         assert_eq!(
-            message(None, vec![Pi, Claude]),
+            message(Some(Claude), vec![Opencode]),
+            (Opencode, SelectionSource::Live)
+        );
+        assert_eq!(
+            message(Some(Opencode), vec![Claude, Opencode]),
+            (Opencode, SelectionSource::Live)
+        );
+        assert_eq!(
+            message(None, vec![Opencode, Claude]),
             (Claude, SelectionSource::Live)
         );
         assert_eq!(
-            select_harness(Some(Pi), Some(Codex), Claude, vec![Codex]).selected,
-            Some(Pi)
+            select_harness(Some(Opencode), Some(Claude), Claude, vec![Claude]).selected,
+            Some(Opencode)
         );
 
         assert_eq!(
@@ -2106,24 +2006,27 @@ mod tests {
             (Claude, SelectionSource::Primary)
         );
         assert_eq!(
-            entry_harness(None, None, Claude, &[Pi]),
-            (Pi, SelectionSource::Live)
+            entry_harness(None, None, Claude, &[Opencode]),
+            (Opencode, SelectionSource::Live)
         );
         assert_eq!(
-            entry_harness(None, Some(Codex), Claude, &[Claude]),
-            (Codex, SelectionSource::Sticky)
+            entry_harness(None, Some(Opencode), Claude, &[Claude]),
+            (Opencode, SelectionSource::Sticky)
         );
         assert_eq!(
-            entry_harness(Some(Pi), Some(Codex), Claude, &[Codex]),
-            (Pi, SelectionSource::Pinned)
+            entry_harness(Some(Claude), Some(Opencode), Claude, &[Opencode]),
+            (Claude, SelectionSource::Pinned)
         );
 
         let mut target = special_target("one", PathBuf::from("/one"), None);
         assert_eq!(target.sticky_harness(&BTreeSet::new()), None);
-        target.sessions.harness = Some("codex".into());
-        assert_eq!(target.sticky_harness(&BTreeSet::new()), Some(Codex));
+        target.sessions.harness = Some("opencode".into());
+        assert_eq!(target.sticky_harness(&BTreeSet::new()), Some(Opencode));
         // A hidden harness is no longer offered, so it is not used either.
-        assert_eq!(target.sticky_harness(&BTreeSet::from([Codex])), None);
+        assert_eq!(target.sticky_harness(&BTreeSet::from([Opencode])), None);
+        // Nor is one wt no longer supports.
+        target.sessions.harness = Some("codex".into());
+        assert_eq!(target.sticky_harness(&BTreeSet::new()), None);
     }
 
     #[test]
@@ -2158,7 +2061,7 @@ mod tests {
             pinned_harness(&config, "wt", AgentTargetKind::Special),
             None
         );
-        let unpinned = select_harness(None, None, HarnessId::Codex, vec![HarnessId::Claude]);
+        let unpinned = select_harness(None, None, HarnessId::Opencode, vec![HarnessId::Claude]);
         assert_eq!(unpinned.selected, Some(HarnessId::Claude));
         assert_eq!(unpinned.source, SelectionSource::Live);
         config.wt_session = Some(HarnessId::Claude);
@@ -2184,13 +2087,13 @@ mod tests {
         // A live session of another harness is reported, never selected.
         let choice = select_harness(
             Some(HarnessId::Claude),
-            Some(HarnessId::Codex),
-            HarnessId::Codex,
-            vec![HarnessId::Codex],
+            Some(HarnessId::Opencode),
+            HarnessId::Opencode,
+            vec![HarnessId::Opencode],
         );
         assert_eq!(choice.selected, Some(HarnessId::Claude));
         assert_eq!(choice.source, SelectionSource::Pinned);
-        assert_eq!(choice.live, Some(vec![HarnessId::Codex]));
+        assert_eq!(choice.live, Some(vec![HarnessId::Opencode]));
     }
 
     #[tokio::test]
@@ -2206,15 +2109,15 @@ mod tests {
             );
             config.paths.wt_source = Some(wt_source.clone());
             config.harness.primary = HarnessId::Claude;
-            config.harness.wt_session = Some(HarnessId::Opencode);
+            config.harness.wt_session = Some(HarnessId::Claude);
         }
-        persist_primary(&fixture.ctx.config.paths.cache_root, HarnessId::Codex).unwrap();
+        persist_primary(&fixture.ctx.config.paths.cache_root, HarnessId::Opencode).unwrap();
         let app = AppHarness::new(&fixture.ctx);
-        // A live Codex session already owns the wt slot's Codex name.
+        // A live OpenCode session already owns the wt slot's OpenCode name.
         app.tmux
             .create_session(
                 &CreateSession {
-                    name: "wt-codex".into(),
+                    name: "wt-opencode".into(),
                     cwd: wt_source.clone(),
                     command: vec!["sleep".into(), "30".into()],
                     width: None,
@@ -2228,18 +2131,18 @@ mod tests {
             let routes = app.routes(&fixture.ctx).await?;
             let wt = AppHarness::target_for("wt", &routes).context("wt route")?;
             assert_eq!(wt.target.kind, AgentTargetKind::Special);
-            assert_eq!(wt.choice.selected, Some(HarnessId::Opencode));
+            assert_eq!(wt.choice.selected, Some(HarnessId::Claude));
             assert_eq!(wt.choice.source, SelectionSource::Pinned);
-            assert_eq!(wt.choice.live, Some(vec![HarnessId::Codex]));
+            assert_eq!(wt.choice.live, Some(vec![HarnessId::Opencode]));
             // Every other slot keeps the saved Tab selection.
             let manager = AppHarness::target_for("manager", &routes).context("manager route")?;
-            assert_eq!(manager.choice.selected, Some(HarnessId::Codex));
+            assert_eq!(manager.choice.selected, Some(HarnessId::Opencode));
             assert_eq!(manager.choice.source, SelectionSource::Primary);
             assert!(AppHarness::target_for("main", &routes).is_none());
             // Selection never stops the other harness's session.
             assert!(
                 app.tmux
-                    .session_exists("wt-codex", &fixture.ctx.cancellation)
+                    .session_exists("wt-opencode", &fixture.ctx.cancellation)
                     .await?
             );
             Ok(())
@@ -2265,7 +2168,7 @@ mod tests {
         let app = AppHarness::new(&fixture.ctx);
         let cwd = fixture.ctx.cwd.clone();
         // No such live session: retention fails, the attach proceeds.
-        let missing = app.attach_command("one-codex", &cwd);
+        let missing = app.attach_command("one-opencode", &cwd);
         let no_target = PreparedSession {
             program: "tmux".into(),
             args: Vec::new(),
@@ -2306,7 +2209,7 @@ mod tests {
                 .await
                 .unwrap();
         let create = CreateSession {
-            name: "one-codex".into(),
+            name: "one-opencode".into(),
             cwd: agent.cwd.clone(),
             command: vec!["sleep".into(), "30".into()],
             width: None,
@@ -2318,21 +2221,21 @@ mod tests {
             .unwrap();
         let result: Result<()> = async {
             let original = app.session_inventory(&fixture.ctx).await?;
-            let codex = original
+            let opencode = original
                 .iter()
-                .find(|slot| slot.name == "one-codex")
+                .find(|slot| slot.name == "one-opencode")
                 .unwrap();
-            for primary in [HarnessId::Codex, HarnessId::Claude] {
+            for primary in [HarnessId::Opencode, HarnessId::Claude] {
                 persist_primary(&fixture.ctx.config.paths.cache_root, primary)?;
                 let prepared =
                     ui_session(&fixture.ctx, Some("one".into()), SessionTarget::Harness).await?;
                 assert_eq!(
                     prepared.args.last().unwrap().to_string_lossy(),
-                    format!("={}", codex.id)
+                    format!("={}", opencode.id)
                 );
                 assert_eq!(app.session_inventory(&fixture.ctx).await?, original);
             }
-            let prepared = app.attach_command("one-codex", &agent.cwd);
+            let prepared = app.attach_command("one-opencode", &agent.cwd);
             let mut navigation = SessionNavigation::new(
                 &fixture.ctx,
                 Some("one".into()),
@@ -2347,7 +2250,7 @@ mod tests {
             let resumed = navigation.next(Some(112)).await?.unwrap();
             assert_eq!(
                 resumed.args.last().unwrap().to_string_lossy(),
-                format!("={}", codex.id)
+                format!("={}", opencode.id)
             );
             assert_eq!(
                 navigation
@@ -2355,12 +2258,12 @@ mod tests {
                     .as_ref()
                     .and_then(|agent| agent.live_slot.clone()),
                 Some(wt_board::LiveSessionIdentity {
-                    id: codex.id.clone(),
-                    created_at: codex.created_at,
+                    id: opencode.id.clone(),
+                    created_at: opencode.created_at,
                 })
             );
             app.tmux
-                .kill_session("one-codex", &fixture.ctx.cancellation)
+                .kill_session("one-opencode", &fixture.ctx.cancellation)
                 .await?;
             app.tmux
                 .create_session(&create, &fixture.ctx.cancellation)
@@ -2401,7 +2304,7 @@ mod tests {
         app.tmux
             .create_session(
                 &CreateSession {
-                    name: "one-codex".into(),
+                    name: "one-opencode".into(),
                     cwd: agent.cwd.clone(),
                     command: vec!["sleep".into(), "30".into()],
                     width: None,
@@ -2416,7 +2319,7 @@ mod tests {
                 .session_inventory(&fixture.ctx)
                 .await?
                 .into_iter()
-                .find(|slot| slot.name == "one-codex")
+                .find(|slot| slot.name == "one-opencode")
                 .context("fixture slot")?;
             let (prepared, mut navigation) = enter_session(
                 &fixture.ctx,
@@ -2499,7 +2402,7 @@ mod tests {
         app.tmux
             .create_session(
                 &CreateSession {
-                    name: "one-codex".into(),
+                    name: "one-opencode".into(),
                     cwd: agent.cwd.clone(),
                     command: vec!["sleep".into(), "30".into()],
                     width: None,
@@ -2514,7 +2417,7 @@ mod tests {
                 .session_inventory(&fixture.ctx)
                 .await?
                 .into_iter()
-                .find(|slot| slot.name == "one-codex")
+                .find(|slot| slot.name == "one-opencode")
                 .context("fixture slot")?;
             let missing =
                 enter_session_by_slug(&fixture.ctx, "absent", SessionTarget::Harness, None).await;
@@ -2752,170 +2655,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pi_existing_attach_paths_reject_an_unowned_same_name_slot() {
-        let mut fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        std::sync::Arc::make_mut(&mut fixture.ctx.config)
-            .tmux
-            .socket = format!(
-            "wt-pi-adoption-{}",
-            fixture._root.path().file_name().unwrap().to_string_lossy()
-        );
-        let app = AppHarness::new(&fixture.ctx);
-        app.tmux
-            .create_session(
-                &CreateSession {
-                    name: "one-pi".into(),
-                    cwd: fixture.ctx.cwd.clone(),
-                    command: vec!["sleep".into(), "30".into()],
-                    width: None,
-                    height: None,
-                },
-                &fixture.ctx.cancellation,
-            )
-            .await
-            .unwrap();
-        app.tmux
-            .set_option(
-                &wt_tmux::OptionScope::Session("one-pi".into()),
-                "@wt-harness-session-id",
-                Some("foreign-thread"),
-                &fixture.ctx.cancellation,
-            )
-            .await
-            .unwrap();
-        let direct = ui_session_with_harness(
-            &fixture.ctx,
-            Some("one".into()),
-            SessionTarget::Harness,
-            Some(HarnessId::Pi),
-        )
-        .await;
-        let selection = wt_board::SessionSelection {
-            key: Some("one".into()),
-            target: SessionTarget::Harness,
-            harness: HarnessId::Pi,
-            session_id: Some("foreign-thread".into()),
-            live_slot: None,
-            managed_name: None,
-            mode: wt_board::SessionMode::Resume,
-            live: true,
-            seen_live: None,
-        };
-        let picked = prepare_session(&fixture.ctx, &selection).await;
-        let slot = app
-            .session_inventory(&fixture.ctx)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|slot| slot.name == "one-pi")
-            .unwrap();
-        let unknown = prepare_session(
-            &fixture.ctx,
-            &wt_board::SessionSelection {
-                session_id: None,
-                live_slot: Some(wt_board::LiveSessionIdentity {
-                    id: slot.id,
-                    created_at: slot.created_at,
-                }),
-                ..selection
-            },
-        )
-        .await;
-        let retained = app
-            .tmux
-            .session_exists("one-pi", &fixture.ctx.cancellation)
-            .await
-            .unwrap();
-        app.tmux
-            .kill_server(&fixture.ctx.cancellation)
-            .await
-            .unwrap();
-        fixture.close().await.unwrap();
-        assert!(
-            direct.is_err(),
-            "F12 must validate the live Pi endpoint before attach"
-        );
-        assert!(
-            picked.is_err(),
-            "picker attach must validate the live Pi endpoint"
-        );
-        assert!(
-            unknown.is_err(),
-            "unknown live-slot attach must also validate ownership"
-        );
-        assert!(
-            retained,
-            "an unowned session must not be replaced or stopped"
-        );
-    }
-
-    #[test]
-    fn pi_session_paths_follow_native_override_precedence() {
-        let home = Path::new("/isolated-home");
-        let cache = Path::new("/isolated-cache");
-        let paths = |sessions, agent| pi_paths_with_overrides(home, cache, sessions, agent);
-        assert_eq!(paths(None, None).sessions, home.join(".pi/agent/sessions"));
-        assert_eq!(
-            paths(None, Some("/managed/pi".into())).sessions,
-            Path::new("/managed/pi/sessions")
-        );
-        assert_eq!(
-            paths(Some("/explicit".into()), Some("/managed/pi".into())).sessions,
-            Path::new("/explicit")
-        );
-        assert_eq!(
-            paths(Some("".into()), Some("".into())).sessions,
-            home.join(".pi/agent/sessions")
-        );
-    }
-
-    #[tokio::test]
-    async fn message_wakes_prepare_exact_worktree_and_special_root_trust_before_dispatch() {
-        let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let mut app = AppHarness::new(&fixture.ctx);
-        // Do not inherit the test runner's selected CODEX_HOME.
-        app.codex_config = fixture.ctx.home.join("selected-codex/config.toml");
-        for (slug, cwd) in [
-            ("one", fixture.ctx.cwd.clone()),
-            ("manager", fixture.ctx.config.paths.main_clone.clone()),
-        ] {
-            let route = AgentRoute {
-                target: special_target(slug, cwd.clone(), None),
-                choice: HarnessChoice {
-                    selected: Some(HarnessId::Codex),
-                    source: SelectionSource::Primary,
-                    live: Some(Vec::new()),
-                },
-            };
-            // Empty text stops at the adapter dispatch boundary. It exercises
-            // the formerly bypassed send preparation without starting a real
-            // agent or sending a message to any account.
-            let error = app.send(&route, "", None, &fixture.ctx).await.unwrap_err();
-            assert!(format!("{error:#}").contains("empty"));
-            let config: toml::Value =
-                toml::from_str(&fs::read_to_string(&app.codex_config).unwrap()).unwrap();
-            let canonical = fs::canonicalize(cwd).unwrap();
-            assert_eq!(
-                config["projects"][canonical.to_str().unwrap()]["trust_level"].as_str(),
-                Some("trusted")
-            );
-        }
-        assert!(!fixture.ctx.home.join(".codex/config.toml").exists());
-        fixture.close().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn a_send_is_recorded_in_the_worktree_history_and_never_for_a_special_session() {
         let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let mut app = AppHarness::new(&fixture.ctx);
-        app.codex_config = fixture.ctx.home.join("selected-codex/config.toml");
+        let app = AppHarness::new(&fixture.ctx);
         let route = |slug: &str, kind, cwd: PathBuf| AgentRoute {
             target: AgentTarget {
                 kind,
                 ..special_target(slug, cwd, None)
             },
             choice: HarnessChoice {
-                selected: Some(HarnessId::Codex),
+                selected: Some(HarnessId::Opencode),
                 source: SelectionSource::Primary,
                 live: Some(Vec::new()),
             },
@@ -2962,7 +2711,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_delivery_outcome_is_recorded_as_what_is_known_about_arrival() {
-        use wt_harness::{ClaudeMessageOutcome, CodexMessageOutcome, PiSendOutcome};
+        use wt_harness::{ClaudeMessageOutcome, OpenCodeSendOutcome};
         let fixture = crate::test_support::CommandFixture::new().await.unwrap();
         let route = AgentRoute {
             target: AgentTarget {
@@ -2970,36 +2719,20 @@ mod tests {
                 ..special_target("one", fixture.ctx.cwd.clone(), None)
             },
             choice: HarnessChoice {
-                selected: Some(HarnessId::Codex),
+                selected: Some(HarnessId::Opencode),
                 source: SelectionSource::Primary,
                 live: Some(Vec::new()),
             },
         };
-        let outcomes: [(Result<HarnessMessageOutcome>, Option<bool>); 5] = [
-            // Codex owns the message: it arrived.
-            (
-                Ok(HarnessMessageOutcome::Codex(
-                    CodexMessageOutcome::CliQueued {
-                        thread_id: "thread".into(),
-                    },
-                )),
-                Some(true),
-            ),
+        let outcomes: [(Result<HarnessMessageOutcome>, Option<bool>); 4] = [
             // Submitted to a harness that gives no receipt.
             (
-                Ok(HarnessMessageOutcome::Pi(PiSendOutcome {
+                Ok(HarnessMessageOutcome::OpenCode(OpenCodeSendOutcome {
                     cold_started: false,
                 })),
                 None,
             ),
-            (
-                Ok(HarnessMessageOutcome::Codex(
-                    CodexMessageOutcome::Ambiguous {
-                        reason: "reply lost".into(),
-                    },
-                )),
-                None,
-            ),
+            (Err(anyhow::anyhow!("refused")), Some(false)),
             (
                 Ok(HarnessMessageOutcome::Claude(
                     ClaudeMessageOutcome::Failed {
@@ -3075,12 +2808,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        for id in [
-            HarnessId::Claude,
-            HarnessId::Codex,
-            HarnessId::Pi,
-            HarnessId::Opencode,
-        ] {
+        for id in HarnessId::ALL {
             let route = AgentRoute {
                 target: special_target("one", fixture.ctx.cwd.clone(), None),
                 choice: HarnessChoice {
@@ -3108,8 +2836,7 @@ mod tests {
     #[tokio::test]
     async fn a_send_refused_before_delivery_is_marked_not_sent() {
         let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let mut app = AppHarness::new(&fixture.ctx);
-        app.codex_config = fixture.ctx.home.join("selected-codex/config.toml");
+        let app = AppHarness::new(&fixture.ctx);
         let route = |slug: &str, selected| AgentRoute {
             target: special_target(slug, fixture.ctx.cwd.clone(), None),
             choice: HarnessChoice {
@@ -3118,71 +2845,13 @@ mod tests {
                 live: None,
             },
         };
-        for refused in [
-            route("one", None),
-            // Not this worktree's checkout: Codex preparation refuses it.
-            route("unregistered", Some(HarnessId::Codex)),
-        ] {
+        for refused in [route("one", None)] {
             let error = app
                 .send_unrecorded(&refused, "hello", &fixture.ctx)
                 .await
                 .unwrap_err();
             assert!(error.is::<NotSent>(), "{error:#}");
         }
-        fixture.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn codex_preparation_rejects_unowned_and_mismatched_roots() {
-        let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let mut app = AppHarness::new(&fixture.ctx);
-        app.codex_config = fixture.ctx.home.join("selected-codex/config.toml");
-        for (slug, cwd) in [
-            ("unregistered", fixture.ctx.cwd.clone()),
-            ("one", fixture.ctx.config.paths.main_clone.clone()),
-            ("manager", fixture.ctx.cwd.clone()),
-        ] {
-            assert!(
-                app.prepare_start(HarnessId::Codex, slug, &cwd, &fixture.ctx)
-                    .await
-                    .is_err()
-            );
-            assert!(!app.codex_config.exists());
-        }
-        fixture.close().await.unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn codex_preparation_continues_when_trust_config_is_denied() {
-        use std::os::unix::fs::PermissionsExt;
-        let fixture = crate::test_support::CommandFixture::new().await.unwrap();
-        let mut app = AppHarness::new(&fixture.ctx);
-        let dir = fixture.ctx.home.join("sandboxed-codex");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.toml"), "model = 'x'\n").unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-        app.codex_config = dir.join("config.toml");
-        let result = app
-            .prepare_start(HarnessId::Codex, "one", &fixture.ctx.cwd, &fixture.ctx)
-            .await;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        result.unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join("config.toml")).unwrap(),
-            "model = 'x'\n"
-        );
-        // Authorization still fails closed; only the trust write degrades.
-        assert!(
-            app.prepare_start(
-                HarnessId::Codex,
-                "unregistered",
-                &fixture.ctx.cwd,
-                &fixture.ctx
-            )
-            .await
-            .is_err()
-        );
         fixture.close().await.unwrap();
     }
 
@@ -3338,27 +3007,15 @@ mod tests {
     }
 
     #[test]
-    fn routing_prefers_live_non_primary_and_guards_codex_name_collisions() {
-        let names = ["branch-codex".to_owned()].into_iter().collect();
-        let known = ["branch".to_owned(), "branch-codex".to_owned()]
-            .into_iter()
-            .collect();
-        let live = live_harnesses("branch", &names, &known, &[]);
-        assert!(live.is_empty());
+    fn routing_prefers_live_non_primary_and_guards_slot_name_collisions() {
         let names = ["branch-opencode".to_owned()].into_iter().collect();
+        let mut known = ["branch".to_owned()].into_iter().collect::<BTreeSet<_>>();
         assert_eq!(
             live_harnesses("branch", &names, &known, &[]),
             [HarnessId::Opencode]
         );
-        let mut known = known;
+        // A worktree named `branch-opencode` owns that tmux name.
         known.insert("branch-opencode".into());
-        assert!(live_harnesses("branch", &names, &known, &[]).is_empty());
-        let names = ["branch-pi".to_owned()].into_iter().collect();
-        assert_eq!(
-            live_harnesses("branch", &names, &known, &[]),
-            [HarnessId::Pi]
-        );
-        known.insert("branch-pi".into());
         assert!(live_harnesses("branch", &names, &known, &[]).is_empty());
     }
 

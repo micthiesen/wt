@@ -10,9 +10,10 @@ use wt_core::HarnessId;
 #[serde(rename_all = "lowercase")]
 pub enum AgentToolId {
     Claude,
+    /// The Codex-native layout (`~/.codex`, `~/.agents`), which wt keeps
+    /// writing for other tools that read it.
     Codex,
     Opencode,
-    Pi,
 }
 impl AgentToolId {
     pub fn as_str(self) -> &'static str {
@@ -20,7 +21,6 @@ impl AgentToolId {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Opencode => "opencode",
-            Self::Pi => "pi",
         }
     }
 }
@@ -85,7 +85,6 @@ pub struct ClaudeInstructionsMode {
 pub struct TargetOptions {
     pub home: PathBuf,
     pub codex_home: Option<PathBuf>,
-    pub pi_dir: Option<PathBuf>,
     pub claude_instructions: ClaudeInstructions,
 }
 
@@ -305,15 +304,6 @@ fn dedupe_ins(candidates: Vec<(AgentToolId, PathBuf)>) -> Vec<InstructionsTarget
 pub fn detect_targets(o: &TargetOptions) -> Targets {
     let home = &o.home;
     let codex = o.codex_home.clone().unwrap_or_else(|| home.join(".codex"));
-    let pi = o.pi_dir.clone().or_else(|| {
-        [
-            home.join(".pi/agent"),
-            home.join(".pi"),
-            home.join(".config/pi"),
-        ]
-        .into_iter()
-        .find(|p| configured(p))
-    });
     let mut hs = vec![];
     if configured(&home.join(".claude")) {
         hs.push(AgentToolId::Claude)
@@ -323,9 +313,6 @@ pub fn detect_targets(o: &TargetOptions) -> Targets {
     }
     if configured(&home.join(".config/opencode")) {
         hs.push(AgentToolId::Opencode)
-    }
-    if pi.as_ref().is_some_and(|p| configured(p)) {
-        hs.push(AgentToolId::Pi)
     }
     let mut claude = None;
     if hs.contains(&AgentToolId::Claude) {
@@ -358,17 +345,6 @@ pub fn detect_targets(o: &TargetOptions) -> Targets {
                 },
                 home.join(".config/opencode/AGENTS.md"),
             ),
-            AgentToolId::Pi => {
-                let p = pi.as_ref().unwrap();
-                (
-                    if home.join(".agents").exists() {
-                        home.join(".agents/skills")
-                    } else {
-                        p.join("skills")
-                    },
-                    p.join("AGENTS.md"),
-                )
-            }
         };
         skills.push((*h, resolve(&dir)));
         match &mut claude {
@@ -403,35 +379,6 @@ pub fn harness_skill_dirs(h: HarnessId, o: &TargetOptions) -> Vec<PathBuf> {
             resolve(&o.home.join(".agents/skills")),
             resolve(&o.home.join(".claude/skills")),
         ],
-        HarnessId::Pi => vec![
-            resolve(&o.home.join(".agents/skills")),
-            resolve(
-                &o.pi_dir
-                    .clone()
-                    .unwrap_or_else(|| o.home.join(".pi/agent"))
-                    .join("skills"),
-            ),
-        ],
-        HarnessId::Codex => {
-            let preferred = if o.home.join(".agents").exists() {
-                o.home.join(".agents/skills")
-            } else {
-                o.codex_home
-                    .clone()
-                    .unwrap_or_else(|| o.home.join(".codex"))
-                    .join("skills")
-            };
-            let fallback = o
-                .codex_home
-                .clone()
-                .unwrap_or_else(|| o.home.join(".codex"))
-                .join("skills");
-            if resolve(&preferred) == resolve(&fallback) {
-                vec![resolve(&preferred)]
-            } else {
-                vec![resolve(&preferred), resolve(&fallback)]
-            }
-        }
     }
 }
 pub fn harness_can_resolve_skill(h: HarnessId, name: &str, o: &TargetOptions) -> bool {
@@ -440,7 +387,7 @@ pub fn harness_can_resolve_skill(h: HarnessId, name: &str, o: &TargetOptions) ->
     })
 }
 pub fn no_tools_hint() -> &'static str {
-    "no configured coding-agent dirs found (~/.claude, ~/.codex or ~/.agents, ~/.config/opencode, ~/.pi)"
+    "no configured coding-agent dirs found (~/.claude, ~/.codex or ~/.agents, ~/.config/opencode)"
 }
 
 #[cfg(test)]

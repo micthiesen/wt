@@ -354,6 +354,7 @@ fn about_a_worktree(event: &FeedEvent) -> bool {
             | FeedEvent::McpDropped { .. }
             | FeedEvent::LateWatches { .. }
             | FeedEvent::ConfigWarning { .. }
+            | FeedEvent::Updated { .. }
             | FeedEvent::OriginFetched { .. }
             | FeedEvent::DeployProbe { .. }
             | FeedEvent::Credential { .. }
@@ -711,6 +712,25 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
             bold("config", theme::WARN),
             Some(warning.clone()),
         ),
+        FeedEvent::Updated {
+            from,
+            to,
+            title,
+            releases,
+        } => {
+            if *releases > 1 {
+                facts.push(dim(format!("{releases} releases since v{from}")));
+            }
+            facts.push(dim("U what's new"));
+            (
+                Badge {
+                    glyph: glyphs::ROCKET,
+                    color: theme::OK,
+                },
+                bold(&format!("wt updated to v{to}"), theme::OK),
+                title.clone(),
+            )
+        }
         FeedEvent::DeployProbe { stage, error } => (
             Badge {
                 glyph: glyphs::ROCKET,

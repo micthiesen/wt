@@ -37,15 +37,7 @@ const RUN_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Session names that belong to no worktree.
 const RESERVED: [&str; 4] = ["main", "manager", "wt", "dotfiles"];
 /// What a slot's session name adds to its slug.
-const SESSION_SUFFIXES: [&str; 7] = [
-    "-codex",
-    "-opencode",
-    "-pi",
-    "-action",
-    "-shell",
-    "-diff",
-    "-dev",
-];
+const SESSION_SUFFIXES: [&str; 5] = ["-opencode", "-action", "-shell", "-diff", "-dev"];
 const STAMP: &str = "maintenance.json";
 const LOCK: &str = "__maintenance__";
 
@@ -1169,7 +1161,7 @@ mod tests {
         assert!(added.status.success());
         let locks = [
             "gone.lock",
-            "__start__gone-codex.lock",
+            "__start__gone-opencode.lock",
             "automations.json.lock",
             "action-run-1-2-3.lock",
         ];

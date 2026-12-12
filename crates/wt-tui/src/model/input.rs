@@ -539,6 +539,10 @@ impl Model {
                     seen,
                 })
             }
+            KeyCode::Char('U') if !control => {
+                self.interaction = Interaction::WhatsNew(Default::default());
+                InputResult::Draw
+            }
             KeyCode::Char('Q') if !control => {
                 if !self.board.automations_shown() {
                     return self

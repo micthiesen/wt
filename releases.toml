@@ -1,0 +1,627 @@
+# wt's release notes, newest first: what the board's "What's new" (U) shows
+# and what each GitHub release says. `cargo xtask release` adds the entry for
+# the release it cuts from --subject and --highlight; edit an entry here to
+# fix it. A title is one line of at most 72 characters; a release has 1 to 4
+# highlights of at most 80 characters (entries from before the notes existed
+# have none), written for the person using wt, in plain words.
+
+[[release]]
+version = "0.2.37"
+date = "2026-12-12"
+title = "Remote hosts, the Rift backend and the hand-written CLI docs are gone"
+highlights = [
+  "Remote hosts, wt remote, wt auth and wt controller are removed",
+  "Every worktree is a linked Git worktree; the Rift backend is gone",
+  "--help and the board's ? help are the command reference",
+  "Retired config keys warn instead of failing",
+]
+
+[[release]]
+version = "0.2.36"
+date = "2026-12-12"
+title = "Pause automations until a time; wt is macOS only"
+highlights = [
+  "wt automations pause --until <time> ends the pause by itself",
+  "--except keeps chosen worktrees running while the rest pause",
+  "wt is macOS only: Linux builds and the systemd login unit are gone",
+]
+
+[[release]]
+version = "0.2.35"
+date = "2026-12-12"
+title = "wt done --again moves a waiting wake"
+highlights = [
+  "wt done <id> --again <time> moves a waiting wake and keeps who set it",
+  "wt mark --problem sends the report to the wt session",
+]
+
+[[release]]
+version = "0.2.34"
+date = "2026-12-12"
+title = "An unstarted worktree catches up to its base before its agent starts"
+highlights = [
+  "A worktree's first agent start fast-forwards it to its base",
+  "Dependencies reinstall in the background after the catch-up",
+  "Worktrees with commits or local changes of their own are left alone",
+]
+
+[[release]]
+version = "0.2.33"
+date = "2026-12-12"
+title = "status.working trigger; waiting MCP events arrive in one prompt"
+highlights = [
+  "status.working fires when a worktree's status becomes working",
+  "A burst of MCP events for one worktree costs its session one turn",
+]
+
+[[release]]
+version = "0.2.32"
+date = "2026-12-11"
+title = "An extra --settings for the wt session no longer drops wt's hooks"
+highlights = [
+  "Every --settings on a Claude Code launch is folded into one file",
+  "The wt session's finished turns show the right colour again",
+]
+
+[[release]]
+version = "0.2.31"
+date = "2026-12-11"
+title = "A stack draws as an indented tree"
+highlights = [
+  "A stacked row hangs from its parent, two cells to the right",
+  "Rows outside a stack get the rail gutter back",
+  "A subagent's compaction no longer shows on the main session",
+]
+
+[[release]]
+version = "0.2.30"
+date = "2026-12-11"
+title = "wt next no longer triggers the wrong-branch notice"
+highlights = [
+  "The board no longer tells a session to switch back after wt next",
+]
+
+[[release]]
+version = "0.2.29"
+date = "2026-12-11"
+title = "Manager and workers name a worktree by its ID first"
+highlights = [
+  "The manager and the worker protocol lead with the ID, like B4",
+]
+
+[[release]]
+version = "0.2.28"
+date = "2026-12-11"
+title = "Glyph gaps are dotted; a removal names what asked for it"
+highlights = [
+  "Held glyph columns are dim dots instead of a rule",
+  "A removal's history names the command and agent that asked for it",
+]
+
+[[release]]
+version = "0.2.27"
+date = "2026-12-11"
+title = "Empty glyph columns are drawn as a faint rule"
+highlights = [
+  "Empty cells between a row's glyphs are a faint rule",
+]
+
+[[release]]
+version = "0.2.26"
+date = "2026-12-11"
+title = "Compacting shown only while it is real; a restore keeps its ID"
+
+[[release]]
+version = "0.2.25"
+date = "2026-12-11"
+title = "babysit_ready hands a low-risk ready to its own agent"
+
+[[release]]
+version = "0.2.24"
+date = "2026-12-11"
+title = "A subagent's compaction no longer reads as compacting"
+
+[[release]]
+version = "0.2.23"
+date = "2026-12-11"
+title = "Every menu moves with j/k and searches with /"
+
+[[release]]
+version = "0.2.22"
+date = "2026-12-10"
+title = "One neutral ID style, textarea for long prompts, x kills a session"
+
+[[release]]
+version = "0.2.21"
+date = "2026-12-10"
+title = "Idle closes compact a large session first, compaction has its own colour"
+
+[[release]]
+version = "0.2.20"
+date = "2026-12-10"
+title = "Empty sections hide themselves, the preview channel is retired"
+
+[[release]]
+version = "0.2.19"
+date = "2026-12-10"
+title = "Releases are built locally, MCP servers stream per rule"
+
+[[release]]
+version = "0.2.18"
+date = "2026-12-10"
+title = "The worker protocol loads only in worktree sessions"
+
+[[release]]
+version = "0.2.17"
+date = "2026-12-10"
+title = "Links open on a click, seen lines are muted whole"
+
+[[release]]
+version = "0.2.16"
+date = "2026-12-10"
+title = "The resume-from-summary dialog no longer blocks messages"
+
+[[release]]
+version = "0.2.15"
+date = "2026-12-10"
+title = "A leaner activity pane, steering messages, restarts onto harness updates"
+
+[[release]]
+version = "0.2.14"
+date = "2026-12-10"
+title = "Full-size glyphs, bare IDs in titles, two special sessions"
+
+[[release]]
+version = "0.2.13"
+date = "2026-12-09"
+title = "The activity feed reads only what was appended"
+
+[[release]]
+version = "0.2.12"
+date = "2026-12-09"
+title = "Help for every flag, remote IDs, the board model in its own crate"
+
+[[release]]
+version = "0.2.11"
+date = "2026-12-09"
+title = "A designed details pane, structured feeds, calmer automations"
+
+[[release]]
+version = "0.2.10"
+date = "2026-12-09"
+title = "One glyph-and-ID prefix everywhere, 02:29PM clocks, a fuller Landed pane"
+
+[[release]]
+version = "0.2.9"
+date = "2026-12-09"
+title = "Two-character worktree IDs, a designed feed, MCP stream delivery"
+
+[[release]]
+version = "0.2.8"
+date = "2026-12-09"
+title = "Worktree numbers, a scannable attention pane and 12-hour clocks"
+
+[[release]]
+version = "0.2.7"
+date = "2026-12-09"
+title = "A babysat worktree shows a baby where its PR glyph was"
+
+[[release]]
+version = "0.2.6"
+date = "2026-12-09"
+title = "Reordering no longer bounces, and agents can report a broken environment"
+
+[[release]]
+version = "0.2.5"
+date = "2026-12-08"
+title = "A review bot whose check gates the merge is tracked as one"
+
+[[release]]
+version = "0.2.4"
+date = "2026-12-08"
+title = "Skills wt installed update at startup without a prompt"
+
+[[release]]
+version = "0.2.3"
+date = "2026-12-08"
+title = "Promotions and review requests show within seconds"
+
+[[release]]
+version = "0.2.2"
+date = "2026-12-08"
+title = "n files new worktrees in the Inbox, and the manager can file them"
+
+[[release]]
+version = "0.2.1"
+date = "2026-12-07"
+title = "Cleanup and idle close work beside Claude Code 2.1.339"
+
+[[release]]
+version = "0.2.0"
+date = "2026-12-07"
+title = "The wt service runs the engine, so wakes work with no board open"
+
+[[release]]
+version = "0.1.100"
+date = "2026-12-07"
+title = "Operate skill, manager relays approvals, watch times in UTC"
+
+[[release]]
+version = "0.1.99"
+date = "2026-12-06"
+title = "Idle Landed sessions close on their own; no-PR work ends as verified"
+
+[[release]]
+version = "0.1.98"
+date = "2026-12-04"
+title = "One session per harness, with fresh and back"
+
+[[release]]
+version = "0.1.97"
+date = "2026-12-03"
+title = "Cleanup removes work that ended with nothing to land"
+
+[[release]]
+version = "0.1.96"
+date = "2026-12-02"
+title = "Work that needed no code is drawn in Landed"
+
+[[release]]
+version = "0.1.95"
+date = "2026-12-02"
+title = "wt next never reuses a branch name that has had a PR"
+
+[[release]]
+version = "0.1.94"
+date = "2026-12-02"
+title = "wt ls --json names each live worktree's pull request"
+
+[[release]]
+version = "0.1.93"
+date = "2026-12-02"
+title = "Babysit makes review-bot rounds converge"
+
+[[release]]
+version = "0.1.92"
+date = "2026-12-02"
+title = "Babysit stops chasing review-bot edge cases"
+
+[[release]]
+version = "0.1.91"
+date = "2026-12-02"
+title = "wt next follows a merge; checks favour staging"
+
+[[release]]
+version = "0.1.90"
+date = "2026-12-02"
+title = "CodeRabbit is reviewed only when its review succeeded"
+
+[[release]]
+version = "0.1.89"
+date = "2026-11-30"
+title = "Defaults for an agent fleet"
+
+[[release]]
+version = "0.1.88"
+date = "2026-11-30"
+title = "wt next clears the review stamp and sets the PR base"
+
+[[release]]
+version = "0.1.87"
+date = "2026-11-30"
+title = "C closes idle sessions without a confirmation"
+
+[[release]]
+version = "0.1.86"
+date = "2026-11-30"
+title = "The review star is the size of a status circle"
+
+[[release]]
+version = "0.1.85"
+date = "2026-11-28"
+title = "S counts only stacks that need a restack"
+
+[[release]]
+version = "0.1.84"
+date = "2026-11-28"
+title = "Session state from Claude Code's hooks, one rule for idle"
+
+[[release]]
+version = "0.1.83"
+date = "2026-11-28"
+title = "Bulk restack, notes under V, a calmer cleanup menu"
+
+[[release]]
+version = "0.1.82"
+date = "2026-11-28"
+title = "Removal keeps release branches"
+
+[[release]]
+version = "0.1.81"
+date = "2026-11-28"
+title = "Close idle sessions, instant listings, clearer section panes"
+
+[[release]]
+version = "0.1.80"
+date = "2026-11-28"
+title = "Quicker change detection, parallel restacks, release notes"
+
+[[release]]
+version = "0.1.79"
+date = "2026-11-27"
+title = "Menus from the board, row-granular reads, faster sessions"
+
+[[release]]
+version = "0.1.78"
+date = "2026-11-27"
+title = "Smoother list input, cheaper GitHub reads, kept checks"
+
+[[release]]
+version = "0.1.77"
+date = "2026-11-26"
+title = "One Landed block, review stamps, wt wait and one PR per worktree"
+
+[[release]]
+version = "0.1.76"
+date = "2026-11-25"
+title = "A cleaner owes block and clearer waiting groups"
+
+[[release]]
+version = "0.1.75"
+date = "2026-11-25"
+title = "One owed list per worktree"
+
+[[release]]
+version = "0.1.74"
+date = "2026-11-25"
+title = "Skill history, H on removed rows, clearer waits"
+
+[[release]]
+version = "0.1.73"
+date = "2026-11-25"
+title = "Watches, deploy proof and phased ops"
+
+[[release]]
+version = "0.1.72"
+date = "2026-11-24"
+title = "Per-worktree history"
+
+[[release]]
+version = "0.1.71"
+date = "2026-11-24"
+title = "Faster removal and launch, folded-header fix, model option"
+
+[[release]]
+version = "0.1.70"
+date = "2026-11-23"
+title = "Sessions are told when their pinned wt is outdated"
+
+[[release]]
+version = "0.1.69"
+date = "2026-11-23"
+title = "One-command task launch, Claude 2.1.330 prompt delivery"
+
+[[release]]
+version = "0.1.68"
+date = "2026-11-20"
+title = "status.verified automation trigger"
+
+[[release]]
+version = "0.1.67"
+date = "2026-11-20"
+title = "A calmer automation ledger; babysit watches PRs until merged"
+
+[[release]]
+version = "0.1.66"
+date = "2026-11-18"
+title = "Events agent stays current from wt sessions, versions in help"
+
+[[release]]
+version = "0.1.65"
+date = "2026-11-17"
+title = "harness.claude_env for Claude Code feature switches"
+
+[[release]]
+version = "0.1.64"
+date = "2026-11-17"
+title = "Shepherd merges ready PRs"
+
+[[release]]
+version = "0.1.63"
+date = "2026-11-16"
+title = "Rows moved while being created no longer snap back"
+
+[[release]]
+version = "0.1.62"
+date = "2026-11-10"
+title = "Audit fixes: lost updates, unsafe restack pushes, stuck sends"
+
+[[release]]
+version = "0.1.61"
+date = "2026-11-10"
+title = "Audit fixes: lost updates, unsafe restack pushes, stuck sends"
+
+[[release]]
+version = "0.1.60"
+date = "2026-11-04"
+title = "File creating rows, a cleanup preview on the list, freer titles"
+
+[[release]]
+version = "0.1.59"
+date = "2026-11-03"
+title = "Refuse GitHub stacked merges that would land on the wrong trunk"
+
+[[release]]
+version = "0.1.58"
+date = "2026-11-02"
+title = "Newer configs survive; output panes end at the last line"
+
+[[release]]
+version = "0.1.57"
+date = "2026-11-02"
+title = "Preflight before push, durable deferred branch deletes"
+
+[[release]]
+version = "0.1.56"
+date = "2026-11-02"
+title = "Remote branch deletes wait for stacked PRs"
+
+[[release]]
+version = "0.1.55"
+date = "2026-11-02"
+title = "Staged post-merge checks and the automations overlay"
+
+[[release]]
+version = "0.1.54"
+date = "2026-11-01"
+title = "MCP events trigger automations"
+
+[[release]]
+version = "0.1.53"
+date = "2026-11-01"
+title = "Change guides follow status, review and cleanup"
+
+[[release]]
+version = "0.1.52"
+date = "2026-10-30"
+title = "Dev ports released on removal, quieter attention"
+
+[[release]]
+version = "0.1.51"
+date = "2026-10-29"
+title = "Bash children drop BUN_INSPECT, stale usage shown"
+
+[[release]]
+version = "0.1.50"
+date = "2026-10-29"
+title = "ui.hide_terminal_apps works again"
+
+[[release]]
+version = "0.1.49"
+date = "2026-10-29"
+title = "Native manager messaging, steady seen rule"
+
+[[release]]
+version = "0.1.48"
+date = "2026-10-28"
+title = "Merge actions survive worktree removal"
+
+[[release]]
+version = "0.1.47"
+date = "2026-10-28"
+title = "Triage and handoff keep tracker titles"
+
+[[release]]
+version = "0.1.46"
+date = "2026-10-28"
+title = "Deliberate titles, no LLM naming"
+
+[[release]]
+version = "0.1.45"
+date = "2026-10-28"
+title = "No landed glyph for a fresh worktree on its base"
+
+[[release]]
+version = "0.1.44"
+date = "2026-10-28"
+title = "Explicit sections with D to delete"
+
+[[release]]
+version = "0.1.43"
+date = "2026-10-28"
+title = "Tracker automations fire on merge and release again"
+
+[[release]]
+version = "0.1.42"
+date = "2026-10-28"
+title = "J/K skips empty sections"
+
+[[release]]
+version = "0.1.41"
+date = "2026-10-28"
+title = "A section picker that shows live sections first"
+
+[[release]]
+version = "0.1.40"
+date = "2026-10-27"
+title = "Leaner bundled skills and clearer CLI help"
+
+[[release]]
+version = "0.1.39"
+date = "2026-10-27"
+title = "One copy of the instructions block for Claude Code"
+
+[[release]]
+version = "0.1.38"
+date = "2026-10-27"
+title = "wt works inside agent sandboxes"
+
+[[release]]
+version = "0.1.37"
+date = "2026-10-26"
+title = "Change guide on the PR line and a log sweep"
+
+[[release]]
+version = "0.1.36"
+date = "2026-10-26"
+title = "Faster CI and an application split into layered crates"
+
+[[release]]
+version = "0.1.35"
+date = "2026-10-26"
+title = "Faster CI and release announcements in Discord"
+
+[[release]]
+version = "0.1.34"
+date = "2026-10-26"
+title = "Change guides, steered Codex delivery, partial tracker statuses"
+
+[[release]]
+version = "0.1.33"
+date = "2026-10-23"
+title = "Deliver to daemon-backed Codex slots, finish orphaned removals"
+
+[[release]]
+version = "0.1.32"
+date = "2026-10-20"
+title = "Update notice, no false merged glyph mid-rebase, scoped manager skills"
+
+[[release]]
+version = "0.1.31"
+date = "2026-10-20"
+title = "Keep per-file skill symlinks when syncing skills"
+
+[[release]]
+version = "0.1.30"
+date = "2026-10-19"
+title = "Continue a worktree after its PR merges; see what automations do"
+
+[[release]]
+version = "0.1.29"
+date = "2026-10-19"
+title = "Bun tools keep working inside agent sessions"
+
+[[release]]
+version = "0.1.28"
+date = "2026-10-19"
+title = "Message daemon-backed Codex slots; extra flags for the wt session"
+
+[[release]]
+version = "0.1.27"
+date = "2026-10-16"
+title = "Select the wt session's Claude account and keep the cursor on moved rows"
+
+[[release]]
+version = "0.1.26"
+date = "2026-10-16"
+title = "Unblock session entry, harden removal, and pin the wt session harness"
+
+[[release]]
+version = "0.1.22"
+date = "2026-10-15"
+title = "Review sweep fixes and events daemon follows updates"
+
+[[release]]
+version = "0.1.20"
+date = "2026-10-14"
+title = "Menus open from the board"

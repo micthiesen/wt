@@ -135,7 +135,7 @@ class AnsiScreenTests(unittest.TestCase):
 class NativeCheckTests(unittest.TestCase):
     def test_complete_order_and_macos_only(self):
         checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
-        expected = ["install", "ui", "ui", "ui", "session", "lifecycle", "cleanup", "resource-cleanup", "dev",
+        expected = ["install", "ui", "ui", "ui", "session", "opencode", "lifecycle", "cleanup", "resource-cleanup", "dev",
                     "actions", "service", "service", "service", "command",
                     "ui", "ui", "events"]
         self.assertEqual([check.args[1] for check in checks],
@@ -147,15 +147,15 @@ class NativeCheckTests(unittest.TestCase):
 
     def test_binary_environment_and_diagnostic_paths(self):
         checks = runner.plan(Path("/candidate path/wt"), Path("/diagnostic path"), "Darwin")
-        self.assertEqual(checks[5].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
-        self.assertEqual(checks[6].env["WT_NATIVE_BIN"], "/candidate path/wt")
+        self.assertEqual(checks[6].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
+        self.assertEqual(checks[7].env["WT_NATIVE_BIN"], "/candidate path/wt")
         self.assertIn("--sections", checks[1].args)
         self.assertIn("--feeds", checks[1].args)
         self.assertIn("--create", checks[-3].args)
         self.assertIn("--removal", checks[-2].args)
         self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
-        for index, leaf in [(1, "ui"), (2, "ui-in-process"), (4, "session"), (9, "actions"),
-                            (14, "create"), (15, "removal")]:
+        for index, leaf in [(1, "ui"), (2, "ui-in-process"), (4, "session"), (5, "opencode"),
+                            (10, "actions"), (15, "create"), (16, "removal")]:
             self.assertEqual(checks[index].args[-1], f"/diagnostic path/wt-native-{leaf}")
 
     def test_service_check_runs_as_independent_parts(self):

@@ -47,9 +47,7 @@ pub use plugin::{
 pub use registry::{RegistrySession, RegistryStatus};
 pub use sessions::{ClaudeHarness, ClaudeHarnessError, ClaudePaths};
 pub use summaries::read_session_summaries;
-pub use transcript::{
-    ClaudeStatus, LastEntryKind, SessionContextUsage, SessionTail, TranscriptFollower,
-};
+pub use transcript::{ClaudeStatus, LastEntryKind, SessionContextUsage, SessionTail};
 pub use trust::{
     TrustError, ensure_trusted_paths, ensure_trusted_paths_retry, sibling_paths_to_repair,
 };

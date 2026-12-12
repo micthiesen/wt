@@ -535,7 +535,7 @@ pub async fn set_session_harness(
 mod tests {
     use super::*;
 
-    /// `n` on a Codex slot that was not running records no id; `r` must
+    /// `n` on an OpenCode slot that was not running records no id; `r` must
     /// then refuse before it closes anything, while Claude Code, whose ids
     /// are derived, can go back.
     #[test]

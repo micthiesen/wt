@@ -528,7 +528,7 @@ fn pr_segments(pr: Option<&PrPresentation>, policy: &DisplayPolicy) -> Option<Ve
 
 /// The row's sessions, the one F12 attaches to first. With none, the
 /// primary harness and how to start one. `full_permissions`: the row's
-/// Claude Code and Codex sessions start without permission prompts, which
+/// Claude Code sessions start without permission prompts, which
 /// their lines (or the line saying how to start one) say.
 pub(super) fn session_values(
     row: &BoardRow,
@@ -536,7 +536,7 @@ pub(super) fn session_values(
     full_permissions: bool,
 ) -> Vec<Spans> {
     let full = |harness: &str, mut spans: Spans| {
-        if full_permissions && matches!(harness.to_ascii_lowercase().as_str(), "claude" | "codex") {
+        if full_permissions && harness.eq_ignore_ascii_case("claude") {
             spans.push(Span::styled(" · full permissions", theme::fg(theme::WARN)));
         }
         spans

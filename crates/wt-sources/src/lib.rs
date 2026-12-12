@@ -29,6 +29,7 @@ pub mod mcp_delivery;
 pub mod mcp_events;
 pub mod perf_source;
 pub mod pr_facts;
+mod release_notice;
 pub mod review_requests;
 pub mod session_activity;
 pub mod session_board;

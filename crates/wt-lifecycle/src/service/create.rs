@@ -1338,19 +1338,11 @@ fn porcelain_lock_reason(listed: &[u8], path: &Path) -> Option<String> {
 }
 
 /// Suffixes wt appends to a slug to name a worktree's tmux sessions.
-const SESSION_SUFFIXES: [&str; 7] = [
-    "-opencode",
-    "-codex",
-    "-pi",
-    "-action",
-    "-shell",
-    "-diff",
-    "-dev",
-];
+const SESSION_SUFFIXES: [&str; 5] = ["-opencode", "-action", "-shell", "-diff", "-dev"];
 
 /// The existing worktree whose session names `slug` would collide with:
-/// tmux names are flat, so worktree `x-codex` is also `x`'s Codex slot, and
-/// stopping or recycling one would hit the other.
+/// tmux names are flat, so worktree `x-opencode` is also `x`'s OpenCode
+/// slot, and stopping or recycling one would hit the other.
 fn session_name_collision(root: &Path, slug: &str) -> Option<String> {
     SESSION_SUFFIXES.iter().find_map(|suffix| {
         let shorter = slug.strip_suffix(suffix).filter(|rest| !rest.is_empty());
