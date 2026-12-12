@@ -65,9 +65,8 @@ Registered events: `issues`, `fork`, `star` — no `push` or pull-request
 events. `issue_comment` is deliberately excluded because GitHub also uses it
 for pull-request comments. Hook id `662175381`.
 
-CI failures are not posted to Discord; GitHub reports failed runs to whoever
-started them, and `.github/workflows/ci-rerun.yml` only reruns Release check
-runs no runner picked up.
+Failed workflow runs are not posted to Discord; GitHub reports them to whoever
+started them.
 
 To re-register (e.g. after rotating the Discord webhook):
 

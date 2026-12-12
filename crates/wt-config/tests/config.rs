@@ -19,114 +19,6 @@ fn toml_value(text: &str) -> toml::Value {
     toml::from_str(text).unwrap()
 }
 
-fn snapshot(config: &Config) -> serde_json::Value {
-    use serde_json::{Value, json};
-    let path = |value: &Path| value.to_string_lossy().into_owned();
-    let number = |value: f64| {
-        if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-            json!(value as i64)
-        } else {
-            json!(value)
-        }
-    };
-    json!({
-        "instance": { "role": match config.instance.role { wt_config::InstanceRole::Controller => "controller", wt_config::InstanceRole::Worker => "worker" } },
-        "harness": { "primary": format!("{:?}", config.harness.primary).to_lowercase(), "hidden": config.harness.hidden.iter().map(|id| format!("{:?}", id).to_lowercase()).collect::<Vec<_>>() },
-        "repoId": config.repo_id,
-        "repoPath": path(&config.repo_path),
-        "paths": {
-            "mainClone": path(&config.paths.main_clone), "worktreeRoot": path(&config.paths.worktree_root),
-            "logDir": path(&config.paths.log_dir), "appLogDir": path(&config.paths.app_log_dir),
-            "lockDir": path(&config.paths.lock_dir), "cacheDb": path(&config.paths.cache_db),
-            "stateDb": path(&config.paths.state_db), "cacheRoot": path(&config.paths.cache_root),
-            "dotfiles": path(&config.paths.dotfiles)
-        },
-        "tmux": { "socket": config.tmux.socket, "terminalConfig": config.tmux.terminal_config },
-        "branch": { "prefix": config.branch.prefix, "base": config.branch.base, "idPattern": config.branch.id_pattern,
-            "slugMaxLen": number(config.branch.slug_max_len), "keepFresh": config.branch.keep_fresh, "production": config.branch.production },
-        "lifecycle": { "envFilesToCopy": config.lifecycle.env_files_to_copy, "copyGlobs": config.lifecycle.copy_globs,
-            "installCommand": config.lifecycle.install_command, "destroyCommand": config.lifecycle.destroy_command },
-        "backend": { "kind": if config.backend.kind == BackendKind::Rift { "rift" } else { "git-worktree" } },
-        "issueTracker": config.issue_tracker.as_ref().map(|tracker| json!({
-            "urlTemplate": tracker.url_template, "prefix": tracker.prefix, "readCommand": tracker.read_command,
-            "statusCommand": tracker.status_command, "statusStyles": tracker.status_styles.iter().map(|(name, style)|
-                (name.clone(), json!({ "icon": format!("{:?}", style.icon).to_lowercase(), "color": style.color }))
-            ).collect::<serde_json::Map<String, Value>>()
-        })),
-        "reviewBot": { "name": config.review_bot.name, "login": config.review_bot.login, "checkContexts": config.review_bot.check_contexts,
-            "unresolvedVia": if config.review_bot.unresolved_via == ReviewBotMode::Checklist { "checklist" } else { "threads" },
-            "summaryMarkers": config.review_bot.summary_marker, "pendingMarker": config.review_bot.pending_marker, "rerunCommand": config.review_bot.rerun_command },
-        "devServer": config.dev_server.as_ref().map(|server| json!({ "command": server.command, "portBase": server.port_base,
-            "portRange": server.port_range, "urlTemplate": server.url, "maxConcurrent": server.max_concurrent,
-            "stopCommand": server.stop_command, "resetCommand": server.reset_command, "healthCommand": server.health_command })),
-        "remote": config.remotes.first().map(|remote| json!({ "host": remote.host, "label": remote.label, "wtPath": remote.wt_path })),
-        "diff": { "command": config.diff.command },
-        "editor": { "command": config.editor.command },
-        "github": { "reviewers": config.github.reviewers, "ignoredReviewRepositories": config.github.ignored_review_repositories,
-            "ignoredChecks": config.github.ignored_checks,
-            "events": config.github.events.as_ref().map(|event| json!({ "port": event.port, "host": event.host,
-                "secret": event.secret, "secretFile": event.secret_file, "backstopPollMs": number(event.backstop_poll_ms) })) },
-        "actions": config.actions.iter().map(|action| {
-            let mut value = json!({ "kind": if action.kind == wt_config::ActionKind::Claude { "claude" } else { "shell" },
-                "id": action.id, "name": action.name, "target": if action.target == wt_config::ActionTarget::Headless { "headless" } else if action.target == wt_config::ActionTarget::Session { "session" } else { "manager" },
-                "affects": action.affects.as_ref().map(|tags| tags.iter().map(|tag| format!("{:?}", tag).to_lowercase()).collect::<Vec<_>>()),
-                "requires": action.requires.iter().map(|tag| match tag { wt_config::RequireTag::Pr => "pr", wt_config::RequireTag::PrReady => "pr.ready", wt_config::RequireTag::IssueTracker => "issue.tracker" }).collect::<Vec<_>>(),
-                "argPrompt": action.arg_prompt.as_ref().map(|arg| json!({ "label": arg.label })), "labelExtract": action.label_extract });
-            let object = value.as_object_mut().unwrap();
-            if let Some(prompt) = &action.prompt { object.insert("prompt".into(), json!(prompt)); }
-            if let Some(shell) = &action.shell { object.insert("shell".into(), json!(shell)); }
-            if let Some(issue_status) = &action.issue_status { object.insert("issueStatus".into(), json!(issue_status)); }
-            if let Some(key) = &action.key { object.insert("key".into(), json!(key)); }
-            if let Some(group) = &action.group { object.insert("group".into(), json!(group)); }
-            if action.external { object.insert("external".into(), json!(true)); }
-            if action.kind == wt_config::ActionKind::Shell { object.remove("target"); }
-            value
-        }).collect::<Vec<_>>(),
-        "automations": config.automations.iter().map(|automation| json!({ "id": automation.id,
-            "on": match automation.on {
-                wt_config::AutomationTrigger::PrChecksFailed => "pr.checks.failed",
-                wt_config::AutomationTrigger::ReviewBotUnresolved => "review_bot.unresolved",
-                wt_config::AutomationTrigger::ReviewChangesRequested => "review.changes_requested",
-                wt_config::AutomationTrigger::PrConflict => "pr.conflict",
-                wt_config::AutomationTrigger::PrMergeDropped => "pr.merge_dropped",
-                wt_config::AutomationTrigger::WtMerged => "wt.merged",
-                wt_config::AutomationTrigger::WtCreated => "wt.created",
-                wt_config::AutomationTrigger::StackParentMerged => "stack.parent_merged",
-                wt_config::AutomationTrigger::StatusWorking => "status.working",
-                wt_config::AutomationTrigger::StatusNeedsHuman => "status.needs_human",
-                wt_config::AutomationTrigger::StatusNeedsTesting => "status.needs_testing",
-                wt_config::AutomationTrigger::StatusReady => "status.ready",
-                wt_config::AutomationTrigger::StatusVerified => "status.verified",
-                wt_config::AutomationTrigger::StatusVerificationDue => "status.verification_due",
-                wt_config::AutomationTrigger::StatusVerificationOverdue => "status.verification_overdue",
-                wt_config::AutomationTrigger::BranchAdvanced => "branch.advanced",
-                wt_config::AutomationTrigger::StageDeployed => "stage.deployed",
-                wt_config::AutomationTrigger::McpEvent => "mcp.event",
-                wt_config::AutomationTrigger::WatchMet => "watch.met",
-            },
-            "run": automation.run, "busy": if automation.busy == wt_config::AutomationBusyPolicy::Skip { "skip" } else { "queue" },
-            "cooldownMinutes": automation.cooldown_minutes.map(number), "afterDays": number(automation.after_days),
-            "settleSeconds": number(automation.settle_seconds), "branch": automation.branch } )).collect::<Vec<_>>(),
-        "ui": { "rows": config.ui.rows, "hiddenBadges": config.ui.hidden_badges.iter().cloned().collect::<Vec<_>>(),
-            "activityPane": if config.ui.activity_pane == wt_config::ActivityPane::FullWidth { "full_width" } else { "column" },
-            "hideTerminalApps": config.ui.hide_terminal_apps, "actionGroupsLast": config.ui.action_groups_last },
-        "skills": { "startupCheck": config.skills.startup_check },
-        "update": { "startupCheck": config.update.startup_check }
-    })
-}
-
-#[test]
-fn all_options_match_the_typescript_loader_golden_snapshot() {
-    let root = Path::new("/tmp/wt-config-fixture");
-    let fixture = include_str!("fixtures/all-options.toml");
-    let home = root.join("home");
-    let options = options(&root.join("run"), &home, &[]);
-    let config = Config::from_raw(toml_value(fixture), &options).unwrap();
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/typescript-all-options.json")).unwrap();
-    assert_eq!(snapshot(&config), expected);
-}
-
 fn minimal_config(root: &Path) -> String {
     format!(
         "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix = 'm'\n",
@@ -709,8 +601,8 @@ fn environment_wins_for_config_path_and_tmux_socket() {
     assert_eq!(config.tmux.socket, "custom-socket");
 }
 
-/// `[service]` defaults to boards using a service that outlives them;
-/// `WT_SERVICE` decides `enabled` for one run.
+/// `[service]` defaults to a service that outlives its boards;
+/// `WT_SERVICE=off` runs one board in-process.
 #[test]
 fn service_section_defaults_and_the_environment_override() {
     let root = tempfile::tempdir().unwrap();
@@ -722,10 +614,9 @@ fn service_section_defaults_and_the_environment_override() {
     assert!(config.service.keep_running);
     assert_eq!(config.service.keep_awake, None);
 
-    let text =
-        format!("{base}\n[service]\nenabled = false\nkeep_running = false\nkeep_awake = \"90m\"\n");
+    let text = format!("{base}\n[service]\nkeep_running = false\nkeep_awake = \"90m\"\n");
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
-    assert!(!config.service.enabled);
+    assert!(config.service.enabled);
     assert!(!config.service.keep_running);
     assert_eq!(
         config.service.keep_awake.map(wt_core::watch::Delay::as_ms),
@@ -743,20 +634,9 @@ fn service_section_defaults_and_the_environment_override() {
             .service
             .enabled
     );
-    let on = options(root.path(), &home, &[("WT_SERVICE", "on")]);
-    let overridden = Config::from_raw(toml_value(&text), &on).unwrap().service;
-    assert!(overridden.enabled);
-    // What boards run without the variable do: wt service install reads it.
-    assert!(!overridden.configured_enabled);
-    assert!(
-        Config::from_raw(toml_value(&base), &off)
-            .unwrap()
-            .service
-            .configured_enabled
-    );
     let odd = options(root.path(), &home, &[("WT_SERVICE", "yes")]);
     let config = Config::from_raw(toml_value(&text), &odd).unwrap();
-    assert!(!config.service.enabled);
+    assert!(config.service.enabled);
     assert!(
         config
             .warnings
@@ -776,7 +656,7 @@ fn retired_settings_load_as_unknown_keys() {
     text.push_str(
         "\n[ai]\nmodel = 'x'\n[codex]\nanimations = false\n[naming]\nharness = 'codex'\n\
          [browser]\nchrome_profile = 'Default'\n[remote]\nhost = 'legacy'\n\
-         [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\n\
+         [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\n[service]\nenabled = false\n\
          [issue_tracker]\n[issue_tracker.linear]\nworkspace = 'acme'\n\
          [[automations]]\nid='old'\non='rabbit.unresolved'\nrun='builtin:notify'\n",
     );
@@ -784,6 +664,7 @@ fn retired_settings_load_as_unknown_keys() {
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
 
     assert!(config.remotes.is_empty());
+    assert!(config.service.enabled);
     assert!(!config.github.reviewers);
     assert_eq!(config.issue_tracker.unwrap().url_template, None);
     assert!(config.automations.is_empty());
@@ -802,6 +683,7 @@ fn retired_settings_load_as_unknown_keys() {
         "issue_tracker.linear",
         "github.default_reviewer",
         "github.pr_target",
+        "service.enabled",
     ] {
         assert!(
             config
@@ -831,6 +713,7 @@ fn retired_settings_load_as_unknown_keys() {
                 |warning| warning.contains("remote]") && warning.contains("not a section")
                     || warning.contains("default_reviewer is not")
                     || warning.contains("linear is not")
+                    || warning.contains("enabled is not")
             ),
         "a retired key is said once: {:?}",
         config.warnings

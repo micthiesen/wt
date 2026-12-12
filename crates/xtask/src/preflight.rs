@@ -10,11 +10,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-/// Scripts the CI lint job runs beside Clippy.
+/// Unit tests of the native check, packaging and release helper scripts.
 const PACKAGING_TESTS: &[&[&str]] = &[
     &["scripts/test-package-native.py"],
     &["scripts/test-native-check.py"],
-    &["scripts/test-restore-mtimes.py"],
     &["scripts/test-release-notes.py"],
     &[
         "-m",

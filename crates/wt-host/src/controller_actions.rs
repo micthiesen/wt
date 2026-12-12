@@ -253,7 +253,10 @@ pub async fn execute_with_shutdown(
                                 seen.map(|seen| (slug.as_str(), seen)),
                             )?,
                         (_, Some(slug)) => store.toggle_slug_automations_paused_seen(slug, seen)?,
-                        (_, None) => store.toggle_global_automations_paused_seen(seen)?,
+                        (_, None) => store.toggle_global_automations_paused_seen(
+                            seen,
+                            wt_app_core::feeds::epoch_ms() as i64,
+                        )?,
                     };
                     match outcome {
                         wt_store::SeenToggle::Set(paused) => Ok(paused),

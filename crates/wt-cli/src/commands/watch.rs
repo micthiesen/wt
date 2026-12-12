@@ -503,7 +503,7 @@ fn not_evaluating(config: &wt_config::Config) -> &'static str {
     if config.service.enabled {
         "nothing is evaluating watches right now: the wt service judges them and it is not running (wt service start, or open a board, which starts it). A watch that comes due meanwhile fires once it runs, saying how late it is"
     } else {
-        "nothing is evaluating watches right now: with [service] enabled = false an open wt board judges them, and none is open. A watch that comes due meanwhile fires once one opens, saying how late it is"
+        "nothing is evaluating watches right now: with WT_SERVICE=off an open wt board judges them, and none is open. A watch that comes due meanwhile fires once one opens, saying how late it is"
     }
 }
 

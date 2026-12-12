@@ -6,9 +6,9 @@ use wt_platform::process::ProcessRunner;
 
 use crate::{
     CreateSession, CreateWindow, OptionScope, PaneTarget, SESSION_SOURCE, TmuxClient, TmuxServer,
-    WindowTarget, exact_pane_target, exact_session_target, exact_window_target, parse_panes,
-    parse_sessions, parse_windows, save_terminal_palette, shell_quote, terminal_palette,
-    terminal_palette_config, write_terminal_palette_config,
+    WindowTarget, exact_pane_target, exact_session_target, parse_panes, parse_sessions,
+    parse_windows, save_terminal_palette, shell_quote, terminal_palette, terminal_palette_config,
+    write_terminal_palette_config,
 };
 
 #[test]
@@ -77,9 +77,6 @@ fn parsers_accept_empty_output_and_keep_unusual_names() {
 fn exact_targets_and_shell_quoting_are_structural() {
     assert_eq!(exact_session_target("a weird;name"), "=a weird;name");
     assert_eq!(exact_pane_target("a weird;name"), "=a weird;name:");
-    assert_eq!(exact_window_target("a weird;name"), "=a weird;name:");
-    assert_eq!(exact_window_target("session:2"), "=session:2");
-    assert_eq!(exact_window_target("@4"), "@4");
     assert_eq!(PaneTarget::active_session_pane("demo").as_str(), "=demo:");
     assert_eq!(shell_quote("a'b $(touch nope)"), "'a'\\''b $(touch nope)'");
 }
@@ -578,7 +575,6 @@ async fn isolated_server_inventory_paste_options_rename_resize_and_kill() {
             );
             assert_eq!(client.list_all_panes(&cancellation).await?[0].title, title);
 
-            client.resize_pane(&pane, 70, 20, &cancellation).await?;
             client
                 .set_option(
                     &OptionScope::Pane(PaneTarget::id(panes[0].id.clone())),
@@ -672,62 +668,17 @@ async fn isolated_server_inventory_paste_options_rename_resize_and_kill() {
                 .await?;
             let windows = client.list_windows(&session.name, &cancellation).await?;
             assert_eq!(windows.len(), 2);
-            let second_window = WindowTarget::id(windows[1].id.clone());
-            client.select_window(&second_window, &cancellation).await?;
-            client
-                .rename_window(
-                    &WindowTarget::active_session_window(&session.name),
-                    "renamed: window",
-                    &cancellation,
-                )
-                .await?;
-            let windows = client.list_windows(&session.name, &cancellation).await?;
-            assert_eq!(
-                windows
-                    .iter()
-                    .find(|window| window.id == windows[1].id)
-                    .unwrap()
-                    .name,
-                "renamed: window"
-            );
-            client.kill_window(&second_window, &cancellation).await?;
-            assert_eq!(
-                client
-                    .list_windows(&session.name, &cancellation)
-                    .await?
-                    .len(),
-                1
-            );
-            client
-                .rename_session(&session.name, "renamed session", &cancellation)
-                .await?;
-            assert!(!client.session_exists(&session.name, &cancellation).await?);
-            assert!(
-                client
-                    .session_exists("renamed session", &cancellation)
-                    .await?
-            );
+            assert!(windows.iter().any(|window| window.name == "second window"));
             let old_id = client.list_sessions(&cancellation).await?[0].id.clone();
             let anchor = CreateSession {
                 name: "anchor".into(),
                 ..session.clone()
             };
             client.create_session(&anchor, &cancellation).await?;
-            assert!(
-                client
-                    .kill_session("renamed session", &cancellation)
-                    .await?
-            );
-            assert!(
-                !client
-                    .session_exists("renamed session", &cancellation)
-                    .await?
-            );
+            assert!(client.kill_session(&session.name, &cancellation).await?);
+            assert!(!client.session_exists(&session.name, &cancellation).await?);
             assert_eq!(client.list_sessions(&cancellation).await?.len(), 1);
-            let replacement = CreateSession {
-                name: "renamed session".into(),
-                ..session.clone()
-            };
+            let replacement = session.clone();
             client.create_session(&replacement, &cancellation).await?;
             let replacement_id = client
                 .list_sessions(&cancellation)

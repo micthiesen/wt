@@ -9,7 +9,7 @@ Usage: install.sh [--release TAG] [--root PATH] [--path]
 
 The default installs the latest release into ~/.local/share/wt. --release
 selects one exact release tag, including a withdrawn one. --path creates
-~/.local/bin/wt when that path is free or migrates a recognized legacy wt link.
+~/.local/bin/wt when that path is free.
 HELP
 }
 

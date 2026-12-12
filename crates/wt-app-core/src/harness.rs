@@ -844,7 +844,6 @@ impl AppHarness {
             server = server.with_config_file(config_path);
         }
         let tmux = TmuxClient::new(context.processes.clone(), server)
-            .with_command_prefix(crate::workload::prefix(context))
             .with_failure_retention()
             .with_session_environment(
                 session_environment
@@ -3296,8 +3295,7 @@ mod tests {
     #[test]
     fn live_target_matches_typescript_identity_fixture() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../../../test/compat/target-identity.json"))
-                .unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/target-identity.json")).unwrap();
         let input = &fixture["input"];
         let names = serde_json::from_value(input["names"].clone()).unwrap();
         let known = serde_json::from_value(input["knownSlugs"].clone()).unwrap();

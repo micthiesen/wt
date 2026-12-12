@@ -1,6 +1,6 @@
 # Installing native wt
 
-The native release runs without a source checkout, Bun, or a JavaScript runtime. Releases are published for Apple silicon macOS only. Linux is built and tested in CI on every `main` commit but not released: on Linux or an Intel Mac, build from source with `cargo build --release --locked -p wt-app -p wt-launcher` in a clone of this repository, or ask for release builds in an issue. The installer says the same when a release has no build for your platform.
+The native release runs without a source checkout. wt supports macOS only, and releases are published for Apple silicon. On an Intel Mac, build from source with `cargo build --release --locked -p wt-app -p wt-launcher` in a clone of this repository. The installer says the same when a release has no build for your platform.
 
 ## Install
 
@@ -20,14 +20,6 @@ Run `wt install --help` for options when invoking the native installer directly.
 Releases are installed into immutable per-build directories. The launcher and state file activate a version atomically, retaining the previous good version for rollback. Candidate apps must pass a config-free build and target probe before activation. The stable launcher is replaced only after the candidate has been staged and activated; if interrupted in that window, the previous compatible launcher can still read the install state and launch the active or fallback app.
 
 Use `wt update --check` to see whether a newer release exists and `wt rollback` to choose a previously installed build. Failed startup confirmation can restore the retained version on a later launch. Ordinary command failures do not trigger rollback, and the launcher never replays a user's command after a candidate has started and returned an error.
-
-## Migrating an older install
-
-The historical `~/.wt/bin/wt` entry point remains usable after the source checkout is promoted: its marked native compatibility wrapper forwards arguments to the stable launcher under `WT_INSTALL_ROOT` or `~/.local/share/wt`. It does not require Bun or the checkout's TypeScript sources. If the native launcher is missing, the wrapper prints the install command and exits; it never downloads or builds wt during an ordinary invocation. It also refuses to exec itself if `WT_INSTALL_ROOT` points back to the compatibility wrapper.
-
-Without `--path`, installation does not inspect or change `~/.local/bin/wt` and does not archive the checkout. When `~/.local/bin/wt` points to either the recognized legacy Bun shim or the marked native compatibility wrapper at `~/.wt/bin/wt`, `wt install --path` makes a compressed backup under `<install-root>/migrations/`, records the prior shim's checksum and link target, then atomically points the PATH entry at the native stable launcher. The native wrapper is recognized by its exact `wt-native-compat-v1` marker and checkout metadata; lookalike or unrelated symlinks are refused. The old checkout remains in place. A PATH file or unrelated symlink is never overwritten; `wt install --path` reports that conflict so it can be resolved deliberately.
-
-The installer does not modify the legacy checkout or remove it. Keep it until the native install has been exercised and any user-owned files have been recovered. The migration archive and JSON record are the recovery copy if the checkout is later moved or removed.
 
 ## Launch agents and remote use
 

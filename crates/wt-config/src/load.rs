@@ -155,9 +155,6 @@ impl Config {
             errors.push("configuration root must be a table".to_owned());
         }
 
-        let resources: crate::ResourcesConfig = section(&raw, "resources", &mut errors);
-        resources.linux.validate(&mut errors);
-
         let paths_raw: RawPaths = section(&raw, "paths", &mut errors);
         required(&paths_raw.main_clone, "paths.main_clone", &mut errors);
         required(&paths_raw.worktree_root, "paths.worktree_root", &mut errors);
@@ -578,27 +575,7 @@ impl Config {
                         "{field}.config must be an absolute worker path or start with ~/"
                     ));
                 }
-                let worker_resources = r.resources.and_then(|overrides| {
-                    if !r.managed {
-                        errors.push(format!("{field}.resources requires managed = true; configure resources in the selected worker config for an unmanaged host"));
-                    }
-                    let mut selected = toml::Value::try_from(&resources).expect("resource settings serialize");
-                    merge(&mut selected, &overrides);
-                    match selected.try_into::<crate::ResourcesConfig>() {
-                        Ok(policy) => {
-                            let mut resource_errors = Vec::new();
-                            policy.linux.validate(&mut resource_errors);
-                            errors.extend(resource_errors.into_iter().map(|error| format!("{field}.{error}")));
-                            Some(policy)
-                        }
-                        Err(error) => {
-                            errors.push(format!("{field}.resources: {error}"));
-                            None
-                        }
-                    }
-                });
                 RemoteConfig {
-                    resources: worker_resources,
                     label: nonempty(r.label).unwrap_or_else(|| r.host.clone()),
                     wt_path: wt_path.unwrap_or_else(|| "~/.wt/bin/wt".into()),
                     host: r.host,
@@ -759,14 +736,13 @@ impl Config {
             window
         });
         let service_enabled = match env(&options.env, "WT_SERVICE").map(str::trim) {
-            None | Some("") => service_raw.enabled,
-            Some("on") => true,
+            None | Some("" | "on") => true,
             Some("off") => false,
             Some(other) => {
                 warnings.push(format!(
-                    "WT_SERVICE={other:?} is neither on nor off; [service] enabled decides"
+                    "WT_SERVICE={other:?} is neither on nor off; boards use the wt service"
                 ));
-                service_raw.enabled
+                true
             }
         };
 
@@ -782,7 +758,6 @@ impl Config {
             repo_path,
             paths,
             tmux,
-            resources,
             branch,
             environments,
             checks,
@@ -834,7 +809,6 @@ impl Config {
             },
             service: ServiceConfig {
                 enabled: service_enabled,
-                configured_enabled: service_raw.enabled,
                 keep_running: service_raw.keep_running,
                 keep_awake,
             },
@@ -1476,7 +1450,7 @@ pub fn reserved_action_key(
 /// Keys that used to change behaviour and are now ignored. A configuration
 /// that relied on one changes meaning, so its warning says the feature was
 /// removed rather than that the key is unknown.
-const RETIRED_KEYS: [(&str, &str); 9] = [
+const RETIRED_KEYS: [(&str, &str); 11] = [
     ("remote", ""),
     ("issue_tracker", "linear"),
     ("deploy", "sst"),
@@ -1486,6 +1460,8 @@ const RETIRED_KEYS: [(&str, &str); 9] = [
     ("ui", "owed_sections"),
     ("ui", "sort"),
     ("manager", "wt_feedback"),
+    ("service", "enabled"),
+    ("resources", ""),
 ];
 
 fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
@@ -2103,7 +2079,6 @@ struct RawRemote {
     wt_path: String,
     config: String,
     managed: bool,
-    resources: Option<toml::Value>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -2180,14 +2155,12 @@ impl Default for MaintenanceSection {
 #[derive(Deserialize)]
 #[serde(default)]
 struct ServiceSection {
-    enabled: bool,
     keep_running: bool,
     keep_awake: Option<String>,
 }
 impl Default for ServiceSection {
     fn default() -> Self {
         Self {
-            enabled: true,
             keep_running: true,
             keep_awake: None,
         }

@@ -6,8 +6,16 @@
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Board {
     pub name: String,
+    /// The global automation pause as stored.
+    #[serde(default)]
+    pub automations_pause: wt_core::GlobalPause,
+    /// Whether that pause held when the board was prepared, which is again
+    /// at its end time.
     #[serde(default)]
     pub automations_paused: bool,
+    /// Its end time in words, while it holds.
+    #[serde(default)]
+    pub automations_paused_until: Option<String>,
     #[serde(default)]
     pub full_width_activity: bool,
     pub rows: Vec<BoardRow>,

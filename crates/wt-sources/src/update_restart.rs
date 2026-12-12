@@ -96,7 +96,7 @@ impl UpdateRestarts {
         installed: impl FnOnce() -> Option<String>,
         now_ms: i64,
     ) -> Option<Due> {
-        let idle = idle_sessions(board, occupied);
+        let idle = idle_sessions(board, occupied, now_ms);
         let previous = std::mem::take(&mut self.idle_since);
         for (key, ..) in &idle {
             let since = previous.get(key).copied().unwrap_or(now_ms);
@@ -204,11 +204,14 @@ impl UpdateRestarts {
 /// its feed source: worktree rows' (not in the Landed block, not being
 /// created or removed, with no lock-holding operation, action or automation
 /// about them, automations not paused there) and the manager's, the `wt`
-/// session's and the `dotfiles` session's.
+/// session's and the `dotfiles` session's, which a pause that leaves some
+/// worktrees running holds as it holds the fleet.
 fn idle_sessions<'a>(
     board: &'a Board,
     occupied: &BTreeSet<String>,
+    now_ms: i64,
 ) -> Vec<(Process, String, &'a SessionMenuEntry)> {
+    let held = |slug: &str| board.automations_pause.holds(slug, now_ms);
     let rows = board
         .rows
         .iter()
@@ -220,6 +223,7 @@ fn idle_sessions<'a>(
                 && row.busy.is_none()
                 && !row.action_running
                 && !row.automations_paused
+                && !held(&row.slug)
                 && !crate::board_layout::in_landed_block(row)
         })
         .map(|row| {
@@ -233,7 +237,9 @@ fn idle_sessions<'a>(
         (SessionTarget::WtSource, "wt"),
         (SessionTarget::Dotfiles, "dotfiles"),
     ]
-    .map(|(target, slug)| (wt_board::session_menu_key(None, target), slug));
+    .map(|(target, slug)| (wt_board::session_menu_key(None, target), slug))
+    .into_iter()
+    .filter(|_| !held(wt_automations::FLEET_SLUG));
     rows.chain(slots)
         .filter(|(_, slug)| !occupied.contains(*slug))
         .flat_map(|(menu, slug)| {
@@ -391,7 +397,7 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let sources: BTreeSet<_> = idle_sessions(&board, &BTreeSet::new())
+        let sources: BTreeSet<_> = idle_sessions(&board, &BTreeSet::new(), 0)
             .into_iter()
             .map(|(_, source, _)| source)
             .collect();

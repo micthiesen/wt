@@ -26,8 +26,8 @@ TARGETS = {
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
 }
-# The targets a release publishes. Linux is built and tested in CI but not
-# released; adding a target here makes every release require its archive.
+# The targets a release publishes. Linux is built only for remote-worker
+# checks; adding a target here makes every release require its archive.
 RELEASE_TARGETS = {"aarch64-apple-darwin"}
 
 # How each target's executables begin: Mach-O 64-bit or ELF 64-bit

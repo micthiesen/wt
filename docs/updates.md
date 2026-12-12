@@ -5,7 +5,7 @@ do not pull or modify a source checkout. The installer and updater verify the
 release manifest, archive checksum, build identity, and target before activation.
 The stable launcher lives under `~/.local/share/wt` by default; set
 `WT_INSTALL_ROOT` to select another install root. The release manifest and
-supported targets are documented in [the distribution design](rust-distribution-design.md).
+the one supported target are described under [Releasing](#releasing).
 
 There is one release line: updates follow GitHub's latest release, which is
 never a draft or a prerelease, so a release withdrawn by marking it a
@@ -100,17 +100,8 @@ says goodbye to its boards, and execs the stable launcher, which runs the
 new build in the same process. It prints one line per service it moved and
 nothing when every service is current or none runs; a service on its way out
 is left to start on the new build next time, and a development or another
-install's service is named and left alone. It also retires the legacy GitHub
-events launch agent when the repository's service is enabled, and moves it
-onto the new build when the service is disabled
-([github-events.md](github-events.md#moving-off-the-launch-agent)).
-Builds before the service call `wt events reconcile` after an install, which
-does the same, but only on macOS and only while the legacy
-`com.wt.events.plist` launch agent is installed. Once a newer build has
-retired that agent, `wt update` run from a session pinned to a pre-service
-build moves no services: run `wt service restart` in each repository, or
-update from a newer wt. A failure or timeout only warns and suggests `wt service
-restart`; the update stays installed.
+install's service is named and left alone. A failure or timeout only warns
+and suggests `wt service restart`; the update stays installed.
 
 A board on an install whose service now runs the installed build (or that
 finds one when it reconnects) relaunches itself: it restores the terminal
@@ -139,8 +130,8 @@ outside a native install shows nothing.
 `keep_running` keeps a service a board spawned up after its boards quit,
 but that service ends at logout, reboot or a crash and comes back only when
 a board starts, carrying the environment of whichever terminal spawned it.
-`wt service install` adds a launchd agent (macOS) or systemd user unit
-(Linux) that starts the service at login with no board, so watches, wakes,
+`wt service install` adds a launchd agent that starts the service at login
+with no board, so watches, wakes,
 automations and the GitHub events listener run after a reboot; restarts it
 after a crash (not after a clean stop); gives it the login shell's environment; and runs the
 install's stable launcher, so updates move it as they move a spawned
@@ -164,22 +155,22 @@ terminal's context.
 
 ## Contributor validation and release gate
 
-The complete native end-to-end suite has one entry point shared with the Linux
-CI job and `cargo xtask preflight`: `python3 scripts/native-check.py`. It runs installation,
-release recovery, terminal liveness, optimistic creation and navigation,
+The complete native end-to-end suite has one entry point, which `cargo xtask
+preflight` runs: `python3 scripts/native-check.py`. It runs installation,
+terminal liveness, optimistic creation and navigation,
 overlapping removal menus and quit, session handoff, lifecycle, cleanup,
 resource ownership, dev servers, actions, remote workers, host reconnect,
-commands and stages, plus the macOS events-service check on macOS. Child output
+commands and stages, and the events-service check. Child output
 streams directly to the terminal; a failing check stops the suite with its exit
 status and name. The runner prints the retained diagnostics directory.
 `--jobs N` (or `WT_NATIVE_JOBS`) runs N checks at once: each check owns its
 temp home, sockets and tmux server. Each check's output is then printed whole
-when it finishes, every failure is reported, and checks that measure CPU and
-memory limits or terminal responsiveness run last, one at a time (see
-[ci.md](ci.md#native-end-to-end-checks)). CI runs one check per runner core.
+when it finishes, every failure is reported, and checks that measure terminal
+responsiveness run last, two at a time (see
+[ci.md](ci.md#native-end-to-end-checks)).
 
-Install the pinned Rust toolchain, Python 3, tmux, SSH tools and lsof first
-(Linux CI also installs openssh-server). From the repository root, set
+Install the pinned Rust toolchain, Python 3, tmux, SSH tools and lsof first.
+From the repository root, set
 `WT_BUILD_ID` to the full candidate commit SHA (inside a shell that wt
 launched, also unset `WT_LAUNCHED_BUILD_ID`: a `WT_BUILD_ID` equal to it is
 read as inherited from the running wt, and the build is stamped as a dev
@@ -190,27 +181,20 @@ cargo build --workspace --bins --examples --locked
 python3 scripts/native-check.py --binary target/debug/wt --output /tmp/wt-native-validation
 ```
 
-On Linux, the runner includes `scripts/native-workload-check.py`. CI starts
-the systemd user manager before the suite. It checks a configured dev launch, child cgroup membership,
-CPU throttling, hard memory-limit termination, signal propagation, and refusal
-to start without resource tools. Its fixture uses a private repository, home,
-tmux server and resource group.
-
 The runner requires `WT_BUILD_ID` and existing `wt` and `wt-launcher` binaries.
 It probes the candidate and refuses a build identity that differs from
 `WT_BUILD_ID`, so an older local binary cannot silently pass as the candidate.
-`--build` performs the same prerequisite Cargo build when needed; CI keeps its
-separate cached build step. The existing bootstrap fixture also builds its
-launcher. Unit tests and lint are separate gates: run the workspace nextest and
-doc tests, formatting, Clippy and dependency checks as defined in Rust CI.
+`--build` performs the same prerequisite Cargo build when needed. The existing
+bootstrap fixture also builds its launcher. Unit tests and lint are separate
+gates: run the workspace nextest, formatting, Clippy and
+dependency checks, as `cargo xtask preflight` does.
 Running only those gates does not verify native end-to-end behavior.
 
 ## Releasing
 
-wt publishes builds for Apple silicon macOS (`aarch64-apple-darwin`) only.
-Linux is built and tested in CI on every `main` commit but not released;
-on Linux or an Intel Mac, build from source (`cargo build --release --locked
--p wt-app -p wt-launcher`) or ask for release builds in an issue. The one list
+wt supports macOS only and publishes builds for Apple silicon
+(`aarch64-apple-darwin`) only; on an Intel Mac, build from source (`cargo
+build --release --locked -p wt-app -p wt-launcher`). The one list
 of published targets is `RELEASE_TARGETS` in `scripts/package-native.py`:
 a release's manifest must hold exactly those, and the installer and the
 updater read the set from the manifest, so a client on any other target is
@@ -249,16 +233,7 @@ A release is cut on an Apple silicon Mac from a clean, up-to-date `main`:
    tag's commit and target; it cannot run them, so it does not prove they
    start), writes the notes from every commit since the previous stable tag
    ([discord.md](discord.md)), publishes the draft as an immutable release and
-   dispatches the Discord post and Release check.
-5. Release check installs the published release on a clean hosted Mac with
-   its own installer and repeats the recovery exercise on the published
-   binaries. Nothing waits on it. If the checksums, the installed build's
-   identity or the exercise fail, it marks the release a prerelease and makes
-   the previous stable release latest again, so `wt update` and the
-   installer stop offering it; GitHub reports the failed run. An installer
-   that could not reach GitHub fails the run and withdraws nothing. To put a
-   wrongly withdrawn release back: `gh release edit <tag> --prerelease=false
-   --latest`.
+   dispatches the Discord post.
 
 A failure before the push leaves nothing behind: the version files are put
 back and the release commit is never on a branch. A failed push deletes the
@@ -378,10 +353,6 @@ Every pass checkpoints the state database. Each writable connection sets
 `journal_size_limit` to 1 MiB, so the write-ahead log is cut back once a
 checkpoint has emptied it instead of keeping the size of its largest burst,
 and the process that runs the engine checkpoints once more as it exits.
-
-Never removed, and sized once by `wt doctor`: the dated `wt-YYYY-MM-DD.log`
-files and `state.json.bak*` / `archive.json.bak*` backups from before the
-native rewrite, and the migration archive under `<install root>/migrations`.
 
 ## Remote workers
 

@@ -34,7 +34,3 @@ ownership, typed errors, Tokio tasks, and scoped resources.
   Never point destructive fixtures at a user's live repository or state.
 - Run scoped tests during parallel work. The parent owns workspace-wide formatting,
   integration checks, dependency policy, commits, and release operations.
-
-The migration inventory lives in `docs/rust-rewrite-inventory.md`; the execution
-record is `docs/rust-rewrite.md`. Use their current evidence and open cutover
-gates when assessing completion; a package-scoped test is not a workspace gate.

@@ -613,21 +613,20 @@ def check_removal_completion(root: Path, binary: Path, token: str) -> None:
             process.close()
 
 
-def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
+def check_board_through_remote(root: Path, binary: Path, token: str,
                                owned_servers: list[subprocess.Popen]) -> dict[str, Any]:
     """A board's engine connects to a remote worker and reconnects after the
-    connection drops. With the service (the default) the service holds the
-    connection and keeps it after the board quits; in-process the board's
-    own process holds it and it ends with the board."""
+    connection drops. The service holds the connection and keeps it after
+    the board quits."""
     import native_service
     import pty
 
-    worker = make_host(root, f"board-worker-{mode}", binary, token)
-    local = make_host(root, f"board-local-{mode}", binary, token)
+    worker = make_host(root, "board-worker", binary, token)
+    local = make_host(root, "board-local", binary, token)
     # The controller's own configuration, not the worker-role repository
     # file make_host leaves in the clone, decides this board.
     (local["main"] / ".wt.toml").unlink()
-    ssh_root = root / f"board-ssh-{mode}"
+    ssh_root = root / "board-ssh"
     ssh_root.mkdir()
     spec = importlib.util.spec_from_file_location("native_remote_check", ROOT / "scripts/native-remote-check.py")
     assert spec is not None and spec.loader is not None
@@ -657,7 +656,7 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
         encoding="utf-8",
     )
     wrapper.chmod(0o700)
-    home = root / f"board-controller-{mode}"
+    home = root / "board-controller"
     home.mkdir()
     config = home / "config.toml"
     config.write_text("\n".join([
@@ -677,7 +676,7 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
         env.pop(key, None)
     env.update({
         "HOME": str(home), "WT_CONFIG": str(config), "TERM": "xterm-256color",
-        "WT_TMUX_SOCKET": f"wt-host-board-{token}-{mode}",
+        "WT_TMUX_SOCKET": f"wt-host-board-{token}",
         "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
         "XDG_CONFIG_HOME": str(home / "xdg-config"), "XDG_CACHE_HOME": str(home / "xdg-cache"),
         "XDG_STATE_HOME": str(home / "xdg-state"),
@@ -716,7 +715,7 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
     board_pid, terminal = pty.fork()
     if board_pid == 0:
         os.chdir(local["main"])
-        os.execve(str(binary), [str(binary)], native_service.board_env(env, mode))
+        os.execve(str(binary), [str(binary)], native_service.board_env(env, "service"))
     os.set_blocking(terminal, False)
     reaped = finished = False
 
@@ -732,8 +731,8 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
         # Provisioning copies the runtime to the worker first; a loaded
         # machine needs a while for a debug-sized binary.
         first = wait_until(lambda: (host_connections() or [None])[0], 180, "the engine connected to the worker")
-        engine = board_pid if mode == "in-process" else next(iter(native_service.recorded_pids(home)), None)
-        assert first["ppid"] == engine, f"the remote connection belongs to pid {first['ppid']}, not the engine {engine} ({mode})"
+        engine = next(iter(native_service.recorded_pids(home)), None)
+        assert first["ppid"] == engine, f"the remote connection belongs to pid {first['ppid']}, not the engine {engine}"
         os.kill(first["pid"], signal.SIGTERM)
         second = wait_until(lambda: next((record for record in host_connections() if record["pid"] != first["pid"]), None),
                             30, "the engine reconnected to the worker")
@@ -749,16 +748,12 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
                 assert os.waitstatus_to_exitcode(status) == 0, status
             time.sleep(0.05)
         assert reaped, "the board did not quit"
-        if mode == "in-process":
-            wait_until(lambda: not alive(second["pid"]), 10, "the in-process board's remote connection ended with it")
-        else:
-            time.sleep(1)
-            assert alive(second["pid"]), "the service dropped its remote connection when the board quit"
-        native_service.finish(mode, binary, env, local["main"], home)
+        time.sleep(1)
+        assert alive(second["pid"]), "the service dropped its remote connection when the board quit"
+        native_service.finish("service", binary, env, local["main"], home)
         finished = True
         wait_until(lambda: not alive(second["pid"]), 10, "the remote connection ended with the engine")
-        return {"mode": mode, "remote_connection_owner": "board" if mode == "in-process" else "service",
-                "reconnected": True, "survived_board_quit": mode == "service"}
+        return {"remote_connection_owner": "service", "reconnected": True, "survived_board_quit": True}
     finally:
         if not reaped:
             try:
@@ -767,7 +762,7 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
             except (ProcessLookupError, ChildProcessError):
                 pass
         os.close(terminal)
-        if not finished and mode == "service":
+        if not finished:
             subprocess.run([str(binary), "service", "stop"], cwd=local["main"], env=env,
                            capture_output=True, timeout=90)
         tmux = shutil.which("tmux")
@@ -780,10 +775,6 @@ def check_board_through_remote(root: Path, binary: Path, token: str, mode: str,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/wt")
-    parser.add_argument("--mode", choices=("service", "in-process"), default="service",
-                        help="how the board in the remote-connection phase runs its engine")
-    parser.add_argument("--board-only", action="store_true",
-                        help="run only the board's remote connection and reconnect phase")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -797,10 +788,8 @@ def main() -> None:
         owned_servers: list[subprocess.Popen] = []
         tmux_sockets: set[str] = {host["socket"] for host in hosts}
         try:
-            board = check_board_through_remote(root, binary, token, args.mode, owned_servers)
+            board = check_board_through_remote(root, binary, token, owned_servers)
             print(json.dumps(board), flush=True)
-            if args.board_only:
-                return
             first, second = (HostProcess(host) for host in hosts)
             processes.extend([first, second])
             for host_process in (first, second):

@@ -732,16 +732,6 @@ impl AutomationLedger {
             .await
     }
 
-    /// Remove only a dispatch claim known not to have begun. A cancelled or
-    /// terminal key written by another process is never overwritten.
-    pub async fn drop_dispatched(
-        &self,
-        claim: &DispatchClaim,
-        cancellation: &CancellationToken,
-    ) -> Result<usize, LedgerError> {
-        self.release_not_started(claim, cancellation).await
-    }
-
     /// Release only this exact claim, and only when the caller has positive
     /// evidence that no external write was attempted. A crash skips this call
     /// and boot reconciliation therefore retains the claim as ambiguous.

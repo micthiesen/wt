@@ -1,5 +1,5 @@
-//! A system idle-sleep assertion held by a child process: `caffeinate -i`
-//! on macOS, `systemd-inhibit --what=idle` on Linux. Only idle sleep is
+//! A system idle-sleep assertion held by a child process, `caffeinate -i`.
+//! Only idle sleep is
 //! held off, never the display, and nothing here stops a closed lid or a
 //! low battery from sleeping the machine.
 
@@ -21,17 +21,14 @@ impl IdleSleepHold {
     /// Start the assertion for as long as `owner_pid` lives. The child also
     /// watches that pid itself, so a crash or SIGKILL of the owner, which
     /// runs no destructor, still ends it. `Ok(None)`: this machine has no
-    /// way to hold one (another platform, or no `systemd-inhibit`).
+    /// `caffeinate`.
     pub fn start(owner_pid: u32) -> io::Result<Option<Self>> {
-        let Some(mut command) = command(owner_pid) else {
-            return Ok(None);
-        };
+        let mut command = Command::new("/usr/bin/caffeinate");
+        command.args(["-i", "-w", &owner_pid.to_string()]);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            // Its own group, so stopping it also stops what it runs
-            // (systemd-inhibit's waiting shell).
             .process_group(0);
         match command.spawn() {
             Ok(child) => Ok(Some(Self { child })),
@@ -61,33 +58,4 @@ impl Drop for IdleSleepHold {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-#[cfg(target_os = "macos")]
-fn command(owner_pid: u32) -> Option<Command> {
-    let mut command = Command::new("/usr/bin/caffeinate");
-    command.args(["-i", "-w", &owner_pid.to_string()]);
-    Some(command)
-}
-
-#[cfg(target_os = "linux")]
-fn command(owner_pid: u32) -> Option<Command> {
-    let mut command = Command::new("systemd-inhibit");
-    command.args([
-        "--what=idle",
-        "--who=wt",
-        "--why=a wt wake-up is due soon",
-        "--mode=block",
-        "/bin/sh",
-        "-c",
-        "while kill -0 \"$1\" 2>/dev/null; do sleep 5; done",
-        "sh",
-        &owner_pid.to_string(),
-    ]);
-    Some(command)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn command(_owner_pid: u32) -> Option<Command> {
-    None
 }

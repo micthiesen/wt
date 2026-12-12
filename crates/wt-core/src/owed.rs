@@ -569,10 +569,6 @@ impl OwedBlock {
         }
     }
 
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|block| block.key() == key)
-    }
-
     /// What one open item is waiting on. A deploy that has not happened
     /// comes before a known time: the time may be all that is left after
     /// it, or run from it.
@@ -622,26 +618,6 @@ impl OwedBlock {
             Self::Done => "done",
         }
         .to_owned()
-    }
-
-    /// [`Self::waits_for`] of a landed row in `phase`, from its own list.
-    pub fn row_waits_for(phase: OwedPhase, items: &[OwedItem], clock: LocalClock) -> String {
-        // The list is ordered most urgent first: due checks by stage, then
-        // due steps.
-        let due_stage = items
-            .iter()
-            .find(|item| item.state == OwedState::Due)
-            .and_then(|item| {
-                (item.kind == OwedKind::Check)
-                    .then_some(item.stage)
-                    .flatten()
-            });
-        let at = items
-            .iter()
-            .filter_map(|item| item.next_at_ms)
-            .min()
-            .map(|at_ms| watch::terse_instant(at_ms, clock));
-        Self::of_row(phase, items).waits_for(due_stage, at.as_deref())
     }
 }
 

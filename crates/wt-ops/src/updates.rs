@@ -14,9 +14,8 @@ use wt_update::{
 };
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(100);
-/// Exceeds the reconcile's own bounds (the legacy agent's launchctl calls
-/// and 10s unload confirmation, then 60s for services to come back on the
-/// new build) with room for a short lock wait. The update itself is already
+/// Exceeds the reconcile's own bound (60s for services to come back on
+/// the new build) with room for a short lock wait. The update itself is already
 /// committed.
 const RECONCILE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -308,8 +307,7 @@ pub async fn startup_check(
 /// Move what runs on after an install onto the installed build: its
 /// `wt service reconcile` restarts, in place, each wt service of
 /// this user that runs from this install on another build (its boards then
-/// re-exec onto the new build), and retires the legacy GitHub events launch
-/// agent. The new build decides, so it can read services of any build over
+/// re-exec onto the new build). The new build decides, so it can read services of any build over
 /// the control protocol. A failure or timeout leaves the update in place
 /// and only warns.
 pub async fn reconcile_after_install(paths: &InstallPaths, cancel: &CancellationToken) {

@@ -224,7 +224,7 @@ fn header(frame: &mut Frame<'_>, model: &Model, area: Rect) {
         // half of the escalation ladder is inert, which must not blend into
         // the telemetry beside it.
         right.push(Span::styled(
-            format!(" auto {} ", glyphs::PAUSE),
+            format!(" auto {}{} ", glyphs::PAUSE, pause_terms(board)),
             Style::new()
                 .fg(theme::BG)
                 .bg(theme::WARN)
@@ -291,6 +291,22 @@ const LOW_GITHUB_BUDGET: u8 = 25;
 /// `gh 12% left (23m)`: what is left of GitHub's GraphQL budget and how long
 /// until it resets. Nothing while the budget is healthy, unknown, or from a
 /// window that has since reset.
+/// What bounds the global pause: ` until Mon 09:00AM, except 2`.
+pub(crate) fn pause_terms(board: &crate::Board) -> String {
+    let mut terms = String::new();
+    if let Some(until) = &board.automations_paused_until {
+        terms.push_str(&format!(" until {until}"));
+    }
+    let except = board.automations_pause.except.len();
+    if except > 0 {
+        terms.push_str(&format!(
+            "{} except {except}",
+            if terms.is_empty() { "" } else { "," }
+        ));
+    }
+    terms
+}
+
 fn github_budget_text(board: &crate::Board, now: u64) -> Option<String> {
     let item = board
         .usage

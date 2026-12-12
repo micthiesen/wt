@@ -12,7 +12,7 @@ the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
 `wt-tui` over the board model and action protocol in `wt-board`. The engine (state database, sources, controller, automations,
 maintenance, remote hosts, events listener) runs in one wt service process
 per repository; the board is a client of it over a Unix socket, or composes
-the same engine itself with `[service] enabled = false` (`docs/service.md`,
+the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
 `docs/architecture.md` "Terminal service").
 
 ## Working in this repository
@@ -40,10 +40,10 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   the managed `instructions.md` block instead of appending; worktree rules go
   in `skills/protocol.md`, which wt gives each worktree session at launch.
   Both keep their enforced line budgets.
-- CI runs on Linux only; `cargo xtask release` builds releases on an Apple
-  silicon Mac and GitHub publishes them (`docs/ci.md`). Only `main` saves
-  caches, files are dated by commit so cached workspace crates stay fresh,
-  and only the `wt-app` shim carries the release version and build identity.
+- wt supports macOS only and has no CI test run: `cargo xtask preflight` is
+  the gate, `cargo xtask release` builds releases on an Apple silicon Mac and
+  GitHub only publishes and announces them (`docs/ci.md`). Only the `wt-app`
+  shim carries the release version and build identity.
   Other crates stay at `0.0.0` and read identity through `wt::build_info`
   (`cargo xtask deps-check` refuses a compile-time read). Update
   `docs/ci.md` with any workflow change.
@@ -207,20 +207,16 @@ the same engine itself with `[service] enabled = false` (`docs/service.md`,
   at a dropped connection resolve as Uncertain. Nothing on the input path
   waits on the socket. A client-mode board opens no state database and
   starts no source, engine or controller.
-- With the service enabled, one engine per repository: the service lock,
+- One engine per repository: the service lock,
   which an in-process fallback board also holds and a restart in place hands
   across its exec. Restarts the engine asks for (skew, reconcile, `wt events
   restart`) are in place (same pid, exec of the successor); `wt service
   restart` is stop then start. Only a starting board or the CLI may ask for
   a restart, never a reconnecting board. A login unit and a restart in place
   run the install's stable launcher, never a `versions/` path, so updates
-  land. The config fingerprint is the whole `Config` minus `[service]
-  enabled`: a field that varies with the caller's environment or directory
+  land. The config fingerprint is the whole `Config` minus whether boards
+  use the service (`WT_SERVICE`): a field that varies with the caller's environment or directory
   restarts the service on every board start. The terminal runs session clients and only the terminal ends them.
-  With the service enabled the engine retires an owned legacy
-  `com.wt.events` agent before binding (a foreign one is left alone); with
-  it disabled the agent stays, reconcile moves it onto the installed build,
-  and an in-process listener does not bind while it is loaded.
 - Creation, removal and the engine's backfill on a newly listed slug are the
   only writers of worktree IDs. Reads, and commands other than creation and
   removal, never issue one; a worktree without one shows none. A remote

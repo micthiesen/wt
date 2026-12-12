@@ -127,7 +127,9 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
     apply_removals(&mut rows, state);
     let mut board = Board {
         name: clean_text(&config.repo_id),
-        automations_paused: state["automationsPaused"].as_bool().unwrap_or(false),
+        automations_paused: wt_store::stored_global_pause(state)
+            .active(wt_app_core::feeds::epoch_ms() as i64),
+        automations_pause: wt_store::stored_global_pause(state),
         full_width_activity: config.ui.activity_pane == wt_config::ActivityPane::FullWidth,
         display: display_policy(config),
         rows,

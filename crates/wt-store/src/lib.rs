@@ -31,7 +31,8 @@ pub use migrations::{
 pub use mutations::{
     BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle,
     SECTION_MEMORY_MS, SECTIONS_USED, SeenToggle, ShownSection, ShownUnit, is_merged_removal,
-    only_checks_left, section_last_used, verification_owed_at_removal, work_status_event,
+    only_checks_left, section_last_used, stored_global_pause, verification_owed_at_removal,
+    work_status_event,
 };
 pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,

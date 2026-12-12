@@ -114,10 +114,23 @@ fn attach(
     let ids = wt_store::last_worktree_ids(state);
     let mut board = board.as_ref().clone();
     let mut next = None::<Duration>;
-    let paused_everywhere = board.automations_paused;
+    let pause = board.automations_pause.clone();
+    board.automations_paused = pause.active(clock.now_ms);
+    board.automations_paused_until = pause
+        .until_ms
+        .filter(|_| board.automations_paused)
+        .map(|at_ms| wt_core::watch::terse_instant(at_ms, clock));
+    // The pause ends by itself: be there when it does.
+    if let Some(until @ 1..) = pause
+        .until_ms
+        .filter(|_| board.automations_paused)
+        .and_then(|at_ms| u64::try_from(at_ms - clock.now_ms).ok())
+    {
+        next = Some(Duration::from_millis(until));
+    }
     for row in board.rows.iter_mut().filter(|row| local_worktree(row)) {
         let created_at = state["slugs"][&row.slug]["createdAt"].as_str();
-        let held = paused_everywhere || row.automations_paused;
+        let held = pause.holds(&row.slug, clock.now_ms) || row.automations_paused;
         let own = wt_core::owed::row_watches(&watches, &row.slug, created_at);
         row.watches = own
             .iter()
@@ -968,6 +981,51 @@ mod tests {
         paused.automations_paused = true;
         let (board, _) = prepared(vec![paused], &watches, None);
         assert!(board.rows[0].watches[0].held);
+    }
+
+    #[test]
+    fn a_pause_until_a_time_holds_all_but_its_exceptions_and_ends_by_itself() {
+        let watches = [
+            watch("tell44", "one", "human", &["merged"], notify()),
+            watch("tell55", "two", "human", &["merged"], notify()),
+        ];
+        let state = json!({
+            "slugs": { "one": { "createdAt": CREATED }, "two": { "createdAt": CREATED } },
+            "watches": watches,
+        });
+        let at = |now_ms| {
+            let board = SourceSnapshot::test_live(
+                Some(Board {
+                    rows: vec![row("one"), row("two")],
+                    automations_pause: wt_core::GlobalPause {
+                        paused: true,
+                        until_ms: Some(NOON + 3_600_000),
+                        except: ["two".to_owned()].into(),
+                    },
+                    ..Default::default()
+                }),
+                SourceState::Ready,
+                wt_core::Domain::Git,
+            );
+            let metadata = SourceSnapshot::test_live(
+                Some(state.clone()),
+                SourceState::Ready,
+                wt_core::Domain::Metadata,
+            );
+            let clock = LocalClock { now_ms, ..CLOCK };
+            let (snapshot, next) = attach(board, &metadata, clock, None, false);
+            (snapshot.data().unwrap().as_ref().clone(), next)
+        };
+        let (board, next) = at(NOON);
+        assert!(board.automations_paused);
+        assert_eq!(board.automations_paused_until.as_deref(), Some("01:00PM"));
+        assert!(board.rows[0].watches[0].held);
+        assert!(!board.rows[1].watches[0].held);
+        assert_eq!(next, Some(REFRESH));
+        let (board, _) = at(NOON + 3_600_000);
+        assert!(!board.automations_paused);
+        assert_eq!(board.automations_paused_until, None);
+        assert!(!board.rows[0].watches[0].held);
     }
 
     #[test]

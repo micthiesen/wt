@@ -1,7 +1,6 @@
-use crate::time::parse_iso_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -130,70 +129,6 @@ where
     false
 }
 
-pub fn edge_is_stale_by_time<F>(edge: &MergeEdge, mut last_commit_ms_of: F) -> bool
-where
-    F: FnMut(&str) -> Option<i64>,
-{
-    if edge.from_sha.as_deref().is_none_or(str::is_empty)
-        || edge.to_sha.as_deref().is_none_or(str::is_empty)
-    {
-        return true;
-    }
-    let Some(asserted) = parse_iso_millis(&edge.at) else {
-        return true;
-    };
-    [edge.from.as_str(), edge.to.as_str()]
-        .into_iter()
-        .any(|slug| last_commit_ms_of(slug).is_some_and(|last| last > asserted))
-}
-
-/// Stable Kahn pass: among currently available nodes, choose the earliest
-/// incoming row. If a cycle remains, release its earliest row and continue.
-pub fn topo_order_slugs(order: &[String], edges: &[MergeEdge]) -> Vec<String> {
-    let present: BTreeSet<&str> = order.iter().map(String::as_str).collect();
-    let mut indegree: BTreeMap<&str, usize> = order.iter().map(|s| (s.as_str(), 0)).collect();
-    let mut outs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in edges {
-        if !edge_orders(edge.kind)
-            || edge.from == edge.to
-            || !present.contains(edge.from.as_str())
-            || !present.contains(edge.to.as_str())
-        {
-            continue;
-        }
-        outs.entry(&edge.from).or_default().push(&edge.to);
-        *indegree.entry(&edge.to).or_default() += 1;
-    }
-    if outs.is_empty() {
-        return order.to_vec();
-    }
-    let mut remaining: BTreeSet<&str> = present.clone();
-    let mut result = Vec::with_capacity(order.len());
-    while !remaining.is_empty() {
-        let pick = order
-            .iter()
-            .map(String::as_str)
-            .find(|slug| remaining.contains(slug) && indegree.get(slug).copied().unwrap_or(0) == 0)
-            .or_else(|| {
-                order
-                    .iter()
-                    .map(String::as_str)
-                    .find(|slug| remaining.contains(slug))
-            })
-            .expect("remaining node is in incoming order");
-        remaining.remove(pick);
-        result.push(pick.to_owned());
-        if let Some(children) = outs.get(pick) {
-            for child in children {
-                if remaining.contains(child) {
-                    *indegree.entry(child).or_default() -= 1;
-                }
-            }
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,30 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn stable_ordering_obeys_edges_and_breaks_cycles_without_stalling() {
-        let order = ["x", "b", "a", "y"].map(str::to_owned);
-        assert_eq!(
-            topo_order_slugs(&order, &[edge("a", "b", MergeEdgeKind::Before)]),
-            ["x", "a", "b", "y"]
-        );
-        let order = ["a", "b"].map(str::to_owned);
-        assert_eq!(
-            topo_order_slugs(
-                &order,
-                &[
-                    edge("a", "b", MergeEdgeKind::Before),
-                    edge("b", "a", MergeEdgeKind::Before)
-                ]
-            ),
-            order
-        );
-        assert_eq!(
-            topo_order_slugs(&order, &[edge("b", "a", MergeEdgeKind::Conflicts)]),
-            order
-        );
-    }
-
-    #[test]
     fn parsing_defaults_and_preserves_unknown_durable_fields() {
         let edge =
             parse_merge_edge(&json!({"from":"a", "to":"b", "kind":"before", "future": {"x":1}}))
@@ -252,26 +163,12 @@ mod tests {
     }
 
     #[test]
-    fn sha_and_time_staleness_fail_closed_only_for_known_changes() {
+    fn sha_staleness_fails_closed_only_for_known_changes() {
         let e = edge("a", "b", MergeEdgeKind::Enables);
         assert!(!edge_is_stale_by_sha(&e, |s| Some(
             if s == "a" { "aaa" } else { "bbb" }.into()
         )));
         assert!(edge_is_stale_by_sha(&e, |_| Some("moved".into())));
         assert!(!edge_is_stale_by_sha(&e, |_| None));
-        let at = parse_iso_millis(&e.at).unwrap();
-        assert!(!edge_is_stale_by_time(&e, |_| Some(at - 1)));
-        assert!(edge_is_stale_by_time(&e, |s| if s == "a" {
-            Some(at + 1)
-        } else {
-            None
-        }));
-        assert!(edge_is_stale_by_time(
-            &MergeEdge {
-                from_sha: None,
-                ..e
-            },
-            |_| None
-        ));
     }
 }

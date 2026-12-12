@@ -478,10 +478,6 @@ impl WindowTarget {
         Self(exact_pane_target(session.as_ref()))
     }
 
-    pub fn session_window(session: impl AsRef<str>, index: u32) -> Self {
-        Self(format!("={}:{index}", session.as_ref()))
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -959,38 +955,6 @@ exit "$wt_terminal_status""#;
         checked("new-window", result).map(|_| ())
     }
 
-    pub async fn select_window(
-        &self,
-        target: &WindowTarget,
-        cancellation: &CancellationToken,
-    ) -> Result<(), TmuxError> {
-        let result = self
-            .run(
-                "select-window",
-                ["select-window", "-t", target.as_str()],
-                None,
-                cancellation,
-            )
-            .await?;
-        checked("select-window", result).map(|_| ())
-    }
-
-    pub async fn kill_window(
-        &self,
-        target: &WindowTarget,
-        cancellation: &CancellationToken,
-    ) -> Result<(), TmuxError> {
-        let result = self
-            .run(
-                "kill-window",
-                ["kill-window", "-t", target.as_str()],
-                None,
-                cancellation,
-            )
-            .await?;
-        checked("kill-window", result).map(|_| ())
-    }
-
     pub async fn capture_pane(
         &self,
         target: &PaneTarget,
@@ -1011,33 +975,6 @@ exit "$wt_terminal_status""#;
             .run_os("capture-pane", args, None, None, cancellation)
             .await?;
         checked("capture-pane", result).map(|output| output.stdout_text())
-    }
-
-    pub async fn resize_pane(
-        &self,
-        target: &PaneTarget,
-        width: u32,
-        height: u32,
-        cancellation: &CancellationToken,
-    ) -> Result<(), TmuxError> {
-        let result = self
-            .run_os(
-                "resize-pane",
-                [
-                    "resize-pane".into(),
-                    "-t".into(),
-                    target.as_str().into(),
-                    "-x".into(),
-                    width.to_string().into(),
-                    "-y".into(),
-                    height.to_string().into(),
-                ],
-                None,
-                None,
-                cancellation,
-            )
-            .await?;
-        checked("resize-pane", result).map(|_| ())
     }
 
     /// Paste literal text into a pane. Newlines are data; this never sends
@@ -1246,41 +1183,6 @@ exit "$wt_terminal_status""#;
             return Ok(false);
         }
         Err(command_error("apply terminal palette", result))
-    }
-
-    pub async fn rename_session(
-        &self,
-        current: &str,
-        new_name: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<(), TmuxError> {
-        let target = exact_session_target(current);
-        let result = self
-            .run(
-                "rename-session",
-                ["rename-session", "-t", target.as_str(), new_name],
-                None,
-                cancellation,
-            )
-            .await?;
-        checked("rename-session", result).map(|_| ())
-    }
-
-    pub async fn rename_window(
-        &self,
-        target: &WindowTarget,
-        new_name: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<(), TmuxError> {
-        let result = self
-            .run(
-                "rename-window",
-                ["rename-window", "-t", target.as_str(), new_name],
-                None,
-                cancellation,
-            )
-            .await?;
-        checked("rename-window", result).map(|_| ())
     }
 
     /// Targets the immutable session ID from an inventory observation. A
@@ -1664,16 +1566,6 @@ pub fn exact_session_target(name: &str) -> String {
 
 pub fn exact_pane_target(name: &str) -> String {
     format!("={name}:")
-}
-
-pub fn exact_window_target(name: &str) -> String {
-    if name.starts_with('@') || name.starts_with('=') {
-        name.to_owned()
-    } else if name.contains(':') {
-        format!("={name}")
-    } else {
-        exact_pane_target(name)
-    }
 }
 
 pub fn shell_quote(value: &str) -> String {

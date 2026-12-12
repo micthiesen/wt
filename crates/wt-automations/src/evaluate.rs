@@ -132,6 +132,10 @@ pub fn evaluate(
     fires.extend(evaluate_own_checks(rules, rows, context));
     fires.extend(evaluate_watches(rows, context));
     fires.extend(evaluate_organize(rows, context));
+    // Pausing the fleet holds what goes to the manager.
+    if context.pauses.holds(FLEET_SLUG) {
+        fires.retain(|fire| fire.slug != FLEET_SLUG);
+    }
     fires
 }
 
@@ -149,7 +153,7 @@ fn evaluate_organize(
     let rule = organize_rule();
     rows.iter()
         .filter(|row| row.unfiled && !row.removing)
-        .filter(|row| !context.pauses.slugs.contains(&row.slug))
+        .filter(|row| !context.pauses.holds(&row.slug))
         .filter(|row| {
             row.local_merged != Some(true)
                 && row.gone != Some(true)
@@ -322,7 +326,7 @@ fn evaluate_own_checks(
     let rule = check_rule(context.check_settle_seconds);
     let mut fires = Vec::new();
     for row in rows {
-        if row.removing || context.pauses.slugs.contains(&row.slug) {
+        if row.removing || context.pauses.holds(&row.slug) {
             continue;
         }
         // A rule that tells the person or the manager, or whose action does
@@ -357,7 +361,7 @@ fn evaluate_own_checks(
 /// not consumed and deliver when the pause ends; a global pause holds them
 /// in the engine (`AutomationPassInput::globally_paused`) instead.
 pub fn watch_paused(context: &AutomationEvalContext, slug: &str) -> bool {
-    context.pauses.slugs.contains(slug)
+    context.pauses.holds(slug)
 }
 
 /// One fire per action a met watch still owes. Clearing a gate and telling
@@ -587,7 +591,7 @@ pub(crate) fn lapses_with_github_evidence(trigger: AutomationTrigger, row: &Auto
 }
 
 pub fn eligible(row: &AutomationRow, context: &AutomationEvalContext) -> bool {
-    !row.removing && !row.busy && !context.pauses.slugs.contains(&row.slug)
+    !row.removing && !row.busy && !context.pauses.holds(&row.slug)
 }
 
 fn evaluate_row(
@@ -1021,7 +1025,7 @@ fn evaluate_stack(
     let mut paused_stack_ids = context.pauses.stack_ids.clone();
     for row in rows {
         if let Some(stack) = &row.stack {
-            if context.pauses.slugs.contains(&row.slug) {
+            if context.pauses.holds(&row.slug) {
                 paused_stack_ids.insert(stack.id.clone());
             } else if eligible(row, context) {
                 by_stack.entry(stack.id.clone()).or_default().push(row);
@@ -1073,7 +1077,7 @@ fn evaluate_stack(
                 Some(parent_row)
                     if !parent_row.removing
                         && !parent_row.busy
-                        && !context.pauses.slugs.contains(&parent_row.slug)
+                        && !context.pauses.holds(&parent_row.slug)
                         && parent_row.clean_candidate =>
                 {
                     external_merged.push(parent_row);

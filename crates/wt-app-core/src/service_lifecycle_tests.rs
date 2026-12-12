@@ -108,15 +108,13 @@ fn a_crash_starts_the_service_at_once_and_then_rests() {
 
 #[test]
 fn only_a_board_of_a_managed_service_starts_the_tmux_server() {
-    use ServiceManager::{Launchd, None as Unmanaged, Systemd};
+    use ServiceManager::{Launchd, None as Unmanaged};
     #[rustfmt::skip]
     let rows = [
         (Unmanaged, false, false),
         (Unmanaged, true, false),
         (Launchd, false, true),
         (Launchd, true, false),
-        (Systemd, false, true),
-        (Systemd, true, false),
     ];
     for (manager, answers, starts) in rows {
         assert_eq!(

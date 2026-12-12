@@ -175,16 +175,6 @@ impl ReleaseSource {
         })
     }
 
-    /// Bounds are configurable for fixtures and unusually large future builds.
-    pub fn with_limits(mut self, metadata: usize, archive: usize) -> Result<Self, ArtifactError> {
-        if metadata == 0 || archive == 0 {
-            return Err(ArtifactError::InvalidLimits);
-        }
-        self.max_metadata_bytes = metadata;
-        self.max_archive_bytes = archive;
-        Ok(self)
-    }
-
     /// The latest release. A withdrawn release is marked a prerelease, which
     /// GitHub's `releases/latest` already skips; one it answers with anyway is
     /// refused rather than offered.

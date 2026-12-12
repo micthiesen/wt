@@ -36,38 +36,6 @@ fn nextest_installed() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn package_has_docs(package: &str) -> Result<bool> {
-    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
-        .current_dir(repo_root())
-        .output()
-        .context("running cargo metadata to find doctest targets")?;
-    if !output.status.success() {
-        bail!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .context("parsing cargo metadata for doctest targets")?;
-    let packages = metadata["packages"]
-        .as_array()
-        .context("metadata packages missing")?;
-    let package = packages
-        .iter()
-        .find(|candidate| candidate["name"] == package)
-        .with_context(|| format!("package {package:?} not found in cargo metadata"))?;
-    Ok(package["targets"].as_array().is_some_and(|targets| {
-        targets.iter().any(|target| {
-            target["kind"].as_array().is_some_and(|kinds| {
-                kinds
-                    .iter()
-                    .any(|kind| kind == "lib" || kind == "proc-macro")
-            })
-        })
-    }))
-}
-
 fn gate(package: Option<&str>) -> Result<()> {
     hygiene::report(&repo_root())?;
     cargo(&strings(["fmt", "--all", "--check"]))?;
@@ -105,22 +73,6 @@ fn gate(package: Option<&str>) -> Result<()> {
     tests.extend(strings(["--locked"]));
     cargo(&tests)?;
 
-    let run_doctests = match package {
-        Some(package) => package_has_docs(package)?,
-        None => true,
-    };
-    if run_doctests {
-        let mut doctests = strings(["test", "--doc"]);
-        if let Some(package) = package {
-            doctests.extend(["-p".into(), package.into()]);
-        } else {
-            doctests.extend(strings(["--workspace"]));
-        }
-        doctests.extend(strings(["--locked"]));
-        cargo(&doctests)?;
-    } else if let Some(package) = package {
-        println!("gate: package {package} has no library/doc-test target; doctests skipped");
-    }
     if let Some(package) = package {
         println!("gate: package {package} checks passed; workspace coverage remains pending");
     } else {

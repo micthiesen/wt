@@ -37,39 +37,43 @@ class Check:
     name: str
     args: tuple[str, ...]
     env: dict[str, str] = field(default_factory=dict)
-    # Measures machine resources or terminal responsiveness, so it runs after
-    # the shared checks, alone: parallel load would make its deadlines flaky.
+    # Asserts terminal responsiveness deadlines, so it runs after the shared
+    # checks, with at most one other: more load would make them flaky.
     exclusive: bool = False
 
 
+# native-service-check.py --part: one fixture each, so they run side by side.
+SERVICE_PARTS = (
+    ("boards", "start, share, restart, crash, stop, events listener"),
+    ("update", "update in place and login unit"),
+    ("late-wake", "late wake and missed wake-ups"),
+)
+
+
 def plan(binary: Path, output: Path, system: str) -> list[Check]:
-    if system not in {"Darwin", "Linux"}:
-        raise ValueError(f"native checks support Linux and macOS, got {system}")
+    if system != "Darwin":
+        raise ValueError(f"native checks run on macOS, got {system}")
     binary = str(binary)
 
     def check(name: str, script: str, *args: str, env=None, exclusive=False) -> Check:
         return Check(name, (sys.executable, f"scripts/native-{script}-check.py", *args), env or {},
                      exclusive)
 
-    def both(name: str, script: str, *args: str, output_leaf: str, exclusive=False) -> list[Check]:
-        """A check whose subject differs between the board's modes: as users
-        run it (the board starts the wt service), then in-process."""
-        return [
-            check(name, script, *args, "--output", str(output / output_leaf), exclusive=exclusive),
-            check(f"{name} (in-process)", script, *args, "--mode", "in-process",
-                  "--output", str(output / f"{output_leaf}-in-process"), exclusive=exclusive),
-        ]
-
+    launcher = str(Path(binary).with_name("wt-launcher"))
+    liveness = ("ui", "--binary", binary, "--sections", "--feeds", "--links")
     checks = [
         check("bootstrap installation and launcher recovery", "install"),
-        check("release installation, update and rollback", "release", "--binary", binary,
-              "--launcher", str(Path(binary).with_name("wt-launcher"))),
-        *both("terminal liveness and filesystem refresh", "ui", "--binary", binary,
-              "--sections", "--feeds", "--links", output_leaf="wt-native-ui", exclusive=True),
-        *both("shutdown with Git children in flight", "ui", "--binary", binary,
-              "--exit-signal", "TERM", output_leaf="wt-native-signal", exclusive=True),
-        *both("terminal handoff and return", "session", "--binary", binary,
-              output_leaf="wt-native-session", exclusive=True),
+        check("terminal liveness and filesystem refresh", *liveness,
+              "--output", str(output / "wt-native-ui"), exclusive=True),
+        # The board's two modes run one engine and differ only in how the
+        # board attaches to it, which liveness covers; the other terminal
+        # checks run as users do, on the service.
+        check("terminal liveness and filesystem refresh (in-process)", *liveness, "--mode", "in-process",
+              "--output", str(output / "wt-native-ui-in-process"), exclusive=True),
+        check("shutdown with Git children in flight", "ui", "--binary", binary, "--exit-signal", "TERM",
+              "--output", str(output / "wt-native-signal"), exclusive=True),
+        check("terminal handoff and return", "session", "--binary", binary,
+              "--output", str(output / "wt-native-session"), exclusive=True),
         check("detached lifecycle and CLI prompts", "lifecycle",
               env={"WT_NATIVE_BIN": binary, "WT_GITHUB": "off"}),
         check("cleanup safety", "cleanup", env={"WT_NATIVE_BIN": binary}),
@@ -78,25 +82,18 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
         check("durable action workers", "actions", "--binary", binary,
               "--output", str(output / "wt-native-actions")),
         check("controller service RPC and accepted shutdown drain", "controller", "--binary", binary),
-        check("wt service lifecycle: start, share, restart, crash, stop, update", "service", "--binary", binary,
-              "--launcher", str(Path(binary).with_name("wt-launcher")), "--output", str(output / "wt-native-service")),
+        *(check(f"wt service: {subject}", "service", "--binary", binary, "--launcher", launcher,
+                "--part", part, "--output", str(output / f"wt-native-service-{part}"))
+          for part, subject in SERVICE_PARTS),
         check("worker protocol and SSH forwarding", "remote", "--binary", binary),
         check("host reconnect and runtime updates", "host", "--binary", binary),
-        # The worker protocol checks are the same in either mode; only the
-        # board's own remote connection phase differs.
-        check("remote host connection and reconnect (in-process)", "host", "--binary", binary,
-              "--mode", "in-process", "--board-only"),
         check("CLI commands and diagnostics", "command", binary),
-        *both("optimistic creation and navigation", "ui", "--binary", binary,
-              "--create", "--create-section", output_leaf="wt-native-create", exclusive=True),
-        *both("overlapping removal and prompt responsiveness", "ui", "--binary", binary,
-              "--removal", output_leaf="wt-native-removal", exclusive=True),
+        check("optimistic creation and navigation", "ui", "--binary", binary, "--create", "--create-section",
+              "--output", str(output / "wt-native-create"), exclusive=True),
+        check("overlapping removal and prompt responsiveness", "ui", "--binary", binary, "--removal",
+              "--output", str(output / "wt-native-removal"), exclusive=True),
+        check("webhooks and service ownership", "events", "--binary", binary),
     ]
-    if system == "Linux":
-        checks.append(check("Linux CPU and RAM workload limits", "workload", "--binary", binary,
-                            "--output", str(output / "wt-native-workload"), exclusive=True))
-    if system == "Darwin":
-        checks.append(check("webhooks and service ownership", "events", "--binary", binary))
     return checks
 
 
@@ -147,14 +144,25 @@ def run_check(check: Check, environment: dict[str, str], run, leaks=services_of,
 
 
 def run_parallel(checks: list[Check], environment: dict[str, str], jobs: int,
-                 run=subprocess.run) -> int:
-    """Run shared checks `jobs` at a time, then exclusive ones alone. Each
-    check's output is captured and printed whole when it finishes."""
+                 run=subprocess.run, exclusive_jobs: int = 2) -> int:
+    """Run shared checks `jobs` at a time, then exclusive ones
+    `exclusive_jobs` at a time. Each check's output is captured and printed
+    whole when it finishes."""
     shared = [check for check in checks if not check.exclusive]
     exclusive = [check for check in checks if check.exclusive]
     if jobs <= 1 or len(shared) <= 1:
         return run_checks(checks, environment, run)
+    code = run_pool(shared, environment, jobs, run, 0, len(checks))
+    if code == 0 and exclusive:
+        code = (run_pool(exclusive, environment, exclusive_jobs, run, len(shared), len(checks))
+                if exclusive_jobs > 1 else run_checks(exclusive, environment, run, quiet_success=True))
+    if code == 0:
+        print(f"\nAll {len(checks)} native checks passed.", flush=True)
+    return code
 
+
+def run_pool(checks: list[Check], environment: dict[str, str], jobs: int, run, done: int,
+             total: int) -> int:
     def one(check: Check):
         try:
             return check, run_check(check, environment, run,
@@ -164,8 +172,8 @@ def run_parallel(checks: list[Check], environment: dict[str, str], jobs: int,
 
     failed = 0
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for done, (check, result) in enumerate(pool.map(one, shared), 1):
-            print(f"\n[{done}/{len(checks)}] {check.name}", flush=True)
+        for done, (check, result) in enumerate(pool.map(one, checks), done + 1):
+            print(f"\n[{done}/{total}] {check.name}", flush=True)
             print(shlex.join(check.args), flush=True)
             if isinstance(result, OSError):
                 print(f"FAILED to start {check.name}: {result}", file=sys.stderr, flush=True)
@@ -176,12 +184,7 @@ def run_parallel(checks: list[Check], environment: dict[str, str], jobs: int,
             if result.returncode:
                 print(f"FAILED: {check.name} (exit {result.returncode})", file=sys.stderr, flush=True)
                 failed = failed or (result.returncode if result.returncode > 0 else 128 - result.returncode)
-    if failed:
-        return failed
-    code = run_checks(exclusive, environment, run, quiet_success=True) if exclusive else 0
-    if code == 0:
-        print(f"\nAll {len(checks)} native checks passed.", flush=True)
-    return code
+    return failed
 
 
 def run_checks(checks: list[Check], environment: dict[str, str], run=subprocess.run,
@@ -231,6 +234,8 @@ def main() -> int:
     parser.add_argument("--build", action="store_true", help="build workspace bins/examples first; otherwise use the existing build")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("WT_NATIVE_JOBS", "1")),
                         help="checks to run at once (default 1, or WT_NATIVE_JOBS)")
+    parser.add_argument("--exclusive-jobs", type=int, default=2,
+                        help="exclusive checks to run at once, after the shared ones (default 2)")
     args = parser.parse_args()
     environment = check_environment(os.environ)
     if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", environment.get("WT_BUILD_ID", "")):
@@ -252,7 +257,7 @@ def main() -> int:
         checks = plan(binary, output, platform.system())
     except ValueError as error:
         parser.error(str(error))
-    return run_parallel(checks, environment, args.jobs)
+    return run_parallel(checks, environment, args.jobs, exclusive_jobs=args.exclusive_jobs)
 
 
 if __name__ == "__main__":

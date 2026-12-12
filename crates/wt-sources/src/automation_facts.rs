@@ -35,7 +35,10 @@ pub struct PreparedAutomationFacts {
     /// Successful live tips to persist only after a branch-advanced action starts.
     pub initial_branch_tips: BTreeMap<String, String>,
     pub state_ready: bool,
+    /// The global pause holds everything (`PauseSnapshot::global`).
     pub globally_paused: bool,
+    /// The global pause holds anything, for the queue report.
+    pub pause_active: bool,
     /// The PR facts above came from this process's confirmed, fresh GitHub
     /// leaf. Without this witness, absent row PR values remain unknown.
     pub github_fresh: bool,
@@ -260,6 +263,7 @@ pub async fn prepare(
     let mut rows = Vec::with_capacity(records.len());
     let mut watch_rows = BTreeMap::new();
     let mut quiescence = BTreeMap::new();
+    let global_pause = wt_store::stored_global_pause(state);
     let mut paused_slugs = BTreeSet::new();
     for (slug, record) in state["slugs"].as_object().into_iter().flatten() {
         if record["automationsPaused"] == true {
@@ -540,9 +544,9 @@ pub async fn prepare(
         reviewers_enabled: ctx.config.github.reviewers,
         actions,
         pauses: PauseSnapshot {
-            global: state["automationsPaused"] == true,
             slugs: paused_slugs,
             stack_ids: paused_stack_ids,
+            ..PauseSnapshot::default()
         },
         branch_tips: branch_tips.tips,
         row_vars,
@@ -567,6 +571,7 @@ pub async fn prepare(
         unmet_requirements,
         organize_new: ctx.config.manager.organize_new,
     };
+    context.pauses.apply_global(&global_pause, now_ms);
     context.local_day = OffsetDateTime::now_utc().date().to_string();
     let fires = evaluate(&ctx.config.automations, &rows, &context);
     let requirements = fires
@@ -584,6 +589,7 @@ pub async fn prepare(
         })
         .collect();
     let globally_paused = context.pauses.global;
+    let pause_active = global_pause.active(now_ms);
     let initial_branch_tips = branch_tips.newly_observed;
     Ok(PreparedAutomationFacts {
         rows,
@@ -597,6 +603,7 @@ pub async fn prepare(
         initial_branch_tips,
         state_ready: input.lanes_ready,
         globally_paused,
+        pause_active,
         github_fresh,
         github_covered_branches,
         watch_rows,

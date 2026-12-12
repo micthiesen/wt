@@ -1586,7 +1586,25 @@ fn automation_lines(board: &crate::Board, now: u64) -> Vec<Line<'static>> {
     let heading = |text: &str| Line::styled(text.to_owned(), theme::bold(theme::FG));
     let mut lines = Vec::new();
     let state = if board.automations_paused {
-        Span::styled("paused · A resumes", theme::fg(theme::WARN))
+        let mut terms = board
+            .automations_paused_until
+            .as_ref()
+            .map(|until| format!(" until {until}"))
+            .unwrap_or_default();
+        if !board.automations_pause.except.is_empty() {
+            let names = board
+                .automations_pause
+                .except
+                .iter()
+                .map(|slug| wt_core::sanitize_terminal_text(slug))
+                .collect::<Vec<_>>();
+            terms.push_str(&format!(
+                "{} except {}",
+                if terms.is_empty() { "" } else { "," },
+                names.join(", ")
+            ));
+        }
+        Span::styled(format!("paused{terms} · A resumes"), theme::fg(theme::WARN))
     } else if !view.enabled {
         Span::styled("off · started with WT_AUTOMATIONS=off", theme::dim())
     } else {

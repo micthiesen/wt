@@ -31,7 +31,7 @@ impl Inhibitor for SystemInhibitor {
 }
 
 /// After a failed start, how long before trying again: a broken
-/// `systemd-inhibit` should not be spawned every second.
+/// `caffeinate` should not be spawned every second.
 const RETRY_MS: i64 = 60_000;
 
 pub struct KeepAwake<I: Inhibitor> {
@@ -99,7 +99,7 @@ impl<I: Inhibitor> KeepAwake<I> {
             Ok(None) => {
                 self.unavailable = true;
                 tracing::warn!(
-                    "[service] keep_awake cannot hold off idle sleep here: no caffeinate (macOS) or systemd-inhibit (Linux)"
+                    "[service] keep_awake cannot hold off idle sleep here: no caffeinate"
                 );
             }
             Err(error) => {

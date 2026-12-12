@@ -40,7 +40,6 @@ pub(super) fn sections() -> Vec<(&'static str, Shape, BTreeSet<String>)> {
         ("managed", Table, keys::<RawManaged>()),
         ("lifecycle", Table, keys::<LifecycleConfig>()),
         ("backend", Table, keys::<BackendRaw>()),
-        ("resources", Table, keys::<crate::ResourcesConfig>()),
         ("dev_server", Table, keys::<DevServerConfig>()),
         ("issue_tracker", Table, keys::<RawIssueTracker>()),
         ("harness", Table, keys::<HarnessRaw>()),

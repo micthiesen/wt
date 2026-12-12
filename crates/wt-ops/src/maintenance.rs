@@ -968,52 +968,6 @@ pub async fn daily(
     }
 }
 
-/// Files from before the native rewrite that wt keeps and never removes:
-/// how many and their size. `roots` are the cache root and its parent.
-pub fn legacy_files(roots: &[&Path], install: Option<&InstallPaths>) -> (usize, u64) {
-    let dated_log = |name: &str| {
-        name.strip_prefix("wt-")
-            .and_then(|rest| rest.strip_suffix(".log"))
-            .is_some_and(|date| {
-                date.len() == 10
-                    && date
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || byte == b'-')
-            })
-    };
-    let backup =
-        |name: &str| name.starts_with("state.json.bak") || name.starts_with("archive.json.bak");
-    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
-    for root in roots {
-        let take = |dir: PathBuf, wanted: &dyn Fn(&str) -> bool, files: &mut BTreeSet<PathBuf>| {
-            files.extend(
-                files_in(&dir)
-                    .into_iter()
-                    .filter(|(name, _)| wanted(name))
-                    .map(|(_, path)| path),
-            );
-        };
-        take(root.to_path_buf(), &backup, &mut files);
-        take(root.join("logs"), &dated_log, &mut files);
-        take(root.join("logs/app"), &dated_log, &mut files);
-    }
-    if let Some(install) = install {
-        files.extend(
-            files_in(&install.root().join("migrations"))
-                .into_iter()
-                .filter(|(name, _)| name.starts_with("legacy-"))
-                .map(|(_, path)| path),
-        );
-    }
-    let bytes = files
-        .iter()
-        .filter_map(|path| fs::symlink_metadata(path).ok())
-        .filter(|meta| meta.is_file())
-        .map(|meta| meta.len())
-        .sum();
-    (files.len(), bytes)
-}
-
 /// The size of everything under `path`, without following links.
 pub fn tree_bytes(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {

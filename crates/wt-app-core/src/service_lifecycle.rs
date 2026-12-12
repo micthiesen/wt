@@ -275,7 +275,7 @@ pub fn board_starts_tmux(manager: ServiceManager, server_answers: bool) -> bool 
 }
 
 /// Whether the service leaves once idle. A manager would start it straight
-/// back (launchd's `KeepAlive`, systemd's `Restart=always`), so a managed
+/// back (launchd's `KeepAlive`), so a managed
 /// service keeps running whatever `keep_running` says.
 pub fn keeps_running(keep_running: bool, manager: ServiceManager) -> bool {
     keep_running || manager != ServiceManager::None

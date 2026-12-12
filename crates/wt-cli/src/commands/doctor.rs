@@ -754,28 +754,19 @@ fn is_retired_slot_session(name: &str) -> bool {
             .is_some_and(|rest| ["-codex", "-opencode", "-pi"].contains(&rest))
 }
 
-/// What the maintenance pass would remove today, and the files from before
-/// the native rewrite that it never touches.
+/// What the maintenance pass would remove today.
 async fn leftover_lines(
     ctx: &AppContext,
     install: Option<&wt_update::InstallPaths>,
 ) -> Vec<String> {
     // What `--prune` would remove: the daily pass and the slug records.
     let found = wt_ops::maintenance::survey(ctx, install, wt_ops::maintenance::Scope::ASKED).await;
-    let cache_root = ctx.config.paths.cache_root.clone();
-    let legacy_install = install.cloned();
     let versions = found.versions.clone();
-    let (version_bytes, (legacy, legacy_bytes)) = tokio::task::spawn_blocking(move || {
-        let roots: Vec<&Path> = std::iter::once(cache_root.as_path())
-            .chain(cache_root.parent())
-            .collect();
-        (
-            versions
-                .iter()
-                .map(|path| wt_ops::maintenance::tree_bytes(path))
-                .sum::<u64>(),
-            wt_ops::maintenance::legacy_files(&roots, legacy_install.as_ref()),
-        )
+    let version_bytes = tokio::task::spawn_blocking(move || {
+        versions
+            .iter()
+            .map(|path| wt_ops::maintenance::tree_bytes(path))
+            .sum::<u64>()
     })
     .await
     .unwrap_or_default();
@@ -812,12 +803,6 @@ async fn leftover_lines(
         lines.push(format!(
             "info {}",
             common_cache_root_line(&ctx.config.paths.cache_root)
-        ));
-    }
-    if legacy > 0 {
-        lines.push(format!(
-            "info {legacy} file(s) from before the native rewrite ({}): old logs, state backups and the migration archive; wt keeps them",
-            size(legacy_bytes)
         ));
     }
     lines
@@ -1024,7 +1009,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leftovers_and_legacy_files_are_each_reported_once() {
+    async fn leftovers_are_reported_once() {
         let fixture = CommandFixture::new().await.unwrap();
         let ctx = &fixture.ctx;
         assert!(leftover_lines(ctx, None).await.is_empty());
@@ -1044,18 +1029,12 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - week)
                 .unwrap();
         }
-        std::fs::write(
-            ctx.config.paths.cache_root.join("state.json.bak-v3"),
-            vec![b'x'; 2048],
-        )
-        .unwrap();
         let lines = leftover_lines(ctx, None).await;
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
             lines[0].starts_with("info leftovers: 2 dev-server files can go;"),
             "{lines:?}"
         );
-        assert!(lines[1].starts_with("info 1 file(s) from before the native rewrite (2 KB)"));
         assert!(old.iter().all(|path| path.exists()));
         fixture.close().await.unwrap();
     }

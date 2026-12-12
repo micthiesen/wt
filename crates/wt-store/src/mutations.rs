@@ -2038,23 +2038,52 @@ impl Store {
         })
     }
 
-    pub fn toggle_global_automations_paused(&mut self) -> Result<bool, StoreError> {
-        Ok(self.toggle_global_automations_paused_seen(None)?.applied())
+    pub fn toggle_global_automations_paused(&mut self, now_ms: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .toggle_global_automations_paused_seen(None, now_ms)?
+            .applied())
     }
 
-    /// Flip the global pause flag. With `seen`, refuse unless the stored flag
-    /// still reads `seen`; the compare and the write share one transaction.
+    /// Flip the global pause as it reads at `now_ms` (a lapsed end time reads
+    /// as running). With `seen`, refuse unless it still reads `seen`; the
+    /// compare and the write share one transaction. Either way the end time
+    /// and exceptions go: a pause set here is indefinite and holds everything.
     pub fn toggle_global_automations_paused_seen(
         &mut self,
         seen: Option<bool>,
+        now_ms: i64,
     ) -> Result<SeenToggle, StoreError> {
         self.mutate_wt_state(|state| {
-            let current = state["automationsPaused"].as_bool().unwrap_or(false);
+            let current = stored_global_pause(state).active(now_ms);
             if let Some(stale) = SeenToggle::stale(current, seen) {
                 return Ok((stale, false));
             }
-            state["automationsPaused"] = json!(!current);
+            write_global_pause(state, &wt_core::GlobalPause::toggled(!current));
             Ok((SeenToggle::Set(!current), true))
+        })
+    }
+
+    /// Pause all automations, replacing any pause already set.
+    pub fn pause_global_automations(
+        &mut self,
+        pause: &wt_core::GlobalPause,
+    ) -> Result<(), StoreError> {
+        self.mutate_wt_state(|state| {
+            write_global_pause(state, pause);
+            Ok(((), true))
+        })
+    }
+
+    /// End the global pause, its end time and exceptions with it. Returns
+    /// whether it still held anything at `now_ms`.
+    pub fn resume_global_automations(&mut self, now_ms: i64) -> Result<bool, StoreError> {
+        self.mutate_wt_state(|state| {
+            let pause = stored_global_pause(state);
+            let changed = pause != wt_core::GlobalPause::default();
+            if changed {
+                write_global_pause(state, &wt_core::GlobalPause::default());
+            }
+            Ok((pause.active(now_ms), changed))
         })
     }
 
@@ -2655,6 +2684,42 @@ fn set_slug_automations_paused(state: &mut Value, slug: &str, paused: bool) {
         entry.remove("automationsPaused");
     }
     object_mut(state, "slugs").insert(slug.to_owned(), Value::Object(entry));
+}
+
+const PAUSED_UNTIL: &str = "automationsPausedUntil";
+const PAUSED_EXCEPT: &str = "automationsPausedExcept";
+
+/// The global pause as stored. Ask it whether it holds at a time
+/// ([`wt_core::GlobalPause::active`]); the stored flag alone outlives its
+/// end time.
+pub fn stored_global_pause(state: &Value) -> wt_core::GlobalPause {
+    wt_core::GlobalPause {
+        paused: state["automationsPaused"].as_bool() == Some(true),
+        until_ms: state[PAUSED_UNTIL].as_i64(),
+        except: state[PAUSED_EXCEPT]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+fn write_global_pause(state: &mut Value, pause: &wt_core::GlobalPause) {
+    state["automationsPaused"] = json!(pause.paused);
+    let Some(object) = state.as_object_mut() else {
+        return;
+    };
+    match pause.until_ms.filter(|_| pause.paused) {
+        Some(until) => object.insert(PAUSED_UNTIL.to_owned(), json!(until)),
+        None => object.remove(PAUSED_UNTIL),
+    };
+    if pause.paused && !pause.except.is_empty() {
+        object.insert(PAUSED_EXCEPT.to_owned(), json!(pause.except));
+    } else {
+        object.remove(PAUSED_EXCEPT);
+    }
 }
 
 /// Events a rule may hold undispatched; a burst beyond this keeps the newest.

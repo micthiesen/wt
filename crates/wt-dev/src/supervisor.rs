@@ -30,7 +30,6 @@ pub struct SupervisorConfig {
     pub slug: String,
     pub path: PathBuf,
     pub command: String,
-    pub command_prefix: Vec<String>,
     pub stop_command: Option<String>,
     pub port: u16,
     pub dev_dir: PathBuf,
@@ -283,16 +282,9 @@ async fn release_session(
 }
 
 fn spawn_dev_command(config: &SupervisorConfig) -> Result<Child, SupervisorError> {
-    let mut arguments = config
-        .command_prefix
-        .iter()
-        .map(std::ffi::OsString::from)
-        .collect::<Vec<_>>();
-    arguments.push(config.shell.as_os_str().to_owned());
-    arguments.extend(["-lc".into(), config.command.clone().into()]);
-    let mut command = Command::new(&arguments[0]);
+    let mut command = Command::new(&config.shell);
     command
-        .args(&arguments[1..])
+        .args(["-lc", config.command.as_str()])
         .current_dir(&config.path)
         .env("PORT", config.port.to_string())
         .stdin(Stdio::inherit())
@@ -546,7 +538,6 @@ mod tests {
                     slug: "fixture".into(),
                     path: temp.path().into(),
                     command: "sleep 600".into(),
-                    command_prefix: Vec::new(),
                     stop_command: None,
                     port: 1,
                     dev_dir: temp.path().join("dev"),

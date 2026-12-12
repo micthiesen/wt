@@ -415,7 +415,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             let github_evidence = fresh_github.as_ref().or(settled_github.as_ref());
             let lanes_ready = *git.state() == SourceState::Ready
                 && *metadata.state() == SourceState::Ready;
-            let metadata_key = metadata_facts_key(confirmed_metadata.as_deref());
+            let metadata_key = metadata_facts_key(confirmed_metadata.as_deref(), now_ms());
             let watches_await_production = confirmed_metadata.as_deref().is_some_and(|state| {
                 wt_ops::lifecycle_ops::watch_wants(state).values().any(|wants| wants.production)
                     || wt_ops::lifecycle_ops::check_wants(state).values().any(|wants| wants.production)
@@ -715,6 +715,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             let (now, revision) = (facts.context.now_ms, metadata.revision());
             if facts.state_ready
                 && !facts.globally_paused
+                && !facts.context.pauses.holds(wt_automations::FLEET_SLUG)
                 && std::env::var("WT_AUTOMATIONS").as_deref() != Ok("off")
                 && removed_due.due(revision, now)
             {
@@ -738,7 +739,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 Ok(tick) => tick,
                 Err(error) => {
                     latest_error = Some(format!("automation engine: {error:#}"));
-                    queue_report.write(&report_path, &engine.queued(), facts.globally_paused, latest_error.as_deref());
+                    queue_report.write(&report_path, &engine.queued(), facts.pause_active, latest_error.as_deref());
                     continue;
                 }
             };
@@ -789,17 +790,17 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 }
             });
             reported = queued;
-            queue_report.write(&report_path, &reported, facts.globally_paused, latest_error.as_deref());
+            queue_report.write(&report_path, &reported, facts.pause_active, latest_error.as_deref());
             if let (Some(sweep), Some(board)) = (idle_close.as_mut(), base_board.data()) {
                 // One round of closes at a time; a pause holds them all.
-                let hold = facts.globally_paused || board.automations_paused || !idle_closes.is_empty();
+                let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !idle_closes.is_empty();
                 let due = sweep.pass(board, &engine.occupied_slugs(), hold, facts.context.now_ms);
                 if !due.is_empty() {
                     idle_closes.spawn(crate::idle_close::close(context.clone(), due));
                 }
             }
             if let (Some(sweep), Some(board)) = (update_restart.as_mut(), base_board.data()) {
-                let hold = facts.globally_paused || board.automations_paused || !update_restarts.is_empty();
+                let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !update_restarts.is_empty();
                 let installed = || wt_app_core::harness::installed_claude_version(&context);
                 if let Some(due) = sweep.pass(board, &engine.occupied_slugs(), hold, installed, facts.context.now_ms) {
                     update_restarts.spawn(crate::update_restart::restart(context.clone(), due));
@@ -1500,7 +1501,7 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
 }
 
 fn paused(facts: &Option<PreparedAutomationFacts>) -> bool {
-    facts.as_ref().is_some_and(|facts| facts.globally_paused)
+    facts.as_ref().is_some_and(|facts| facts.pause_active)
 }
 
 /// The fires that joined and that left the reported queue between two
@@ -1574,7 +1575,7 @@ struct QueueReport {
     /// of the compared body, which would rewrite the report every second.
     judged_at_ms: Option<i64>,
     /// Whether this engine runs where a wt service should be the only one
-    /// (`[service] enabled`), so another live writer is worth a warning.
+    /// (unless `WT_SERVICE=off`), so another live writer is worth a warning.
     expect_alone: bool,
     /// The other engine already warned about, so it is said once.
     warned_pid: Option<u32>,
@@ -1898,7 +1899,10 @@ fn merged_edits(
     merged
 }
 
-fn metadata_facts_key(metadata: Option<&crate::local_source::Metadata>) -> serde_json::Value {
+fn metadata_facts_key(
+    metadata: Option<&crate::local_source::Metadata>,
+    now_ms: i64,
+) -> serde_json::Value {
     let Some(state) = metadata else {
         return serde_json::Value::Null;
     };
@@ -1931,12 +1935,19 @@ fn metadata_facts_key(metadata: Option<&crate::local_source::Metadata>) -> serde
         .filter(|record| record["automationsPaused"] == true)
         .cloned()
         .collect::<Vec<_>>();
+    let pause = wt_store::stored_global_pause(state);
+    // Prepared again when the pause ends by itself, with nothing written.
+    let global_pause = serde_json::json!({
+        "active": pause.active(now_ms),
+        "until": pause.until_ms,
+        "except": pause.except,
+    });
     serde_json::json!({
         "slugs": slugs,
         // Which rows are being removed, which automations skip.
         "removals": state["removals"].as_object().map(|removals| removals.keys().collect::<Vec<_>>()),
         "pausedStacks": state["pausedStacks"],
-        "automationsPaused": state["automationsPaused"],
+        "globalPause": global_pause,
         "branchTips": state["branchTips"],
         // Only which events wait matters; the cursor moves on quiet polls.
         "mcpEvents": state["mcpEvents"].as_object().map(|rules| rules.iter().map(|(rule, entry)| {

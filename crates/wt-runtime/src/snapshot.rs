@@ -382,14 +382,6 @@ impl<T> SourceSnapshot<T> {
         self
     }
 
-    /// Provenance of a whole other host, merged in. Used by the fleet board.
-    pub fn with_domains(mut self, domains: &DomainMap) -> Self {
-        if !domains.is_empty() {
-            merge_domains(Arc::make_mut(&mut self.domains), domains);
-        }
-        self
-    }
-
     /// Test fixtures only: a live, ready observation of `domain`.
     #[cfg(any(test, feature = "testing"))]
     pub fn test_live(data: Option<T>, state: SourceState, domain: Domain) -> Self {
@@ -542,10 +534,6 @@ impl<T> Confirmed<T> {
     /// Fresh enough for a decision that needs a bounded age.
     pub fn fresh_within(&self, limit: std::time::Duration) -> bool {
         self.age().is_some_and(|age| age <= limit)
-    }
-
-    pub fn arc(&self) -> &Arc<T> {
-        &self.data
     }
 
     /// A derived confirmed value, e.g. a narrowed view of the same fetch.

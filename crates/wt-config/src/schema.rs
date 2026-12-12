@@ -133,8 +133,6 @@ pub struct RemoteConfig {
     /// The controller provisions this worker: it generates the worker config,
     /// clones the repository, and supplies credentials on every connection.
     pub managed: bool,
-    /// Complete selected resource policy for a managed worker, when overridden.
-    pub resources: Option<crate::ResourcesConfig>,
     /// Home-relative directory that holds everything a managed worker owns.
     /// Derived from the controller repository identity; never configured.
     #[serde(skip)]
@@ -790,16 +788,13 @@ pub struct ManagerConfig {
 pub struct UpdateConfig {
     pub startup_check: bool,
 }
-/// `[service]`. `enabled` is already resolved against `WT_SERVICE`.
+/// `[service]`, with `enabled` read from `WT_SERVICE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceConfig {
     /// Boards connect to this repository's wt service, starting it when
     /// none runs, instead of running the engine in their own process.
+    /// Off only for a run with `WT_SERVICE=off`.
     pub enabled: bool,
-    /// `[service] enabled` as configured, before `WT_SERVICE`: what every
-    /// board run without the variable does, which a login service must
-    /// agree with.
-    pub configured_enabled: bool,
     /// The service stays up after its last board leaves, so watches and
     /// automations keep running; off, it exits once idle.
     pub keep_running: bool,
@@ -844,7 +839,6 @@ pub struct Config {
     pub repo_path: PathBuf,
     pub paths: PathsConfig,
     pub tmux: TmuxConfig,
-    pub resources: crate::ResourcesConfig,
     pub branch: BranchConfig,
     /// Deploy probes: `[environments.staging]` and `[environments.production]`.
     pub environments: EnvironmentsConfig,

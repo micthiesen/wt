@@ -3,8 +3,8 @@
 #
 # The release machine built, probed and exercised the binaries; this run
 # checks the uploaded draft without running them (a Linux runner cannot),
-# writes the notes, publishes, and starts the announcement and the
-# post-release check on a hosted Mac. Nothing here waits on a macOS runner.
+# writes the notes, publishes, and starts the announcement. Nothing here
+# waits on a macOS runner.
 name: Native release
 
 on:
@@ -24,8 +24,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      # Dispatches release-check.yml and discord-release.yml. GITHUB_TOKEN may
-      # start workflow_dispatch runs, unlike the release events it causes.
+      # Dispatches discord-release.yml. GITHUB_TOKEN may start
+      # workflow_dispatch runs, unlike the release events it causes.
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -59,9 +59,7 @@ jobs:
           WT_BUILD_ID: ${{ steps.plan.outputs.sha }}
           RELEASE_NOTES: ${{ runner.temp }}/release-notes.json
         run: python3 scripts/publish-native.py
-      - name: Announce it and check it on a clean Mac
+      - name: Announce it
         env:
           RELEASE_VERSION: ${{ steps.plan.outputs.release }}
-        run: |
-          gh workflow run discord-release.yml --ref "$RELEASE_VERSION"
-          gh workflow run release-check.yml --ref "$RELEASE_VERSION"
+        run: gh workflow run discord-release.yml --ref "$RELEASE_VERSION"

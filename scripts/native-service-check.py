@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Drive the wt service's lifecycle with the real binary on a sealed fixture.
 
-Boards start the service, share it, survive its restart, crash, stop and
-reconfiguration, and never run a second engine beside a hung one. Every
+Each --part runs on its own fixture, so the native suite runs the three side
+by side. boards: boards start the service, share it, survive its restart,
+crash, stop and reconfiguration, never run a second engine beside a hung
+one, and the events listener runs inside it. update: an installed update
+restarts it in place, and (macOS) a launchd login unit manages it. late-wake:
+a wake that came due while it was stopped arrives late and says so. Every
 process this check starts is stopped and its fixture is left for inspection.
 """
 import argparse
@@ -376,6 +380,7 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--launcher", type=Path, help="wt-launcher; default: beside --binary")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--part", choices=("boards", "update", "late-wake"), required=True)
     args = parser.parse_args()
     root = args.output.resolve()
     binary = str(args.binary.resolve())
@@ -486,7 +491,7 @@ def main():
         assert len(dirs) == 1, dirs
         return dirs[0]
 
-    try:
+    def boards_part():
         # 1. A board starts the service itself; a second one shares it.
         a = board("a")
         a.settled()
@@ -620,7 +625,71 @@ def main():
         assert h.quit() == 0
         s = status()
         assert s["running"] is False and s["in_process_board"] is False, s
-        # 13. An update: the newly installed launcher's "service reconcile"
+        # 13. The GitHub events listener runs inside the service.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        secret = "native-service-events-secret"
+        with config.open("a") as edited:
+            edited.write(f'[github.events]\nhost = "127.0.0.1"\nport = {port}\nsecret = "{secret}"\n')
+        wt("service", "start")
+        hosting = one_service()
+        wait(lambda: f"hosted by the wt service (pid {hosting})" in wt("events", "status").stdout, 15,
+             "events status names the service as the listener's host")
+        base = f"http://127.0.0.1:{port}"
+        ping = b'{"zen":"fixture"}'
+        assert deliver(base, ping, secret, signed=False) == 401
+        assert deliver(base, ping, secret) == 200
+        # The sealed fixture cannot reach GitHub, so the listener writes its
+        # state but not the GitHub snapshot (github.json).
+        listener = json.loads((root / "cache/events/state.json").read_text())
+        assert listener["pid"] == hosting and listener["port"] == port, listener
+        assert hosting in service_pids()
+        wt("events", "restart")
+        assert one_service() == hosting, "events restart did not restart the service in place"
+        wait(lambda: deliver(base, ping, secret) == 200, 15, "the listener came back after the restart")
+        # 13b. A stop sent while the service restarts in place is not lost:
+        # the lock crosses the exec, so the stop waits for the successor
+        # and stops it, and no service is left running.
+        restarting_pid = one_service()
+        hosting_started = status()["started_at_ms"]
+        restarter = subprocess.Popen([binary, "events", "restart"], env=env, cwd=main_clone,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        helpers.append(restarter)
+        seen = wait(lambda: (lambda s: ("stopping" if s.get("stopping") else "restarting" if s.get("restarting")
+                                        else "starting" if s.get("starting")
+                                        else "restarted" if s.get("started_at_ms") != hosting_started
+                                        else None))(status())
+                    or (restarter.poll() is not None and "restarted"),
+                    15, "the restart began")
+        # Which phase the stop met; anything but "restarted" is the gap.
+        result["stop_after_restart_met"] = seen
+        stopped = wt("service", "stop", timeout=120, check=False)
+        restarter.communicate(timeout=120)
+        assert stopped.returncode == 0, stopped
+        wait(lambda: restarting_pid not in service_pids(), 15, "the stop after a restart ended the service")
+        time.sleep(1)
+        assert service_pids() == [] and status()["running"] is False, (service_pids(), status())
+        # 13c. Starts racing each other all succeed, with one service: the
+        # later ones wait for the one that is starting instead of calling it
+        # hung.
+        racers = [subprocess.Popen([binary, "service", "start"], env=env, cwd=main_clone,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  for _ in range(4)]
+        helpers.extend(racers)
+        outcomes = [(racer.wait(timeout=120), racer.stdout.read()) for racer in racers]
+        assert all(code == 0 for code, _ in outcomes), outcomes
+        # A racer's own spawn that lost the lock leaves within half a second.
+        wait(lambda: len(service_pids()) == 1, 10, "the racers' extra services left")
+        result["racing_starts"] = [text.strip().splitlines()[-1:] for _, text in outcomes]
+        wt("service", "stop")
+        return ["auto-start", "shared", "keep_running", "restart+reconnect", "kill -9 restart",
+                "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
+                "state dir self-check", "hung lock holder", "in-process board holds the lock",
+                "events listener in the service", "stop during a restart is not lost", "racing service starts"]
+
+    def update_part():
+        # 1. An update: the newly installed launcher's "service reconcile"
         # restarts the service in place onto the new build, and a board on
         # the old build relaunches onto it, keeping its row.
         install = home / ".local/share/wt"
@@ -701,67 +770,7 @@ def main():
         u.settled()
         assert u.quit() == 0
         wt("service", "stop")
-        # 14. The GitHub events listener runs inside the service.
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        secret = "native-service-events-secret"
-        with config.open("a") as edited:
-            edited.write(f'[github.events]\nhost = "127.0.0.1"\nport = {port}\nsecret = "{secret}"\n')
-        wt("service", "start")
-        hosting = one_service()
-        wait(lambda: f"hosted by the wt service (pid {hosting})" in wt("events", "status").stdout, 15,
-             "events status names the service as the listener's host")
-        base = f"http://127.0.0.1:{port}"
-        ping = b'{"zen":"fixture"}'
-        assert deliver(base, ping, secret, signed=False) == 401
-        assert deliver(base, ping, secret) == 200
-        # The sealed fixture cannot reach GitHub, so the listener writes its
-        # state but not the GitHub snapshot (github.json).
-        listener = json.loads((root / "cache/events/state.json").read_text())
-        assert listener["pid"] == hosting and listener["port"] == port, listener
-        assert wt("events", "stop", check=False).returncode == 1
-        assert hosting in service_pids()
-        wt("events", "restart")
-        assert one_service() == hosting, "events restart did not restart the service in place"
-        wait(lambda: deliver(base, ping, secret) == 200, 15, "the listener came back after the restart")
-        assert "no legacy GitHub events launch agent" in wt("events", "install").stdout
-        # 14b. A stop sent while the service restarts in place is not lost:
-        # the lock crosses the exec, so the stop waits for the successor
-        # and stops it, and no service is left running.
-        restarting_pid = one_service()
-        hosting_started = status()["started_at_ms"]
-        restarter = subprocess.Popen([binary, "events", "restart"], env=env, cwd=main_clone,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        helpers.append(restarter)
-        seen = wait(lambda: (lambda s: ("stopping" if s.get("stopping") else "restarting" if s.get("restarting")
-                                        else "starting" if s.get("starting")
-                                        else "restarted" if s.get("started_at_ms") != hosting_started
-                                        else None))(status())
-                    or (restarter.poll() is not None and "restarted"),
-                    15, "the restart began")
-        # Which phase the stop met; anything but "restarted" is the gap.
-        result["stop_after_restart_met"] = seen
-        stopped = wt("service", "stop", timeout=120, check=False)
-        restarter.communicate(timeout=120)
-        assert stopped.returncode == 0, stopped
-        wait(lambda: restarting_pid not in service_pids(), 15, "the stop after a restart ended the service")
-        time.sleep(1)
-        assert service_pids() == [] and status()["running"] is False, (service_pids(), status())
-        # 14c. Starts racing each other all succeed, with one service: the
-        # later ones wait for the one that is starting instead of calling it
-        # hung.
-        racers = [subprocess.Popen([binary, "service", "start"], env=env, cwd=main_clone,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                  for _ in range(4)]
-        helpers.extend(racers)
-        outcomes = [(racer.wait(timeout=120), racer.stdout.read()) for racer in racers]
-        assert all(code == 0 for code, _ in outcomes), outcomes
-        # A racer's own spawn that lost the lock leaves within half a second.
-        wait(lambda: len(service_pids()) == 1, 10, "the racers' extra services left")
-        result["racing_starts"] = [text.strip().splitlines()[-1:] for _, text in outcomes]
-        wt("service", "stop")
-        # 15. A login unit (macOS: a launchd agent, here a fake launchctl
+        # 2. A login unit (macOS: a launchd agent, here a fake launchctl
         # that supervises the job as launchd would). Install replaces a
         # service a board started; boards and the CLI then go through the
         # manager and never spawn one; the service reads the login shell's
@@ -893,7 +902,13 @@ def main():
             wt("service", "start")
             assert status()["manager"] == "none" and managed_pid() is None
             wt("service", "stop")
-        # 16. A wake whose time passes while the service is stopped arrives
+        return ["update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer",
+                *(["launchd install", "manager start/stop/restart", "manager crash restart",
+                   "board asks the manager", "login-shell environment", "hanging shell falls back",
+                   "uninstall"] if sys.platform == "darwin" else [])]
+
+    def late_wake_part():
+        # A wake whose time passes while the service is stopped arrives
         # late and says so, the gap raises one notice (attention feed and
         # [notify] command), and [service] keep_awake holds one idle-sleep
         # assertion that an in-place restart does not double.
@@ -905,9 +920,9 @@ def main():
         notifier = root / "notify.py"
         notifier.write_text("import json, sys\n"
                             f"open({str(told)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
-        text = config.read_text().replace("keep_running = false", 'keep_running = true\nkeep_awake = "1h"')
-        config.write_text(text + '[harness]\nprimary = "pi"\n'
-                          f'[notify]\ncommand = [{json.dumps(sys.executable)}, {json.dumps(str(notifier))}, "{{{{title}}}}", "{{{{body}}}}"]\n')
+        with config.open("a") as edited:
+            edited.write('[service]\nkeep_awake = "1h"\n[harness]\nprimary = "pi"\n'
+                         f'[notify]\ncommand = [{json.dumps(sys.executable)}, {json.dumps(str(notifier))}, "{{{{title}}}}", "{{{{body}}}}"]\n')
         late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
         wt("service", "start", extra=late_env)
         engine = one_service()
@@ -920,17 +935,15 @@ def main():
             listed = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True).stdout
             return [line for line in listed.splitlines()
                     if len(line.split(None, 2)) == 3 and line.split(None, 2)[1] == str(pid)
-                    and re.match(r"(/usr/bin/)?caffeinate -i -w \d+$|systemd-inhibit ", line.split(None, 2)[2])]
+                    and re.match(r"(/usr/bin/)?caffeinate -i -w \d+$", line.split(None, 2)[2])]
 
-        holds = sys.platform == "darwin" or shutil.which("systemd-inhibit") is not None
-        if holds:
-            wait(lambda: len(sleep_holds(engine)) == 1, 15, "keep_awake started one idle-sleep assertion")
-            wt("events", "restart", extra=late_env)
-            assert one_service() == engine, "events restart did not restart in place"
-            wait(lambda: len(sleep_holds(engine)) == 1, 15, "the restarted engine holds one assertion")
-            time.sleep(2)
-            assert len(sleep_holds(engine)) == 1, sleep_holds(engine)
-            result["keep_awake_after_restart"] = sleep_holds(engine)
+        wait(lambda: len(sleep_holds(engine)) == 1, 15, "keep_awake started one idle-sleep assertion")
+        wt("events", "restart", extra=late_env)
+        assert one_service() == engine, "events restart did not restart in place"
+        wait(lambda: len(sleep_holds(engine)) == 1, 15, "the restarted engine holds one assertion")
+        time.sleep(2)
+        assert len(sleep_holds(engine)) == 1, sleep_holds(engine)
+        result["keep_awake_after_restart"] = sleep_holds(engine)
         assert time.monotonic() < due - 2, "the wake came due before the service could be stopped"
         wt("service", "stop")
         assert not sleep_holds(engine), "the idle-sleep assertion outlived the service"
@@ -968,19 +981,11 @@ def main():
         assert len(told.read_text().splitlines()) == 1, told.read_text()
         assert len(received.read_text().splitlines()) == 1, received.read_text()
         wt("service", "stop")
-        result.update(
-            ok=True,
-            runtime_s=round(time.monotonic() - started, 1),
-            covered=["auto-start", "shared", "keep_running", "restart+reconnect", "kill -9 restart",
-                     "config restart", "stop/start", "status/logs", "linger exit", "concurrent start",
-                     "state dir self-check", "hung lock holder", "in-process board holds the lock",
-                     "update reconcile in place", "board relaunch keeps its row", "relaunch waits for a layer", "events listener in the service",
-                     "stop during a restart is not lost", "racing service starts",
-                     "late wake says so", "missed wake-ups notice once", "keep_awake one assertion across restart",
-                     *(["launchd install", "manager start/stop/restart", "manager crash restart",
-                        "board asks the manager", "login-shell environment", "hanging shell falls back",
-                        "uninstall"] if sys.platform == "darwin" else [])],
-        )
+        return ["late wake says so", "missed wake-ups notice once", "keep_awake one assertion across restart"]
+
+    try:
+        covered = {"boards": boards_part, "update": update_part, "late-wake": late_wake_part}[args.part]()
+        result.update(ok=True, part=args.part, runtime_s=round(time.monotonic() - started, 1), covered=covered)
         (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:

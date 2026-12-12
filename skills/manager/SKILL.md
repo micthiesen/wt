@@ -251,6 +251,8 @@ collect, triage or relay theirs.
   shows what runs); a timer only for what it can't express
 - a one-off "when X, do Y" or "tell me when X" → `wt wake --slug` /
   `wt notify --slug`, never a timer
+- hold the fleet's automations for a while → `wt automations pause --until
+  <time> [--except <id>...]`; `wt automations resume` ends it early
 - what every worktree waits for → `wt watch --all`; `wt watch cancel <id>`
   cancels anyone's
 - what every worktree still owes → `wt owed --all`

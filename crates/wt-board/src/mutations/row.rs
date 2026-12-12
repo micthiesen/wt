@@ -101,7 +101,9 @@ impl Family for RowChange {
     fn apply(&self, target: &Target, board: &mut Board) {
         match self {
             Self::Automations { paused } if target.key.is_none() => {
+                board.automations_pause = wt_core::GlobalPause::toggled(*paused);
                 board.automations_paused = *paused;
+                board.automations_paused_until = None;
                 for row in &mut board.rows {
                     let held = *paused || row.automations_paused;
                     row.watches.iter_mut().for_each(|watch| watch.held = held);
@@ -124,9 +126,11 @@ impl Family for RowChange {
             }
             _ => {
                 let paused_everywhere = board.automations_paused;
+                let except = board.automations_pause.except.clone();
                 let Some(row) = target_row_mut(board, target) else {
                     return;
                 };
+                let paused_everywhere = paused_everywhere && !except.contains(&row.slug);
                 match self {
                     Self::Status { state } => {
                         let work = row.work.get_or_insert_with(Default::default);
@@ -196,7 +200,7 @@ impl Family for RowChange {
             Self::Issue { issue_id } => row.is_none_or(|row| &row.issue_id == issue_id),
             Self::Automations { paused } => match target.key {
                 Some(_) => row.is_none_or(|row| row.automations_paused == *paused),
-                None => board.automations_paused == *paused,
+                None => board.automations_pause == wt_core::GlobalPause::toggled(*paused),
             },
             Self::Primary { harness } => harness
                 .as_deref()

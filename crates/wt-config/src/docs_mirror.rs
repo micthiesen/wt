@@ -46,7 +46,7 @@ fn docs_mirror_every_key_is_in_configuration_md() {
     .expect("read docs/configuration.md");
     let documented = doc_keys(&doc);
     let code = code_keys();
-    // A row may document a whole table: `resources` covers its keys.
+    // A row may document a whole table, covering its keys.
     let covers = |row: &str, key: &str| {
         key == row
             || key

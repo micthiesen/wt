@@ -2,7 +2,7 @@
 no wt service behind.
 
 A board starts the repository's wt service and connects to it unless
-WT_SERVICE=off (or [service] enabled = false) runs the engine in the
+WT_SERVICE=off runs the engine in the
 board's own process. A started service outlives its board (keep_running),
 so every check that starts a board in service mode stops it with
 `wt service stop` and asserts nothing is left. Nothing may wait for the

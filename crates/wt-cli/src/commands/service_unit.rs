@@ -1,7 +1,6 @@
-//! Starting the wt service at login: a per-repository launchd agent
-//! (macOS) or systemd user unit (Linux) that runs the stable launcher with
-//! `service run --manager <kind>`, and the manager operations the service
-//! lifecycle uses once one is installed. See docs/architecture.md
+//! Starting the wt service at login: a per-repository launchd agent that
+//! runs the stable launcher with `service run --manager launchd`, and the
+//! launchd operations the service lifecycle uses once one is installed. See docs/architecture.md
 //! ("Terminal service").
 
 use std::collections::BTreeMap;
@@ -11,16 +10,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio_util::sync::CancellationToken;
-use wt_app_core::terminal_protocol::ServiceManager;
 use wt_platform::process::{CommandSpec, ProcessRunner};
 
-/// How long a manager may take to stop the job: launchd's `ExitTimeOut`
-/// and systemd's `TimeoutStopSec`. The service drains accepted work before
-/// it exits, the same minute `wt service stop` waits for, plus margin;
-/// the managers' defaults (20 s and 90 s) would kill a launchd drain early.
+/// How long launchd may take to stop the job (`ExitTimeOut`). The service
+/// drains accepted work before it exits, the same minute `wt service stop`
+/// waits for, plus margin; launchd's default (20 s) would kill a drain early.
 pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(70);
-/// Bounds every manager command. `bootout`, `stop` and `restart` wait
-/// for the job to exit, so this outlasts [`EXIT_TIMEOUT`].
+/// Bounds every launchd command. `bootout` waits for the job to exit, so this outlasts [`EXIT_TIMEOUT`].
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
 /// Beyond [`EXIT_TIMEOUT`], how long launchd may take to drop a job it
 /// killed at that timeout.
@@ -30,10 +26,9 @@ const UNLOAD_POLL: Duration = Duration::from_millis(200);
 /// One repository's unit, whether or not it is installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unit {
-    pub kind: ServiceManager,
-    /// The launchd label, or the systemd unit name.
+    /// The launchd label.
     pub name: String,
-    /// The plist or unit file.
+    /// The plist.
     pub path: PathBuf,
     pub launcher: PathBuf,
     pub main_clone: PathBuf,
@@ -43,11 +38,10 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
-    /// This platform's unit for the service whose state directory digest is
-    /// `digest`; `None` where no manager is supported.
+    /// The unit for the service whose state directory digest is `digest`;
+    /// `None` off macOS.
     pub fn new(
         home: &Path,
-        config_home: Option<&Path>,
         digest: &str,
         launcher: PathBuf,
         main_clone: PathBuf,
@@ -56,22 +50,14 @@ impl Unit {
     ) -> Option<Self> {
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        let (kind, name, path) = if cfg!(target_os = "macos") {
-            let label = format!("com.wt.host.{digest}");
-            let path = home
-                .join("Library/LaunchAgents")
-                .join(format!("{label}.plist"));
-            (ServiceManager::Launchd, label, path)
-        } else if cfg!(target_os = "linux") {
-            let name = format!("wt-host-{digest}.service");
-            let dir = config_home.map_or_else(|| home.join(".config"), Path::to_owned);
-            let path = dir.join("systemd/user").join(&name);
-            (ServiceManager::Systemd, name, path)
-        } else {
+        if !cfg!(target_os = "macos") {
             return None;
-        };
+        }
+        let name = format!("com.wt.host.{digest}");
+        let path = home
+            .join("Library/LaunchAgents")
+            .join(format!("{name}.plist"));
         Some(Self {
-            kind,
             name,
             path,
             launcher,
@@ -86,27 +72,13 @@ impl Unit {
         self.path.is_file()
     }
 
-    pub fn manager_name(&self) -> &'static str {
-        match self.kind {
-            ServiceManager::Systemd => "systemd",
-            _ => "launchd",
-        }
-    }
-
     /// What the job runs after the launcher.
     fn arguments(&self) -> [&'static str; 4] {
-        ["service", "run", "--manager", self.manager_name()]
+        ["service", "run", "--manager", "launchd"]
     }
 
-    /// The unit file as `install` writes it.
+    /// The plist as `install` writes it.
     pub fn render(&self) -> String {
-        match self.kind {
-            ServiceManager::Systemd => self.render_systemd(),
-            _ => self.render_plist(),
-        }
-    }
-
-    fn render_plist(&self) -> String {
         let string = |value: &str| format!("<string>{}</string>", xml_escape(value));
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
@@ -167,40 +139,8 @@ impl Unit {
         out
     }
 
-    fn render_systemd(&self) -> String {
-        let exec = std::iter::once(self.launcher.to_string_lossy().into_owned())
-            .chain(self.arguments().map(str::to_owned))
-            .map(|word| systemd_quote(&word))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let environment = self
-            .environment
-            .iter()
-            .map(|(name, value)| {
-                format!(
-                    "Environment={}\n",
-                    systemd_quote_environment(&format!("{name}={value}"))
-                )
-            })
-            .collect::<String>();
-        let log = systemd_specifiers(&self.log.to_string_lossy());
-        // KillMode=process: stopping or restarting the unit signals the
-        // service alone. wt's tmux server, when this service cold-started
-        // it, stays in the unit's cgroup despite daemonizing; the default
-        // control-group mode would kill it and every agent session in it on
-        // each restart, reinstall, uninstall and logout.
-        // Restart=on-failure: as KeepAlive SuccessfulExit=false on launchd,
-        // a deliberate exit 0 stays down.
-        format!(
-            "[Unit]\nDescription=wt service for {clone}\n\n[Service]\nType=simple\nExecStart={exec}\nWorkingDirectory={clone}\n{environment}Restart=on-failure\nRestartSec=2\nKillMode=process\nTimeoutStopSec={timeout}\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n",
-            clone = systemd_specifiers(&self.main_clone.to_string_lossy()),
-            timeout = EXIT_TIMEOUT.as_secs(),
-        )
-    }
-
-    /// Whether the unit file on disk provably runs this repository's
-    /// service. Reads the plist with `plutil` (through `commands`), the unit
-    /// file directly.
+    /// Whether the plist on disk provably runs this repository's service.
+    /// Reads it with `plutil` (through `commands`).
     pub async fn ownership(&self, commands: &impl Commands) -> Ownership {
         match self.job(commands).await {
             Ok(job) => job_ownership(&job, self),
@@ -208,47 +148,29 @@ impl Unit {
         }
     }
 
-    /// Whether the unit file on disk is this service directory's job and
-    /// runs `launcher`, whatever configuration it selects: a rollback to
-    /// a build without the service retires every such unit, since the
-    /// manager would only restart a command that build does not have.
-    pub async fn runs_launcher(&self, commands: &impl Commands, launcher: &Path) -> bool {
-        self.job(commands)
-            .await
-            .is_ok_and(|job| job_runs_launcher(&job, self, launcher))
-    }
-
     async fn job(&self, commands: &impl Commands) -> Result<Job, String> {
-        match self.kind {
-            ServiceManager::Systemd => match std::fs::read_to_string(&self.path) {
-                Ok(text) => systemd_job(&text),
-                Err(error) => Err(format!("cannot read it: {error}")),
+        let output = commands
+            .run(
+                "plutil",
+                vec![
+                    "-convert".into(),
+                    "json".into(),
+                    "-o".into(),
+                    "-".into(),
+                    self.path.to_string_lossy().into_owned(),
+                ],
+            )
+            .await;
+        match output {
+            Ok(output) if output.ok => match serde_json::from_str(&output.stdout) {
+                Ok(parsed) => plist_job(&parsed),
+                Err(error) => Err(format!("unreadable plist: {error}")),
             },
-            _ => {
-                let output = commands
-                    .run(
-                        "plutil",
-                        vec![
-                            "-convert".into(),
-                            "json".into(),
-                            "-o".into(),
-                            "-".into(),
-                            self.path.to_string_lossy().into_owned(),
-                        ],
-                    )
-                    .await;
-                match output {
-                    Ok(output) if output.ok => match serde_json::from_str(&output.stdout) {
-                        Ok(parsed) => plist_job(&parsed),
-                        Err(error) => Err(format!("unreadable plist: {error}")),
-                    },
-                    Ok(output) => Err(format!(
-                        "plutil could not read it: {}",
-                        output.stderr.trim()
-                    )),
-                    Err(error) => Err(format!("{error:#}")),
-                }
-            }
+            Ok(output) => Err(format!(
+                "plutil could not read it: {}",
+                output.stderr.trim()
+            )),
+            Err(error) => Err(format!("{error:#}")),
         }
     }
 
@@ -260,12 +182,8 @@ impl Unit {
         format!("gui/{}/{}", self.uid, self.name)
     }
 
-    /// Whether launchd has the job loaded (always true for systemd, whose
-    /// commands need no load state).
+    /// Whether launchd has the job loaded.
     pub async fn loaded(&self, commands: &impl Commands) -> Result<bool> {
-        if self.kind == ServiceManager::Systemd {
-            return Ok(true);
-        }
         let output = commands
             .run("launchctl", vec!["print".into(), self.target()])
             .await?;
@@ -275,84 +193,51 @@ impl Unit {
     /// Make the manager run the service now: load it if needed, else start
     /// it. Starting a running job does nothing.
     pub async fn start(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => self.systemctl(commands, &["start", &self.name]).await,
-            _ if !self.loaded(commands).await? => self.bootstrap(commands).await,
-            _ => {
-                self.launchctl(commands, &["kickstart", &self.target()])
-                    .await
-            }
+        if self.loaded(commands).await? {
+            self.launchctl(commands, &["kickstart", &self.target()])
+                .await
+        } else {
+            self.bootstrap(commands).await
         }
     }
 
-    /// Have an installed unit enabled and running, as `install` leaves it,
+    /// Have an installed unit loaded and running, as `install` leaves it,
     /// without unloading it.
     pub async fn ensure(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => self.load(commands).await,
-            _ => self.start(commands).await,
-        }
+        self.start(commands).await
     }
 
     /// Stop the service so the manager does not bring it back: until the
     /// next login, or until [`Self::start`].
     pub async fn stop(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => self.systemctl(commands, &["stop", &self.name]).await,
-            _ if self.loaded(commands).await? => self.bootout(commands).await,
-            _ => Ok(()),
+        if self.loaded(commands).await? {
+            self.bootout(commands).await
+        } else {
+            Ok(())
         }
     }
 
     /// Stop the service and have the manager start it again.
     pub async fn restart(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => self.systemctl(commands, &["restart", &self.name]).await,
-            // Not `kickstart -k`, which kills the job outright: `bootout`
-            // sends SIGTERM and allows `ExitTimeOut`, so the service drains
-            // accepted work first.
-            _ => {
-                self.stop(commands).await?;
-                self.start(commands).await
-            }
-        }
+        // Not `kickstart -k`, which kills the job outright: `bootout` sends
+        // SIGTERM and allows `ExitTimeOut`, so the service drains accepted
+        // work first.
+        self.stop(commands).await?;
+        self.start(commands).await
     }
 
     /// Load a freshly written unit and start it.
     pub async fn load(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => {
-                self.systemctl(commands, &["daemon-reload"]).await?;
-                self.systemctl(commands, &["enable", "--now", &self.name])
-                    .await
-            }
-            _ => self.bootstrap(commands).await,
-        }
+        self.bootstrap(commands).await
     }
 
     /// Stop the service and forget the unit, before its file is rewritten
     /// or removed.
     pub async fn unload(&self, commands: &impl Commands) -> Result<()> {
-        match self.kind {
-            ServiceManager::Systemd => {
-                self.systemctl(commands, &["disable", "--now", &self.name])
-                    .await
-            }
-            _ => {
-                if self.loaded(commands).await? {
-                    self.bootout(commands)
-                        .await
-                        .with_context(|| format!("{} was left in place", self.path.display()))?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// After the unit file is removed.
-    pub async fn forget(&self, commands: &impl Commands) -> Result<()> {
-        if self.kind == ServiceManager::Systemd {
-            self.systemctl(commands, &["daemon-reload"]).await?;
+        if self.loaded(commands).await? {
+            self.bootout(commands)
+                .await
+                .with_context(|| format!("{} was left in place", self.path.display()))?;
         }
         Ok(())
     }
@@ -393,11 +278,10 @@ impl Unit {
     /// unit loads only into that session, whose privacy context the user's
     /// own terminal shares, so no manager can start the service then.
     pub async fn no_gui_session(&self, commands: &impl Commands) -> bool {
-        self.kind == ServiceManager::Launchd
-            && commands
-                .run("launchctl", vec!["print".into(), self.domain()])
-                .await
-                .is_ok_and(|output| !output.ok)
+        commands
+            .run("launchctl", vec!["print".into(), self.domain()])
+            .await
+            .is_ok_and(|output| !output.ok)
     }
 
     /// Load the job. Another board, or launchd itself at login, may load it
@@ -417,13 +301,6 @@ impl Unit {
 
     async fn launchctl(&self, commands: &impl Commands, args: &[&str]) -> Result<()> {
         checked(commands, "launchctl", args).await
-    }
-
-    async fn systemctl(&self, commands: &impl Commands, args: &[&str]) -> Result<()> {
-        let args: Vec<&str> = std::iter::once("--user")
-            .chain(args.iter().copied())
-            .collect();
-        checked(commands, "systemctl", &args).await
     }
 }
 
@@ -449,7 +326,7 @@ pub(crate) struct Output {
     pub stderr: String,
 }
 
-/// Runs `launchctl`, `systemctl` and `plutil`; tests stand in for them.
+/// Runs `launchctl` and `plutil`; tests stand in for them.
 pub(crate) trait Commands: Sync {
     fn run(
         &self,
@@ -502,10 +379,9 @@ pub(crate) enum Ownership {
     Unidentifiable(String),
 }
 
-/// What a unit file runs, read the same from either format. A systemd
-/// unit names no label: its file name is its name.
+/// What a plist runs.
 struct Job {
-    label: Option<String>,
+    label: String,
     arguments: Vec<String>,
     environment: BTreeMap<String, String>,
     log: Option<String>,
@@ -543,55 +419,16 @@ fn plist_job(parsed: &serde_json::Value) -> Result<Job, String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     Ok(Job {
-        label: Some(label.to_owned()),
+        label: label.to_owned(),
         arguments,
         environment,
         log,
     })
-}
-
-fn systemd_job(text: &str) -> Result<Job, String> {
-    let mut exec = None;
-    let mut environment = BTreeMap::new();
-    let mut log = None;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("ExecStart=") {
-            exec = Some(systemd_words(value));
-        } else if let Some(value) = line.strip_prefix("Environment=") {
-            for assignment in systemd_words_with(value, false) {
-                if let Some((name, value)) = assignment.split_once('=') {
-                    environment.insert(name.to_owned(), value.to_owned());
-                }
-            }
-        } else if let Some(value) = line.strip_prefix("StandardOutput=append:") {
-            log = Some(value.replace("%%", "%"));
-        }
-    }
-    let Some(arguments) = exec else {
-        return Err("it has no ExecStart".into());
-    };
-    Ok(Job {
-        label: None,
-        arguments,
-        environment,
-        log,
-    })
-}
-
-fn job_runs_launcher(job: &Job, expected: &Unit, launcher: &Path) -> bool {
-    let same = |path: &str| canonical(path) == canonical(&launcher.to_string_lossy());
-    job.label
-        .as_deref()
-        .is_none_or(|label| label == expected.name)
-        && job.arguments.len() == 5
-        && same(&job.arguments[0])
-        && job.arguments[1..] == expected.arguments()
-        && job.log.as_deref() == Some(expected.log.to_string_lossy().as_ref())
 }
 
 fn job_ownership(job: &Job, expected: &Unit) -> Ownership {
     decide(
-        job.label.as_deref().unwrap_or(&expected.name),
+        &job.label,
         &job.arguments.iter().map(String::as_str).collect::<Vec<_>>(),
         |name| job.environment.get(name).cloned(),
         job.log.as_deref(),
@@ -606,15 +443,8 @@ fn plist_ownership(parsed: &serde_json::Value, expected: &Unit) -> Ownership {
     })
 }
 
-#[cfg(test)]
-fn systemd_ownership(text: &str, expected: &Unit) -> Ownership {
-    systemd_job(text).map_or_else(Ownership::Unidentifiable, |job| {
-        job_ownership(&job, expected)
-    })
-}
-
-/// The proof, read the same from either file: the job runs a wt launcher
-/// with `service run --manager <kind>`, logs to this repository's service
+/// The proof: the job runs a wt launcher with `service run --manager
+/// launchd`, logs to this repository's service
 /// directory, and selects this configuration. The launcher path may differ
 /// (an install that moved): `install` rewrites that.
 fn decide(
@@ -669,79 +499,6 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-/// systemd expands `%` specifiers in these values.
-fn systemd_specifiers(value: &str) -> String {
-    value.replace('%', "%%")
-}
-
-/// One double-quoted word for `ExecStart=`, where systemd also expands
-/// `$` variables.
-fn systemd_quote(value: &str) -> String {
-    quote_systemd(value, true)
-}
-
-/// One double-quoted assignment for `Environment=`, which expands `%`
-/// specifiers but not `$`: a doubled `$` would reach the service as `$$`.
-fn systemd_quote_environment(value: &str) -> String {
-    quote_systemd(value, false)
-}
-
-fn quote_systemd(value: &str, dollars: bool) -> String {
-    let mut quoted = String::from("\"");
-    for character in value.chars() {
-        match character {
-            '"' | '\\' => {
-                quoted.push('\\');
-                quoted.push(character);
-            }
-            '%' => quoted.push_str("%%"),
-            '$' if dollars => quoted.push_str("$$"),
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
-/// The words of a line [`systemd_quote`] wrote (and unquoted ones).
-fn systemd_words(line: &str) -> Vec<String> {
-    systemd_words_with(line, true)
-}
-
-/// `dollars`: whether the line doubled `$` (`ExecStart=`, not
-/// `Environment=`).
-fn systemd_words_with(line: &str, dollars: bool) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut chars = line.chars().peekable();
-    loop {
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        let Some(&first) = chars.peek() else {
-            return words;
-        };
-        let mut word = String::new();
-        if first == '"' {
-            chars.next();
-            while let Some(c) = chars.next() {
-                match c {
-                    '"' => break,
-                    '\\' => word.extend(chars.next()),
-                    other => word.push(other),
-                }
-            }
-        } else {
-            while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
-                word.push(c);
-            }
-        }
-        let word = word.replace("%%", "%");
-        words.push(if dollars {
-            word.replace("$$", "$")
-        } else {
-            word
-        });
-    }
 }
 
 #[cfg(test)]

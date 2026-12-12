@@ -8,7 +8,6 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::fs;
-use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use wt_core::{WorktreeTarget, local_worktree_target};
@@ -57,15 +56,6 @@ pub struct WorktreeSnapshot {
     pub worktree: WorktreeRecord,
     pub status: Option<GitStatus>,
     pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiffStats {
-    pub files_changed: u32,
-    pub insertions: u32,
-    pub deletions: u32,
-    pub untracked_files: u32,
-    pub untracked_lines: u64,
 }
 
 #[derive(Debug, Error)]
@@ -328,87 +318,6 @@ impl GitRepository {
         cancellation: &CancellationToken,
     ) -> Result<GitStatus, RepositoryError> {
         read_status(&self.runner, Path::new(&worktree.target.path), cancellation).await
-    }
-
-    /// Return conventional Git diff totals for tracked changes since `base`.
-    /// This intentionally excludes untracked paths, which are reported separately.
-    pub async fn diff_stats(
-        &self,
-        path: &Path,
-        base: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<DiffStats>, RepositoryError> {
-        let merge_base = self
-            .run_git(
-                path,
-                ["merge-base", base, "HEAD"],
-                cancellation,
-                "find Git diff base",
-            )
-            .await;
-        let merge_base = match merge_base {
-            Ok(output) => output,
-            Err(
-                error @ RepositoryError::Process {
-                    source: ProcessError::Exit { .. },
-                    ..
-                },
-            ) => {
-                let _ = error;
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let merge_base = String::from_utf8_lossy(&merge_base).trim().to_owned();
-        if merge_base.is_empty() {
-            return Ok(None);
-        }
-        let diff = self
-            .run_git(
-                path,
-                ["diff", "--shortstat", merge_base.as_str()],
-                cancellation,
-                "read Git diff statistics",
-            )
-            .await?;
-        let mut stats = parse_shortstat(&diff)?;
-        let untracked = self
-            .run_git(
-                path,
-                ["ls-files", "--others", "--exclude-standard", "-z"],
-                cancellation,
-                "list untracked files",
-            )
-            .await?;
-        let raw_paths: Vec<&[u8]> = untracked
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .collect();
-        stats.untracked_files = raw_paths.len() as u32;
-        let paths = raw_paths
-            .into_iter()
-            .map(|relative| os_path_from_git(relative, path).map(|relative| path.join(relative)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let root = path.to_path_buf();
-        let mut counts = stream::iter(paths.into_iter().map(|file| {
-            let root = root.clone();
-            let cancellation = cancellation.clone();
-            async move {
-                tokio::select! {
-                    _ = cancellation.cancelled() => Err(RepositoryError::Cancelled),
-                    count = count_lines(&file) => count.map_err(|source| RepositoryError::Io {
-                        operation: "count untracked file lines",
-                        path: file.strip_prefix(&root).unwrap_or(&file).to_path_buf(),
-                        source,
-                    }),
-                }
-            }
-        }))
-        .buffer_unordered(4);
-        while let Some(count) = counts.next().await {
-            stats.untracked_lines += count?;
-        }
-        Ok(Some(stats))
     }
 
     async fn append_rift_clones(
@@ -699,74 +608,6 @@ fn parse_worktree_list(
     Ok(records)
 }
 
-fn parse_shortstat(bytes: &[u8]) -> Result<DiffStats, RepositoryError> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut stats = DiffStats::default();
-    for part in text.split(',') {
-        let mut words = part.split_ascii_whitespace();
-        let Some(number) = words.next() else {
-            continue;
-        };
-        let Ok(number) = number.parse::<u32>() else {
-            continue;
-        };
-        match words.next() {
-            Some("files") | Some("file") => stats.files_changed = number,
-            Some("insertions(+)") | Some("insertion(+)") => stats.insertions = number,
-            Some("deletions(-)") | Some("deletion(-)") => stats.deletions = number,
-            _ => {}
-        }
-    }
-    Ok(stats)
-}
-
-fn os_path_from_git(bytes: &[u8], repository: &Path) -> Result<PathBuf, RepositoryError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let _ = repository;
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        let path = std::str::from_utf8(bytes).map_err(|_| RepositoryError::Parse {
-            operation: "parse untracked Git path",
-            path: repository.to_path_buf(),
-            message: "non-UTF-8 paths are unsupported on this platform".into(),
-        })?;
-        Ok(PathBuf::from(path))
-    }
-}
-
-/// Count newlines in one untracked regular file. Git also lists symlinks and
-/// nested repositories (`sub/`), and a path can vanish after `ls-files`; none
-/// of those have countable lines. Opening a FIFO would block indefinitely.
-async fn count_lines(path: &Path) -> Result<u64, std::io::Error> {
-    match fs::symlink_metadata(path).await {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Ok(0),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    }
-    let mut file = match fs::File::open(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    let mut buffer = [0u8; 16 * 1024];
-    let mut count = 0u64;
-    loop {
-        let bytes = file.read(&mut buffer).await?;
-        if bytes == 0 {
-            return Ok(count);
-        }
-        count += buffer[..bytes]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count() as u64;
-    }
-}
-
 pub(crate) async fn git_metadata_paths(path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || git_metadata_paths_blocking(&path))
@@ -892,7 +733,7 @@ fn normalize_missing_blocking(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_shortstat, parse_worktree_list};
+    use super::parse_worktree_list;
     use std::path::Path;
 
     #[tokio::test]
@@ -949,14 +790,5 @@ mod tests {
         assert_eq!(records[1].target.path, "/tmp/wt root/one");
         assert_eq!(records[1].target.branch, "team/one");
         assert!(records[1].locked);
-    }
-
-    #[test]
-    fn parses_git_shortstat_variants() {
-        let stats = parse_shortstat(b" 2 files changed, 4 insertions(+), 1 deletion(-)\n").unwrap();
-        assert_eq!(
-            (stats.files_changed, stats.insertions, stats.deletions),
-            (2, 4, 1)
-        );
     }
 }

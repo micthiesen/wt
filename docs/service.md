@@ -96,12 +96,11 @@ exactly its own build.
 ## Start at login
 
 `wt service install` writes a per-repository launchd agent
-(`~/Library/LaunchAgents/com.wt.host.<digest>.plist`) on macOS or a systemd
-user unit (`~/.config/systemd/user/wt-host-<digest>.service`) on Linux. It
+(`~/Library/LaunchAgents/com.wt.host.<digest>.plist`). It
 starts the service at login with no board, restarts it after a crash (not
 after a clean stop), and runs the install's stable launcher, so it follows
 updates; it never runs a development binary, and it refuses when no install
-exists or while `[service] enabled` is false. While the unit is installed nothing
+exists. While the unit is installed nothing
 spawns the service: boards, `wt service start` and `restart` ask the
 manager. A service the manager starts has the manager's minimal environment,
 so before it starts it reads your login shell's environment once (5-second
@@ -157,8 +156,8 @@ The service loads the configuration once, when it starts. A board that
 starts with a configuration whose fingerprint differs from the service's
 restarts the service in place first, so "restart wt to pick up configuration"
 still means quit and start `wt` again. A board that reconnects never
-restarts the service. Whether boards use the service (`[service] enabled`,
-`WT_SERVICE`) is not part of the fingerprint; every other setting is.
+restarts the service. Whether boards use the service (`WT_SERVICE`) is not
+part of the fingerprint; every other setting is.
 
 ## When the board loses the service
 
@@ -225,14 +224,13 @@ Under `~/.local/state/wt/service/<digest of the repository identity>/`
 
 ## Opting out
 
-`[service] enabled = false` (or `WT_SERVICE=off` for one run) runs the
-engine inside each board, as before the service. Wakes, watches and
-automations are then evaluated only while a board is open, and the GitHub
-events listener runs in an open board or the legacy launch agent
+`WT_SERVICE=off` runs the engine inside that board. Wakes, watches and
+automations are then evaluated only while such a board is open, and the
+GitHub events listener runs in it
 ([github-events.md](github-events.md#where-the-listener-runs)). Such a board
 that finds a service running for the same repository warns on the attention
 feed, since two engines would each run the automations; stop it with
-`wt service stop`. `WT_SERVICE=on` enables the service for one run.
+`wt service stop`.
 
 ## What does not change
 

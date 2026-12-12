@@ -881,17 +881,6 @@ impl WorkRisk {
     }
 }
 
-pub fn same_work_claim(a: &WorkStatusRecord, b: &WorkStatusRecord) -> bool {
-    a.state == b.state
-        && a.note == b.note
-        && a.risk == b.risk
-        && a.sha == b.sha
-        && a.blocked_on == b.blocked_on
-        && a.verify_after_merge == b.verify_after_merge
-        && a.verify_in == b.verify_in
-        && a.all_checks() == b.all_checks()
-}
-
 pub fn work_state_rank(state: Option<WorkState>) -> u8 {
     match state {
         Some(WorkState::Ready) => 0,
@@ -1122,16 +1111,6 @@ fn check_overdue(
     (now_ms as f64 - since as f64) >= days * 86_400_000.0
 }
 
-pub fn is_work_status_stale(
-    record: Option<&WorkStatusRecord>,
-    last_commit_ms: Option<i64>,
-) -> bool {
-    let (Some(record), Some(last_commit_ms)) = (record, last_commit_ms) else {
-        return false;
-    };
-    parse_iso_millis(&record.at).is_some_and(|asserted| last_commit_ms > asserted)
-}
-
 pub fn work_age(at: &str, now_ms: i64) -> Option<String> {
     Some(crate::time::age(
         now_ms.saturating_sub(parse_iso_millis(at)?),
@@ -1297,77 +1276,6 @@ pub fn sanitize_terminal_lines(input: &str) -> String {
         (Some(first), Some(last)) => lines[first..=last].join("\n"),
         _ => String::new(),
     }
-}
-
-pub fn work_status_suffix(record: &WorkStatusRecord) -> String {
-    let risk = record
-        .risk
-        .map(|risk| format!(" (risk: {})", risk.as_str()))
-        .unwrap_or_default();
-    let gate = record
-        .blocked_on
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| format!(" [blocked on: {}]", clamp_for_line(s, 120, 60)))
-        .unwrap_or_default();
-    let verify: String = record
-        .all_checks()
-        .iter()
-        .map(|(stage, check)| {
-            format!(
-                " [verify in {}: {}]",
-                stage.as_str(),
-                clamp_for_line(&check.steps, 120, 35)
-            )
-        })
-        .collect();
-    let note = record
-        .note
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| format!(" — {}", clamp_for_line(s, 400, 200)))
-        .unwrap_or_default();
-    format!("{risk}{gate}{verify}{note}")
-}
-
-pub fn verify_steps_headline(steps: &str) -> String {
-    clamp_for_line(steps, 120, 35)
-}
-
-fn clamp_for_line(text: &str, max: usize, sentence_floor: usize) -> String {
-    if text.encode_utf16().count() <= max {
-        return text.to_owned();
-    }
-    let mut prefix = String::new();
-    for ch in text.chars() {
-        if prefix.encode_utf16().count() + ch.len_utf16() > max {
-            break;
-        }
-        prefix.push(ch);
-    }
-    let chars: Vec<char> = prefix.chars().collect();
-    let mut sentence_cut = None;
-    for i in 0..chars.len().saturating_sub(1) {
-        if matches!(chars[i], '.' | '!' | '?') && chars[i + 1].is_whitespace() {
-            let length: usize = chars[..=i].iter().map(|c| c.len_utf16()).sum();
-            if length >= sentence_floor {
-                sentence_cut = Some(i + 1);
-            }
-        }
-    }
-    let cut = if let Some(end) = sentence_cut {
-        chars[..end].iter().collect::<String>()
-    } else if let Some(last_space) = chars.iter().rposition(|ch| ch.is_whitespace()) {
-        chars[..last_space]
-            .iter()
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
-    } else {
-        prefix.trim_end().to_owned()
-    };
-    let cut = cut.strip_suffix('.').unwrap_or(&cut);
-    format!("{cut}...")
 }
 
 #[cfg(test)]
@@ -1640,57 +1548,9 @@ mod tests {
     }
 
     #[test]
-    fn claim_equality_ignores_timestamp_author_but_tracks_gate_and_verify() {
-        let a = record(WorkState::Ready);
-        let mut b = a.clone();
-        b.at = "different".into();
-        b.by = Some("other".into());
-        assert!(same_work_claim(&a, &b));
-        b.blocked_on = Some("gate".into());
-        assert!(!same_work_claim(&a, &b));
-        b = a.clone();
-        b.verify_after_merge = Some("steps".into());
-        assert!(!same_work_claim(&a, &b));
-        b = a.clone();
-        b.verify_in = Some(VerifyStage::Production);
-        assert!(!same_work_claim(&a, &b));
-        b = a.clone();
-        b.extra
-            .insert("futureField".into(), serde_json::json!("new value"));
-        assert!(same_work_claim(&a, &b));
-    }
-
-    #[test]
-    fn age_staleness_and_suffix_are_bounded() {
+    fn age_is_bounded() {
         let now = parse_iso_millis("2026-08-20T12:00:30Z").unwrap();
         assert_eq!(work_age(AT, now).as_deref(), Some("30s"));
-        let mut rec = record(WorkState::Ready);
-        rec.risk = Some(WorkRisk::Low);
-        rec.blocked_on = Some("release".into());
-        rec.note = Some("note".into());
-        assert_eq!(
-            work_status_suffix(&rec),
-            " (risk: low) [blocked on: release] — note"
-        );
-        let long_note = WorkStatusRecord {
-            note: Some("x".repeat(900)),
-            ..rec.clone()
-        };
-        let suffix = work_status_suffix(&long_note);
-        assert!(suffix.ends_with("..."));
-        assert!(suffix.encode_utf16().count() < 450);
-        let short_sentence = format!("Yes. {}", "word ".repeat(60));
-        assert!(verify_steps_headline(&short_sentence).starts_with("Yes. word word"));
-        assert_eq!(
-            verify_steps_headline(&format!(
-                "Only a real callback proves this. {}",
-                "x".repeat(300)
-            )),
-            "Only a real callback proves this..."
-        );
-        assert!(is_work_status_stale(Some(&rec), Some(now)));
-        assert!(!is_work_status_stale(Some(&rec), None));
-        assert!(verify_steps_headline(&"A complete sentence. ".repeat(10)).ends_with("..."));
     }
 
     const STAGING: VerifyStage = VerifyStage::Staging;
@@ -1925,8 +1785,8 @@ mod tests {
         assert_eq!(ready.verification(), Some((PRODUCTION, "open the page")));
         let mut parsed = ready.clone();
         parsed.normalize();
-        assert!(same_work_claim(&ready, &parsed));
-        assert!(!same_work_claim(&ready, &record(WorkState::Ready)));
+        assert_eq!(ready.all_checks(), parsed.all_checks());
+        assert_ne!(ready.all_checks(), record(WorkState::Ready).all_checks());
     }
 
     #[test]
@@ -2174,17 +2034,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&bare).unwrap()["forCommit"],
             "0123456789abcdef"
-        );
-    }
-
-    #[test]
-    fn the_suffix_names_every_stage() {
-        let ready = record(WorkState::Ready)
-            .with_check(STAGING, "open the page")
-            .with_check(PRODUCTION, "watch the logs");
-        assert_eq!(
-            work_status_suffix(&ready),
-            " [verify in staging: open the page] [verify in production: watch the logs]"
         );
     }
 }

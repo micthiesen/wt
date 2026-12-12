@@ -123,7 +123,6 @@ pub enum ActionServiceError {
 pub struct ActionService {
     config: ActionServiceConfig,
     history_path: Option<PathBuf>,
-    command_prefix: Vec<String>,
     opencode_service: Option<wt_harness::OpenCodeService>,
     /// Where the checkout gates live (`wt_harness::locks::CheckoutGate`):
     /// an action started in a worktree a restack holds is refused.
@@ -170,7 +169,6 @@ impl ActionService {
         Self {
             config,
             history_path: None,
-            command_prefix: Vec::new(),
             opencode_service: wt_harness::OpenCodeService::from_environment().ok(),
             gate_dir: None,
             unreadable: Arc::default(),
@@ -212,12 +210,6 @@ impl ActionService {
                 .tmux
                 .session_exists(&format!("{slug}-action"), cancellation)
                 .await?)
-    }
-
-    /// Limit only the job command. The durable worker remains outside it.
-    pub fn with_command_prefix(mut self, prefix: Vec<String>) -> Self {
-        self.command_prefix = prefix;
-        self
     }
 
     /// Enable successful-run argument label refinement in the shared picker
@@ -631,18 +623,6 @@ impl ActionService {
                     }
                 })?;
                 connection.pin_command(&mut command);
-            }
-            if let Some(program) = self.command_prefix.first() {
-                let arguments = self
-                    .command_prefix
-                    .iter()
-                    .skip(1)
-                    .map(OsString::from)
-                    .chain(std::iter::once(command.program))
-                    .chain(command.args)
-                    .collect();
-                command.program = program.into();
-                command.args = arguments;
             }
             self.config
                 .runner
@@ -1258,84 +1238,6 @@ impl ActionService {
         run.meta.exit_code = exit_code;
         write_json_atomic(&run.run_dir.join("meta.json"), &run.meta).await?;
         Ok(true)
-    }
-
-    pub async fn read_log(
-        &self,
-        run_id: &str,
-        stream: ProcessStream,
-    ) -> Result<Vec<u8>, ActionServiceError> {
-        validate_run_id(run_id)?;
-        let filename = match stream {
-            ProcessStream::Stdout => "stream.log",
-            ProcessStream::Stderr => "stderr.log",
-        };
-        let path = self
-            .config
-            .log_dir
-            .join("actions")
-            .join(run_id)
-            .join(filename);
-        let mut file = fs::File::open(&path)
-            .await
-            .map_err(|source| io_error("open action log", &path, source))?;
-        let metadata = file
-            .metadata()
-            .await
-            .map_err(|source| io_error("stat action log", &path, source))?;
-        let start = metadata.len().saturating_sub(MAX_LOG_READ);
-        file.seek(std::io::SeekFrom::Start(start))
-            .await
-            .map_err(|source| io_error("seek action log", &path, source))?;
-        let mut bytes = Vec::with_capacity(metadata.len().saturating_sub(start) as usize);
-        file.take(MAX_LOG_READ)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|source| io_error("read action log", &path, source))?;
-        Ok(bytes)
-    }
-
-    /// Read one bounded incremental window from a run log. With no offset,
-    /// seed a tail from the end; subsequent calls resume at the returned end.
-    pub async fn read_log_chunk(
-        &self,
-        run_id: &str,
-        stream: ProcessStream,
-        offset: Option<u64>,
-        limit: usize,
-    ) -> Result<(u64, Vec<u8>), ActionServiceError> {
-        validate_run_id(run_id)?;
-        let filename = match stream {
-            ProcessStream::Stdout => "stream.log",
-            ProcessStream::Stderr => "stderr.log",
-        };
-        let path = self
-            .config
-            .log_dir
-            .join("actions")
-            .join(run_id)
-            .join(filename);
-        let mut file = fs::File::open(&path)
-            .await
-            .map_err(|source| io_error("open action log", &path, source))?;
-        let len = file
-            .metadata()
-            .await
-            .map_err(|source| io_error("stat action log", &path, source))?
-            .len();
-        let limit = limit.clamp(1, 64 * 1024);
-        let start = offset
-            .filter(|offset| *offset <= len)
-            .unwrap_or_else(|| len.saturating_sub(limit as u64));
-        file.seek(std::io::SeekFrom::Start(start))
-            .await
-            .map_err(|source| io_error("seek action log", &path, source))?;
-        let mut bytes = Vec::with_capacity(limit);
-        file.take(limit as u64)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|source| io_error("read action log", &path, source))?;
-        Ok((start + bytes.len() as u64, bytes))
     }
 }
 
@@ -1968,35 +1870,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_workload_setup_records_failure_without_running_the_job() {
-        let temp = tempfile::tempdir().unwrap();
-        let marker = temp.path().join("must-not-run");
-        let job = prepared_job(
-            temp.path(),
-            request(temp.path(), &["touch", marker.to_str().unwrap()]),
-        )
-        .await;
-        let worker = service(temp.path()).with_command_prefix(vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "printf 'resource controller unavailable' >&2; exit 42".into(),
-            "limits".into(),
-        ]);
-        let done = worker
-            .run_worker(&job, &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(done.status, ActionRunStatus::Failed);
-        assert_eq!(done.exit_code, Some(42));
-        assert!(!marker.exists());
-        let durable: ActionDone = read_json(&job.parent().unwrap().join("done.json"))
-            .await
-            .unwrap();
-        assert_eq!(durable.status, ActionRunStatus::Failed);
-        assert_eq!(durable.exit_code, Some(42));
-    }
-
-    #[tokio::test]
     async fn history_honors_limits_and_retains_legacy_metadata_without_native_jobs() {
         let temp = tempfile::tempdir().unwrap();
         for index in 0..32 {
@@ -2236,30 +2109,6 @@ mod tests {
         let run_dir = job.parent().unwrap();
         assert_eq!(fs::read(run_dir.join("stream.log")).await.unwrap(), b"out");
         assert_eq!(fs::read(run_dir.join("stderr.log")).await.unwrap(), b"err");
-        let run_id = run_dir.file_name().unwrap().to_string_lossy();
-        let service = service(temp.path());
-        let (offset, tail) = service
-            .read_log_chunk(&run_id, ProcessStream::Stdout, None, 2)
-            .await
-            .unwrap();
-        assert_eq!(tail, b"ut");
-        assert_eq!(offset, 3);
-        // Tokio file writes finish on a blocking thread; flush before the
-        // read or it can race the append and see nothing.
-        let mut log = fs::OpenOptions::new()
-            .append(true)
-            .open(run_dir.join("stream.log"))
-            .await
-            .unwrap();
-        log.write_all(b"more").await.unwrap();
-        log.flush().await.unwrap();
-        drop(log);
-        let (offset, delta) = service
-            .read_log_chunk(&run_id, ProcessStream::Stdout, Some(offset), 2)
-            .await
-            .unwrap();
-        assert_eq!(delta, b"mo");
-        assert_eq!(offset, 5);
         let meta: ActionMeta = read_json(&run_dir.join("meta.json")).await.unwrap();
         assert_eq!(meta.status, ActionRunStatus::Succeeded);
         assert!(run_dir.join("done.json").exists());

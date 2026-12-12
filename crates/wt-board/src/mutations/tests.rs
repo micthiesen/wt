@@ -270,7 +270,7 @@ async fn every_mutation_kind_meets_the_contract() {
         (
             whole(RowChange::Automations { paused: true }),
             board(),
-            with(|b| b.automations_paused = true),
+            with(|b| b.automations_pause = wt_core::GlobalPause::toggled(true)),
         ),
         (
             whole(LayoutChange::AttentionSeen { at_ms: 5 }),

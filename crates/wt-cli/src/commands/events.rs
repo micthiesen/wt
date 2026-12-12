@@ -288,8 +288,6 @@ pub(crate) fn now_ms() -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
-const RUNS_IN_SERVICE: &str = "the GitHub events listener runs inside the wt service whenever [github.events] is configured (inside an open board when [service] enabled = false); there is no launch agent to install";
-
 /// The options a service command needs, as this process started.
 fn options(context: &AppContext) -> wt_config::LoadOptions {
     wt_config::LoadOptions {
@@ -297,23 +295,6 @@ fn options(context: &AppContext) -> wt_config::LoadOptions {
         cwd: context.cwd.clone(),
         ..wt_config::LoadOptions::default()
     }
-}
-
-/// Retire the legacy launch agent, saying what happened.
-async fn retire(context: &AppContext) -> Result<()> {
-    match events::retire_legacy_agent(&events::Agent::of(context)).await? {
-        events::Retired::Absent => println!("no legacy GitHub events launch agent is installed"),
-        events::Retired::Removed(plist) => {
-            println!("retired the legacy launch agent ({})", plist.display())
-        }
-        events::Retired::Foreign(plist) => {
-            anyhow::bail!(
-                "the launch agent at {} belongs to another configuration or its ownership is unknown; left unchanged",
-                plist.display()
-            )
-        }
-    }
-    Ok(())
 }
 
 /// The status line of `wt events status`: who hosts the listener, or why
@@ -325,10 +306,6 @@ async fn hosting(context: &AppContext) -> String {
         (Some(pid), Some(service)) if service.pid == pid => {
             format!("running, hosted by the wt service (pid {pid})")
         }
-        (Some(pid), _) if !context.config.service.enabled => format!(
-            "running, hosted by pid {pid} (the {} launch agent, a board running in-process, or `wt events serve`)",
-            "com.wt.events"
-        ),
         (Some(pid), _) => format!(
             "running, hosted by pid {pid} (a board running in-process, or `wt events serve`)"
         ),
@@ -339,32 +316,10 @@ async fn hosting(context: &AppContext) -> String {
         (None, None) if context.config.service.enabled => {
             "not running: the wt service is not running (`wt events start` starts it)".into()
         }
-        (None, None) => "not running: no wt board is open ([service] enabled = false, so an open board hosts it)".into(),
+        (None, None) => {
+            "not running: no wt board is open (WT_SERVICE=off, so an open board hosts it)".into()
+        }
     }
-}
-
-/// With the wt service disabled nothing hosts the listener while no board
-/// is open, so the agent commands keep operating the legacy launch agent
-/// as they did before the service. `None` for the commands that do not
-/// differ.
-async fn legacy(context: &AppContext, command: Option<&EventsCommand>) -> Result<Option<i32>> {
-    let agent = events::Agent::of(context);
-    let action = match command {
-        Some(EventsCommand::Install) => "install",
-        Some(EventsCommand::Uninstall) => "uninstall",
-        Some(EventsCommand::Start) => "load",
-        Some(EventsCommand::Stop) => "unload",
-        Some(EventsCommand::Restart) => "restart",
-        _ => return Ok(None),
-    };
-    if action == "install" {
-        events::install_agent(&agent).await?;
-        println!(
-            "with [service] enabled = false the launch agent hosts the listener; with the wt service enabled it runs inside the service instead"
-        );
-        return Ok(Some(0));
-    }
-    events::agent_mutation(&agent, action).await.map(Some)
 }
 
 #[derive(Debug, Clone, Args)]
@@ -380,36 +335,15 @@ pub enum EventsCommand {
     Serve,
     /// Show who hosts the listener, and the snapshot it writes.
     Status,
-    /// With the wt service enabled: retire the legacy launchd agent and
-    /// create a webhook secret if needed (the listener runs inside the
-    /// service). Disabled: install the launchd agent that hosts it.
-    Install,
-    /// Service enabled: retire the legacy launchd agent. Disabled: stop
-    /// and remove it.
-    Uninstall,
-    /// Service enabled: make sure the wt service, which hosts the
-    /// listener, is running. Disabled: load the launchd agent.
+    /// Make sure the wt service, which hosts the listener, is running.
     Start,
-    /// Service enabled: the listener stops with the wt service (`wt
-    /// service stop`). Disabled: unload the launchd agent.
-    Stop,
-    /// Service enabled: restart the wt service in place, and with it the
-    /// listener. Disabled: reload the launchd agent.
+    /// Restart the wt service in place, and with it the listener.
     Restart,
-    /// What `wt service reconcile` does; builds before the wt service
-    /// run this after `wt update`.
-    #[command(hide = true)]
-    Reconcile,
     /// Ensure a webhook secret exists and print setup guidance.
     Secret,
 }
 
 pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
-    if !context.config.service.enabled
-        && let Some(code) = legacy(context, args.command.as_ref()).await?
-    {
-        return Ok(code);
-    }
     match args.command.as_ref() {
         Some(EventsCommand::Serve) => {
             events::serve(context)
@@ -426,36 +360,15 @@ pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
             }
             Ok(0)
         }
-        Some(EventsCommand::Install) => {
-            retire(context).await?;
-            if context.config.github.events.is_some()
-                && !events::secret_is_configured(context).await
-            {
-                events::ensure_secret_for_install(context).await?;
-            }
-            println!("{RUNS_IN_SERVICE}");
-            Ok(0)
-        }
-        Some(EventsCommand::Uninstall) => {
-            retire(context).await?;
-            Ok(0)
-        }
         Some(EventsCommand::Start) => {
             if context.config.github.events.is_none() {
                 anyhow::bail!("[github.events] is not configured");
             }
             crate::commands::service::ensure_running(&options(context), &context.config).await
         }
-        Some(EventsCommand::Stop) => {
-            println!(
-                "the GitHub events listener runs inside the wt service and stops with it (`wt service stop`); nothing was stopped"
-            );
-            Ok(1)
-        }
         Some(EventsCommand::Restart) => {
             crate::commands::service::restart_for_events(&options(context), &context.config).await
         }
-        Some(EventsCommand::Reconcile) => unreachable!("reconcile runs before the database opens"),
         Some(EventsCommand::Secret) => {
             if events::secret_is_configured(context).await {
                 println!("GitHub webhook secret is already configured; the value is not shown.");
@@ -475,7 +388,7 @@ pub async fn run(context: &AppContext, args: &EventsArgs) -> Result<i32> {
             Ok(0)
         }
         None => {
-            println!("usage: wt events <serve|status|install|uninstall|start|stop|restart|secret>");
+            println!("usage: wt events <serve|status|start|restart|secret>");
             Ok(2)
         }
     }

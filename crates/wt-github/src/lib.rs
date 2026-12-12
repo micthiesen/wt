@@ -20,15 +20,6 @@ pub use mutations::{
 pub use transport::set_user_agent_version;
 pub use types::*;
 
-pub fn review_repository_is_ignored(repository: Option<&str>, ignored: &[String]) -> bool {
-    let Some(repository) = repository else {
-        return false;
-    };
-    ignored
-        .iter()
-        .any(|name| name.trim().eq_ignore_ascii_case(repository.trim()))
-}
-
 /// Count unchecked Markdown list items outside fenced code blocks.
 pub fn count_unticked_review_boxes(body: &str) -> u32 {
     let (mut count, mut fence) = (0, false);

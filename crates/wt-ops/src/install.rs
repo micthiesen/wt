@@ -1,20 +1,16 @@
-//! Config-free native installation and explicit legacy path migration.
+//! Config-free native installation and the optional PATH link.
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
 use wt_config::LoadOptions;
 use wt_update::{InstallOutcome, InstallPaths, ReleaseSource};
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(100);
-const NATIVE_COMPAT_MARKER: &[u8] = b"#!/bin/sh\n# wt-native-compat-v1\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallResult {
@@ -69,19 +65,18 @@ pub async fn install_once(
     .await
     .context("verify and activate native release")?;
 
-    // Migration may archive a legacy checkout with tar; keep it off the runtime.
     let link_result = tokio::task::spawn_blocking({
         let paths = paths.clone();
         let home = options.home.clone();
-        move || migrate_or_link_path(&paths, &home, create_path_link)
+        move || link_path(&paths, &home, create_path_link)
     })
     .await
-    .context("join PATH migration")
+    .context("join PATH link")
     .and_then(|result| result)
-    .context("install or migrate wt PATH entry");
+    .context("install wt PATH entry");
     if let Err(error) = link_result {
         bail!(
-            "native release {} ({}) is installed at {}, but PATH migration failed: {error:#}",
+            "native release {} ({}) is installed at {}, but the PATH link failed: {error:#}",
             version.release_version(),
             version.build_id(),
             paths.root().display()
@@ -100,11 +95,7 @@ pub async fn install_once(
     })
 }
 
-pub fn migrate_or_link_path(
-    paths: &InstallPaths,
-    home: &Path,
-    manage_path_link: bool,
-) -> Result<()> {
+pub fn link_path(paths: &InstallPaths, home: &Path, manage_path_link: bool) -> Result<()> {
     if !manage_path_link {
         return Ok(());
     }
@@ -145,119 +136,16 @@ pub fn migrate_or_link_path(
                 {
                     return Ok(());
                 }
-                if !is_recognized_legacy_link(&link, home)? {
-                    bail!(
-                        "refusing to replace unrelated PATH entry {}",
-                        link.display()
-                    )
-                }
-                backup_legacy_checkout(paths, home, &link)?;
-                let parent = link.parent().expect("PATH entry has parent");
-                let temp = parent.join(format!(".wt-link-{}.tmp", unique_id()));
-                symlink(&stable, &temp).with_context(|| {
-                    format!("create replacement PATH symlink {}", temp.display())
-                })?;
-                if let Err(error) = fs::rename(&temp, &link) {
-                    let _ = fs::remove_file(&temp);
-                    return Err(error).with_context(|| {
-                        format!("activate migrated PATH symlink {}", link.display())
-                    });
-                }
-                sync_directory(parent)?;
-                Ok(())
+                bail!(
+                    "refusing to replace unrelated PATH entry {}",
+                    link.display()
+                )
             }
             Ok(_) => {
                 bail!("refusing to replace unrelated PATH file {}", link.display())
             }
         }
     }
-}
-
-#[cfg(unix)]
-fn is_recognized_legacy_link(link: &Path, home: &Path) -> Result<bool> {
-    let checkout = home.join(".wt");
-    let shim = checkout.join("bin/wt");
-    if !checkout.join(".git").exists() || !shim.is_file() {
-        return Ok(false);
-    }
-    let contents =
-        fs::read(&shim).with_context(|| format!("read legacy shim {}", shim.display()))?;
-    let native_compat = contents.starts_with(NATIVE_COMPAT_MARKER);
-    let typescript_compat = checkout.join("src/main.ts").is_file()
-        && checkout.join("package.json").is_file()
-        && contents.starts_with(b"#!/bin/sh")
-        && contents.windows(3).any(|window| window == b"bun");
-    if !native_compat && !typescript_compat {
-        return Ok(false);
-    }
-    Ok(canonical_target(link)
-        .ok()
-        .zip(canonical_target(&shim).ok())
-        .is_some_and(|(link, shim)| link == shim))
-}
-
-#[cfg(unix)]
-fn backup_legacy_checkout(paths: &InstallPaths, home: &Path, link: &Path) -> Result<()> {
-    let checkout = home.join(".wt");
-    let root = paths.root();
-    if checkout.starts_with(root) || root.starts_with(&checkout) {
-        bail!("install root and legacy checkout overlap; refusing recursive migration backup")
-    }
-    let dir = root.join("migrations");
-    fs::create_dir_all(&dir)
-        .with_context(|| format!("create migration backup directory {}", dir.display()))?;
-    let id = unique_id();
-    let archive = dir.join(format!("legacy-checkout-{id}.tar.gz"));
-    let output = Command::new("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&checkout)
-        .arg(".")
-        .output()
-        .context("archive the recognized legacy source checkout")?;
-    if !output.status.success() {
-        let _ = fs::remove_file(&archive);
-        bail!(
-            "tar could not back up legacy checkout {}: {}",
-            checkout.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-    }
-    File::open(&archive)
-        .and_then(|file| file.sync_all())
-        .with_context(|| format!("sync legacy checkout backup {}", archive.display()))?;
-    let shim = checkout.join("bin/wt");
-    let shim_bytes =
-        fs::read(&shim).with_context(|| format!("read legacy shim {}", shim.display()))?;
-    let symlink_target =
-        fs::read_link(link).with_context(|| format!("read legacy PATH link {}", link.display()))?;
-    let manifest = MigrationBackup {
-        schema_version: 1,
-        checkout: checkout.to_string_lossy().into_owned(),
-        checkout_archive: archive.to_string_lossy().into_owned(),
-        legacy_shim_sha256: hex_sha256(&shim_bytes),
-        previous_path_target: symlink_target.to_string_lossy().into_owned(),
-        checkout_left_in_place: true,
-    };
-    let manifest_path = dir.join(format!("legacy-migration-{id}.json"));
-    let bytes =
-        serde_json::to_vec_pretty(&manifest).context("serialize migration backup record")?;
-    wt_update::atomic_write(&manifest_path, &bytes)
-        .with_context(|| format!("write migration backup record {}", manifest_path.display()))?;
-    sync_directory(&dir)?;
-    Ok(())
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MigrationBackup {
-    schema_version: u32,
-    checkout: String,
-    checkout_archive: String,
-    legacy_shim_sha256: String,
-    previous_path_target: String,
-    checkout_left_in_place: bool,
 }
 
 fn canonical_target(path: &Path) -> io::Result<PathBuf> {
@@ -284,13 +172,6 @@ fn unique_id() -> String {
     )
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)
@@ -304,150 +185,7 @@ fn sync_directory(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
-
-    fn legacy_tree(home: &Path) -> (PathBuf, PathBuf) {
-        let checkout = home.join(".wt");
-        fs::create_dir_all(checkout.join("bin")).unwrap();
-        fs::create_dir_all(checkout.join("src")).unwrap();
-        fs::write(checkout.join("src/main.ts"), "// old source").unwrap();
-        fs::write(checkout.join("package.json"), "{}").unwrap();
-        fs::write(
-            checkout.join("user-settings.toml"),
-            "[private]\nvalue = \"kept\"\n",
-        )
-        .unwrap();
-        fs::create_dir(checkout.join(".git")).unwrap();
-        let shim = checkout.join("bin/wt");
-        fs::write(&shim, "#!/bin/sh\nexec bun src/main.ts \"$@\"\n").unwrap();
-        let link = home.join(".local/bin/wt");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        symlink(&shim, &link).unwrap();
-        (checkout, link)
-    }
-
-    fn native_compat_tree(home: &Path, marker: &[u8]) -> (PathBuf, PathBuf) {
-        let checkout = home.join(".wt");
-        fs::create_dir_all(checkout.join("bin")).unwrap();
-        fs::create_dir(checkout.join(".git")).unwrap();
-        let shim = checkout.join("bin/wt");
-        let mut contents = marker.to_vec();
-        contents.extend_from_slice(b"exec /native/wt-launcher \"$@\"\n");
-        fs::write(&shim, contents).unwrap();
-        let link = home.join(".local/bin/wt");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        symlink(&shim, &link).unwrap();
-        (checkout, link)
-    }
-
-    #[test]
-    fn path_link_migration_archives_legacy_checkout_and_keeps_source_in_place() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let (checkout, link) = legacy_tree(&home);
-        let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
-        fs::create_dir_all(paths.launcher().parent().unwrap()).unwrap();
-        fs::write(paths.launcher(), b"stable launcher").unwrap();
-        migrate_or_link_path(&paths, &home, true).unwrap();
-        assert_eq!(
-            canonical_target(&link).unwrap(),
-            canonical_target(&paths.launcher()).unwrap()
-        );
-        assert!(checkout.join("src/main.ts").is_file());
-        let migrations = fs::read_dir(paths.root().join("migrations")).unwrap();
-        let files = migrations
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert!(
-            files
-                .iter()
-                .any(|path| path.extension().is_some_and(|ext| ext == "gz"))
-        );
-        let archive = files
-            .iter()
-            .find(|path| path.extension().is_some_and(|ext| ext == "gz"))
-            .unwrap();
-        let listing = Command::new("tar")
-            .arg("-tzf")
-            .arg(archive)
-            .output()
-            .unwrap();
-        assert!(listing.status.success());
-        assert!(String::from_utf8_lossy(&listing.stdout).contains("user-settings.toml"));
-        let manifest = files
-            .iter()
-            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .unwrap();
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
-        assert_eq!(value["checkoutLeftInPlace"], true);
-    }
-
-    #[test]
-    fn path_link_migration_recognizes_native_compat_checkout() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let (checkout, link) = native_compat_tree(&home, NATIVE_COMPAT_MARKER);
-        let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
-        fs::create_dir_all(paths.launcher().parent().unwrap()).unwrap();
-        fs::write(paths.launcher(), b"stable launcher").unwrap();
-
-        migrate_or_link_path(&paths, &home, true).unwrap();
-
-        assert_eq!(
-            canonical_target(&link).unwrap(),
-            canonical_target(&paths.launcher()).unwrap()
-        );
-        assert!(checkout.join("bin/wt").is_file());
-        assert!(
-            fs::read_dir(paths.root().join("migrations"))
-                .unwrap()
-                .any(|entry| entry
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "gz"))
-        );
-    }
-
-    #[test]
-    fn install_without_path_leaves_recognized_legacy_link_and_checkout_untouched() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let (checkout, link) = legacy_tree(&home);
-        let original_target = canonical_target(&link).unwrap();
-        let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
-
-        migrate_or_link_path(&paths, &home, false).unwrap();
-
-        assert_eq!(canonical_target(&link).unwrap(), original_target);
-        assert!(checkout.join("src/main.ts").is_file());
-        assert!(!paths.root().exists());
-    }
-
-    #[test]
-    fn native_compat_lookalike_symlink_is_refused() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let (_, link) = native_compat_tree(&home, b"#!/bin/sh\n# wt-native-compat-v2\n");
-        let target = canonical_target(&link).unwrap();
-        let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
-
-        let error = migrate_or_link_path(&paths, &home, true).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("refusing to replace unrelated PATH entry")
-        );
-        assert_eq!(canonical_target(&link).unwrap(), target);
-        assert!(!paths.root().join("migrations").exists());
-    }
 
     #[test]
     fn path_link_creation_never_replaces_unowned_file_or_link() {
@@ -456,7 +194,7 @@ mod tests {
         let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
         fs::create_dir_all(home.join(".local/bin")).unwrap();
         fs::write(home.join(".local/bin/wt"), "user executable").unwrap();
-        assert!(migrate_or_link_path(&paths, &home, true).is_err());
+        assert!(link_path(&paths, &home, true).is_err());
         assert_eq!(
             fs::read(home.join(".local/bin/wt")).unwrap(),
             b"user executable"
@@ -472,18 +210,8 @@ mod tests {
         fs::write(&other, "other").unwrap();
         std::os::unix::fs::symlink(&other, home.join(".local/bin/wt")).unwrap();
         let paths = InstallPaths::new(home.join(".local/share/wt")).unwrap();
-        migrate_or_link_path(&paths, &home, false).unwrap();
-        assert!(migrate_or_link_path(&paths, &home, true).is_err());
+        link_path(&paths, &home, false).unwrap();
+        assert!(link_path(&paths, &home, true).is_err());
         assert_eq!(fs::read(&other).unwrap(), b"other");
-    }
-
-    #[test]
-    fn legacy_backup_refuses_overlapping_install_root() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let (_, link) = legacy_tree(&home);
-        let paths = InstallPaths::new(home.join(".wt/native")).unwrap();
-        assert!(backup_legacy_checkout(&paths, &home, &link).is_err());
     }
 }

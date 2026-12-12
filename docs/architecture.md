@@ -1164,8 +1164,8 @@ service (`wt service run`; [service.md](service.md) for users), and a board
 client mode a board opens no state database and starts no source, engine,
 controller or maintenance task; it keeps only what belongs to the person's
 terminal: the skills prompt, the display-time overlay, the palette probe and
-the session clients it runs. With `[service] enabled = false` (or
-`WT_SERVICE=off`) the board composes the engine itself. Both modes go
+the session clients it runs. With `WT_SERVICE=off` the board composes the
+engine itself. Both modes go
 through one composition, `wt_cli::start_engine`, stopped by `drain_engine`
 in one order (cancel the scope, drain the controller's accepted work, drain
 the scope's tasks within 5 s, checkpoint and close the database), so they
@@ -1176,10 +1176,7 @@ connection a hub endpoint. The cut is the terminal/controller boundary, not
 write stay in one process on one clock.
 
 The events listener (`wt_ops::events::host_listener`) runs when
-`[github.events]` is configured. With the service enabled it first retires
-an owned legacy `com.wt.events` launch agent (a foreign one is left alone);
-with it disabled the agent stays, and the in-process listener does not bind
-while the agent is loaded. A process that cannot bind the port logs once and
+`[github.events]` is configured. A process that cannot bind the port logs once and
 retries every minute while readers use the existing snapshot.
 
 The protocol is `wt_app_core::terminal_protocol`: NDJSON frames with the
@@ -1307,7 +1304,7 @@ Lifecycle (`wt_cli::commands::service`; the decisions are pure functions in
   (`RESTART_GRACE`, past the launcher's boot probe), after
   `Goodbye { Shutdown }` never.
 - Manager (`wt_cli::commands::service_unit`): with a login unit installed
-  (`wt service install`, a launchd agent or systemd user unit running the
+  (`wt service install`, a launchd agent running the
   stable launcher with `--manager`), "start the service" means asking the
   manager (`Unit::start`), never spawning, for starting boards, the
   reconnect starter and the CLI; `wt service stop`/`restart` go through it
@@ -1376,30 +1373,6 @@ workers, which retain pending intent across disconnects. Only native login,
 login-status verification and daemon recovery acknowledge that generation.
 Terminal preparation rechecks stale or pending sign-in reports before entry.
 Existing tmux sessions and unrelated account homes remain owned by their users.
-
-## Linux workload resource limits
-
-`wt-config` owns the optional `resources.linux` policy and validates every
-limit before app composition. `wt_app_core::workload` converts the selected policy
-into explicit helper arguments. Managed-worker generation merges each host's
-resource override into its worker config. An unmanaged worker owns its own
-configuration.
-
-Agent, shell, and diff tmux clients receive a command prefix. Action workers
-and dev supervisors apply the same prefix to their job commands, retaining
-their durable completion and restart control outside the resource group.
-Terminal prefixes run inside the pane and inside the retained-command
-supervisor, so an existing tmux server cannot bypass the job boundary. The
-config-free `_workload` helper uses `wt-platform::resources` to configure the
-shared systemd user slice, place its own PID in a transient scope, and check
-its membership and effective cgroup CPU/memory files. It then executes the
-original argv in the same process. Configuration is not loaded a second time
-in this helper. A failed setup never executes the workload.
-
-A host-local file lock serializes shared slice changes and scope entry for
-one resource group. Shared settings are runtime settings; user and repository
-configuration remain authoritative. The board, host service, and tmux server
-are not moved. Separate service daemons require their own resource policy.
 
 ## Durable state, caches, and operation safety
 
@@ -1520,7 +1493,7 @@ interpreter ran, when the argument plainly reads as one, and no other
 argument is logged. A fleet-scan wait of a
 second or more logs `waited for a fleet-scan turn`. A few helpers built
 outside the application context (`wt init`, `_managed`, the controller bridge,
-updates, the workload helper) run on a flat pool of 8 instead.
+updates) run on a flat pool of 8 instead.
 
 An origin fetch holds the repository's fetch lock for the fetch, its stamp,
 and the ref and checkout maintenance that follows (restoring generated paths,

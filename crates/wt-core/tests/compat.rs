@@ -2,8 +2,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn work_status_matches_typescript_record_fixture() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../test/compat/work-status.json")).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/work-status.json")).unwrap();
     let parsed = wt_core::parse_work_status(&fixture["input"]).unwrap();
     let mut written = serde_json::to_value(parsed).unwrap();
     // Rust also writes the per-stage checks the one legacy check mirrors.
@@ -22,8 +21,7 @@ fn work_status_matches_typescript_record_fixture() {
 
 #[test]
 fn inferred_stack_matches_typescript_layout_fixture() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../test/compat/stack-layout.json")).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/stack-layout.json")).unwrap();
     let members: Vec<wt_core::ChainMember> =
         serde_json::from_value(fixture["input"].clone()).unwrap();
     let stacks = wt_core::build_stack_index(&members, "main");

@@ -44,19 +44,6 @@ pub fn start_skill_invocation(harness: HarnessId) -> Result<String> {
     }
 }
 
-/// Render the bundled start skill for contexts where the harness cannot load
-/// installed skill files. The caller decides whether a full body or native
-/// invocation is appropriate for the selected harness.
-pub fn render_start_skill(answers: &std::collections::BTreeMap<String, String>) -> Result<String> {
-    let unit =
-        find_unit("start").ok_or_else(|| anyhow::anyhow!("bundled start skill is missing"))?;
-    Ok(template::normalize_body(&template::render_template(
-        unit.source,
-        unit.vars,
-        answers,
-    )))
-}
-
 /// Fail clearly when the embedded bundle omitted an expected instruction.
 pub fn bundled_instructions() -> Result<&'static str> {
     let unit = find_unit("instructions")

@@ -5,17 +5,15 @@
 `cargo xtask gate` is the complete local gate. It reports Cargo target size,
 checks formatting, runs workspace Clippy with warnings denied, enforces crate
 dependency direction and workspace dependency inheritance, checks that the
-reference docs mirror the code, runs tests, then runs doctests. It uses `cargo-nextest` when installed and falls back to Cargo's
+reference docs mirror the code, then runs tests. It uses `cargo-nextest` when installed and falls back to Cargo's
 test runner otherwise. `cargo xtask gate --package wt-store` runs the same
 checks for one package; that result is explicitly package-scoped and does not
 claim that the workspace is green. Formatting and dependency-policy checks
 remain workspace-wide in both modes; the docs check runs only in the workspace
-gate. Package-scoped gates skip doctests for a binary-only package and say so
-explicitly.
+gate.
 
 `cargo xtask preflight` is the release gate and what to run before pushing to
-`main` or a `v*` tag. It runs the workspace gate, the packaging helper tests the CI lint job
-runs, a `WT_BUILD_ID`-stamped debug build, and the native end-to-end suite
+`main` or a `v*` tag. It runs the workspace gate, the packaging helper tests, a `WT_BUILD_ID`-stamped debug build, and the native end-to-end suite
 (`scripts/native-check.py`, eight checks at a time; `WT_NATIVE_JOBS`
 overrides). On a clean tree whose HEAD did not move during the run it writes a
 stamp for that commit under the common Git directory (`wt-preflight/<sha>`),
@@ -28,8 +26,8 @@ that rule, shared by the hook and `cargo xtask release`.
 `WT_SKIP_PREFLIGHT="<reason>"` skips the check for one push. The hooks chain
 to the global `core.hooksPath` hooks, which a repository hooks path would
 otherwise shadow. Preflight does not cover the optimized release build (`cargo
-xtask release` builds and exercises it), the Pi integration check (it needs
-the pinned Pi runtime) or the Linux-only workload check.
+xtask release` builds and exercises it) or the Pi integration check (it needs
+the pinned Pi runtime).
 
 `cargo xtask release X.Y.Z [--subject TEXT] [--dry-run]` cuts a release from
 a preflighted `main` on an Apple silicon Mac; [updates.md](updates.md#releasing)
@@ -39,8 +37,8 @@ puts the version back.
 The history this addresses: in October most failed release runs were native
 end-to-end checks or deterministic test failures that a local run reproduces
 (a protocol mismatch, a binary size limit, a dev-server start, a removal
-assertion), plus a cluster of terminal timing checks that only failed when CI
-ran them in parallel. The rest were GitHub capacity: macOS arm64 jobs that no
+assertion), plus a cluster of terminal timing checks that only failed when
+hosted runners ran them in parallel. The rest were GitHub capacity: macOS arm64 jobs that no
 runner picked up, which is why releases are now built locally.
 
 `cargo xtask deps-check` checks that dependencies declared by the workspace are
@@ -80,8 +78,7 @@ measured but never cleaned. Stale compiled outputs are not removed; `cargo
 clean` is the Cargo-aware way to drop them. Build concurrency defaults to four jobs (`CARGO_BUILD_JOBS` overrides
 it), and nextest defaults to eight test processes. Most tests wait on
 subprocesses and timers, so eight use about four cores on average and take
-half the wall time of four; CI keeps four (`--profile ci`) for its 3- and
-4-core runners.
+half the wall time of four.
 
 The workspace's development profile keeps line tables for project code and
 disables dependency debug symbols to reduce disk use. It sets
@@ -89,16 +86,13 @@ disables dependency debug symbols to reduce disk use. It sets
 object files beside each binary on every incremental rebuild and Cargo never
 removes them, the main way a shared `target/` reached 714 GiB. On macOS,
 backtraces therefore name functions without line numbers; panic messages
-still give the file and line. Linux is unchanged. Do not replace the soft size
+still give the file and line. Do not replace the soft size
 report with an automatic `cargo clean` or a broad artifact sweep.
 
-## CI and release checks
+## Release checks
 
-`rust-ci.yml` runs formatting, Clippy, dependency policy, packaging helper
-tests, unit and integration tests and the native suite on Linux for every
-`main` commit and pull request. It is a signal for Linux, which is built and
-tested but not released; no release waits on it. Releases are built on the
-release machine and published by GitHub without rebuilding them
+There is no CI test run. Releases are built and checked on the release
+machine and published by GitHub without rebuilding them
 ([ci.md](ci.md#workflows)).
 
 `scripts/fixture.sh build` creates a native 24-worktree board with sections,

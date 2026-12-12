@@ -1,5 +1,6 @@
 //! Pure domain types and transforms shared by wt's Rust application.
 
+mod automation_pause;
 pub mod cleanup_review;
 pub mod compact_close;
 mod domain;
@@ -22,6 +23,7 @@ mod worktree_id;
 mod worktree_ref;
 mod worktree_target;
 
+pub use automation_pause::GlobalPause;
 pub use domain::Domain;
 pub use fork_base::*;
 pub use harness::HarnessId;

@@ -2083,13 +2083,54 @@ fn dev_port_claims_skip_existing_allocations_and_automation_toggles_persist() {
             .toggle_stack_automations_paused("stack-root", &["a".to_owned(), "b".to_owned()])
             .unwrap()
     );
-    assert!(store.toggle_global_automations_paused().unwrap());
+    assert!(store.toggle_global_automations_paused(0).unwrap());
     assert!(!store.is_section_folded("unknown").unwrap());
     let state = store.read_wt_state().unwrap();
     assert_eq!(state["automationsPaused"], true);
     assert_eq!(state["pausedStacks"], json!(["stack-root"]));
     assert_eq!(state["slugs"]["a"]["automationsPaused"], true);
     assert_eq!(state["slugs"]["b"]["automationsPaused"], true);
+}
+
+#[test]
+fn a_pause_with_an_end_time_reads_as_running_after_it_and_resuming_clears_it() {
+    let temp = tempdir().unwrap();
+    let mut store = Store::open(
+        temp.path().join("wt.sqlite"),
+        identity("repo-a", "/repos/a"),
+    )
+    .unwrap();
+    let pause = wt_core::GlobalPause {
+        paused: true,
+        until_ms: Some(1_000),
+        except: ["kept".to_owned()].into(),
+    };
+    store.pause_global_automations(&pause).unwrap();
+    assert_eq!(
+        crate::stored_global_pause(&store.read_wt_state().unwrap()),
+        pause
+    );
+    // A board that shows it lapsed pauses again, indefinitely and for all.
+    assert_eq!(
+        store
+            .toggle_global_automations_paused_seen(Some(false), 1_000)
+            .unwrap(),
+        crate::SeenToggle::Set(true)
+    );
+    assert_eq!(
+        crate::stored_global_pause(&store.read_wt_state().unwrap()),
+        wt_core::GlobalPause::toggled(true)
+    );
+    store.pause_global_automations(&pause).unwrap();
+    assert!(store.resume_global_automations(999).unwrap());
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(
+        crate::stored_global_pause(&state),
+        wt_core::GlobalPause::default()
+    );
+    assert!(state.get("automationsPausedUntil").is_none());
+    assert!(state.get("automationsPausedExcept").is_none());
+    assert!(!store.resume_global_automations(999).unwrap());
 }
 
 #[test]
@@ -2103,14 +2144,14 @@ fn witnessed_toggles_compare_and_write_in_one_transaction() {
     .unwrap();
     assert_eq!(
         store
-            .toggle_global_automations_paused_seen(Some(false))
+            .toggle_global_automations_paused_seen(Some(false), 0)
             .unwrap(),
         SeenToggle::Set(true)
     );
     // A board that still showed "running" must not resume it.
     assert_eq!(
         store
-            .toggle_global_automations_paused_seen(Some(false))
+            .toggle_global_automations_paused_seen(Some(false), 0)
             .unwrap(),
         SeenToggle::Stale { current: true }
     );

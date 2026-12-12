@@ -87,9 +87,32 @@ pub struct StackParent {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PauseSnapshot {
+    /// The global pause holds everything, which the engine does at once.
     pub global: bool,
     pub slugs: BTreeSet<String>,
     pub stack_ids: BTreeSet<String>,
+    /// The global pause holds every slug but these, `FLEET_SLUG` included,
+    /// one fire at a time.
+    pub held_except: Option<BTreeSet<String>>,
+}
+
+impl PauseSnapshot {
+    /// Read the global pause as it stands at `now_ms`: an end time passed
+    /// is no pause.
+    pub fn apply_global(&mut self, pause: &wt_core::GlobalPause, now_ms: i64) {
+        self.global = pause.holds_everything(now_ms);
+        self.held_except = (pause.active(now_ms) && !self.global).then(|| pause.except.clone());
+    }
+
+    /// Whether a fire for this worktree (or the fleet) is held. A held fire
+    /// is not consumed: it fires once the pause ends.
+    pub fn holds(&self, slug: &str) -> bool {
+        self.slugs.contains(slug)
+            || self
+                .held_except
+                .as_ref()
+                .is_some_and(|except| !except.contains(slug))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

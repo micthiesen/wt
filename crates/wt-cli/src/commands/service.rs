@@ -1,7 +1,7 @@
 //! `wt service`: the engine (sources, controller, automations, maintenance)
 //! in a process of its own, serving boards over the terminal socket
-//! (`wt_host::terminal_server`). With `[service] enabled` (or
-//! `WT_SERVICE=on`) a board connects to it, starting it when nothing runs.
+//! (`wt_host::terminal_server`). Unless run with `WT_SERVICE=off`, a
+//! board connects to it, starting it when nothing runs.
 //! See docs/architecture.md ("Terminal service").
 
 use std::collections::BTreeMap;
@@ -52,8 +52,7 @@ pub enum ServiceCommand {
     /// login shell's environment again.
     Restart,
     /// Start this repository's service at login and restart it after a
-    /// crash: a launchd agent (macOS) or systemd user unit (Linux) running
-    /// the stable launcher. Stops a service a board started, so one runs.
+    /// crash: a launchd agent running the stable launcher. Stops a service a board started, so one runs.
     Install {
         /// Unload and reload the unit even when it is already current.
         #[arg(long)]
@@ -77,9 +76,8 @@ pub enum ServiceCommand {
         manager: Option<ManagerArg>,
     },
     /// Move every wt service of this user that runs from this install onto
-    /// its installed build, restarting each in place, and retire the
-    /// legacy GitHub events launch agent. A freshly installed build runs
-    /// this after `wt update`.
+    /// its installed build, restarting each in place. A freshly installed
+    /// build runs this after `wt update`.
     #[command(hide = true)]
     Reconcile,
 }
@@ -87,14 +85,12 @@ pub enum ServiceCommand {
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManagerArg {
     Launchd,
-    Systemd,
 }
 
 impl From<ManagerArg> for ServiceManager {
     fn from(manager: ManagerArg) -> Self {
         match manager {
             ManagerArg::Launchd => Self::Launchd,
-            ManagerArg::Systemd => Self::Systemd,
         }
     }
 }
@@ -746,10 +742,8 @@ pub(crate) fn unit_for(options: &LoadOptions, config: &Config) -> Option<Unit> {
             root.to_string_lossy().into_owned(),
         );
     }
-    let config_home = environment.get("XDG_CONFIG_HOME").map(PathBuf::from);
     Unit::new(
         &options.home,
-        config_home.as_deref(),
         &digest,
         launcher,
         config.paths.main_clone.clone(),
@@ -1436,10 +1430,9 @@ pub(crate) async fn start_board(
             if lock_held_settled(&paths).await {
                 bail!("{}", unanswering_holder(&paths));
             }
-            if let Some(unit) = &managed {
+            if managed.is_some() {
                 bail!(
-                    "{} did not start the wt service within {}s (see {}{}); check `wt service status`, or run this board in-process with WT_SERVICE=off",
-                    unit.manager_name(),
+                    "launchd did not start the wt service within {}s (see {}{}); check `wt service status`, or run this board in-process with WT_SERVICE=off",
                     wait().as_secs(),
                     paths.log.display(),
                     manager_error
@@ -1837,8 +1830,6 @@ struct StatusView {
     /// The lock is held by a board that runs the engine in-process.
     in_process_board: bool,
     enabled: bool,
-    /// What `[service] enabled` says before `WT_SERVICE` overrides it.
-    configured_enabled: bool,
     socket: PathBuf,
     log: PathBuf,
 }
@@ -1867,7 +1858,6 @@ async fn status_view(options: &LoadOptions, config: &Config) -> StatusView {
         config_matches: None,
         in_process_board: false,
         enabled: config.service.enabled,
-        configured_enabled: config.service.configured_enabled,
         socket: paths.socket.clone(),
         log: paths.log.clone(),
     };
@@ -1919,7 +1909,6 @@ fn manager_name(manager: ServiceManager) -> &'static str {
     match manager {
         ServiceManager::None => "none",
         ServiceManager::Launchd => "launchd",
-        ServiceManager::Systemd => "systemd",
     }
 }
 
@@ -2057,8 +2046,7 @@ pub(crate) async fn command(
                     stop_with(&paths, Control::Shutdown).await?;
                 }
                 println!(
-                    "wt service stopped ({}); it stays stopped until the next login or `wt service start` (a board that starts also starts it)",
-                    unit.manager_name()
+                    "wt service stopped (launchd); it stays stopped until the next login or `wt service start` (a board that starts also starts it)"
                 );
                 return Ok(0);
             }
@@ -2090,11 +2078,8 @@ pub(crate) async fn command(
                     })
                     .await?;
                     println!(
-                        "wt service restarted by {}: pid {}, wt {} ({})",
-                        unit.manager_name(),
-                        status.pid,
-                        status.version,
-                        status.build
+                        "wt service restarted by launchd: pid {}, wt {} ({})",
+                        status.pid, status.version, status.build
                     );
                     return Ok(0);
                 }
@@ -2134,72 +2119,11 @@ pub(crate) async fn command(
 /// restarts onto that build when the work is done.
 const RECONCILE_WAIT: Duration = Duration::from_secs(60);
 
-/// `wt service reconcile` and `wt events reconcile`, run by a freshly
-/// installed build (and by builds before this one, which call the events
-/// form after an update): retire the legacy GitHub events launch agent and
-/// restart in place each wt service of this user that runs from this
-/// install on another build. Prints one line per thing it did and nothing
-/// when everything is current. Needs no configuration for the services; the
-/// agent's ownership proof needs this repository's.
-pub(crate) async fn reconcile(options: &LoadOptions, token: &CancellationToken) -> Result<i32> {
-    let config_options = options.clone();
-    match tokio::task::spawn_blocking(move || Config::load(&config_options)).await? {
-        Ok(config) => {
-            let processes = wt_platform::process::ProcessRunner::with_budget(
-                wt_platform::process::ProcessBudget::application(),
-            );
-            let agent = wt_ops::events::Agent {
-                config: &config,
-                home: &options.home,
-                cwd: &options.cwd,
-                processes: &processes,
-                cancellation: token,
-            };
-            if !config.service.enabled {
-                // No service hosts the listener: an installed agent stays
-                // and moves onto the installed build, as before the service.
-                match wt_ops::events::reconcile(&agent).await {
-                    Ok(
-                        wt_ops::events::Reconciled::NotInstalled
-                        | wt_ops::events::Reconciled::Current,
-                    ) => {}
-                    Ok(wt_ops::events::Reconciled::Foreign) => println!(
-                        "GitHub events agent belongs to another configuration; run `wt events restart` there"
-                    ),
-                    Ok(wt_ops::events::Reconciled::Restarted { build }) => {
-                        match wt_ops::events::running_daemon(&agent).await {
-                            Some(daemon) => println!(
-                                "restarted GitHub events daemon on build {build}: {daemon}"
-                            ),
-                            None => println!("restarted GitHub events daemon on build {build}"),
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("could not move the GitHub events launch agent: {error:#}")
-                    }
-                }
-            } else {
-                match wt_ops::events::retire_legacy_agent(&agent).await {
-                    Ok(wt_ops::events::Retired::Absent) => {}
-                    Ok(wt_ops::events::Retired::Removed(plist)) => println!(
-                        "retired the GitHub events launch agent ({}); the listener runs inside the wt service now",
-                        plist.display()
-                    ),
-                    Ok(wt_ops::events::Retired::Foreign(plist)) => println!(
-                        "left the GitHub events launch agent at {} alone: it belongs to another configuration; run `wt events uninstall` there",
-                        plist.display()
-                    ),
-                    Err(error) => {
-                        eprintln!("could not retire the GitHub events launch agent: {error:#}")
-                    }
-                }
-            }
-        }
-        // Outside a repository: only the services are this command's.
-        Err(error) => {
-            tracing::debug!(%error, "no configuration; the legacy agent is left for later")
-        }
-    }
+/// `wt service reconcile`, run by a freshly installed build: restart in
+/// place each wt service of this user that runs from this install on
+/// another build. Prints one line per service it moved and nothing when
+/// every one is current. Needs no configuration.
+pub(crate) async fn reconcile(options: &LoadOptions) -> Result<i32> {
     let Ok(install) = wt_ops::updates::install_paths(options) else {
         return Ok(0);
     };
@@ -2282,89 +2206,6 @@ pub(crate) async fn reconcile(options: &LoadOptions, token: &CancellationToken) 
     Ok(0)
 }
 
-/// After `wt rollback` activated `build`, which has no wt service: unload
-/// and remove every login unit that runs this install's launcher (its
-/// manager would only restart a command that build lacks), then stop every
-/// service still running from this install. Boards started from now on run
-/// their own engine again. Says what it did; a failure is reported and the
-/// rest still runs.
-pub(crate) async fn retire_for_rollback(
-    options: &LoadOptions,
-    install: &wt_update::InstallPaths,
-    build: &str,
-) {
-    let launcher = install.launcher();
-    let root = install
-        .root()
-        .canonicalize()
-        .unwrap_or_else(|_| install.root().to_owned())
-        .to_string_lossy()
-        .into_owned();
-    let Ok(entries) = std::fs::read_dir(services_root(&options.home)) else {
-        return;
-    };
-    let config_home = options
-        .env
-        .get("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let processes = Processes::new();
-    for entry in entries.flatten() {
-        let paths = ServicePaths::from_dir(entry.path());
-        let Some(digest) = paths.dir.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if let Some(unit) = Unit::new(
-            &options.home,
-            config_home.as_deref(),
-            digest,
-            launcher.clone(),
-            PathBuf::new(),
-            BTreeMap::new(),
-            paths.log.clone(),
-        )
-        .filter(Unit::installed)
-            && unit.runs_launcher(&processes, &launcher).await
-        {
-            let removed = async {
-                let _lock = lock_units(options).await?;
-                unit.unload(&processes).await?;
-                std::fs::remove_file(&unit.path)
-                    .with_context(|| format!("remove {}", unit.path.display()))?;
-                unit.forget(&processes).await
-            };
-            match removed.await {
-                Ok(()) => println!(
-                    "removed the wt service unit {}: build {build} has no wt service",
-                    unit.path.display()
-                ),
-                Err(error) => eprintln!(
-                    "could not remove the wt service unit {}: {error:#}",
-                    unit.path.display()
-                ),
-            }
-        }
-        let Ok(ControlReply::Status(status)) =
-            terminal_client::control(&paths.socket, Control::Status).await
-        else {
-            continue;
-        };
-        if status.install_root.as_deref() != Some(root.as_str()) {
-            continue;
-        }
-        match stop_with(&paths, Control::Shutdown).await {
-            Ok(()) => println!(
-                "stopped the wt service (pid {}): build {build} has no wt service; quit its boards and start wt again",
-                status.pid
-            ),
-            Err(error) => eprintln!(
-                "could not stop the wt service (pid {}): {error:#}",
-                status.pid
-            ),
-        }
-    }
-}
-
 /// The running service's own account of itself, when it answers.
 pub(crate) async fn running_status(
     options: &LoadOptions,
@@ -2429,11 +2270,8 @@ async fn start_and_wait(
     {
         let status = wait_answer(paths, Some(&unit), |_| true).await?;
         println!(
-            "wt service started by {}: pid {}, wt {} ({})",
-            unit.manager_name(),
-            status.pid,
-            status.version,
-            status.build
+            "wt service started by launchd: pid {}, wt {} ({})",
+            status.pid, status.version, status.build
         );
         return Ok(0);
     }
@@ -2507,9 +2345,7 @@ async fn wait_answer(
             return Ok(status);
         }
         if Instant::now() >= deadline {
-            let by = unit.map_or_else(String::new, |unit| {
-                format!(" under {}", unit.manager_name())
-            });
+            let by = if unit.is_some() { " under launchd" } else { "" };
             bail!(
                 "the wt service did not answer{by} within {}s; see {}",
                 bound.as_secs(),
@@ -2548,19 +2384,6 @@ fn require_owned(unit: &Unit, ownership: Ownership) -> Result<()> {
     }
 }
 
-/// A login service while boards run their own engine would be a second
-/// engine beside each of them: automations, wakes and merge retries twice.
-/// The configured value decides, not `WT_SERVICE`: the variable sets one
-/// run, and boards run without it keep their own engine.
-fn require_enabled(service: &wt_config::ServiceConfig) -> Result<()> {
-    if !service.configured_enabled {
-        bail!(
-            "the wt service is disabled for this repository ([service] enabled = false), so boards run the engine in their own process and a service started at login would run a second one beside them. Remove that setting or set it to true first, then run wt service install"
-        );
-    }
-    Ok(())
-}
-
 /// `wt service install`.
 async fn install(
     options: &LoadOptions,
@@ -2569,9 +2392,8 @@ async fn install(
     force: bool,
 ) -> Result<i32> {
     let Some(unit) = unit_for(options, config) else {
-        bail!("wt service install supports launchd (macOS) and systemd (Linux) only");
+        bail!("wt service install supports macOS only");
     };
-    require_enabled(&config.service)?;
     // The unit outlives this executable: only the install's stable
     // launcher follows updates, and a development binary would be run at
     // every login whatever it has become.
@@ -2592,9 +2414,8 @@ async fn install(
             unit.ensure(&processes).await?;
             let status = wait_answer(paths, Some(&unit), |_| true).await?;
             println!(
-                "{} is installed and current; the wt service runs under {} (pid {})",
+                "{} is installed and current; the wt service runs under launchd (pid {})",
                 unit.path.display(),
-                unit.manager_name(),
                 status.pid
             );
             return Ok(0);
@@ -2627,9 +2448,8 @@ async fn install(
     unit.load(&processes).await?;
     let status = wait_answer(paths, Some(&unit), |_| true).await?;
     println!(
-        "installed {}: {} starts the wt service at login and after a crash; pid {} serves ({})",
+        "installed {}: launchd starts the wt service at login and after a crash; pid {} serves ({})",
         unit.path.display(),
-        unit.manager_name(),
         status.pid,
         status
             .environment
@@ -2642,7 +2462,7 @@ async fn install(
 /// `wt service uninstall`.
 async fn uninstall(options: &LoadOptions, config: &Config, paths: &ServicePaths) -> Result<i32> {
     let Some(unit) = unit_for(options, config) else {
-        bail!("wt service uninstall supports launchd (macOS) and systemd (Linux) only");
+        bail!("wt service uninstall supports macOS only");
     };
     if !unit.installed() {
         println!(
@@ -2657,7 +2477,6 @@ async fn uninstall(options: &LoadOptions, config: &Config, paths: &ServicePaths)
     unit.unload(&processes).await?;
     wait_released(paths).await?;
     std::fs::remove_file(&unit.path).with_context(|| format!("remove {}", unit.path.display()))?;
-    unit.forget(&processes).await?;
     println!(
         "removed {}; the wt service stopped. wt or `wt service start` starts it again, without a service manager",
         unit.path.display()
@@ -2754,11 +2573,10 @@ fn print_status(view: &StatusView) {
     }
     println!(
         "  boards use it  {}",
-        match (view.enabled, view.configured_enabled) {
-            (true, true) => "yes ([service] enabled)",
-            (true, false) => "yes (WT_SERVICE=on overrides [service] enabled = false)",
-            (false, true) => "no (in-process boards; WT_SERVICE=off)",
-            (false, false) => "no (in-process boards; [service] enabled = false)",
+        if view.enabled {
+            "yes"
+        } else {
+            "no (in-process boards; WT_SERVICE=off)"
         }
     );
     println!("  socket         {}", view.socket.display());
@@ -2812,27 +2630,6 @@ mod tests {
         assert_eq!(install_root_of(&root_path.join("target/debug/wt")), None);
     }
 
-    /// `WT_SERVICE=on` resolves `enabled` for one run; the configured
-    /// value still refuses, and the refusal offers no way around it.
-    #[test]
-    fn install_refuses_while_the_service_is_disabled() {
-        let service = |enabled, configured_enabled| wt_config::ServiceConfig {
-            enabled,
-            configured_enabled,
-            keep_running: true,
-            keep_awake: None,
-        };
-        let error = require_enabled(&service(false, false))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("[service] enabled = false"), "{error}");
-        assert!(!error.contains("WT_SERVICE"), "{error}");
-        assert!(require_enabled(&service(true, false)).is_err());
-        assert!(require_enabled(&service(true, true)).is_ok());
-        // WT_SERVICE=off for one run does not refuse a configured service.
-        assert!(require_enabled(&service(false, true)).is_ok());
-    }
-
     /// A board asks the manager only under the unit lock, after checking the
     /// unit is still there: never behind uninstall's back, never waiting.
     #[tokio::test]
@@ -2852,9 +2649,8 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         let unit = Unit {
-            kind: ServiceManager::Systemd,
-            name: "wt-host-x.service".into(),
-            path: home.path().join("wt-host-x.service"),
+            name: "com.wt.host.x".into(),
+            path: home.path().join("com.wt.host.x.plist"),
             launcher: PathBuf::from("/x/bin/wt"),
             main_clone: PathBuf::from("/x/repo"),
             environment: BTreeMap::new(),
@@ -2887,6 +2683,8 @@ mod tests {
     /// removed it meanwhile.
     #[tokio::test]
     async fn restarts_and_command_starts_take_the_unit_lock() {
+        /// launchd as the unit sees it: loaded until a bootout, then
+        /// loaded again by a bootstrap.
         #[derive(Default)]
         struct Recorded(std::sync::Mutex<Vec<String>>);
         impl super::super::service_unit::Commands for Recorded {
@@ -2895,21 +2693,24 @@ mod tests {
                 program: &'static str,
                 args: Vec<String>,
             ) -> Result<super::super::service_unit::Output> {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(format!("{program} {}", args.join(" ")));
+                let mut calls = self.0.lock().unwrap();
+                let ok = args[0] != "print"
+                    || calls
+                        .iter()
+                        .rev()
+                        .find(|call| call.contains("bootout") || call.contains("bootstrap"))
+                        .is_none_or(|call| call.contains("bootstrap"));
+                calls.push(format!("{program} {}", args.join(" ")));
                 Ok(super::super::service_unit::Output {
-                    ok: true,
+                    ok,
                     ..Default::default()
                 })
             }
         }
         let home = tempfile::tempdir().unwrap();
         let unit = Unit {
-            kind: ServiceManager::Systemd,
-            name: "wt-host-x.service".into(),
-            path: home.path().join("wt-host-x.service"),
+            name: "com.wt.host.x".into(),
+            path: home.path().join("com.wt.host.x.plist"),
             launcher: PathBuf::from("/x/bin/wt"),
             main_clone: PathBuf::from("/x/repo"),
             environment: BTreeMap::new(),
@@ -2972,7 +2773,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|call| call.contains("restart")),
+                .any(|call| call.contains("bootout")),
             "{:?}",
             commands.0.lock().unwrap()
         );

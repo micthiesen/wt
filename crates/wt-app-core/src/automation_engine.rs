@@ -1196,7 +1196,7 @@ impl AutomationEngine {
                 .get(&rule.run)
                 .is_some_and(|traits| traits.shell && traits.retry_on_failure);
 
-            if self.deferrals.contains_key(&id) && input.context.pauses.slugs.contains(&fire.slug) {
+            if self.deferrals.contains_key(&id) && input.context.pauses.holds(&fire.slug) {
                 self.waiting.insert(id, "its worktree to be resumed".into());
                 continue;
             }
@@ -3626,6 +3626,71 @@ mod tests {
             assert!(snapshot.has_handled(&action_key(id, WatchAction::Notify), start + 3));
         }
         assert!(engine.queued().is_empty());
+    }
+
+    /// A pause until a time holds every worktree's prompts and wakes but
+    /// those of the worktrees it excepts, and lets them go once the time has
+    /// passed, with nothing written in between.
+    #[tokio::test]
+    async fn a_pause_until_a_time_holds_all_but_its_exceptions_and_ends_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [rule("custom-action", 0.0)];
+        let named = |slug: &str| AutomationRow {
+            slug: slug.into(),
+            branch: slug.into(),
+            ..row()
+        };
+        let rows = [named("held"), named("kept")];
+        let wake = |id: &str, slug: &str| MetWatch {
+            slug: slug.into(),
+            ..met(id, &[(WatchAction::Notify, "")])
+        };
+        let start = now_ms();
+        let pause = wt_core::GlobalPause {
+            paused: true,
+            until_ms: Some(start + 10),
+            except: ["kept".to_owned()].into(),
+        };
+        let requirements = BTreeMap::from([
+            ("test|held".into(), RequirementState::Ready),
+            ("test|kept".into(), RequirementState::Ready),
+        ]);
+        let (quiescence, activity) = (BTreeMap::new(), RuntimeActivity::default());
+        let mut delivered = Vec::new();
+        for (from, now) in [(start, start), (start + 10, start + 10)] {
+            let mut context = watching(vec![wake("aaaaaa", "held"), wake("bbbbbb", "kept")]);
+            context.pauses.apply_global(&pause, from);
+            let mut fired = BTreeSet::new();
+            for step in 0..3 {
+                let tick = engine
+                    .tick(input(
+                        &rules,
+                        &rows,
+                        &context,
+                        &requirements,
+                        &quiescence,
+                        &activity,
+                        now + step,
+                    ))
+                    .await
+                    .unwrap();
+                for claim in &tick.claims {
+                    fired.insert((claim.fire().rule.id.clone(), claim.fire().slug.clone()));
+                    engine.finish(claim, DONE, now + step).await.unwrap();
+                }
+            }
+            delivered.push(fired);
+        }
+        let pair = |rule: &str, slug: &str| (rule.to_owned(), slug.to_owned());
+        assert_eq!(
+            delivered,
+            [
+                BTreeSet::from([pair("test", "kept"), pair("wt.watch", "kept")]),
+                BTreeSet::from([pair("test", "held"), pair("wt.watch", "held")]),
+            ]
+        );
     }
 
     /// A pause and a cleared queue hold watch fires; neither writes their

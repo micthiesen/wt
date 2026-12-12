@@ -36,7 +36,7 @@ The daemon writes four files under `<cache_root>/events/`:
 - `github.json` contains the camelCase GitHub snapshot, covered branches, Unix-millisecond `updatedAt` (when the write finished), `fetchStartedAtMs` (when the GitHub read started), the writer's `writerSha`, `schema` (the snapshot format, `wt_events::SNAPSHOT_SCHEMA`) and `schemaWriterSha` (the build that wrote `schema`; the format counts as known only while it equals `writerSha`), `repository` (the repository and configuration it was written for; a reader for anything else ignores it), `rateLimit` (the GraphQL budget after that read: `limit`, `remaining`, `cost`, `resetAtMs`; absent when GitHub reported none; when GitHub is counting the token in more than one window, the one with the least left, with all of them in `rateWindows`), and `nextFetchAtMs` (the start of the last read of every branch plus the interval its budget asks for: the daemon starts no read of every branch before then). After a [scoped read](#scoped-reads) `fetchStartedAtMs` is still the start of the last read of every branch, `sweptAtMs` is when that read finished, and `branchReads` maps each branch read again since to the start of its own read. A pull request whose latest removal from the merge queue GitHub recorded carries `queueRemoval`: `reason` (GitHub's own word, empty when it gave none), `atMs` and `beforeCommitOid`. It stays on the pull request after a later enqueue.
 - `github.touch` changes after a successful snapshot so an active TUI can notice fresh data.
 - `reviews.touch` changes when a delivery may have changed which pull requests ask for your review: a review requested or withdrawn, a pull request closed or reopened, or a person's (not a bot's) review submitted. The daemon reads nothing for it, since those pull requests are mostly other people's. The board's review list, which otherwise refreshes every `backstop_poll_ms`, reads again 3 seconds and 30 seconds after the change (the list is a GitHub search, whose index can trail the delivery), one search request each; deliveries that arrive during those two reads cause one more pair, not one each.
-- `state.json` contains daemon PID, port, build (`writerSha`), version (`writerVersion`), start/event/fetch timestamps, accepted event count, and the most recent refresh error. The PID stays in the file after the daemon exits. On macOS wt treats it as the daemon only while that process started no later than the recorded start time, so a PID reused by an unrelated process does not read as a running daemon or block `restart`, `reconcile` and `uninstall`.
+- `state.json` contains daemon PID, port, build (`writerSha`), version (`writerVersion`), start/event/fetch timestamps, accepted event count, and the most recent refresh error. The PID stays in the file after the daemon exits. wt treats it as the daemon only while that process started no later than the recorded start time, so a PID reused by an unrelated process does not read as a running daemon.
 
 `wt events status` displays the version and build recorded by the daemon itself,
 which can differ from the CLI inspecting it. Older daemons that do not record a
@@ -106,21 +106,16 @@ wt uses the budget three ways:
 
 ## Where the listener runs
 
-The listener is part of the repository's engine. With the wt service enabled
-([`wt service`](cli.md#wt-service-sub)) it runs as a task inside the service
-whenever `[github.events]` is configured, so it is up while the service is,
-with or without a board open. With the service off (`[service] enabled =
-false`) the per-user launch agent
-`~/Library/LaunchAgents/com.wt.events.plist`, when installed, still hosts it
-as it did before the service, so webhooks keep arriving with no board open;
-without one, each board that runs the engine in-process hosts it while it is
-open, and a board never binds the port while the agent is loaded (it
-checks again every minute). A second process that cannot bind
-the port (another in-process board, or `wt events serve`) logs that once,
-retries every minute, and meanwhile reads the first one's snapshot. Either
-way it writes the same files under `<cache_root>/events/`, its GitHub reads
-keep the log role `events`, and `state.json` records the hosting process's
-pid. It stops with the engine, gracefully within 5 seconds.
+The listener is part of the repository's engine. It runs as a task inside
+the wt service ([`wt service`](cli.md#wt-service-sub)) whenever
+`[github.events]` is configured, so it is up while the service is, with or
+without a board open. A board run with `WT_SERVICE=off` runs the engine
+itself and hosts the listener while it is open. A second process that cannot
+bind the port (another in-process board, or `wt events serve`) logs that
+once, retries every minute, and meanwhile reads the first one's snapshot.
+Either way it writes the same files under `<cache_root>/events/`, its GitHub
+reads keep the log role `events`, and `state.json` records the hosting
+process's pid. It stops with the engine, gracefully within 5 seconds.
 
 `wt events status` says who hosts it: `running, hosted by the wt service
 (pid N)`, `running, hosted by pid N` (an in-process board or `wt events
@@ -128,57 +123,14 @@ serve`), or why nothing does. A `listener build stale` line means the
 process hosting it runs a build other than the installed one; `wt events
 restart` restarts the service in place.
 
-With the service enabled the agent commands work on the service:
-
-| command | what it does now |
+| command | what it does |
 |---|---|
-| `wt events install` | retires the legacy launch agent (below), creates a webhook secret when none is configured, and explains that the listener runs inside the wt service |
-| `wt events uninstall` | retires the legacy launch agent |
 | `wt events start` | makes sure the wt service runs (and with it the listener) |
 | `wt events restart` | restarts the wt service in place, and with it the listener |
-| `wt events stop` | explains that the listener stops with the service (`wt service stop`) and exits 1 |
 | `wt events serve` | runs the listener in the foreground, as a diagnostic or under another service manager; it exits on SIGTERM/SIGINT |
 
-With the service disabled they operate the launch agent as before the
-service: `install` writes the plist (which runs the stable launcher with
-`events serve`) and creates a secret when none is configured, `start` and
-`stop` load and unload it, `restart` unloads it, rewrites the plist,
-reloads it and waits for a daemon on the installed build, and `uninstall`
-unloads and removes it. Each needs the ownership proof below and leaves a
-foreign agent alone.
-
-### Moving off the launch agent
-
-Releases before the service ran the listener as a per-user launchd agent,
-`~/Library/LaunchAgents/com.wt.events.plist`. Once this repository's wt
-service is enabled, the engine retires it before it binds the port, and so
-do `wt events install`, `wt events uninstall` and the reconcile step every
-install runs (`wt service reconcile`, see [updates.md](updates.md)). With the
-service disabled nothing retires it: the reconcile step instead moves an
-owned agent whose daemon runs another build onto the installed build
-(unload, rewrite, reload, wait for the new daemon), as the previous
-release's `wt events reconcile` did. Retiring needs the same ownership proof as before:
-the plist's config selectors and log paths must show that it serves the
-active repository. The selectors are compared as resolved: an empty
-`WT_REPO_CONFIG` (the daemon discovers its config itself) matches whenever the
-global config and the events log paths do, since those paths are keyed by
-repository identity. An owned agent is unloaded under the per-user events
-lock, and its plist is removed only after launchd no longer lists the job and
-every pid it or `state.json` recorded has exited. A failed or unconfirmed
-unload leaves the plist in place and says so. A foreign or unidentifiable
-agent is left alone: the engine logs it and keeps retrying the bind, and
-`install`/`uninstall` exit non-zero naming the plist. A pid in `state.json`
-counts as the daemon only while that process started no later than the
-recorded start time, so a reused pid does not block retirement.
-
-On a machine with the agent installed and boards of the previous release
-open, an update goes like this: the new build's `wt service reconcile`
-retires the agent when the service is enabled (its listener stops) and
-restarts any wt service of this install in place on the new build, which
-binds the port; with the service disabled it reloads the agent on the new
-build instead. Boards of the
-previous release, which run the engine in-process, keep working without a
-listener until they are restarted; the board's normal GitHub refresh covers
-the gap.
+A pid in `state.json` counts as the listener only while that process
+started no later than the recorded start time, so a reused pid is not
+mistaken for it.
 
 The daemon starts an origin fetch beside a GitHub query, one at a time, only when something since the last fetch could have moved origin's refs: its first refresh, a `push` or `merge_group` delivery, a `pull_request` delivery other than label, assignment, review-request, draft, lock, milestone, auto-merge or merge-queue changes, and a coalesced queue overflow. Check, status, review and comment deliveries refresh GitHub without fetching origin. A push to a `keep_fresh` or `production` branch that no worktree is on does the reverse: it fetches origin at once and causes no GitHub read (before wt 0.2.3 it was dropped, and a promotion showed only at the next periodic fetch, up to 10 minutes later). The GitHub query and the snapshot do not wait for the fetch. A ref-changing delivery that arrives during a fetch gets its own fetch when that one ends; after a failed fetch the request is kept and retried at the next refresh. The log records each origin fetch once at `info` (trigger `events daemon`) with how long it took, including any wait for a fetch already in progress; the delivery that prompted it is logged at `debug`. A failed `git fetch origin --prune` is logged and does not prevent the GitHub refresh. The fetch is the repository's shared one, so it also fast-forwards the local trunk and `keep_fresh` branches where that is safe; this is what makes a promotion's `branch.advanced` automation follow the push by seconds.

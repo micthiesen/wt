@@ -316,7 +316,20 @@ each one with a
 the last 7 days. `--json` prints the report as written; each
 queued fire carries its identity as `id`. The app log records when each fire queues and when it
 leaves the queue. The TUI title bar shows the same count as `auto N queued`,
-or a paused chip while automations are paused.
+or a paused chip while automations are paused. While a pause holds, the
+first line reads `automations are paused until <time>, except <names> (pid N)`,
+each part only when the pause has it.
+
+### `wt automations pause [--until <time>] [--except <slug|id>...]` / `wt automations resume`
+
+`pause` pauses all automations for this repository, as the board's `A` does,
+and replaces any pause already set. `--until` takes a time as `wt wake` reads
+one (`3h`, `17:00`, `"tomorrow 09:00"`, `2030-01-15T09:00`) and the pause ends
+by itself then, with nothing written; a time already past is refused.
+`--except` names worktrees, by slug or ID, whose automations and wakes keep
+running; repeat it or list several. `resume` ends the pause and clears its end
+time and exceptions; `A` resuming on the board does the same. What the pause
+held fires then (see [automations.md](automations.md#pausing)).
 
 Watch actions (`wt wake`, `wt notify`, `wt status --until`) queue here too, under the rule name `watch` with what held and the action as the detail. The engine runs for them even with no `[[automations]]` configured, so the command reports the engine's state whenever it has run.
 
@@ -356,7 +369,7 @@ Exit codes: `0` armed, `2` usage, `75` **temporary** — a required check has no
 
 Per-worktree health report. Each worktree gets a block of checks: `working tree`, `sync` vs trunk (the commits only the checkout has and the commits only `origin/<base>` has, as `N ahead, M behind`; a warning while the work is still to merge, `info` once its pull request has merged at the commit the checkout is on; a branch with commits after its merge still warns), `dependencies` (a `node_modules` presence check when the checkout has a `package.json`), `operation lock` (`none`, or `info` with the process that holds it, as `held by pid N (<command>)`: a held lock is an operation running now, such as `wt new`, not a fault), `gh merge base` (the `branch.<name>.gh-merge-base` config against the recorded base), `PR / CI`, and `merged` (landed status). A worktree also gets one `automation` warning for each automation fire whose shell run ended with [an exit nobody could recover](automations.md#failure-handling-and-the-breaker) (`<rule>: outcome unknown, not run again: <why>`), for as long as the ledger keeps the fire (30 days). Select one worktree, default to the worktree containing cwd, or use `--all`. Exit code is 1 when any check is an error.
 
-The text report also says, once and before the rows, which problems were reported with [`wt mark --problem`](#wt-mark---problem) in the last 7 days (`info problems: 3 reported in the last 7 days (<file>)`, then the five newest as `  2h ago, <slug>: <text>`; nothing when there are none), each [refused credential](automations.md#refused-credentials) still refused (`warning credential: issue tracker refused since 02:29PM: <what it said>. wt tries it again every 5 minutes, and at once on a refresh (r)`), what GitHub budget is left and what wt has left behind: `info leftovers: 61 installed versions (2.2 GB), 340 action runs, ... can go` counts exactly what `wt doctor --prune` would remove now (the [maintenance pass](updates.md#leftovers-and-the-daily-maintenance-pass), slug records included, which the daily pass skips only with `[maintenance] state_records = false`), `info leftover sessions: main, main-codex ran the removed main slot, ...` names the tmux sessions that slot left on wt's server (wt neither lists, opens nor closes them; the line gives the `tmux kill-session` command), and `info N file(s) from before the native rewrite (75 MB)` sizes the old logs, state backups and migration archive that wt keeps. These, like the budget probe, are read while the rows are, so they add no time. `wt doctor --prune` runs that pass now under the pass's own lock, prints `removed <counts>` or `nothing to remove` (or that another pass is running, and then does nothing), names any check it re-dated, and exits 0; it takes no target, `--all` or `--json`. `--json` prints none of these lines.
+The text report also says, once and before the rows, which problems were reported with [`wt mark --problem`](#wt-mark---problem) in the last 7 days (`info problems: 3 reported in the last 7 days (<file>)`, then the five newest as `  2h ago, <slug>: <text>`; nothing when there are none), each [refused credential](automations.md#refused-credentials) still refused (`warning credential: issue tracker refused since 02:29PM: <what it said>. wt tries it again every 5 minutes, and at once on a refresh (r)`), what GitHub budget is left and what wt has left behind: `info leftovers: 61 installed versions (2.2 GB), 340 action runs, ... can go` counts exactly what `wt doctor --prune` would remove now (the [maintenance pass](updates.md#leftovers-and-the-daily-maintenance-pass), slug records included, which the daily pass skips only with `[maintenance] state_records = false`), `info leftover sessions: main, main-codex ran the removed main slot, ...` names the tmux sessions that slot left on wt's server (wt neither lists, opens nor closes them; the line gives the `tmux kill-session` command). These, like the budget probe, are read while the rows are, so they add no time. `wt doctor --prune` runs that pass now under the pass's own lock, prints `removed <counts>` or `nothing to remove` (or that another pass is running, and then does nothing), names any check it re-dated, and exits 0; it takes no target, `--all` or `--json`. `--json` prints none of these lines.
 
 The worktrees are read eight at a time. In the text report PR data is display-only and follows the rule of [`wt ls`](#wt-ls): the events listener's snapshot while it is fresh and covers the reported branches or while GitHub's budget holds the daemon's next read back (a line on stderr then says so), then a read wt saved within 90 seconds, else one batched GitHub read, which overlaps the local reads. `--json` always makes that GitHub read itself, as `wt ls --json` always reads Git: its `PR / CI` status sets the exit code and it has nowhere to say its data was a held snapshot. The text report says once, on a closing `info pnpm tree (N worktree(s))` line, that install presence is all it checks of a pnpm tree; `--json` keeps that check on each row. Inside a wt session the first line is ``info `wt` on PATH is the build this session started with (<version>), pinned by design``: the session's pin ([updates.md](updates.md)), not a broken PATH.
 
@@ -598,7 +611,7 @@ Anything but a time may end in `+<duration>` (`green+1h`, `pr:3823:production+1h
 
 The command prints the watch's id, what it waits for with times written out (`✓ watch k3m9xa: wakes payments at 01:01AM tomorrow (09:01AM UTC)` for a time, `... wakes payments when #3806 in production` for anything else), how to cancel it, and then the worktree's owed list, which now holds the wake as a waiting step. With no condition at all it refuses and says why that usually happens: a pull request written as `#3806` was taken by the shell as a comment, together with everything after it (`-m` included). It refuses outside a worktree unless `--slug` names one, refuses an unknown check id naming the configured ones, and a worktree holds at most 20 watches. Setting a watch its setter already has pending on the worktree (the same conditions, actions and text) sets nothing: the command prints `already set: watch <id>` and exits 0, so a retried command is harmless. A wake on the worktree's own removal (`<own slug>:gone`) is refused, because there is no session left to wake; `wt notify` can wait for it. A multi-line `-m` keeps its line breaks in the prompt; listings show its first line that says anything. Lines after the first one starting `warning:` or `hint:` say what a condition means here that its words do not (a worktree that does not exist yet, a stage with no deploy probe). A time more than 30 minutes ahead, with no `[service] keep_awake` set, adds a `hint:` that a machine asleep then delivers it when it wakes, marked late. When nothing is evaluating watches the command says so and where they are judged. The prompt is delivered like any automation prompt: it waits for the session to be idle, resumes a stopped session, and is never sent twice. A session that cannot be reached is retried after 30 seconds, then every 5 minutes. A prompt that was sent without proof it arrived (the session was showing a dialog, a reply was lost) is not sent again: history records `wake sent, delivery not confirmed` and one attention-feed line names the worktree and the note so you can check the session. A watch belongs to the worktree it was set on. **A pending wake keeps its worktree from cleanup**, and so does a step that came due: `wt clean`, `builtin:clean` and the `c` sweep keep the worktree and say `still owes: <note> (<when>)`, so a wake set for after the production release outlives the merge. An explicit `wt rm --force` still removes it: a pending wake is then dropped with a history line saying why, a due step moves to the removal record (`wt done <id> --slug <slug>` closes it there), and a later worktree with the same slug inherits nothing.
 
-Watches are evaluated by the repository's engine, like automations. The engine runs in the wt service ([`wt service`](#wt-service-sub)), which keeps running with no board by default; with `[service] enabled = false` it runs in an open board instead, and only while one is open. While nothing runs it (the service stopped, no board open with the service off, or the machine asleep) nothing is checked or delivered, and the commands say so (they decide from the service's lock and the engine's queue report). A watch met meanwhile fires when the engine runs again.
+Watches are evaluated by the repository's engine, like automations. The engine runs in the wt service ([`wt service`](#wt-service-sub)), which keeps running with no board by default; a board run with `WT_SERVICE=off` runs it instead, and only while that board is open. While nothing runs it (the service stopped, no board open with the service off, or the machine asleep) nothing is checked or delivered, and the commands say so (they decide from the service's lock and the engine's queue report). A watch met meanwhile fires when the engine runs again.
 
 **Late and missed wake-ups.** A watch set for a time and nothing else that is delivered more than 2 minutes after it was due says so. The prompt reads `[wt] It is 09:12AM: the wake-up you set, due Nov 24 09:00AM (05:00PM UTC), arrives 2d late.`, then `Check that the step still makes sense now before you act on it.`, then the note; the due time is written as the `wt watch` listing writes it, local with UTC beside it. Within the 2 minutes (the engine's pass, a free slot, a session finishing its turn) the text is the usual one. A `wt notify` body gains `Due <time>; this arrives <how late> late.` the same way. Watches on anything but a time are never late. When the engine starts, or resumes after the machine slept, and more than 5 minutes passed since an engine last judged watches (read from the queue report an earlier engine left, so a restart counts; a first run reports nothing), it raises one attention-feed warning for that gap listing the timed watches that came due in it and fire now (none held by a pause or owned by a removed worktree, and none while automations are paused), each labelled `wake-up`, `notification` or `gate clear`, with its worktree, due time and how late, and sends the same text through the [`[notify]` command](configuration.md#notify-an-extra-notification-command) when one is configured: `2 timed watches came due while nothing was evaluating watches (no wt service or board was running, or the machine was asleep) and fire late now: wake-up for fix-login, due 01:00PM (12:00PM UTC), 2h late; ...`. When an engine ran but could not judge watches, the warning says `came due while wt could not judge watches (its engine ran without the facts watches need, for some or all of that time)` instead. One warning per gap across every engine (the first to claim it in the state database raises it), not one per watch, and none on a start that follows an engine closely. [`[service] keep_awake`](configuration.md#service) holds off the machine's idle sleep while a timed watch is due within its window; nothing keeps a closed lid or a flat battery awake.
 
@@ -619,7 +632,7 @@ k3m9xa  payments  set by payments, 2h ago
   then: wake the session: run the checkout smoke test
 ```
 
-Each condition reads from what the engine last recorded, never from a guess: `holds` (it recorded since when), `unknown` with the reason (a watch's recorded problem, such as a failing check or a PR closed without merging, shown on the condition it is about, or as a `problem:` line when no condition carries it), `not yet` only once an engine has judged the watch since it was set, and otherwise `not evaluated yet (the wt engine evaluates watches)`. The engine records that it judged a watch the first time it does and about hourly after that, not on every pass. While no engine runs, every condition but a time reads `unknown` and the listing says nothing is evaluating, where watches are judged (the wt service, or an open board when `[service] enabled = false`), and that a watch coming due meanwhile fires once that runs, saying how late it is. `--json` prints an array: `id`, `slug`, `by`, `created_at`, `when` (`arg`, `description`, `state` of `holds` / `not_yet` / `unknown` / `not_evaluated_yet`, `reason`), `then`, `met_at`, `last_error`, `evaluated_at` (when an engine last recorded judging the watch, to the minute: the first time, then about hourly; null until one has), `owner_gone`, `evaluating`. A condition's `arg` is what `wt wake` reads back, with a pull request as `pr:<number>:<goal>`.
+Each condition reads from what the engine last recorded, never from a guess: `holds` (it recorded since when), `unknown` with the reason (a watch's recorded problem, such as a failing check or a PR closed without merging, shown on the condition it is about, or as a `problem:` line when no condition carries it), `not yet` only once an engine has judged the watch since it was set, and otherwise `not evaluated yet (the wt engine evaluates watches)`. The engine records that it judged a watch the first time it does and about hourly after that, not on every pass. While no engine runs, every condition but a time reads `unknown` and the listing says nothing is evaluating, where watches are judged (the wt service, or an open board run with `WT_SERVICE=off`), and that a watch coming due meanwhile fires once that runs, saying how late it is. `--json` prints an array: `id`, `slug`, `by`, `created_at`, `when` (`arg`, `description`, `state` of `holds` / `not_yet` / `unknown` / `not_evaluated_yet`, `reason`), `then`, `met_at`, `last_error`, `evaluated_at` (when an engine last recorded judging the watch, to the minute: the first time, then about hourly; null until one has), `owner_gone`, `evaluating`. A condition's `arg` is what `wt wake` reads back, with a pull request as `pr:<number>:<goal>`.
 
 - `wt watch cancel <id>...` cancels by id, **whoever set the watch**: an id is enough, so a manager or the person can cancel an agent's watch and the other way round. To move a wake to a later time instead, keeping its note and setter, use [`wt done <id> --again <time>`](#wt-done-idstagingproduction--m-evidence---again-condition---slug-slug). An id that is not pending is reported and exits 1. `wt watch cancel --mine [--slug <slug>]` cancels only the watches the caller (`WT_AGENT`, or the person) set on the worktree. Cancelling the watch that clears a gate leaves the gate itself set, and the command says so with the `wt status <slug> --unblock` that clears it. Cancelling a wake or a gate's watch changes what its worktree owes, so the command ends with that worktree's owed list.
 - `wt watch check <condition>...` reads conditions without setting anything: what each means in words, the local time for a time, whether its stage has a deploy probe, whether its check id is configured, and a warning when it names a worktree that does not exist right now. Exit 2 when one cannot be read or can never hold.
@@ -886,10 +899,9 @@ seconds. Four requests can run concurrently; shutdown drains accepted requests.
 The wt service is this repository's engine (sources, action controller,
 automations, watches, maintenance, the GitHub events listener) in a process
 of its own, serving boards over a private Unix socket; [service.md](service.md)
-is the overview. By default (`[service] enabled = true`,
-[configuration](configuration.md#service)) `wt` connects to it, starting it
+is the overview. `wt` connects to it, starting it
 when nothing runs, and opens no database and starts no sources or controller
-of its own. With `enabled = false` or `WT_SERVICE=off` the board runs the
+of its own. With `WT_SERVICE=off` the board runs the
 engine in-process; such a board that finds a service running for the same
 repository says so on the attention feed, naming `wt service stop`.
 
@@ -909,8 +921,7 @@ repository says so on the attention feed, naming `wt service stop`.
   (`source` is `socket` or `state file` in `--json`).
 - `wt service start`: start it in the background unless it runs, and
   return once it answers. With a login unit installed its manager starts
-  it (`launchctl kickstart`, or `bootstrap` when it was stopped;
-  `systemctl --user start`). A service that is stopping is waited for first,
+  it (`launchctl kickstart`, or `bootstrap` when it was stopped). A service that is stopping is waited for first,
   and one restarting in place is waited for until its successor answers.
   When another start already holds the lock and the holder records that it
   is starting (or restarting), it waits for it to answer, up to a minute,
@@ -934,34 +945,28 @@ repository says so on the attention feed, naming `wt service stop`.
   and that process began no later than the start time it recorded. With a
   login unit installed the manager stops it (`launchctl bootout`, then
   waiting until launchd no longer lists the job, which it does until the
-  drain ends; `systemctl --user stop`); it stays stopped until the next
+  drain ends); it stays stopped until the next
   login, `wt service start`, or a board that starts.
 - `wt service restart`: stop it the same way and start it again from this
   shell, so the new service takes this shell's environment; attached boards
   are told it is restarting (`Control::Replace`, which an older service
   that does not know it takes as a stop) and reconnect to the new one. With a login unit installed the manager
   restarts it (`launchctl bootout`, a wait until the drained job is gone,
-  then `bootstrap`;
-  `systemctl --user restart`) and the new process reads the login shell's
+  then `bootstrap`) and the new process reads the login shell's
   environment again.
 - `wt service install [--force]`: start this repository's service at login
   and after a crash (below). A current unit is left alone unless `--force`.
-  It refuses while the configured `[service] enabled` is false, saying to
-  set it to true; `WT_SERVICE` does not change that.
 - `wt service uninstall`: stop the service and remove the unit; `wt` or
   `wt service start` starts it again, spawned as without a unit.
 - `wt service logs [-n N]`: the last lines of `service.log`, the spawned
   service's own output (the engine logs to the app log as always).
-- `wt service run [--manager launchd|systemd]`: run it in the foreground
+- `wt service run [--manager launchd]`: run it in the foreground
   until SIGTERM, Ctrl+C or `wt service stop`. A login unit passes
   `--manager`.
 - `wt service reconcile` (hidden): what a newly installed build runs after
   an install; asks every service of this install on another build to
-  restart in place, then waits for all of them together (up to a minute each), and
-  retires the legacy GitHub events launch agent (see
-  [updates.md](updates.md)). `wt rollback` runs it too when the build it
-  activates has the service. `wt events reconcile` is the same command, for
-  builds before the service.
+  restart in place, then waits for all of them together (up to a minute each) (see
+  [updates.md](updates.md)). `wt rollback` runs it too.
 
 The `wt service` commands reach a service of any build over a control
 connection: a `Control` hello followed by one request (`Status`, `Restart`,
@@ -1045,12 +1050,12 @@ and the peer runs as this user.
 #### Login unit
 
 `wt service install` writes a unit that runs the install's stable launcher
-(`<install root>/bin/wt service run --manager <kind>`), never a development
+(`<install root>/bin/wt service run --manager launchd`), never a development
 binary or a `versions/` path, so the service follows updates; it refuses
-when no install exists. The unit is named by the service directory's digest:
-
-- macOS: `~/Library/LaunchAgents/com.wt.host.<digest>.plist`, loaded with
-  `launchctl bootstrap gui/<uid>`: `RunAtLoad` true, `KeepAlive` with
+when no install exists. The unit is
+`~/Library/LaunchAgents/com.wt.host.<digest>.plist`, named by the service
+directory's digest and loaded with `launchctl bootstrap gui/<uid>`:
+`RunAtLoad` true, `KeepAlive` with
   `SuccessfulExit` false (restarted after a crash, not after a clean exit),
   `ProcessType` Interactive, `LimitLoadToSessionType` Aqua, `ExitTimeOut`
   70 s (the drain's minute plus margin), the main clone as working
@@ -1058,18 +1063,10 @@ when no install exists. The unit is named by the service directory's digest:
   holding `HOME`, the pinned `XDG_CONFIG_HOME`, `WT_CONFIG` and
   `WT_REPO_CONFIG`, and `WT_INSTALL_ROOT` when the install is not the
   default one.
-- Linux: `~/.config/systemd/user/wt-host-<digest>.service` (under
-  `$XDG_CONFIG_HOME` when set), `Restart=on-failure`, `RestartSec=2`,
-  `TimeoutStopSec=70`, `KillMode=process` (a stop signals only the
-  service, so wt's tmux server and its agent sessions survive a restart
-  when the service started that server), output
-  appended to `service.log`, the same environment (`$` is doubled only in
-  `ExecStart`, where systemd expands it), `WantedBy=default.target`; installed with `systemctl --user
-  daemon-reload` and `enable --now`.
 
 Install and uninstall hold a per-user lock (`~/.cache/wt/service-units`).
 An existing unit file is rewritten or removed only when it provably runs
-this repository's service: its label or name, the launcher arguments, the
+this repository's service: its label, the launcher arguments, the
 log path and the pinned `WT_CONFIG`/`WT_REPO_CONFIG` must match. A unit of
 another configuration, or one that cannot be read, is named and left
 alone. A changed unit is unloaded, rewritten atomically and loaded again;
@@ -1088,7 +1085,7 @@ then exits naming the manager, `service.log` and `WT_SERVICE=off` rather
 than running in-process. A board asks only under the unit lock, after
 checking the unit is still installed, so a board racing `wt service
 uninstall` spawns the service instead of asking a manager that no longer
-has it. On macOS, a board with no GUI login session (over ssh, no one logged
+has it. A board with no GUI login session (over ssh, no one logged
 in at the Mac) exits at once saying launchd runs the unit only in that
 session and that `WT_SERVICE=off` runs the engine in-process. A
 reconnecting board after a crash asks the manager too. A manager's SIGTERM is a stop: boards show the stop notice
@@ -1124,23 +1121,16 @@ service still has to start the server, it logs that once at info.
 
 ### `wt events <sub>`
 
-The GitHub webhook listener runs inside the wt service, or, when the
-service is off, in the legacy launch agent when one is installed and
-otherwise inside an open board; see
-[github-events.md](github-events.md#where-the-listener-runs). The table
-describes the commands with the service enabled; with it disabled,
-`install`, `uninstall`, `start`, `stop` and `restart` operate the launch
-agent as before the service.
+The GitHub webhook listener runs inside the wt service, or inside an open
+board run with `WT_SERVICE=off`; see
+[github-events.md](github-events.md#where-the-listener-runs).
 
 | sub | what it does |
 |---|---|
-| `install` | retire the legacy macOS launch agent, generate the HMAC secret when none is configured, and say where the listener runs |
 | `start` | make sure the wt service (which hosts the listener) runs |
-| `stop` | explain that the listener stops with the service (`wt service stop`); exits 1 |
 | `restart` | restart the wt service in place, and with it the listener |
 | `status` | who hosts the listener (the service with its pid, another pid, or why nothing does), bind address, pid, delivery count, last fetch/error, snapshot age, a `budget` line from readings wt already has (the listener's snapshot, the board's last read and the read waits share): the newest reading of each window still open, with its age, as `4613 of 5000 left (resets in 22m), read 40s ago`. The `account` GitHub reports for the token is always printed, from `github-account.json` in the cache root while the recorded readings belong to that login. Only when no recorded window is still open, and `[github.events]` is configured, GitHub is asked for the `budget now` of every window it has open, or `unavailable: <why>` (at no GraphQL cost; see [github-events.md](github-events.md#graphql-budget)). `listener build stale` when the hosting process runs a build other than the installed one |
 | `secret` | ensure a webhook secret exists and print setup guidance; a newly generated inline secret is printed for configuration |
-| `uninstall` | retire the legacy macOS launch agent: unload and remove it when it provably belongs to this configuration, leave it alone otherwise |
 | `serve` | run the listener in the foreground, as a diagnostic; graceful shutdown on SIGTERM is bounded to 5s |
 
 ### `wt agent <sub>`

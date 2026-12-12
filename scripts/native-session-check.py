@@ -27,7 +27,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    native_service.add_mode_argument(parser)
     args = parser.parse_args()
     root = args.output.resolve()
     binary = args.binary.resolve()
@@ -52,7 +51,7 @@ def main():
                 "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "NO_COLOR", "NO_COLOUR"):
         env.pop(key, None)
     returned = expect.squeezed(expect.RETURNED)
-    board_env = native_service.board_env(env, args.mode)
+    board_env = native_service.board_env(env, "service")
     finished = False
     pid, terminal = pty.fork()
     if pid == 0:
@@ -251,9 +250,9 @@ def main():
                         raise
         assert status == 0, f"UI did not exit cleanly after session handoff: {status}"
         assert tmux("has-session", "-t", "=bench-000-shell").returncode == 0, "UI quit killed user shell"
-        native_service.finish(args.mode, binary, env, main_clone, home)
+        native_service.finish("service", binary, env, main_clone, home)
         finished = True
-        result = {"mode": args.mode, "shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
+        result = {"shell_received_input": True, "ui_resumed": True, "title_saved_after_resume": True,
                   "shell_survived_ui_exit": True, "clean_shutdown": True,
                   "f12_resumed_codex_after_primary_change": True,
                   "named_claude_listed_in_palette": True,
@@ -264,7 +263,7 @@ def main():
         (root / "result.json").write_text(json.dumps(result) + "\n")
         print(json.dumps(result))
     finally:
-        if not finished and args.mode == "service":
+        if not finished:
             subprocess.run([str(binary), "service", "stop"], env=env, cwd=main_clone,
                            capture_output=True, timeout=90)
         (root / "terminal.ansi").write_bytes(transcript)

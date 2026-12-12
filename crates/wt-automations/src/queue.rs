@@ -246,7 +246,7 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
             }
             continue;
         }
-        if context.pauses.slugs.contains(&fire.slug) {
+        if context.pauses.holds(&fire.slug) {
             // A deferred fire's row may be gone, so nothing would produce
             // it again once the worktree is resumed.
             if deferred.contains(&id) {
@@ -258,12 +258,10 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
             None => {
                 output.insert(id, intent.clone());
             }
-            Some(row)
-                if !row.removing && !row.busy && !context.pauses.slugs.contains(&fire.slug) =>
-            {
+            Some(row) if !row.removing && !row.busy && !context.pauses.holds(&fire.slug) => {
                 let _ = row;
             }
-            Some(_) if context.pauses.slugs.contains(&fire.slug) => {}
+            Some(_) if context.pauses.holds(&fire.slug) => {}
             _ => {
                 output.insert(id, intent.clone());
             }
@@ -277,7 +275,7 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
 /// that has aged out. A row on its way out or paused is an answer.
 fn unseen(fire: &AutomationFire, row: &AutomationRow, context: &AutomationEvalContext) -> bool {
     if row.removing
-        || context.pauses.slugs.contains(&fire.slug)
+        || context.pauses.holds(&fire.slug)
         || fire
             .stack_id
             .as_ref()

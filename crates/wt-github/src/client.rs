@@ -2286,7 +2286,6 @@ pub const ROLES: &[&str] = &[
     "_restack-worker",
     "_session",
     "_snapshot",
-    "_workload",
     "agent",
     "archive",
     "auth",

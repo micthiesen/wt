@@ -7,7 +7,6 @@
 mod discovery;
 mod error;
 mod load;
-mod resources;
 mod schema;
 
 pub use error::ConfigError;
@@ -15,7 +14,6 @@ pub use load::{
     CHECK_RULE_ID, LoadOptions, ORGANIZE_RULE_ID, RESERVED_MANAGED_ENV, WATCH_RULE_ID,
     reserved_action_key, verification_due_settle_seconds,
 };
-pub use resources::{LinuxResources, ResourceLimits, ResourcesConfig, memory_bytes};
 pub use schema::*;
 
 /// The stable namespace used for repository caches, state and tmux sockets.

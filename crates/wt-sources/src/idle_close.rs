@@ -126,6 +126,7 @@ impl LandedIdleClose {
             .into_iter()
             .filter(|(row, _)| {
                 !row.automations_paused
+                    && !board.automations_pause.holds(&row.slug, now_ms)
                     && !occupied.contains(&row.slug)
                     && !wakes_before(row, horizon)
             })

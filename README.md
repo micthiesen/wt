@@ -14,7 +14,7 @@ The design principle behind all of it: **the human does only the work only a hum
 
 ## Requirements
 
-Releases are published for macOS on Apple silicon. Linux is built and tested in CI but not released: build it from source (`cargo build --release --locked -p wt-app -p wt-launcher`), or open an issue to ask for Linux or Intel Mac release builds.
+wt runs on macOS. Releases are published for Apple silicon; on an Intel Mac, build from source (`cargo build --release --locked -p wt-app -p wt-launcher`).
 `git` is required for worktree operations and `tmux` is required for managed
 terminal sessions. A [Nerd Font](https://www.nerdfonts.com/) is recommended for
 the status and integration glyphs. No JavaScript runtime or source checkout is
@@ -113,18 +113,18 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/fleet.md](docs/fleet.md) | minimal human work, work statuses, and the agency levels |
 | [docs/skills.md](docs/skills.md) | agent skills & instructions distribution: startup updates, rulesync/symlink awareness |
 | [docs/service.md](docs/service.md) | the wt service: the background engine boards share, start at login, troubleshooting |
-| [docs/updates.md](docs/updates.md) | self-updates: CI-green targeting, boot probe, crash rollback, data migrations |
+| [docs/updates.md](docs/updates.md) | self-updates: verified releases, boot probe, crash rollback, data migrations |
 | [docs/manager.md](docs/manager.md) | the manager session: the singleton fleet coordinator (`m` / `wt manager`) |
 | [docs/github-events.md](docs/github-events.md) | push-based PR/CI updates via a repo webhook |
 | [docs/stacked-prs.md](docs/stacked-prs.md) | stacked PRs: fork-base records, inferred stacks, `wt restack` |
 | [docs/backends.md](docs/backends.md) | worktree backends: `git-worktree` (default) vs `rift` copy-on-write clones |
 | [docs/architecture.md](docs/architecture.md) | internals: layers, freshness model, module conventions |
 | [docs/discord.md](docs/discord.md) | Discord server wiring: #updates digest, #github feed, badge |
-| [docs/installation.md](docs/installation.md) | install, updates, rollback, migrating an older install |
+| [docs/installation.md](docs/installation.md) | install, updates, rollback |
 | [docs/remote.md](docs/remote.md) | SSH workers and managed remotes |
 | [docs/dev-servers.md](docs/dev-servers.md) | `wt dev`: supervised per-worktree dev servers |
 | [docs/pi.md](docs/pi.md) | Pi harness setup and managed hosts |
-| [docs/development.md](docs/development.md) | contributor checks, CI and release workflows |
+| [docs/development.md](docs/development.md) | contributor checks and the release workflow |
 
 ## Community
 

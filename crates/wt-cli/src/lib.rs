@@ -161,15 +161,13 @@ mod cli_tests {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(name = "_workload", hide = true)]
-    Workload(wt_app_core::workload::WorkloadArgs),
     /// Coordinate account changes on managed workers.
     Auth(commands::auth::AuthArgs),
     /// Serve explicitly configured controller capabilities to managed workers.
     Controller(commands::controller_bridge::ControllerArgs),
     /// Run or manage this repository's wt service, the engine boards connect to.
     #[command(
-        after_help = "The service is the engine in a process of its own. Boards use it unless `[service] enabled = false` (or WT_SERVICE=off)."
+        after_help = "The service is the engine in a process of its own. Boards use it unless run with WT_SERVICE=off."
     )]
     Service(commands::service::ServiceArgs),
     /// Execute one acknowledged, durable action job.
@@ -591,9 +589,6 @@ fn run(mut cli: Cli) -> Result<i32> {
                 boot.confirm().await?;
             }
             match &cli.command {
-                Some(Command::Workload(args)) => {
-                    return wt_app_core::workload::run(args, &token).await;
-                }
                 Some(Command::ClaudeHook(args)) => {
                     return commands::_claude_hook::run(args).await;
                 }
@@ -612,15 +607,10 @@ fn run(mut cli: Cli) -> Result<i32> {
                 // Run by a freshly installed build: services of any build
                 // are its business, the database is not (an older service
                 // may hold it), and outside a repository it still runs.
-                Some(
-                    Command::Service(commands::service::ServiceArgs {
-                        command: commands::service::ServiceCommand::Reconcile,
-                    })
-                    | Command::Events(commands::events::EventsArgs {
-                        command: Some(commands::events::EventsCommand::Reconcile),
-                    }),
-                ) => {
-                    return commands::service::reconcile(&options, &token).await;
+                Some(Command::Service(commands::service::ServiceArgs {
+                    command: commands::service::ServiceCommand::Reconcile,
+                })) => {
+                    return commands::service::reconcile(&options).await;
                 }
                 Some(Command::Auth(args)) => {
                     if let Some(code) =
@@ -781,7 +771,7 @@ async fn run_application(
             // watches; say so where the person looks, without refusing.
             tracing::warn!(
                 event_channel = "attention",
-                "a wt service is running for this repository beside this in-process board; stop it with `wt service stop`, or set [service] enabled = true to use it"
+                "a wt service is running for this repository beside this in-process board; stop it with `wt service stop`, or open the board without WT_SERVICE=off to use it"
             );
         }
     }
@@ -993,7 +983,6 @@ async fn dispatch_command(
         Command::Perf(args) => wt_ops::commands::perf::run(context, args).await,
         Command::Dev(args) => commands::dev::run(context, args).await,
         Command::DevSupervisor(args) => commands::dev::run_supervisor_command(context, args).await,
-        Command::Workload(_) => unreachable!("workload helper runs before app composition"),
         Command::Service(_) => unreachable!("the service composes the application itself"),
         Command::DevGiveup(args) => commands::_dev_giveup::run(context, args).await,
         Command::ClaudeHook(args) => commands::_claude_hook::run(args).await,

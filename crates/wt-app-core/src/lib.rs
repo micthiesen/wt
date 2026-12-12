@@ -39,5 +39,4 @@ pub mod test_support;
 pub mod watch_view;
 pub mod watcher;
 pub mod watcher_cleanup;
-pub mod workload;
 pub mod worktree_history;

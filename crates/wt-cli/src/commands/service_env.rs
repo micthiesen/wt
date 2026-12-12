@@ -1,4 +1,4 @@
-//! The environment of a wt service that launchd or systemd starts.
+//! The environment of a wt service that launchd starts.
 //!
 //! A service a board spawns inherits that board's environment. One a
 //! service manager starts gets the manager's minimal environment (on macOS

@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 spec = importlib.util.spec_from_file_location("native_check", Path(__file__).with_name("native-check.py"))
@@ -132,56 +133,54 @@ class AnsiScreenTests(unittest.TestCase):
 
 
 class NativeCheckTests(unittest.TestCase):
-    def test_complete_order_and_platform_selection(self):
-        linux = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
-        expected = ["install", "release", "ui", "ui", "ui", "ui", "session", "session", "lifecycle", "cleanup",
-                    "resource-cleanup", "dev", "actions", "controller", "service", "remote", "host", "host", "command",
-                    "ui", "ui", "ui", "ui", "workload"]
-        self.assertEqual([check.args[1] for check in linux],
+    def test_complete_order_and_macos_only(self):
+        checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
+        expected = ["install", "ui", "ui", "ui", "session", "lifecycle", "cleanup", "resource-cleanup", "dev",
+                    "actions", "controller", "service", "service", "service", "remote", "host", "command",
+                    "ui", "ui", "events"]
+        self.assertEqual([check.args[1] for check in checks],
                          [f"scripts/native-{name}-check.py" for name in expected])
-        mac = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
-        self.assertEqual(mac[:-1], linux[:-1])
-        self.assertEqual(mac[-1].args[1:], ("scripts/native-events-check.py", "--binary", "/candidate/wt"))
-        with self.assertRaises(ValueError):
-            runner.plan(Path("wt"), Path("out"), "Windows")
+        self.assertEqual(checks[-1].args[1:], ("scripts/native-events-check.py", "--binary", "/candidate/wt"))
+        for system in ("Linux", "Windows"):
+            with self.assertRaises(ValueError):
+                runner.plan(Path("wt"), Path("out"), system)
 
     def test_binary_environment_and_diagnostic_paths(self):
-        checks = runner.plan(Path("/candidate path/wt"), Path("/diagnostic path"), "Linux")
-        self.assertEqual(checks[8].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
-        self.assertEqual(checks[9].env["WT_NATIVE_BIN"], "/candidate path/wt")
-        self.assertEqual(checks[1].args[-2:], ("--launcher", "/candidate path/wt-launcher"))
-        self.assertIn("--sections", checks[2].args)
-        self.assertIn("--feeds", checks[2].args)
-        self.assertIn("--create", checks[-5].args)
-        self.assertIn("--create", checks[-4].args)
-        self.assertIn("--removal", checks[-3].args)
+        checks = runner.plan(Path("/candidate path/wt"), Path("/diagnostic path"), "Darwin")
+        self.assertEqual(checks[5].env, {"WT_NATIVE_BIN": "/candidate path/wt", "WT_GITHUB": "off"})
+        self.assertEqual(checks[6].env["WT_NATIVE_BIN"], "/candidate path/wt")
+        self.assertIn("--sections", checks[1].args)
+        self.assertIn("--feeds", checks[1].args)
+        self.assertIn("--create", checks[-3].args)
         self.assertIn("--removal", checks[-2].args)
-        self.assertEqual(checks[-1].args[-1], "/diagnostic path/wt-native-workload")
-        self.assertEqual(checks[4].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
-        for index, leaf in [(2, "ui"), (6, "session"), (12, "actions"), (14, "service")]:
+        self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
+        for index, leaf in [(1, "ui"), (2, "ui-in-process"), (4, "session"), (9, "actions"),
+                            (17, "create"), (18, "removal")]:
             self.assertEqual(checks[index].args[-1], f"/diagnostic path/wt-native-{leaf}")
 
-    def test_mode_sensitive_checks_also_run_in_process(self):
-        # The default run uses the service as users do; each check whose
-        # subject differs between the modes runs again with WT_SERVICE=off.
-        checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
+    def test_service_check_runs_as_independent_parts(self):
+        checks = runner.plan(Path("/candidate path/wt"), Path("/diagnostic path"), "Darwin")
+        service = [check for check in checks if check.args[1] == "scripts/native-service-check.py"]
+        self.assertEqual([check.args[check.args.index("--part") + 1] for check in service],
+                         ["boards", "update", "late-wake"])
+        for check in service:
+            part = check.args[check.args.index("--part") + 1]
+            self.assertEqual(check.args[-2:], ("--output", f"/diagnostic path/wt-native-service-{part}"))
+            self.assertIn("/candidate path/wt-launcher", check.args)
+            self.assertFalse(check.exclusive)
+
+    def test_only_liveness_also_runs_in_process(self):
+        # Both board modes run one engine and differ only in how the board
+        # attaches, which the liveness check covers.
+        checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
         in_process = [check for check in checks if "--mode" in check.args]
-        self.assertEqual([check.name for check in in_process], [
-            "terminal liveness and filesystem refresh (in-process)",
-            "shutdown with Git children in flight (in-process)",
-            "terminal handoff and return (in-process)",
-            "remote host connection and reconnect (in-process)",
-            "optimistic creation and navigation (in-process)",
-            "overlapping removal and prompt responsiveness (in-process)",
-        ])
-        remote = in_process.pop(3)
-        self.assertEqual(remote.args[-3:], ("--mode", "in-process", "--board-only"))
-        for check in in_process:
-            self.assertEqual(check.args[check.args.index("--mode") + 1], "in-process")
-            self.assertTrue(check.args[-1].endswith("-in-process"), check.args)
-            default = next(other for other in checks if other.name == check.name.removesuffix(" (in-process)"))
-            self.assertEqual(default.exclusive, check.exclusive)
-            self.assertNotIn("--mode", default.args)
+        self.assertEqual([check.name for check in in_process],
+                         ["terminal liveness and filesystem refresh (in-process)"])
+        twin = in_process[0]
+        self.assertEqual(twin.args[twin.args.index("--mode") + 1], "in-process")
+        default = next(check for check in checks if check.name == "terminal liveness and filesystem refresh")
+        self.assertEqual([arg for arg in twin.args if arg not in ("--mode", "in-process")][:-1], list(default.args[:-1]))
+        self.assertTrue(twin.exclusive and default.exclusive)
 
     def test_a_check_that_leaves_a_service_running_fails(self):
         tokens = []
@@ -255,55 +254,53 @@ class NativeCheckTests(unittest.TestCase):
         self.assertEqual(runner.run_checks([runner.Check("signal", ("child",))], {},
                          lambda args, **kwargs: subprocess.CompletedProcess(args, -15)), 143)
 
-
-    def test_parallel_runs_exclusive_checks_last_and_alone_and_reports_failure(self):
+    def test_parallel_runs_exclusive_checks_last_and_reports_failure(self):
         import threading
         lock = threading.Lock()
-        running, peak, order = [0], [0], []
+        running, order = [], []
+        exclusive_peak = [0]
 
         def run(args, **kwargs):
             with lock:
-                running[0] += 1
-                peak[0] = max(peak[0], running[0])
+                running.append(args[0])
                 order.append(args[0])
+                if args[0].startswith("timing"):
+                    # Exclusive checks never overlap a shared one.
+                    self.assertTrue(all(name.startswith("timing") for name in running), running)
+                    exclusive_peak[0] = max(exclusive_peak[0], len(running))
             try:
-                # Exclusive checks must see nothing else running.
-                if args[0] == "workload":
-                    self.assertEqual(running[0], 1)
+                time.sleep(0.02)
                 return subprocess.CompletedProcess(args, 7 if args[0] == "bad" else 0, b"out\n")
             finally:
                 with lock:
-                    running[0] -= 1
+                    running.remove(args[0])
 
         checks = [runner.Check(name, (name,)) for name in ("a", "b", "c", "d")]
-        checks.append(runner.Check("workload", ("workload",), exclusive=True))
-        self.assertEqual(runner.run_parallel(checks, {}, 3, run), 0)
-        self.assertEqual(order[-1], "workload")
-        self.assertLessEqual(peak[0], 3)
-        # A shared failure is reported and the exclusive check never starts.
+        checks += [runner.Check(name, (name,), exclusive=True) for name in ("timing-1", "timing-2", "timing-3")]
+        for exclusive_jobs, peak in [(1, 1), (2, 2)]:
+            order.clear()
+            exclusive_peak[0] = 0
+            self.assertEqual(runner.run_parallel(checks, {}, 3, run, exclusive_jobs=exclusive_jobs), 0)
+            self.assertEqual(sorted(order[-3:]), ["timing-1", "timing-2", "timing-3"])
+            self.assertEqual(exclusive_peak[0], peak)
+        # A shared failure is reported and no exclusive check starts.
         order.clear()
         failing = [runner.Check("bad", ("bad",)), *checks]
         self.assertEqual(runner.run_parallel(failing, {}, 3, run), 7)
-        self.assertNotIn("workload", order)
+        self.assertFalse([name for name in order if name.startswith("timing")])
 
-    def test_resource_and_terminal_timing_checks_run_alone(self):
-        # Workload measures CPU and memory limits; the terminal checks assert
-        # responsiveness deadlines that parallel load would make flaky.
-        linux = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Linux")
-        self.assertEqual([check.name for check in linux if check.exclusive], [
+    def test_terminal_timing_checks_run_after_the_shared_ones(self):
+        # The terminal checks assert responsiveness deadlines that more
+        # parallel load would make flaky.
+        checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
+        self.assertEqual([check.name for check in checks if check.exclusive], [
             "terminal liveness and filesystem refresh",
             "terminal liveness and filesystem refresh (in-process)",
             "shutdown with Git children in flight",
-            "shutdown with Git children in flight (in-process)",
             "terminal handoff and return",
-            "terminal handoff and return (in-process)",
             "optimistic creation and navigation",
-            "optimistic creation and navigation (in-process)",
             "overlapping removal and prompt responsiveness",
-            "overlapping removal and prompt responsiveness (in-process)",
-            "Linux CPU and RAM workload limits",
         ])
-
 
 
 class ExpectTests(unittest.TestCase):
