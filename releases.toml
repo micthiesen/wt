@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.41"
+date = "2026-12-12"
+title = "Run wt commands from the board with a : command line"
+highlights = [
+  "Press : on the board to run a wt command and read its output in a panel",
+  "The command runs in the selected row's checkout, and Up recalls earlier ones",
+  "Press Enter in the ? help to run the entry under the cursor",
+]
+
+[[release]]
 version = "0.2.40"
 date = "2026-12-12"
 title = "New board keys, a command palette, and an accurate context figure"
