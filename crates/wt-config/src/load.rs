@@ -823,7 +823,6 @@ impl Config {
                 claude_instructions: skills_raw.claude_instructions,
             },
             manager: ManagerConfig {
-                wt_feedback: manager_raw.wt_feedback,
                 organize_new: manager_raw.organize_new,
             },
             update: UpdateConfig {
@@ -1477,7 +1476,7 @@ pub fn reserved_action_key(
 /// Keys that used to change behaviour and are now ignored. A configuration
 /// that relied on one changes meaning, so its warning says the feature was
 /// removed rather than that the key is unknown.
-const RETIRED_KEYS: [(&str, &str); 8] = [
+const RETIRED_KEYS: [(&str, &str); 9] = [
     ("remote", ""),
     ("issue_tracker", "linear"),
     ("deploy", "sst"),
@@ -1486,6 +1485,7 @@ const RETIRED_KEYS: [(&str, &str); 8] = [
     ("github", "pr_target"),
     ("ui", "owed_sections"),
     ("ui", "sort"),
+    ("manager", "wt_feedback"),
 ];
 
 fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
@@ -1503,7 +1503,7 @@ fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
             } else {
                 format!("{section}.{field}")
             };
-            format!("{key} is ignored since wt v0.1.89: the feature it configured was removed; delete it from the configuration")
+            format!("{key} is ignored: the feature it configured was removed; delete it from the configuration")
         })
         .collect()
 }
@@ -2208,7 +2208,6 @@ impl Default for StartupCheckSection {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ManagerSection {
-    wt_feedback: bool,
     organize_new: bool,
 }
 #[derive(Default, Deserialize)]

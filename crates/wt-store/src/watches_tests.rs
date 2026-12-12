@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use tempfile::{TempDir, tempdir};
 use wt_core::{
-    VerifyStage, WatchChange, WorktreeEventKind,
+    OwedChange, VerifyStage, WatchChange, WorktreeEventKind,
     watch::{
         Condition, LocalClock, PrFacts, PrLife, RowFacts, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch,
         WatchAction, WatchActions, WatchFacts, evaluate, parse,
@@ -11,8 +11,8 @@ use wt_core::{
 };
 
 use crate::{
-    NewWatch, RemovedWorktree, RepositoryIdentity, Store, UnblockDelivery, WatchRefusal,
-    WatchSelector, WorkStatusRecord,
+    MoveRefusal, NewWatch, RemovedWorktree, RepositoryIdentity, Store, UnblockDelivery,
+    WatchRefusal, WatchSelector, WorkStatusRecord,
 };
 
 /// 2026-11-24 12:00:00 UTC.
@@ -1132,5 +1132,126 @@ fn one_engine_claims_the_missed_wake_notice_for_a_gap() {
         !first
             .claim_missed_wake_notice(woke + 59_000, later + 300)
             .unwrap()
+    );
+}
+
+/// Moving a pending wake keeps its id, prompt, setter and other
+/// conditions. The new time takes the old one's place, or joins the rest,
+/// and the wake comes no sooner than it, even past an evaluation judged on
+/// the old time.
+#[test]
+fn a_pending_wake_moves_to_a_time_and_keeps_the_rest() {
+    let (_temp, mut store) = store();
+    let clock = LocalClock {
+        now_ms: NOON,
+        utc_offset_minutes: 0,
+    };
+    let monday = || parse("2026-11-26T09:00", clock).unwrap();
+    let monday_ms = NOON + 45 * 3_600_000;
+    let timed = add(&mut store, "one", &["pr:7:merged", "13:00"], wake());
+    let untimed = add(
+        &mut store,
+        "one",
+        &["pr:8:merged"],
+        then(|then| then.wake = Some("rebase".into())),
+    );
+    let judged = evaluate(&timed, &pr_merged(7), NOON + 3_600_000)
+        .stamps
+        .unwrap();
+    assert!(judged.met_at_ms.is_some());
+
+    for watch in [&timed, &untimed] {
+        let moved = store
+            .move_wake("one", &watch.id, monday(), "manager")
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.id, watch.id);
+        assert_eq!(moved.by, "one");
+        assert_eq!(moved.then, watch.then);
+        assert_eq!(moved.created_at_ms, watch.created_at_ms);
+        assert_eq!(
+            moved
+                .when
+                .iter()
+                .map(|cond| cond.cond.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                watch.when[0].cond.clone(),
+                Condition::At { at_ms: monday_ms }
+            ]
+        );
+    }
+    store.apply_evaluation(&[judged]).unwrap();
+    let mut facts = pr_merged(7);
+    facts.prs.extend(pr_merged(8).prs);
+    for watch in store.list_watches(Some("one")).unwrap() {
+        assert!(!watch.is_met());
+        assert!(!evaluate(&watch, &facts, monday_ms - 60_000).met);
+        assert!(evaluate(&watch, &facts, monday_ms).met);
+    }
+    let moves = store
+        .read_worktree_events("one", 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.event {
+            WorktreeEventKind::Owed {
+                id,
+                change: OwedChange::Again,
+                by,
+                when,
+                what,
+                ..
+            } => Some((id, by, when, what)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert!(moves.iter().all(|(id, by, when, _)| {
+        [&timed.id, &untimed.id].contains(&id.as_ref().unwrap())
+            && by.as_deref() == Some("manager")
+            && when
+                .as_deref()
+                .is_some_and(|when| when.contains("Nov 26 09:00AM"))
+    }));
+
+    // Only a wake still waiting moves.
+    let told = add(&mut store, "one", &["pr:9:merged"], notify());
+    let fired = add(
+        &mut store,
+        "one",
+        &["pr:9:merged"],
+        then(|then| then.wake = Some("deploy".into())),
+    );
+    store
+        .apply_evaluation(&[evaluate(&fired, &pr_merged(9), NOON).stamps.unwrap()])
+        .unwrap();
+    store
+        .set_slug_work_status("one", Some(&status(Some("after #9"))))
+        .unwrap();
+    let gate = add(
+        &mut store,
+        "one",
+        &["pr:9:production"],
+        then(|then| {
+            then.unblock = Some("after #9".into());
+            then.wake = Some("go on".into());
+        }),
+    );
+    for (id, refusal) in [
+        (&told.id, MoveRefusal::NoWake),
+        (&fired.id, MoveRefusal::Met),
+        (&gate.id, MoveRefusal::ClearsGate),
+    ] {
+        assert_eq!(
+            store.move_wake("one", id, monday(), "manager").unwrap(),
+            Some(Err(refusal))
+        );
+    }
+    assert_eq!(
+        store
+            .move_wake("two", &timed.id, monday(), "manager")
+            .unwrap(),
+        None
     );
 }

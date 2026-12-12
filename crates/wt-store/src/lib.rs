@@ -49,7 +49,8 @@ pub use types::{
     WorkStatusRecord, WorkStatusWrite, WtState,
 };
 pub use watches::{
-    NewWatch, UnblockDelivery, WatchRefusal, WatchSelector, cleared_gate, stored_watches,
+    MoveRefusal, NewWatch, UnblockDelivery, WatchRefusal, WatchSelector, cleared_gate,
+    stored_watches,
 };
 
 #[cfg(test)]

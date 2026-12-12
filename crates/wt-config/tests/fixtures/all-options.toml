@@ -129,7 +129,7 @@ activity_pane = "full_width"
 startup_check = false
 
 [manager]
-wt_feedback = true
+organize_new = true
 
 [update]
 startup_check = false

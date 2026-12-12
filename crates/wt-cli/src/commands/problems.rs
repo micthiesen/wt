@@ -10,8 +10,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-/// A report is one line, long enough to name the command and what it did.
-pub const PROBLEM_TEXT_MAX: usize = 500;
+/// A report is one line, long enough for the command, its output and what
+/// was expected instead.
+pub const PROBLEM_TEXT_MAX: usize = 2_000;
+/// `wt doctor` lists reports; the file and the wt session have the whole text.
+const DOCTOR_TEXT_MAX: usize = 200;
+/// The same report again inside this window is recorded and not sent again:
+/// several sessions hitting one fault, or one agent retrying, would each
+/// start a turn in the wt session.
+const REPEAT_WINDOW_MS: u64 = 3_600_000;
 /// How far back `wt doctor` counts reports, and how many it prints.
 const SHOWN_FOR_MS: u64 = 7 * 24 * 3_600_000;
 const SHOWN_MAX: usize = 5;
@@ -77,6 +84,33 @@ pub fn recent(path: &Path, now_ms: u64) -> Vec<Problem> {
         .collect()
 }
 
+/// Whether this report goes to the wt session as well as the file: there is
+/// a wt checkout to host one, the reporter is not that session, and the same
+/// text was not reported in the last hour. `earlier` is the file as it was
+/// before this report.
+pub fn delivers(problem: &Problem, earlier: &[Problem], wt_source: Option<&Path>) -> bool {
+    let Some(source) = wt_source.filter(|path| path.is_dir()) else {
+        return false;
+    };
+    if problem.by.as_deref() == Some("wt") || Path::new(&problem.cwd).starts_with(source) {
+        return false;
+    }
+    !earlier.iter().any(|seen| {
+        seen.text == problem.text && problem.at_ms.saturating_sub(seen.at_ms) <= REPEAT_WINDOW_MS
+    })
+}
+
+/// The report as the wt session reads it. `who` names the reporter.
+pub fn session_message(problem: &Problem, who: &str, record: &Path) -> String {
+    format!(
+        "[wt problem] from {who} (wt {}, in {}): {}\nRecorded in {}. Fix it, or decline it when it does not earn its place; a fault in that project's own environment or credentials stays in the file for its owner. Reply to the reporter only when it is blocked, or has to undo a workaround or retest.",
+        problem.version,
+        problem.cwd,
+        problem.text,
+        record.display()
+    )
+}
+
 /// What `wt doctor` says about the reports: nothing when there are none.
 pub fn doctor_lines(path: &Path, now_ms: u64) -> Vec<String> {
     let recent = recent(path, now_ms);
@@ -95,11 +129,11 @@ pub fn doctor_lines(path: &Path, now_ms: u64) -> Vec<String> {
             .as_deref()
             .or(problem.by.as_deref())
             .unwrap_or("a person");
-        format!(
-            "  {} ago, {who}: {}",
-            super::automations::ago(age),
-            problem.text
-        )
+        let mut text: String = problem.text.chars().take(DOCTOR_TEXT_MAX).collect();
+        if text.len() < problem.text.len() {
+            text.push('…');
+        }
+        format!("  {} ago, {who}: {text}", super::automations::ago(age))
     }));
     lines
 }
@@ -126,9 +160,54 @@ mod tests {
             "pnpm install exited 1 with no output"
         );
         assert_eq!(problem_text(" \n "), "");
-        let long = problem_text(&"x".repeat(900));
+        let long = problem_text(&"x".repeat(PROBLEM_TEXT_MAX + 400));
         assert_eq!(long.chars().count(), PROBLEM_TEXT_MAX);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_report_reaches_the_wt_session_once_and_never_from_that_session() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("wt");
+        std::fs::create_dir_all(&source).unwrap();
+        let hour = 3_600_000;
+        let report = problem(10 * hour, "wt wait green returned early", Some("one"));
+
+        assert!(delivers(&report, &[], Some(&source)));
+        // No wt checkout to host a session: the file is the only place.
+        assert!(!delivers(&report, &[], None));
+        assert!(!delivers(&report, &[], Some(&root.path().join("gone"))));
+        // The wt session fixes what it finds; it does not message itself.
+        let own = Problem {
+            by: Some("wt".into()),
+            ..report.clone()
+        };
+        assert!(!delivers(&own, &[], Some(&source)));
+        let inside = Problem {
+            cwd: source.join("crates").display().to_string(),
+            ..report.clone()
+        };
+        assert!(!delivers(&inside, &[], Some(&source)));
+        // A second session hitting the same fault is recorded, not sent.
+        let same = problem(
+            10 * hour - 60_000,
+            "wt wait green returned early",
+            Some("two"),
+        );
+        assert!(!delivers(
+            &report,
+            std::slice::from_ref(&same),
+            Some(&source)
+        ));
+        let stale = problem(8 * hour, "wt wait green returned early", Some("two"));
+        let other = problem(10 * hour - 60_000, "something else", Some("two"));
+        assert!(delivers(&report, &[stale, other], Some(&source)));
+
+        let message = session_message(&report, "B4 one", Path::new("/logs/problems.jsonl"));
+        assert!(message.starts_with(
+            "[wt problem] from B4 one (wt 0.0.0, in /w/one): wt wait green returned early\n"
+        ));
+        assert!(message.contains("Recorded in /logs/problems.jsonl."));
     }
 
     #[test]

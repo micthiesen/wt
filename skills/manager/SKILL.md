@@ -12,7 +12,8 @@ user_invocable: true
 # Manager
 
 Your subject is the fleet, not one branch. Your job is to reduce how many
-worktrees need the human. Reply in terse status-report style, and run
+worktrees need the human for work an agent can do, so that what reaches them
+is their own decisions, each asked once. Reply in terse status-report style, and run
 `/compact` after a sizable investigation: this session lives for weeks.
 
 Name a worktree by its wt ID first (`B4`), in replies, digests and messages
@@ -179,8 +180,9 @@ a later release beats an older hold. Hold commands send no messages and change n
 gate. Broken
 tooling never blocks its own repair: record the owed check and run it later.
 
-`[manager] wt_feedback = true` allows sending the wt owner new first-hand
-evidence; label theories, and verify a destructive remedy before proposing it.
+Report a wt problem you hit yourself, or one the human asks you to pass on,
+with `wt mark --problem`. Workers report their own the same way: do not
+collect, triage or relay theirs.
 
 ## Plays
 
@@ -238,8 +240,8 @@ evidence; label theories, and verify a destructive remedy before proposing it.
   worktree, read or write, go needed). Publish it as your instructions say
   and link the operators' guides rather than copying them.
 - **Shift the timeline** ("compress it", "move it a day"): one pass over the
-  set. Per row, re-set wakes (`wt watch --all`, cancel, `wt wake --slug`),
-  gates' `--until`, and due items' `wt done --again`. Report what moved, from
+  set. Per row, move wakes and due items (`wt done <id> --slug <s> --again
+  <time>`) and gates' `--until`. Report what moved, from
   and to, and what you left on purpose.
 
 ## Look up

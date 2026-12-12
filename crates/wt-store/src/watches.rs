@@ -12,8 +12,8 @@ use serde_json::{Map, Value};
 use wt_core::{
     OwedRecord, OwnerLanding, WatchChange, WorktreeEventKind,
     watch::{
-        OwnerRemoval, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch, WatchAction, WatchActions,
-        WatchCondition, WatchStamps,
+        Condition, OwnerRemoval, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch, WatchAction,
+        WatchActions, WatchCondition, WatchStamps,
     },
 };
 
@@ -94,6 +94,29 @@ impl std::fmt::Display for WatchRefusal {
 
 impl std::error::Error for WatchRefusal {}
 
+/// Why [`Store::move_wake`] wrote nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveRefusal {
+    /// Every condition has held: the wake is on its way.
+    Met,
+    /// The watch clears a gate; what clears a gate is set with its status.
+    ClearsGate,
+    /// The watch wakes no session.
+    NoWake,
+}
+
+impl std::fmt::Display for MoveRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Met => "its conditions have held and its wake is being delivered",
+            Self::ClearsGate => "it clears a gate, which wt status --until sets",
+            Self::NoWake => "it wakes no session",
+        })
+    }
+}
+
+impl std::error::Error for MoveRefusal {}
+
 /// What [`Store::deliver_unblock`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnblockDelivery {
@@ -158,6 +181,67 @@ impl Store {
             Ok((set, changed))
         })
     }
+
+    /// Move a pending wake to the time `at`: it replaces the times the
+    /// watch waits for, or joins its other conditions when it has none, so
+    /// the wake comes no sooner than `at` and only once the rest hold as
+    /// before. The watch keeps its id, prompt, setter and what it has seen
+    /// of its other conditions; `by` is who moved it, for the history.
+    /// `None` when the worktree `slug` has no pending watch `id`.
+    pub fn move_wake(
+        &mut self,
+        slug: &str,
+        id: &str,
+        at: WatchCondition,
+        by: &str,
+    ) -> Result<Option<Result<Watch, MoveRefusal>>, StoreError> {
+        self.mutate_wt_state_logged(|state, log| {
+            let incarnation = created_at(state, slug).map(str::to_owned);
+            let Some((index, mut watch)) = entries(state)
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    text(entry, "id") == Some(id) && text(entry, "slug") == Some(slug)
+                })
+                .find_map(|(index, entry)| read(entry).map(|watch| (index, watch)))
+                .filter(|(_, watch)| watch.owned_by(incarnation.as_deref()))
+            else {
+                return Ok((None, false));
+            };
+            let refusal = if watch.then.unblock.is_some() {
+                Some(MoveRefusal::ClearsGate)
+            } else if !watch.wakes_owner() {
+                Some(MoveRefusal::NoWake)
+            } else if watch.is_met() {
+                Some(MoveRefusal::Met)
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                return Ok((Some(Err(refusal)), false));
+            }
+            let timed = |cond: &WatchCondition| matches!(cond.cond, Condition::At { .. });
+            // The time keeps its place, so an evaluation judged on the old
+            // time finds its stamp stale and cannot mark the watch met.
+            match watch.when.iter().position(timed) {
+                Some(first) => {
+                    watch.when[first] = at;
+                    let mut index = 0;
+                    watch.when.retain(|cond| {
+                        let keep = index == first || !timed(cond);
+                        index += 1;
+                        keep
+                    });
+                }
+                None => watch.when.push(at),
+            }
+            entries_mut(state)[index] = serde_json::to_value(&watch)?;
+            crate::owed::wake_moved(state, &watch);
+            log.best_effort(|log| crate::owed::log_wake_moved(log, &watch, by));
+            Ok((Some(Ok(watch)), true))
+        })
+    }
+
     /// The watches this build can read: all of them, or one worktree's.
     pub fn list_watches(&mut self, slug: Option<&str>) -> Result<Vec<Watch>, StoreError> {
         let mut watches = stored_watches(&self.read_wt_state()?);

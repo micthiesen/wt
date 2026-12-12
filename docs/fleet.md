@@ -4,11 +4,11 @@ wt's intent doc for the fleet. Why wt exists beside the harness, and where its b
 
 ## The principle
 
-**The human does only the work only a human can do.** Everything else — anything agents are good at, anything deterministic code can express — belongs to agents or to wt itself. Concretely:
+**The human does only the work only a human can do.** Work agents have shown they do well, and anything deterministic code can express, belongs to agents or to wt itself. How wt decides what to take on is in [philosophy.md](philosophy.md#how-wt-grows). Concretely:
 
-- Merges, genuinely interactive auth (a 2FA challenge, an OAuth consent screen), judgment calls, and risk acceptance stay human. Almost nothing else should.
-- If a workflow contains a recurring human step, that's a backlog item, not a fact of life: move it to an agent (a skill, a convention, a manager play) or into wt (a watcher, an automation, a status rule). "Credentials" is the tempting exception and mostly isn't one: a secret an agent needs on every run wants to be readable without a prompt, not escalated once per run.
-- This applies to **every changeset**, not just fleet features. Building anything in wt, ask: what human step does this create or leave behind, and what would it take for an agent or automation to absorb it? Designs that reduce human involvement win ties; designs that add a manual step need to justify it.
+- Deciding what to build, merges, risk acceptance (production risk above all), answering to customers, judgment calls, and genuinely interactive auth (a 2FA challenge, an OAuth consent screen) stay human.
+- A recurring human step outside that list is a candidate, not a fact of life: once it has been done by hand and we know what good looks like, move it to an agent (a skill, a convention, a manager play) or into wt (a watcher, an automation, a status rule). "Credentials" is the tempting exception and mostly isn't one: a secret an agent needs on every run wants to be readable without a prompt, not escalated once per run.
+- This applies to **every changeset**, not just fleet features. Building anything in wt, ask: what could an agent do well here, without removing what the person should be involved in? A design that adds a recurring manual step needs to justify it.
 
 The rest of this doc is that principle applied to wt's founding pain: coordinating a fleet of agent-driven worktrees.
 
@@ -29,7 +29,7 @@ None of that was visible without opening each session and reading scrollback. Ag
 - **The human's queue only ever shrinks.** Agents and automations pull work OFF it (testing, triage, nudging, restacks); nothing wt adds should put new recurring work on it.
 - **Interruptions only when a human is genuinely required** — and then loudly (banner), not buried in a log.
 - **Zero noise.** A signal that fires when nothing changed, or a note that restates the diff, trains the reader to ignore the channel. Every surface here would rather stay silent than say something low-value.
-- **The human does only the human parts**: interactive auth, judgment calls, final say on merges. Everything else is owned end-to-end by an agent.
+- **The human does only the human parts**: deciding what to build, judgment calls, risk acceptance, final say on merges, interactive auth. The rest of a task is its agent's.
 
 ## The design responses
 
@@ -81,7 +81,7 @@ Two structural principles underneath:
 
 ## Agency levels
 
-The current contract. These are deliberate, not accidental — expanding one (say, letting the manager merge, or auto-dispatching `address-codex`) is a real decision to make here first, not a convenience to slip in. The direction of travel is MORE agency over time, added explicitly.
+The current contract. These are deliberate, not accidental — expanding one (say, letting the manager merge, or auto-dispatching `address-codex`) is a real decision to make here first, not a convenience to slip in. Agency grows as models prove good at a step, and each expansion is added explicitly.
 
 **Worktree agents** own their task end-to-end:
 
@@ -121,7 +121,7 @@ gates, and their deadlines do not expire durable facts or verification obligatio
 
 **Manual delegation triggers** (the pinned `! u` / `! g` builtins, the `M` [manager palette](manager.md#the-command-palette-m), and `/babysit`) sit deliberately between the levels: the HUMAN pulls the trigger, the AGENT does the work. `/babysit` is the sharpest of them, because what it delegates is the merge itself — the standing rule holds for an agent nobody asked, and invoking the skill on a branch is the ask. Per-branch and per-invocation, so the delegation cannot quietly become the fleet's default; and one-way, because a skill that takes the merge and then hands it back at `ready` is worse than not having it: the human pays the invocation and still owns the keystroke. `! u` has the row's agent re-assess and re-assert its own status (the backstop for a record that drifted or was never asserted); `! g` has it continue the task from whatever the status implies. The palette is the same move at fleet scope — digest, triage, merge-order, nudge, audit, start-next-todo are all plays the manager already owns by the contract above; `M` just dispatches them on demand, and `wt manager report` closes the loop on the attention feed so the outcome costs the human a glance, not an attach. `start next todo` is the most agency-forward palette entry (it starts worker sessions), but it stays human-triggered — an automation that starts todos on its own would be a real expansion to decide here first. If any of these fire constantly, something upstream (the always-on status contract, the automations) is failing — treat frequency as a signal, not a workflow.
 
-**The human** keeps: the merge decision (delegable per branch via `/babysit` or in advance by risk through `[branch] babysit_ready`, never assumed), auth that can only be interactive, final QA whenever they want it, risk acceptance on medium/high `ready`s, external-tracker status, and any expansion of the levels above. One deliberate carve-out from "external-tracker status": the post-merge close of a worktree's **attached GitHub issue** is deterministic bookkeeping (the merge already happened — the human's decision is spent), so it belongs to wt via the opt-in `builtin:close-issue` automation, not to the human. The primary tracker's status stays human; agents still never close issues themselves.
+**The human** keeps: deciding what to build, the merge decision (delegable per branch via `/babysit` or in advance by risk through `[branch] babysit_ready`, never assumed), auth that can only be interactive, final QA whenever they want it, risk acceptance on medium/high `ready`s, external-tracker status, and any expansion of the levels above. One deliberate carve-out from "external-tracker status": the post-merge close of a worktree's **attached GitHub issue** is deterministic bookkeeping (the merge already happened — the human's decision is spent), so it belongs to wt via the opt-in `builtin:close-issue` automation, not to the human. The primary tracker's status stays human; agents still never close issues themselves.
 
 The user can explicitly configure deterministic external tracker transitions
 through `wt.created`, `wt.merged`, and `branch.advanced` automations. That

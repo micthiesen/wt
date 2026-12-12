@@ -41,7 +41,7 @@ wt owed [--all]                        # what this worktree (or every one) still
 wt done [<id>|staging|production] -m "<evidence>"   # close it; --again <cond>… puts it off
 wt history [slug]                      # what happened to a row, removed ones too
 wt mark --stamp <name> [--slug <slug>] # give the row a review stamp by hand (a harness that reports no skill uses)
-wt mark --problem "<command, what it did>" # report a broken tool or environment; kept for wt doctor, needs no worktree
+wt mark --problem "<command, output, expected>" # wt or a tool wrong, confusing or missing something: report it once; reaches the wt session where one is set up
 wt next [branch] --title <outcome> [--issue <ID>|none] [--gh <n>|none]
 wt orphans                             # your open PRs no worktree row tracks, with the adopting command
 wt issue [slug] [--gh <n> | --clear-gh | --read]

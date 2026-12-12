@@ -33,7 +33,9 @@ pub struct MarkArgs {
     pub stamp: Option<String>,
     /// Report a problem with the tools or the environment instead of noting
     /// the work: a command that fails for no reason, a missing credential, a
-    /// tool that hangs. Kept for `wt doctor`, and it needs no worktree.
+    /// tool that hangs, wt doing the wrong thing, a command that is missing.
+    /// Kept for `wt doctor` and sent to the wt session where one is
+    /// configured (`paths.wt_source`). It needs no worktree.
     #[arg(long, conflicts_with_all = ["claude_hook", "stamp"])]
     pub problem: bool,
     /// The worktree to mark, by slug, branch or ID (default: the current one, then WT_AGENT).
@@ -160,8 +162,8 @@ pub async fn run(ctx: &AppContext, args: &MarkArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// `wt mark --problem`: keep the report, and note it on the reporter's
-/// worktree when it has one.
+/// `wt mark --problem`: keep the report, note it on the reporter's worktree
+/// when it has one, and send it to the wt session when there is one.
 async fn report_problem(ctx: &AppContext, args: &MarkArgs, agent: Option<String>) -> Result<i32> {
     let text = problems::problem_text(&args.text.join(" "));
     if text.is_empty() {
@@ -180,6 +182,7 @@ async fn report_problem(ctx: &AppContext, args: &MarkArgs, agent: Option<String>
     };
     let at_ms = wt_app_core::feeds::epoch_ms();
     let path = problems::record_path(&ctx.config.paths.log_dir);
+    let earlier = problems::recent(&path, at_ms);
     let problem = problems::Problem {
         at_ms,
         text: text.clone(),
@@ -204,9 +207,22 @@ async fn report_problem(ctx: &AppContext, args: &MarkArgs, agent: Option<String>
             .call(move |store| Ok(store.append_worktree_event(&owner, at_ms, &event)?))
             .await?;
     }
-    match slug {
+    match &slug {
         Some(slug) => println!("✓ problem reported from {slug}: {text}"),
         None => println!("✓ problem reported: {text}"),
+    }
+    if problems::delivers(&problem, &earlier, ctx.config.paths.wt_source.as_deref()) {
+        let who = match &slug {
+            Some(slug) => wt_ops::commands::resolve::worktree_label(ctx, slug).await,
+            None => problem.by.clone().unwrap_or_else(|| "a person".into()),
+        };
+        let message = problems::session_message(&problem, &who, &path);
+        // The file is the record: a session that cannot be reached loses
+        // nothing, and the reporter carries on either way.
+        if let Err(error) = wt_ops::commands::agent::send_to(ctx, "wt", &message, None, false).await
+        {
+            eprintln!("note: recorded, but not sent to the wt session: {error:#}");
+        }
     }
     Ok(0)
 }

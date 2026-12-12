@@ -524,6 +524,39 @@ pub(crate) fn forget_kept<'a>(state: &mut WtState, ids: impl IntoIterator<Item =
     }
 }
 
+/// A pending wake was moved: the check it stands in for waits for what
+/// the wake waits for now.
+pub(crate) fn wake_moved(state: &mut WtState, watch: &Watch) {
+    if let Some(entries) = state.get_mut(KEPT).and_then(Value::as_array_mut) {
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| text(entry, "id") == Some(watch.id.as_str()))
+        {
+            entry["held"] = Value::String(watch.summary());
+        }
+    }
+}
+
+/// A pending wake moved by `by` reads as a step put off, under its own id.
+pub(crate) fn log_wake_moved(
+    log: &EventLog<'_>,
+    watch: &Watch,
+    by: &str,
+) -> Result<(), StoreError> {
+    let mut event = WorktreeEventKind::Owed {
+        id: Some(watch.id.clone()),
+        change: OwedChange::Again,
+        what: wt_core::watch::headline(watch.then.wake.as_deref().unwrap_or_default()),
+        evidence: None,
+        by: author(Some(by)),
+        stage: None,
+        when: Some(watch.when_summary()),
+        unconfirmed: false,
+    };
+    crate::bound_worktree_event(&mut event);
+    log.append(&watch.slug, &event)
+}
+
 /// Since when the check behind the wake `id` had been due, where it had.
 pub(crate) fn kept_due_since(state: &WtState, id: &str) -> Option<i64> {
     kept(state)

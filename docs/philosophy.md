@@ -1,10 +1,21 @@
 # Philosophy
 
 A single agent in a plain harness can now plan, write code, open pull requests
-and run subagents. This page says what wt adds on top of that, where its
-boundary with the harness is, and how to tell whether wt is still on the right
-side of it. [fleet.md](fleet.md) applies it to statuses and agency;
+and run subagents. This page says how wt decides what to take on, what it adds
+on top of that, where its boundary with the harness is, and how to tell
+whether wt is still on the right side of it. [fleet.md](fleet.md) applies it to statuses and agency;
 [architecture.md](architecture.md) is how it is built.
+
+## How wt grows
+
+wt started as a worktree list kept by hand. The question for each feature is
+what an agent could do well there without removing what the person should be
+involved in, not how to automate delivery from start to finish. A step is
+automated once it has been done by hand and we know what good looks like, and
+how much is automated follows what models are actually good at. Deciding what
+to build, accepting production risk and answering to customers stay with the
+person. A feature is added after a real annoyance and removed when it stops
+earning its place: too many concepts is a bigger risk than a missing feature.
 
 ## The boundary
 
@@ -130,3 +141,6 @@ and keeps a ledger of what was changed and whether the pattern came back.
 5. Each rule in the worker protocol, the instructions block or a skill that
    exists to stop agents misusing wt: can the CLI refuse the misuse, or print
    the fix where it happens, instead? Move it there and delete the rule.
+6. Each feature and concept: is it still used, and worth what it costs to
+   learn? Remove one that has stopped earning its place, with its docs and
+   instructions, in one change.

@@ -14,7 +14,7 @@ use wt_core::{
     watch::{Condition, LocalClock},
 };
 use wt_ops::commands::resolve::{Inventory, WorktreeIds};
-use wt_store::{CheckTargets, ChecksClosed, RemovedChecksClosed, RemovedWorktree};
+use wt_store::{CheckTargets, ChecksClosed, MoveRefusal, RemovedChecksClosed, RemovedWorktree};
 use wt_vcs::WorktreeRecord;
 
 use super::{
@@ -609,10 +609,11 @@ pub struct DoneArgs {
         allow_hyphen_values = true
     )]
     pub message: Option<String>,
-    /// Put it off instead of closing it; give this last. A step becomes a
-    /// wake again with the same note and these conditions (as wt wake
-    /// reads them). A check takes one time (3h, 17:00, "tomorrow 09:00"):
-    /// it stays owed and is not due before then.
+    /// Put it off instead of closing it; give this last. A due step becomes
+    /// a wake again with the same note and these conditions (as wt wake
+    /// reads them). A wake still waiting and a check take one time (3h,
+    /// 17:00, "tomorrow 09:00"): the wake keeps its other conditions and a
+    /// check stays owed, and neither comes before then.
     #[arg(long, value_name = "CONDITION", num_args = 1..)]
     pub again: Vec<String>,
     /// The worktree that owes it, by slug, branch or ID (default: the current
@@ -812,16 +813,9 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
 
 /// Why a step id closes nothing, when a watch with that id still waits.
 async fn missing_step(ctx: &AppContext, slug: &str, id: &str) -> String {
-    let wanted = slug.to_owned();
-    let waiting = ctx
-        .database
-        .call(move |store| Ok(store.list_watches(Some(&wanted))?))
-        .await
-        .ok()
-        .is_some_and(|watches| watches.iter().any(|watch| watch.id == id));
-    if waiting {
+    if waiting(ctx, slug, id).await {
         format!(
-            "{id} is still waiting for its conditions, so there is nothing to close yet (to drop it: wt watch cancel {id})"
+            "{id} is still waiting for its conditions, so there is nothing to close yet (to move it: wt done {id} --again <time>; to drop it: wt watch cancel {id})"
         )
     } else {
         format!("{slug} has no due step {id} (wt owed lists what it owes)")
@@ -1065,15 +1059,76 @@ async fn put_off(
                         eprintln!("{id} was not set again: {refusal}");
                         failed = true;
                     }
-                    None => {
-                        eprintln!("{}", missing_step(ctx, slug, id).await);
-                        failed = true;
-                    }
+                    None => failed |= !move_waiting(ctx, slug, id, &read).await?,
                 }
             }
         }
     }
     Ok(failed)
+}
+
+/// Move the wake `id` that still waits for its conditions to the one time
+/// `--again` gave, keeping the rest of what it waits for. Returns whether
+/// it moved.
+async fn move_waiting(
+    ctx: &AppContext,
+    slug: &str,
+    id: &str,
+    read: &super::watch::ReadConditions,
+) -> Result<bool> {
+    let at = match read.when.as_slice() {
+        [only] if matches!(only.cond, Condition::At { .. }) => only.clone(),
+        _ => {
+            let message = if waiting(ctx, slug, id).await {
+                format!(
+                    "{id} is still waiting for its conditions, so --again moves it to one time and keeps the rest: wt done {id} --again \"tomorrow 09:00\" (to wait for something else: wt watch cancel {id}, then wt wake)"
+                )
+            } else {
+                missing_step(ctx, slug, id).await
+            };
+            eprintln!("{message}");
+            return Ok(false);
+        }
+    };
+    let (owner, watch, by) = (slug.to_owned(), id.to_owned(), author());
+    let moved = ctx
+        .database
+        .call(move |store| Ok(store.move_wake(&owner, &watch, at, &by)?))
+        .await?;
+    match moved {
+        Some(Ok(watch)) => {
+            println!(
+                "✓ {slug} moved {id}: wakes {slug} {}",
+                watch.when_summary_with_utc()
+            );
+            read.print();
+            Ok(true)
+        }
+        Some(Err(MoveRefusal::ClearsGate)) => {
+            eprintln!(
+                "{id} was not moved: it clears {slug}'s gate, so what it waits for is set with wt status --slug {slug} --until <condition>..."
+            );
+            Ok(false)
+        }
+        Some(Err(refusal)) => {
+            eprintln!("{id} was not moved: {refusal}");
+            Ok(false)
+        }
+        None => {
+            eprintln!("{}", missing_step(ctx, slug, id).await);
+            Ok(false)
+        }
+    }
+}
+
+/// Whether `slug` has a pending watch `id`.
+async fn waiting(ctx: &AppContext, slug: &str, id: &str) -> bool {
+    let wanted = slug.to_owned();
+    ctx.database
+        .call(move |store| Ok(store.list_watches(Some(&wanted))?))
+        .await
+        .ok()
+        .is_some_and(|watches| watches.iter().any(|watch| watch.id == id))
 }
 
 #[cfg(test)]
@@ -1455,6 +1510,121 @@ mod tests {
                 .unwrap(),
             1
         );
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn again_moves_a_wake_still_waiting_and_keeps_what_else_it_waits_for() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let again = |targets: &[&str], conditions: &[&str], slug: Option<&str>| DoneArgs {
+            again: conditions.iter().map(|arg| (*arg).to_owned()).collect(),
+            slug: slug.map(str::to_owned),
+            ..done(targets, None)
+        };
+        let clock = clock();
+        let set = ctx
+            .database
+            .call(move |store| {
+                Ok(store
+                    .add_watch(
+                        wt_store::NewWatch {
+                            slug: "one".into(),
+                            by: "one".into(),
+                            utc_offset_minutes: clock.utc_offset_minutes,
+                            when: ["merged", "3h"]
+                                .iter()
+                                .map(|arg| wt_core::watch::parse(arg, clock).unwrap())
+                                .collect(),
+                            then: wt_core::watch::WatchActions {
+                                wake: Some("run the smoke test".into()),
+                                ..Default::default()
+                            },
+                            before_release: false,
+                        },
+                        clock.now_ms,
+                    )?
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        let watches = || async {
+            ctx.database
+                .call(|store| Ok(store.list_watches(Some("one"))?))
+                .await
+                .unwrap()
+        };
+        let time = |watch: &wt_core::watch::Watch| {
+            watch
+                .when
+                .iter()
+                .find_map(|cond| match cond.cond {
+                    Condition::At { at_ms } => Some(at_ms),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        // Closing it is refused, and so is waiting for something else.
+        assert_eq!(
+            run_done(ctx, &done(&[&set.id], Some("done")))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            run_done(ctx, &again(&[&set.id], &["merged"], None))
+                .await
+                .unwrap(),
+            1
+        );
+        // From the worktree, then from elsewhere by its slug.
+        for (later, slug) in [("2d", None), ("3d", Some("one"))] {
+            let before = super::clock().now_ms;
+            assert_eq!(
+                run_done(ctx, &again(&[&set.id], &[later], slug))
+                    .await
+                    .unwrap(),
+                0
+            );
+            let [moved] = watches().await.try_into().unwrap();
+            assert_eq!(moved.id, set.id);
+            assert_eq!(moved.by, "one");
+            assert_eq!(moved.then, set.then);
+            assert_eq!(moved.when.len(), 2);
+            assert_eq!(
+                moved.when[0].cond,
+                Condition::Own(wt_core::watch::RowState::Merged)
+            );
+            let days = later.trim_end_matches('d').parse::<i64>().unwrap();
+            assert!(time(&moved) >= before + days * 86_400_000 - 60_000);
+            assert!(!moved.is_met());
+        }
+        let record = resolve_worktree(ctx, None).await.unwrap();
+        let owed = read(ctx, &record).await.unwrap();
+        assert!(
+            owed.items
+                .iter()
+                .any(|item| item.state == OwedState::Waiting && item.what == "run the smoke test"),
+            "{:?}",
+            owed.items
+        );
+        assert!(
+            events(ctx).await[0].starts_with("again when "),
+            "{:?}",
+            events(ctx).await
+        );
+
+        // A step already due is set again as before: a new wake.
+        let step = due_step(ctx, "rerun the renewal check").await;
+        assert_eq!(
+            run_done(ctx, &again(&[&step], &["3h"], None))
+                .await
+                .unwrap(),
+            0
+        );
+        let rearmed = watches().await;
+        assert_eq!(rearmed.len(), 2);
+        assert!(rearmed.iter().all(|watch| watch.id != step));
         fixture.close().await.unwrap();
     }
 

@@ -90,6 +90,14 @@ the worktree's own work had landed when it fired:
   evidence, or `wt done <id> --again <condition>...` turns it back into a
   wake for another part. The prompt ends with the command that closes it.
 
+**A wake that has not fired yet is moved with `wt done <id> --again
+<time>`** (`--slug <slug>` from elsewhere). The time replaces the times it
+waits for, or is added to its other conditions: it fires no sooner than that
+time and only once the rest hold as before. It stays the same watch, with
+its id, note and setter, so the list and the board still say who set it;
+only the history records who moved it. A gate's watch is moved with
+`wt status --until` instead.
+
 A check works the same way. When it comes due wt wakes the row's session with
 the steps: the built-in rule `wt.check`, which needs no configuration, or a
 configured `status.verification_due` rule that prompts that session and so

@@ -109,7 +109,7 @@ State is push-based: filesystem watchers on git refs, worktree dirs, and wt's ow
 | [docs/cli.md](docs/cli.md) | every subcommand and flag |
 | [docs/configuration.md](docs/configuration.md) | complete config.toml reference |
 | [docs/automations.md](docs/automations.md) | the `[[automations]]` engine: triggers, settle windows, breaker |
-| [docs/philosophy.md](docs/philosophy.md) | why wt: its boundary with the harness, what it is not, the health metric and review checklist |
+| [docs/philosophy.md](docs/philosophy.md) | why wt: how it decides what to take on, its boundary with the harness, what it is not, the health metric and review checklist |
 | [docs/fleet.md](docs/fleet.md) | minimal human work, work statuses, and the agency levels |
 | [docs/skills.md](docs/skills.md) | agent skills & instructions distribution: startup updates, rulesync/symlink awareness |
 | [docs/service.md](docs/service.md) | the wt service: the background engine boards share, start at login, troubleshooting |

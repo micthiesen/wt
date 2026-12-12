@@ -91,7 +91,9 @@ refuses what it can check and says what to do instead; bare `wt status` and
 - Name a worktree, yours included, by its wt ID first (`B4`); add the slug,
   PR number or task id only when the reader needs it to act.
 - Honor a hold only while `wt hold check <id>` returns `active: true`.
-- Broken tooling never blocks its own repair: `wt mark --problem "<command,
-  what it did>"`, record the owed check, run it once repaired.
+- wt or a tool wrong, confusing, broken or missing a command you needed:
+  `wt mark --problem "<command, output, what you expected>"`, once, when you
+  hit it yourself, then carry on. Broken tooling never blocks its own repair:
+  record the owed check, run it once repaired.
 - Record first-hand cross-branch facts with `wt edge`; a missing edge is
   not evidence of safety.

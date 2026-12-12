@@ -333,12 +333,13 @@ Entering a Claude session from the board creates the slot and attaches without w
 
 **Security.** The inspector socket is an in-process code-execution surface for anything that can open it, and its only access control is the containing directory's `0700` mode (re-asserted on every use, since `mkdir`'s mode applies only at creation). The transport it replaced also required a capability token, so this is a real reduction in defense-in-depth — accepted because bun's inspector protocol has no auth layer to hook, and because anything running as this user can already reach the agent's files and credentials directly. `wt` validates the WebSocket handshake before running anything through it, so a different process squatting the path isn't silently trusted.
 
-## Feedback channel (opt-in)
+## Problems with wt
 
-`[manager] wt_feedback = true` permits new actionable evidence for the wt owner.
-It does not authorize automatic papercut forwarding, progress reports, or
-acknowledgment chains. Verify that a fact is current and changes the recipient's
-next action before sending it. Off by default.
+The manager is not a relay for reports about wt. Every session, the manager
+included, reports what it hit itself with
+[`wt mark --problem`](cli.md#wt-mark---problem), which records it and, where a
+wt session is configured, sends it there. The manager passes on a report only
+when the person asks it to.
 
 ## Filing new worktrees (opt-in)
 
